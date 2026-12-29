@@ -136,6 +136,18 @@ func (w *luaEncoder) indent(depth int) {
 	}
 }
 
+func repairUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func (w *luaEncoder) quoted(s string) {
 	if w.err != nil {
 		return
@@ -148,13 +160,8 @@ func (w *luaEncoder) quoted(s string) {
 		return
 	}
 	// Replace each invalid UTF-8 byte with U+FFFD to match encoding/json.Marshal.
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		b.WriteRune(r)
-	}
 	var err error
-	w.buf, err = lua.AppendQuoted(w.buf, b.String())
+	w.buf, err = lua.AppendQuoted(w.buf, repairUTF8(s))
 	if err != nil {
 		w.err = err
 	}
@@ -195,16 +202,33 @@ func (w *luaEncoder) manaMapField(depth int, key string, m map[string]int) {
 	w.fieldPrefix(depth, key)
 	w.buf = append(w.buf, "{\n"...)
 	base := len(w.keys)
+	invalid := false
 	for k := range m {
 		w.keys = append(w.keys, k)
+		if !invalid && !utf8.ValidString(k) {
+			invalid = true
+		}
 	}
 	slices.Sort(w.keys[base:])
+	values := m
+	if invalid {
+		repaired := make(map[string]int, len(m))
+		for _, k := range w.keys[base:] {
+			repaired[repairUTF8(k)] = m[k]
+		}
+		w.keys = w.keys[:base]
+		for k := range repaired {
+			w.keys = append(w.keys, k)
+		}
+		slices.Sort(w.keys[base:])
+		values = repaired
+	}
 	for _, k := range w.keys[base:] {
 		w.indent(depth + 1)
 		w.buf = append(w.buf, '[')
 		w.quoted(k)
 		w.buf = append(w.buf, "] = "...)
-		w.buf = strconv.AppendInt(w.buf, int64(m[k]), 10)
+		w.buf = strconv.AppendInt(w.buf, int64(values[k]), 10)
 		w.buf = append(w.buf, ",\n"...)
 	}
 	w.keys = w.keys[:base]
