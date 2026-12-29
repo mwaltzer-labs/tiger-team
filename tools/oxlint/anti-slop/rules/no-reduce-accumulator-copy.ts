@@ -64,6 +64,9 @@ function isGlobalCopyOwner(sourceCode: SourceCode, node: ESTree.Node, name: stri
   return variable === null || variable.defs.length === 0;
 }
 
+const arrayCopyMethods = new Set(["concat", "slice", "toSpliced", "toSorted", "toReversed", "with"]);
+const candidateCopyMethods = new Set(["assign", "from", ...arrayCopyMethods]);
+
 /** Reject non-spread copies of reducer accumulators; pair with oxc/no-accumulating-spread. */
 export const noReduceAccumulatorCopyRule = defineRule({
   meta: {
@@ -77,7 +80,7 @@ export const noReduceAccumulatorCopyRule = defineRule({
     return {
       CallExpression(node) {
         const method = arrayMethodTarget(node.callee);
-        if (method === null) return;
+        if (method === null || !candidateCopyMethods.has(method.name)) return;
         const reducer = enclosingReducer(node);
         if (reducer === null) return;
         const accumulator = context.sourceCode.getDeclaredVariables(reducer.callback).find(variable =>
@@ -96,7 +99,7 @@ export const noReduceAccumulatorCopyRule = defineRule({
         } else if (method.name === "from" && isGlobalCopyOwner(context.sourceCode, method.object, "Array")) {
           const source = node.arguments[0];
           copiesAccumulator = source !== undefined && isAccumulator(source);
-        } else if (["concat", "slice", "toSpliced", "toSorted", "toReversed", "with"].includes(method.name)) {
+        } else if (arrayCopyMethods.has(method.name)) {
           const initialValue = reducer.initialValue;
           const arrayAccumulator = initialValue !== undefined &&
             isKnownArrayExpression(context.sourceCode, initialValue);

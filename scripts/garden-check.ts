@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -66,8 +67,14 @@ function captureCommand(
   maxBytes: number,
 ): Promise<CommandCapture> {
   return new Promise((finish) => {
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE ?? join(tmpdir(), "tiger-node-compile-cache"),
+    };
+
     const child = spawn(command, args, {
       cwd: root,
+      env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -341,6 +348,12 @@ export const DEFAULT_GARDEN_CHECKS: readonly GardenCheckSpec[] = [
   },
 ];
 
+function gardenConcurrencyLimit(): number {
+  const limit = process.env.CI === "true" ? 2 : 3;
+
+  return Math.max(1, Math.min(limit, availableParallelism()));
+}
+
 export async function runGardenChecks(
   root: string = DEFAULT_ROOT,
   checks: readonly GardenCheckSpec[] = DEFAULT_GARDEN_CHECKS,
@@ -356,20 +369,40 @@ export async function runGardenChecks(
         : check);
   }
 
-  const results = await Promise.all(
-    effectiveChecks.map(async (check): Promise<GardenCheckResult> => {
+  const resultsByIndex = new Map<number, GardenCheckResult>();
+  const workerCount = Math.min(effectiveChecks.length, gardenConcurrencyLimit());
+  let nextIndex = 0;
+
+  const runWorker = async (): Promise<void> => {
+    while (nextIndex < effectiveChecks.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      const check = effectiveChecks[index];
+
+      if (check === undefined) continue;
+
       const checkStarted = performance.now();
       const outcome = await check.run(root);
       const durationMs = Math.round(performance.now() - checkStarted);
 
-      return {
+      resultsByIndex.set(index, {
         id: check.id,
         ok: outcome.ok,
         durationMs,
         detail: outcome.detail,
-      };
-    }),
-  );
+      });
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, runWorker));
+
+  const results: GardenCheckResult[] = [];
+
+  for (let index = 0; index < effectiveChecks.length; index += 1) {
+    const entry = resultsByIndex.get(index);
+
+    if (entry !== undefined) results.push(entry);
+  }
 
   const totalMs = Math.round(performance.now() - started);
 

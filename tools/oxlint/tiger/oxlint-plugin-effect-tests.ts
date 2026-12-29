@@ -177,11 +177,7 @@ const namespaceOf = (
 };
 
 const noManualEffectRuntimeInTests = defineRule({
-  create(context) {
-    if (!TEST_FILE_PATTERN.test(context.filename)) {
-      return {};
-    }
-
+  createOnce(context) {
     const check = (node: ESTree.Node, namespace: string | undefined, key: string | undefined) => {
       if (manualRunnerName(namespace, key) !== undefined) {
         context.report({ messageId: "manualRunner", node });
@@ -207,11 +203,24 @@ const noManualEffectRuntimeInTests = defineRule({
     };
 
     return {
+      before() {
+        if (!TEST_FILE_PATTERN.test(context.filename)) {
+          return false;
+        }
+      },
       AssignmentExpression(node) {
+        if (node.left.type !== "ObjectPattern") {
+          return;
+        }
+
         checkPattern(node.left, namespaceOf(node.right, context));
       },
       ImportDeclaration(node) {
         const namespace = MODULE_NAMESPACES.get(node.source.value);
+
+        if (namespace === undefined) {
+          return;
+        }
 
         for (const specifier of node.specifiers) {
           if (specifier.type === "ImportSpecifier" && specifier.importKind !== "type" && node.importKind !== "type") {
@@ -220,10 +229,19 @@ const noManualEffectRuntimeInTests = defineRule({
         }
       },
       MemberExpression(node) {
-        check(node, namespaceOf(node.object, context), keyName(node.property, node.computed));
+        const key = keyName(node.property, node.computed);
+
+        if (key === undefined || (!EFFECT_RUNTIME_METHODS.has(key) && key !== "make")) {
+          return;
+        }
+
+        check(node, namespaceOf(node.object, context), key);
       },
       VariableDeclarator(node) {
-        if (node.init !== null) {
+        if (
+          node.init !== null &&
+          (node.id.type === "ObjectPattern" || node.id.type === "AssignmentPattern")
+        ) {
           checkPattern(node.id, namespaceOf(node.init, context));
         }
       },

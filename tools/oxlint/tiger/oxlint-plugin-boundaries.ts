@@ -18,6 +18,8 @@ import {
 } from "./import-identity.ts";
 import {
   findVariable,
+  getFileImportIndex,
+  hasRequireCandidate,
   importSpecifierName,
   propertyName,
   staticStringValue,
@@ -66,15 +68,41 @@ const browserContractModules = new Set([
   "packages/devtools/contracts",
 ]);
 
+const workspacePathCache = new Map<string, string>();
+
 const workspacePath = (filename: string) => {
+  const cached = workspacePathCache.get(filename);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const relative = path
     .relative(repoRoot, path.resolve(filename))
     .split(path.sep)
     .join("/");
 
   const match = /(?:^|\/)(?<workspace>(?:apps|packages)\/.+)$/u.exec(relative);
+  const resolved = match?.groups?.workspace ?? relative;
+  workspacePathCache.set(filename, resolved);
 
-  return match?.groups?.workspace ?? relative;
+  return resolved;
+};
+
+const workspaceDirExistsCache = new Map<string, boolean>();
+
+const workspaceDirExists = (kind: "apps" | "packages", name: string) => {
+  const key = `${kind}/${name}`;
+  const cached = workspaceDirExistsCache.get(key);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const exists = existsSync(path.join(repoRoot, kind, name));
+  workspaceDirExistsCache.set(key, exists);
+
+  return exists;
 };
 
 const isWithin = (filename: string, directory: string) =>
@@ -148,13 +176,13 @@ const normalizeWorkspacePath = (
   const appPackage = path.posix.join("apps", name, suffix);
   const libraryPackage = path.posix.join("packages", name, suffix);
 
-  if (reservedApps.has(name) || existsSync(path.join(repoRoot, "apps", name))) {
+  if (reservedApps.has(name) || workspaceDirExists("apps", name)) {
     return appPackage;
   }
 
   if (
     reservedPackages.has(name) ||
-    existsSync(path.join(repoRoot, "packages", name))
+    workspaceDirExists("packages", name)
   ) {
     return libraryPackage;
   }
@@ -439,9 +467,14 @@ const resolvesGlobalObject = (
 
 const moduleSourceVisitors = (
   context: RuleContext,
-  report: (node: ESTree.Node, source: ESTree.Expression) => void
+  report: (node: ESTree.Node, source: ESTree.Expression) => void,
+  hasRequire: () => boolean
 ) => ({
   CallExpression(node: ESTree.CallExpression) {
+    if (!hasRequire()) {
+      return;
+    }
+
     const [argument] = node.arguments;
 
     if (
@@ -477,8 +510,9 @@ const moduleSourceVisitors = (
 });
 
 const noCrossLayerImports = defineRule({
-  create(context) {
-    const filename = workspacePath(context.filename);
+  createOnce(context) {
+    let filename = "";
+    let fileHasRequire = false;
 
     const report = (node: ESTree.Node, source: ESTree.Expression) => {
       const specifier = isStringModule(source);
@@ -488,7 +522,13 @@ const noCrossLayerImports = defineRule({
       }
     };
 
-    return moduleSourceVisitors(context, report);
+    return {
+      before() {
+        filename = workspacePath(context.filename);
+        fileHasRequire = hasRequireCandidate(context.sourceCode.text);
+      },
+      ...moduleSourceVisitors(context, report, () => fileHasRequire),
+    };
   },
   meta: {
     docs: {
@@ -510,12 +550,9 @@ const noCrossLayerImports = defineRule({
 });
 
 const noCoreAdapters = defineRule({
-  create(context) {
-    const filename = workspacePath(context.filename);
-
-    if (!isWithin(filename, "packages/core/src")) {
-      return {};
-    }
+  createOnce(context) {
+    let filename = "";
+    let fileHasRequire = false;
 
     const report = (node: ESTree.Node, source: ESTree.Expression) => {
       const specifier = isStringModule(source);
@@ -548,7 +585,18 @@ const noCoreAdapters = defineRule({
       }
     };
 
-    return moduleSourceVisitors(context, report);
+    return {
+      before() {
+        filename = workspacePath(context.filename);
+
+        if (!isWithin(filename, "packages/core/src")) {
+          return false;
+        }
+
+        fileHasRequire = hasRequireCandidate(context.sourceCode.text);
+      },
+      ...moduleSourceVisitors(context, report, () => fileHasRequire),
+    };
   },
   meta: {
     docs: {
@@ -564,12 +612,9 @@ const noCoreAdapters = defineRule({
 });
 
 const noBrowserServerImports = defineRule({
-  create(context) {
-    const filename = workspacePath(context.filename);
-
-    if (!isBrowserZone(filename)) {
-      return {};
-    }
+  createOnce(context) {
+    let filename = "";
+    let fileHasRequire = false;
 
     const report = (node: ESTree.Node, source: ESTree.Expression) => {
       const specifier = isStringModule(source);
@@ -585,7 +630,18 @@ const noBrowserServerImports = defineRule({
       }
     };
 
-    return moduleSourceVisitors(context, report);
+    return {
+      before() {
+        filename = workspacePath(context.filename);
+
+        if (!isBrowserZone(filename)) {
+          return false;
+        }
+
+        fileHasRequire = hasRequireCandidate(context.sourceCode.text);
+      },
+      ...moduleSourceVisitors(context, report, () => fileHasRequire),
+    };
   },
   meta: {
     docs: {
@@ -608,18 +664,17 @@ const isGlobalFetch = (node: ESTree.Node, scope: Scope | null) =>
   !isDeclaredLocally("fetch", scope);
 
 const noFeatureTransport = defineRule({
-  create(context) {
-    const filename = workspacePath(context.filename);
-
-    if (!isFeature(filename)) {
-      return {};
-    }
-
+  createOnce(context) {
     const report = (node: ESTree.Node) => {
       context.report({ messageId: "featureTransport", node });
     };
 
     return {
+      before() {
+        if (!isFeature(workspacePath(context.filename))) {
+          return false;
+        }
+      },
       CallExpression(node) {
         const scope = context.sourceCode.getScope(node);
         const callee = unwrapExpression(node.callee);
@@ -786,10 +841,15 @@ const surfaceConstructors = new Map<string, ReadonlySet<string>>([
   ["Toolkit", new Set(["make"])],
 ]);
 
+const allSurfaceMethods = new Set(
+  [...surfaceConstructors.values()].flatMap((methods) => [...methods]),
+);
+
 const surfaceConstructorName = (
   expression: ESTree.Expression,
-  scope: Scope,
-  context: RuleContext
+  nodeForScope: ESTree.Node,
+  context: RuleContext,
+  hasSurfaceCandidate: boolean
 ): string | null => {
   const object = unwrapExpression(expression);
 
@@ -799,10 +859,11 @@ const surfaceConstructorName = (
     return name !== undefined && surfaceConstructors.has(name) ? name : null;
   }
 
-  if (object.type !== "Identifier") {
+  if (object.type !== "Identifier" || !hasSurfaceCandidate) {
     return null;
   }
 
+  const scope = context.sourceCode.getScope(nodeForScope);
   const identity = importIdentity(object, scope, context);
 
   if (identity === null) {
@@ -822,27 +883,41 @@ const surfaceConstructorName = (
 
 const surfaceCallName = (
   expression: ESTree.Expression,
-  scope: Scope,
-  context: RuleContext
+  nodeForScope: ESTree.Node,
+  context: RuleContext,
+  hasSurfaceCandidate: boolean
 ): string | null => {
   const callee = unwrapExpression(expression);
 
   if (callee.type === "MemberExpression") {
     const method = staticPropertyName(callee);
-    const constructor = surfaceConstructorName(callee.object, scope, context);
 
-    return method !== undefined &&
-      constructor !== null &&
+    if (method === undefined || !allSurfaceMethods.has(method)) {
+      return null;
+    }
+
+    const constructor = surfaceConstructorName(
+      callee.object,
+      nodeForScope,
+      context,
+      hasSurfaceCandidate
+    );
+
+    return constructor !== null &&
       surfaceConstructors.get(constructor)?.has(method) === true
       ? `${constructor}.${method}`
       : null;
   }
 
-  if (callee.type !== "Identifier") {
+  if (callee.type !== "Identifier" || !hasSurfaceCandidate) {
     return null;
   }
 
-  const identity = importIdentity(callee, scope, context);
+  const identity = importIdentity(
+    callee,
+    context.sourceCode.getScope(nodeForScope),
+    context
+  );
   const moduleName = identity?.module.split("/").at(-1);
 
   return identity?.name !== null &&
@@ -854,21 +929,35 @@ const surfaceCallName = (
 };
 
 const noHandRolledSurface = defineRule({
-  create(context) {
-    const filename = workspacePath(context.filename);
+  createOnce(context) {
+    let filename = "";
+    let checkWebMcp = true;
+    let checkCapability = true;
+    let hasSurfaceCandidate = false;
 
     return {
+      before() {
+        filename = workspacePath(context.filename);
+        checkWebMcp = filename !== "packages/capability/src/to-web-mcp.ts";
+        checkCapability = !isCapabilityPackage(filename);
+        hasSurfaceCandidate = false;
+      },
+      Program(node) {
+        if (!checkCapability) {
+          return;
+        }
+
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        hasSurfaceCandidate = index.hasSurfaceCandidate;
+      },
       MemberExpression(node) {
-        if (
-          filename !== "packages/capability/src/to-web-mcp.ts" &&
-          staticPropertyName(node) === "registerTool"
-        ) {
+        if (checkWebMcp && staticPropertyName(node) === "registerTool") {
           context.report({ messageId: "webMcp", node });
         }
       },
       Property(node) {
         if (
-          filename !== "packages/capability/src/to-web-mcp.ts" &&
+          checkWebMcp &&
           node.parent?.type === "ObjectPattern" &&
           ((!node.computed &&
             node.key.type === "Identifier" &&
@@ -879,24 +968,21 @@ const noHandRolledSurface = defineRule({
         }
       },
       CallExpression(node) {
-        if (isCapabilityPackage(filename)) {
+        if (!checkCapability) {
           return;
         }
 
         let callee = unwrapExpression(node.callee);
 
-        if (
-          callee.type === "MemberExpression" &&
-          ["apply", "call"].includes(staticPropertyName(callee) ?? "")
-        ) {
-          callee = unwrapExpression(callee.object);
+        if (callee.type === "MemberExpression") {
+          const prop = staticPropertyName(callee);
+
+          if (prop === "apply" || prop === "call") {
+            callee = unwrapExpression(callee.object);
+          }
         }
 
-        const call = surfaceCallName(
-          callee,
-          context.sourceCode.getScope(node),
-          context
-        );
+        const call = surfaceCallName(callee, node, context, hasSurfaceCandidate);
 
         if (call !== null) {
           context.report({
@@ -936,11 +1022,7 @@ const isServerSource = (filename: string) =>
   !isBrowserZone(filename);
 
 const noBrowserGlobalsOnServer = defineRule({
-  create(context) {
-    if (!isServerSource(workspacePath(context.filename))) {
-      return {};
-    }
-
+  createOnce(context) {
     const report = (node: ESTree.Node, name: string) => {
       context.report({
         data: { name },
@@ -950,13 +1032,19 @@ const noBrowserGlobalsOnServer = defineRule({
     };
 
     return {
+      before() {
+        if (!isServerSource(workspacePath(context.filename))) {
+          return false;
+        }
+      },
       Identifier(node) {
-        if (
-          !browserGlobals.has(node.name) ||
-          isTypePosition(node) ||
-          !isReference(node, context.sourceCode.getScope(node)) ||
-          isDeclaredLocally(node.name, context.sourceCode.getScope(node))
-        ) {
+        if (!browserGlobals.has(node.name) || isTypePosition(node)) {
+          return;
+        }
+
+        const scope = context.sourceCode.getScope(node);
+
+        if (!isReference(node, scope) || isDeclaredLocally(node.name, scope)) {
           return;
         }
 
@@ -978,32 +1066,49 @@ const noBrowserGlobalsOnServer = defineRule({
         report(node, node.name);
       },
       MemberExpression(node) {
-        const scope = context.sourceCode.getScope(node);
-
         if (
           node.object.type === "Identifier" &&
-          browserGlobals.has(node.object.name) &&
-          !isDeclaredLocally(node.object.name, scope)
+          browserGlobals.has(node.object.name)
         ) {
-          report(node.object, node.object.name);
+          const scope = context.sourceCode.getScope(node);
 
-          return;
+          if (!isDeclaredLocally(node.object.name, scope)) {
+            report(node.object, node.object.name);
+
+            return;
+          }
         }
 
         const property = staticPropertyName(node);
 
-        if (
-          property !== undefined &&
-          browserGlobals.has(property) &&
-          resolvesGlobalObject(node.object, scope, context)
-        ) {
-          report(node.property, property);
+        if (property !== undefined && browserGlobals.has(property)) {
+          const scope = context.sourceCode.getScope(node);
+
+          if (resolvesGlobalObject(node.object, scope, context)) {
+            report(node.property, property);
+          }
         }
       },
       VariableDeclarator(node) {
+        if (node.id.type !== "ObjectPattern" || node.init === null) {
+          return;
+        }
+
+        let hasBrowserProperty = false;
+
+        for (const property of node.id.properties) {
+          if (property.type === "Property") {
+            const name = staticPropertyKeyName(property);
+
+            if (name !== undefined && browserGlobals.has(name)) {
+              hasBrowserProperty = true;
+              break;
+            }
+          }
+        }
+
         if (
-          node.id.type !== "ObjectPattern" ||
-          node.init === null ||
+          !hasBrowserProperty ||
           !resolvesGlobalObject(
             node.init,
             context.sourceCode.getScope(node),
@@ -1057,8 +1162,9 @@ const mayUseDevtools = (filename: string) =>
   devFolderOf(filename) !== undefined;
 
 const noDevtoolsInProduction = defineRule({
-  create(context) {
-    const filename = workspacePath(context.filename);
+  createOnce(context) {
+    let filename = "";
+    let fileHasRequire = false;
 
     const check = (node: ESTree.Node, source: ESTree.Expression) => {
       const specifier = isStringModule(source);
@@ -1085,7 +1191,13 @@ const noDevtoolsInProduction = defineRule({
       }
     };
 
-    return moduleSourceVisitors(context, check);
+    return {
+      before() {
+        filename = workspacePath(context.filename);
+        fileHasRequire = hasRequireCandidate(context.sourceCode.text);
+      },
+      ...moduleSourceVisitors(context, check, () => fileHasRequire),
+    };
   },
   meta: {
     docs: {

@@ -4,6 +4,144 @@ import { Predicate } from "effect";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 
+const workspacePathCache = new WeakMap<RegExp, Map<string, string>>();
+
+const dynamicImportPattern = /\bimport(?:\s|\/\*[\s\S]*?\*\/)*\(/u;
+
+const surfaceConstructorNames = new Set([
+  "HttpApi",
+  "HttpApiEndpoint",
+  "HttpApiGroup",
+  "Rpc",
+  "RpcGroup",
+  "Tool",
+  "Toolkit",
+]);
+
+const flagModuleNames = new Set(["@tiger/core/flags", "@tiger/flags"]);
+
+export interface FileImportIndex {
+  readonly hasRequire: boolean;
+  readonly hasDynamicImport: boolean;
+  readonly hasDynamicLoader: boolean;
+  readonly hasEffectModule: boolean;
+  readonly hasSchemaModule: boolean;
+  readonly hasFlagModule: boolean;
+  readonly hasAlchemyModule: boolean;
+  readonly hasXstateEffectModule: boolean;
+  readonly hasContractModule: boolean;
+  readonly hasSurfaceCandidate: boolean;
+}
+
+const fileImportIndexByProgram = new WeakMap<ESTree.Program, FileImportIndex>();
+
+export function hasRequireCandidate(sourceText: string): boolean {
+  return sourceText.includes("require") || sourceText.includes("Require") || sourceText.includes("\\u");
+}
+
+export function hasDynamicImportCandidate(sourceText: string): boolean {
+  return sourceText.includes("import") && dynamicImportPattern.test(sourceText);
+}
+
+export function getFileImportIndex(program: ESTree.Program, sourceText: string): FileImportIndex {
+  const cached = fileImportIndexByProgram.get(program);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const hasRequire = hasRequireCandidate(sourceText);
+  const hasDynamicImport = hasDynamicImportCandidate(sourceText);
+  const hasDynamicLoader = hasRequire || hasDynamicImport;
+  let hasEffectModule = false;
+  let hasSchemaModule = false;
+  let hasFlagModule = false;
+  let hasAlchemyModule = false;
+  let hasXstateEffectModule = false;
+  let hasContractModule = false;
+  let hasSurfaceCandidate = hasDynamicLoader;
+
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration" || statement.importKind === "type") {
+      continue;
+    }
+
+    const source = statement.source.value;
+
+    if (source === "effect" || source.startsWith("effect/")) {
+      hasEffectModule = true;
+
+      if (source === "effect" || source === "effect/Schema" || source === "effect/SchemaParser") {
+        hasSchemaModule = true;
+      }
+    }
+
+    if (flagModuleNames.has(source)) {
+      hasFlagModule = true;
+    }
+
+    if (source === "alchemy" || source.startsWith("alchemy/") || source.startsWith("@alchemy.run/")) {
+      hasAlchemyModule = true;
+    }
+
+    if (source === "@xstate/effect") {
+      hasXstateEffectModule = true;
+    }
+
+    if (
+      source === "@tiger/capability" ||
+      source === "@tiger/capability/contract" ||
+      (source.startsWith(".") && source.includes("contract"))
+    ) {
+      hasContractModule = true;
+    }
+
+    if (!hasSurfaceCandidate) {
+      const tail = source.split("/").at(-1);
+
+      if (tail !== undefined && surfaceConstructorNames.has(tail)) {
+        hasSurfaceCandidate = true;
+      } else {
+        for (const specifier of statement.specifiers) {
+          if (specifier.type === "ImportSpecifier" && specifier.importKind === "type") {
+            continue;
+          }
+
+          if (
+            specifier.type === "ImportNamespaceSpecifier" ||
+            specifier.type === "ImportDefaultSpecifier"
+          ) {
+            hasSurfaceCandidate = true;
+            break;
+          }
+
+          if (surfaceConstructorNames.has(importSpecifierName(specifier.imported))) {
+            hasSurfaceCandidate = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const index: FileImportIndex = {
+    hasRequire,
+    hasDynamicImport,
+    hasDynamicLoader,
+    hasEffectModule,
+    hasSchemaModule,
+    hasFlagModule,
+    hasAlchemyModule,
+    hasXstateEffectModule,
+    hasContractModule,
+    hasSurfaceCandidate,
+  };
+
+  fileImportIndexByProgram.set(program, index);
+
+  return index;
+}
+
 function relativeInside(base: string, target: string): string | null {
   const relative = path.relative(base, target).split(path.sep).join("/");
 
@@ -15,13 +153,30 @@ function relativeInside(base: string, target: string): string | null {
 }
 
 export function workspacePath(resolved: string, cwd: string, workspacePattern: RegExp): string {
+  let byPath = workspacePathCache.get(workspacePattern);
+
+  if (byPath === undefined) {
+    byPath = new Map<string, string>();
+    workspacePathCache.set(workspacePattern, byPath);
+  }
+
+  const cacheKey = `${cwd}\0${resolved}`;
+  const cached = byPath.get(cacheKey);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const relative = relativeInside(repoRoot, resolved) ?? relativeInside(cwd, resolved);
 
-  if (relative !== null) return relative;
+  const result =
+    relative ??
+    workspacePattern.exec(resolved.split(path.sep).join("/"))?.groups?.workspace ??
+    resolved.split(path.sep).join("/");
 
-  const normalized = resolved.split(path.sep).join("/");
+  byPath.set(cacheKey, result);
 
-  return workspacePattern.exec(normalized)?.groups?.workspace ?? normalized;
+  return result;
 }
 
 export function unwrapExpression(node: ESTree.Expression): ESTree.Expression {
@@ -327,7 +482,33 @@ function patternPropertyKeyName(property: ESTree.BindingProperty): string | null
   return staticStringValue(property.key);
 }
 
-export function importVisitors(checkSource: (node: ESTree.Node | null | undefined) => void): Visitor {
+export function importVisitors(
+  checkSource: (node: ESTree.Node | null | undefined) => void,
+  sourceText?: string,
+): Visitor {
+  if (sourceText !== undefined && !hasRequireCandidate(sourceText)) {
+    return {
+      ExportAllDeclaration(node) {
+        checkSource(node.source);
+      },
+      ExportNamedDeclaration(node) {
+        checkSource(node.source);
+      },
+      ImportDeclaration(node) {
+        checkSource(node.source);
+      },
+      ImportExpression(node) {
+        checkSource(node.source);
+      },
+      TSExternalModuleReference(node) {
+        checkSource(node.expression);
+      },
+      TSImportType(node) {
+        checkSource(node.source);
+      },
+    };
+  }
+
   const rootScope = createLexicalScope(null, "function");
   const scopeStack: LexicalScope[] = [rootScope];
   const declarations: { readonly decl: ESTree.VariableDeclarator; readonly scope: LexicalScope }[] = [];

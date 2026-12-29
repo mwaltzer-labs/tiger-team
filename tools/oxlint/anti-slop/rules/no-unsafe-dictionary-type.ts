@@ -115,37 +115,51 @@ export const noUnsafeDictionaryTypeRule = defineRule({
 		},
 	},
 	createOnce(context) {
+		let program: ESTree.Program | null = null;
 		let environment: TypeEnvironment | null = null;
+		const getEnvironment = (): TypeEnvironment | null => {
+			if (environment === null && program !== null) {
+				environment = createTypeEnvironment(
+					program,
+					context.sourceCode.visitorKeys,
+				);
+			}
+			return environment;
+		};
 		const report = (node: ESTree.Node, value: string) => {
 			context.report({ node, messageId: "unsafeDictionary", data: { value } });
 		};
 		const reportIfUnsafe = (node: ESTree.TSType) => {
-			if (environment === null || !shouldReportType(node, environment)) return;
-			const unsafe = classifyUnsafeDictionary(node, environment);
+			const resolved = getEnvironment();
+			if (resolved === null || !shouldReportType(node, resolved)) return;
+			const unsafe = classifyUnsafeDictionary(node, resolved);
 			if (unsafe === null) return;
 			report(node, unsafe.unsafeValue);
 		};
 
 		return {
+			before() {
+				program = null;
+				environment = null;
+			},
 			Program(node) {
-				environment = createTypeEnvironment(
-					node,
-					context.sourceCode.visitorKeys,
-				);
+				program = node;
+				environment = null;
 			},
 			TSTypeReference: reportIfUnsafe,
 			TSTypeLiteral: reportIfUnsafe,
 			TSMappedType: reportIfUnsafe,
 			TSIndexSignature(node) {
 				if (
-					environment === null ||
 					node.typeAnnotation === null ||
 					node.parent.type === "TSTypeLiteral"
 				)
 					return;
+				const resolved = getEnvironment();
+				if (resolved === null) return;
 				const unsafe = classifyUnsafeDictionaryValue(
 					node.typeAnnotation.typeAnnotation,
-					environment,
+					resolved,
 				);
 				if (unsafe !== null) report(node, unsafe.unsafeValue);
 			},

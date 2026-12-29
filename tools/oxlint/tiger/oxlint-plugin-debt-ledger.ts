@@ -18,8 +18,19 @@ const debtPatterns = [
 }[];
 
 const debtLedger = defineRule({
-  create(context) {
+  createOnce(context) {
     return {
+      before() {
+        const source = context.sourceCode.text;
+
+        if (
+          !source.includes("disable") &&
+          !source.includes("@effect-diagnostics") &&
+          !source.includes("@ts-")
+        ) {
+          return false;
+        }
+      },
       Program() {
         for (const comment of context.sourceCode.getAllComments()) {
           if (comment.type === "Shebang") {

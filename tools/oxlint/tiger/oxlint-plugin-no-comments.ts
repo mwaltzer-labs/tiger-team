@@ -193,8 +193,15 @@ const render = (entry: Entry, text: string) => {
 };
 
 const noComments = defineRule({
-  create(context) {
+  createOnce(context) {
     return {
+      before() {
+        const source = context.sourceCode.text;
+
+        if (!source.includes("//") && !source.includes("/*")) {
+          return false;
+        }
+      },
       Program() {
         const source = context.sourceCode.text;
 
@@ -284,8 +291,15 @@ const effectDiagnosticsPattern = /^@effect-diagnostics(?:-next-line)?\b/u;
 const reasonPattern = /\s--\s+\S/u;
 
 const directiveReason = defineRule({
-  create(context) {
+  createOnce(context) {
     return {
+      before() {
+        const source = context.sourceCode.text;
+
+        if (!source.includes("disable") && !source.includes("@effect-diagnostics")) {
+          return false;
+        }
+      },
       Program() {
         for (const comment of context.sourceCode.getAllComments()) {
           const text = textOf(comment);

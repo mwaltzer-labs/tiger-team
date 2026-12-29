@@ -32,9 +32,13 @@ const importedName = (specifier: ESTree.ImportSpecifier): string =>
     ? specifier.imported.name
     : specifier.imported.value;
 
+const effectModuleNamesByProgram = new WeakMap<ESTree.Program, EffectModuleNames>();
+
 export function collectEffectModuleNames(
   program: ESTree.Program
 ): EffectModuleNames {
+  const cached = effectModuleNamesByProgram.get(program);
+  if (cached !== undefined) return cached;
   const names = new Map<EffectModule, Set<string>>();
   const add = (module: EffectModule, local: string) => {
     const existing = names.get(module) ?? new Set<string>();
@@ -67,6 +71,7 @@ export function collectEffectModuleNames(
     }
   }
 
+  effectModuleNamesByProgram.set(program, names);
   return names;
 }
 

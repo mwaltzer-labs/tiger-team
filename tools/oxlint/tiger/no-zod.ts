@@ -50,6 +50,12 @@ const noZod = defineRule({
       return {};
     }
 
+    const sourceText = context.sourceCode.text;
+
+    if (!sourceText.includes("zod") && !sourceText.includes("\\")) {
+      return {};
+    }
+
     const checkSource = (node: ESTree.Node | null | undefined) => {
       const specifier = staticStringValue(node);
 
@@ -62,7 +68,7 @@ const noZod = defineRule({
       }
     };
 
-    return importVisitors(checkSource);
+    return importVisitors(checkSource, sourceText);
   },
   meta: {
     docs: {
@@ -879,11 +885,7 @@ function acceptsOpaqueArgAt(
 }
 
 const noUntypedJsonParse = defineRule({
-  create(context) {
-    if (!isRuntimeCheckedFile(context.filename, context.cwd)) {
-      return {};
-    }
-
+  createOnce(context) {
     const checkAssertion = (
       node: ESTree.TSAsExpression | ESTree.TSTypeAssertion | ESTree.TSSatisfiesExpression,
     ) => {
@@ -918,6 +920,17 @@ const noUntypedJsonParse = defineRule({
     };
 
     return {
+      before() {
+        if (!isRuntimeCheckedFile(context.filename, context.cwd)) {
+          return false;
+        }
+
+        const sourceText = context.sourceCode.text;
+
+        if (!sourceText.includes("parse") && !sourceText.includes("\\")) {
+          return false;
+        }
+      },
       AccessorProperty: checkClassField,
       ArrowFunctionExpression(node) {
         if (

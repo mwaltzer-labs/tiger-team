@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -317,7 +317,54 @@ export function normalizeTsConfigShowOutput(rawJson: string, repoRoot: string): 
   return result;
 }
 
-export function readResolvedTsConfig(repoRoot: string, configRelativePath: string): ResolvedTsConfig {
+interface SpawnTextResult {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error?: Error;
+}
+
+function spawnTextAsync(
+  command: string,
+  args: readonly string[],
+  options: { readonly cwd: string; readonly env?: NodeJS.ProcessEnv },
+): Promise<SpawnTextResult> {
+  return new Promise((resolve) => {
+    const child = spawn(command, [...args], {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let settled = false;
+
+    const finish = (result: SpawnTextResult): void => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.on("error", (error: Error) => {
+      finish({ status: null, stdout: "", stderr: "", error });
+    });
+    child.on("close", (status) => {
+      finish({
+        status,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      });
+    });
+  });
+}
+
+export async function readResolvedTsConfig(
+  repoRoot: string,
+  configRelativePath: string,
+): Promise<ResolvedTsConfig> {
   const tscBin = path.join(repoRoot, "node_modules/typescript-compiler/bin/tsc");
   const configAbsolutePath = path.join(repoRoot, configRelativePath);
 
@@ -329,9 +376,8 @@ export function readResolvedTsConfig(repoRoot: string, configRelativePath: strin
     throw new Error(`Missing tsconfig at ${configRelativePath}.`);
   }
 
-  const result = spawnSync(process.execPath, [tscBin, "--showConfig", "-p", configAbsolutePath], {
+  const result = await spawnTextAsync(process.execPath, [tscBin, "--showConfig", "-p", configAbsolutePath], {
     cwd: repoRoot,
-    encoding: "utf8",
   });
 
   if (result.error !== undefined || result.status !== 0) {
@@ -339,7 +385,7 @@ export function readResolvedTsConfig(repoRoot: string, configRelativePath: strin
     throw new Error(`tsc --showConfig failed for ${configRelativePath}: ${detail}`);
   }
 
-  return normalizeTsConfigShowOutput(result.stdout ?? "", repoRoot);
+  return normalizeTsConfigShowOutput(result.stdout, repoRoot);
 }
 
 export function normalizeOxlintConfigJson(rawJson: string, repoRoot: string): ResolvedOxlintConfig {
@@ -423,22 +469,21 @@ export function normalizeOxlintConfigJson(rawJson: string, repoRoot: string): Re
   return normalizedConfig;
 }
 
-export function readResolvedOxlintConfig(
+export async function readResolvedOxlintConfig(
   repoRoot: string,
   configRelativePath: string = defaultOxlintConfigRelative,
-): ResolvedOxlintConfig {
+): Promise<ResolvedOxlintConfig> {
   const configAbsolutePath = path.join(repoRoot, configRelativePath);
 
   if (!existsSync(configAbsolutePath)) {
     throw new Error(`Missing Oxlint config at ${configRelativePath}.`);
   }
 
-  const result = spawnSync(
+  const result = await spawnTextAsync(
     process.execPath,
     ["--input-type=module", "-e", oxlintLoaderScript, configAbsolutePath],
     {
       cwd: repoRoot,
-      encoding: "utf8",
       env: { ...process.env, TIGER_RATCHET: "1" },
     },
   );
@@ -448,7 +493,7 @@ export function readResolvedOxlintConfig(
     throw new Error(`Could not load Oxlint config ${configRelativePath}: ${detail}`);
   }
 
-  return normalizeOxlintConfigJson(result.stdout ?? "", repoRoot);
+  return normalizeOxlintConfigJson(result.stdout, repoRoot);
 }
 
 function stripGoModComments(goModText: string): string {
@@ -800,18 +845,28 @@ export function readResolvedGoConfig(
   );
 }
 
-export function collectResolvedSnapshot(
+export async function collectResolvedSnapshot(
   repoRoot: string = defaultRepoRoot,
   tsconfigPaths: readonly string[] = activeTsConfigPaths,
-): ResolvedConfigSnapshot {
+): Promise<ResolvedConfigSnapshot> {
   const sortedConfigPaths = [...tsconfigPaths].toSorted(compareStrings);
+
+  const [resolvedTsConfigs, oxlint] = await Promise.all([
+    Promise.all(sortedConfigPaths.map((configPath) => readResolvedTsConfig(repoRoot, configPath))),
+    readResolvedOxlintConfig(repoRoot),
+  ]);
+
   const tsconfigs: Record<string, ResolvedTsConfig> = {};
 
-  for (const configPath of sortedConfigPaths) {
-    tsconfigs[configPath] = readResolvedTsConfig(repoRoot, configPath);
+  for (let index = 0; index < sortedConfigPaths.length; index += 1) {
+    const configPath = sortedConfigPaths[index];
+    const resolved = resolvedTsConfigs[index];
+
+    if (configPath !== undefined && resolved !== undefined) {
+      tsconfigs[configPath] = resolved;
+    }
   }
 
-  const oxlint = readResolvedOxlintConfig(repoRoot);
   const go = readResolvedGoConfig(repoRoot);
 
   return {
@@ -1018,12 +1073,12 @@ function parseCliArgs(argv: readonly string[], cwd: string): ParseArgsResult {
   };
 }
 
-export function runCli(
+export async function runCli(
   argv: readonly string[],
   cwd: string = process.cwd(),
   stdout: Pick<typeof process.stdout, "write"> = process.stdout,
   stderr: Pick<typeof process.stderr, "write"> = process.stderr,
-): number {
+): Promise<number> {
   const parsed = parseCliArgs(argv, cwd);
 
   if (!parsed.ok) {
@@ -1033,7 +1088,7 @@ export function runCli(
   }
 
   const { write, root, snapshotPath } = parsed.value;
-  const liveSnapshot = collectResolvedSnapshot(root);
+  const liveSnapshot = await collectResolvedSnapshot(root);
   const serializedLive = serializeResolvedSnapshot(liveSnapshot);
 
   if (write) {
@@ -1105,5 +1160,5 @@ const isEntryPoint =
   process.argv[1] !== undefined && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 
 if (isEntryPoint) {
-  process.exitCode = runCli(process.argv.slice(2));
+  process.exitCode = await runCli(process.argv.slice(2));
 }

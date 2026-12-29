@@ -442,8 +442,15 @@ function isInlineStringExpression(
 }
 
 const fileUrlPath = defineRule({
-  create(context) {
+  createOnce(context) {
     return {
+      before() {
+        const sourceText = context.sourceCode.text;
+
+        if (!sourceText.includes("pathname") && !sourceText.includes("\\")) {
+          return false;
+        }
+      },
       MemberExpression(node) {
         if (propertyName(node) !== "pathname") {
           return;
@@ -478,8 +485,15 @@ const fileUrlPath = defineRule({
 });
 
 const noInlineShell = defineRule({
-  create(context) {
+  createOnce(context) {
     return {
+      before() {
+        const sourceText = context.sourceCode.text;
+
+        if (!sourceText.includes("child_process") && !sourceText.includes("\\")) {
+          return false;
+        }
+      },
       CallExpression(node) {
         const method = childProcessSpawnMethod(node.callee, context);
 
@@ -1251,12 +1265,19 @@ function prefixBaseDirectoryVariable(node: ESTree.CallExpression, context: Conte
 }
 
 const tempDirCleanup = defineRule({
-  create(context) {
-    if (!TEST_FILE_PATTERN.test(context.filename)) {
-      return {};
-    }
-
+  createOnce(context) {
     return {
+      before() {
+        if (!TEST_FILE_PATTERN.test(context.filename)) {
+          return false;
+        }
+
+        const sourceText = context.sourceCode.text;
+
+        if (!sourceText.includes("mkdtemp") && !sourceText.includes("\\")) {
+          return false;
+        }
+      },
       CallExpression(node) {
         const method = fsImportedMethod(node.callee, context, MKDTEMP_METHODS);
 

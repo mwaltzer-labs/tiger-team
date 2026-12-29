@@ -52,15 +52,25 @@ const typeSignatureParentTypes = new Set([
   "TSIndexSignature",
 ]);
 
+const workspacePathCache = new Map<string, string>();
+
 function workspacePath(filename: string): string {
+  const cached = workspacePathCache.get(filename);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const relative = path
     .relative(repoRoot, path.resolve(filename))
     .split(path.sep)
     .join("/");
 
   const match = /(?:^|\/)(?<workspace>(?:apps|packages)\/.+)$/u.exec(relative);
+  const resolved = match?.groups?.workspace ?? relative;
+  workspacePathCache.set(filename, resolved);
 
-  return match?.groups?.workspace ?? relative;
+  return resolved;
 }
 
 function shouldCheckFile(file: string): boolean {
@@ -652,20 +662,26 @@ function isPreparedStatementPattern(pattern: ESTree.ObjectPattern, context: Cont
 }
 
 const noD1OutsideStore = defineRule({
-  create(context) {
-    const file = workspacePath(context.filename);
-
-    if (!shouldCheckFile(file)) {
-      return {};
-    }
+  createOnce(context) {
+    let file = "";
+    let allowSqlLiterals = false;
 
     const checkSqlLiteral = (node: ESTree.Node, text: string | null | undefined) => {
-      if (text !== null && text !== undefined && sqlStatementPattern.test(text) && !sqlLiteralFiles.has(file)) {
+      if (!allowSqlLiterals && text !== null && text !== undefined && text.length >= 8 && sqlStatementPattern.test(text)) {
         context.report({ messageId: "sqlLiteral", node });
       }
     };
 
     return {
+      before() {
+        file = workspacePath(context.filename);
+
+        if (!shouldCheckFile(file)) {
+          return false;
+        }
+
+        allowSqlLiterals = sqlLiteralFiles.has(file);
+      },
       Literal(node) {
         checkSqlLiteral(node, Predicate.isString(node.value) ? node.value : null);
       },
@@ -690,12 +706,18 @@ const noD1OutsideStore = defineRule({
           return;
         }
 
-        const scope = context.sourceCode.getScope(node);
-        const operation = isImmediateCallee(node) ? `.${method}()` : `.${method}`;
+        const isD1Method = d1Methods.has(method);
+        const isExecMethod = !isD1Method && d1StatementExecMethods.has(method);
 
-        if (d1Methods.has(method) && classifyReceiver(node.object, scope, context, new Set()) === "d1") {
+        if (!isD1Method && !isExecMethod) {
+          return;
+        }
+
+        const scope = context.sourceCode.getScope(node);
+
+        if (isD1Method && classifyReceiver(node.object, scope, context, new Set()) === "d1") {
           context.report({
-            data: { operation },
+            data: { operation: isImmediateCallee(node) ? `.${method}()` : `.${method}` },
             messageId: "d1Operation",
             node,
           });
@@ -703,12 +725,9 @@ const noD1OutsideStore = defineRule({
           return;
         }
 
-        if (
-          d1StatementExecMethods.has(method) &&
-          isPreparedStatement(node.object, scope, context, false, new Set())
-        ) {
+        if (isExecMethod && isPreparedStatement(node.object, scope, context, false, new Set())) {
           context.report({
-            data: { operation },
+            data: { operation: isImmediateCallee(node) ? `.${method}()` : `.${method}` },
             messageId: "d1Operation",
             node,
           });

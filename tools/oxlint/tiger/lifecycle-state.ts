@@ -519,17 +519,17 @@ function isDisallowedXstateSpecifier(specifier: string): boolean {
   return specifier.startsWith("xstate/") && specifier !== "xstate/fsm";
 }
 
+const sqlWriteKeywordPrecheck = /\b(?:update|insert|replace|delete)\b/iu;
+
 const singleWriter = defineRule({
-  create(context) {
-    const file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
-
-    if (!isRuntimeSourceFile(file)) {
-      return {};
-    }
-
-    const forbidden = compiledSingleWriterTables.filter(({ entry }) => entry.ownerFile !== file);
+  createOnce(context) {
+    let forbidden: readonly CompiledSingleWriterTable[] = [];
 
     const checkText = (text: string, node: ESTree.Node) => {
+      if (text.length < 11 || !sqlWriteKeywordPrecheck.test(text)) {
+        return;
+      }
+
       const normalized = stripSqlComments(text);
 
       for (const compiled of forbidden) {
@@ -547,6 +547,21 @@ const singleWriter = defineRule({
     };
 
     return {
+      before() {
+        const file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
+
+        if (!isRuntimeSourceFile(file)) {
+          return false;
+        }
+
+        const sourceText = context.sourceCode.text;
+
+        if (!sqlWriteKeywordPrecheck.test(sourceText) && !sourceText.includes("\\")) {
+          return false;
+        }
+
+        forbidden = compiledSingleWriterTables.filter(({ entry }) => entry.ownerFile !== file);
+      },
       Literal(node) {
         if (Predicate.isString(node.value)) {
           checkText(node.value, node);
@@ -570,15 +585,9 @@ const singleWriter = defineRule({
 });
 
 const noRawState = defineRule({
-  create(context) {
-    const file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
-
-    if (!isRuntimeSourceFile(file)) {
-      return {};
-    }
-
-    const ownedTables = compiledTables.filter(({ entry }) => entry.ownerFile === file);
-    const checkCardKeys = !file.startsWith(lifecycleDirPrefix);
+  createOnce(context) {
+    let ownedTables: readonly CompiledLifecycleTable[] = [];
+    let checkCardKeys = false;
 
     const checkText = (text: string, node: ESTree.Node) => {
       if (ownedTables.length > 0 && !ddlPattern.test(text)) {
@@ -621,7 +630,7 @@ const noRawState = defineRule({
         }
       }
 
-      if (checkCardKeys) {
+      if (checkCardKeys && text.includes("card-")) {
         for (const match of text.matchAll(cardFlagKeyPattern)) {
           context.report({
             data: { key: match[0].replace(/^:/u, "") },
@@ -633,6 +642,28 @@ const noRawState = defineRule({
     };
 
     return {
+      before() {
+        const file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
+
+        if (!isRuntimeSourceFile(file)) {
+          return false;
+        }
+
+        ownedTables = compiledTables.filter(({ entry }) => entry.ownerFile === file);
+        checkCardKeys = !file.startsWith(lifecycleDirPrefix);
+
+        if (ownedTables.length === 0) {
+          if (!checkCardKeys) {
+            return false;
+          }
+
+          const sourceText = context.sourceCode.text;
+
+          if (!sourceText.includes("card-") && !sourceText.includes("\\")) {
+            return false;
+          }
+        }
+      },
       Literal(node) {
         if (Predicate.isString(node.value)) {
           checkText(node.value, node);
@@ -658,14 +689,21 @@ const noRawState = defineRule({
 });
 
 const ledgerWrites = defineRule({
-  create(context) {
-    const file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
-
-    if (!isRuntimeSourceFile(file) || file === postOnceOwnerFile) {
-      return {};
-    }
-
+  createOnce(context) {
     return {
+      before() {
+        const file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
+
+        if (!isRuntimeSourceFile(file) || file === postOnceOwnerFile) {
+          return false;
+        }
+
+        const sourceText = context.sourceCode.text;
+
+        if (!sourceText.includes("ledger") && !sourceText.includes("\\")) {
+          return false;
+        }
+      },
       CallExpression(node) {
         if (node.callee.type === "Super") {
           return;
@@ -715,6 +753,12 @@ const fsmOnly = defineRule({
       return {};
     }
 
+    const sourceText = context.sourceCode.text;
+
+    if (!sourceText.includes("xstate") && !sourceText.includes("\\")) {
+      return {};
+    }
+
     const inLifecycleDir = file.startsWith(lifecycleDirPrefix);
     const inEffectActorDir = file.startsWith(effectActorDirPrefix);
 
@@ -748,7 +792,7 @@ const fsmOnly = defineRule({
       }
     };
 
-    return importVisitors(checkSource);
+    return importVisitors(checkSource, sourceText);
   },
   meta: {
     docs: {
@@ -765,13 +809,7 @@ const fsmOnly = defineRule({
 });
 
 const markerScan = defineRule({
-  create(context) {
-    const file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
-
-    if (!isRuntimeSourceFile(file) || file === postOnceOwnerFile || file === markerScanOwnerFile) {
-      return {};
-    }
-
+  createOnce(context) {
     const markerBindings = new Set([postMarkerSymbol]);
 
     const isMarkerTarget = (expr: ESTree.Expression): boolean =>
@@ -779,6 +817,22 @@ const markerScan = defineRule({
       (expr.type === "MemberExpression" && memberPropertyName(expr) === postMarkerSymbol);
 
     return {
+      before() {
+        const file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
+
+        if (!isRuntimeSourceFile(file) || file === postOnceOwnerFile || file === markerScanOwnerFile) {
+          return false;
+        }
+
+        const sourceText = context.sourceCode.text;
+
+        if (!sourceText.includes(postMarkerSymbol) && !sourceText.includes("\\")) {
+          return false;
+        }
+
+        markerBindings.clear();
+        markerBindings.add(postMarkerSymbol);
+      },
       Program(node) {
         for (const statement of node.body) {
           if (statement.type !== "ImportDeclaration" || statement.importKind === "type") {

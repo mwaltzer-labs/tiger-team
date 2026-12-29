@@ -163,11 +163,18 @@ export const requireCauseWhenNarrowingRule = defineRule({
         "This {{operator}} handler constructs {{error}} without the original error. Dropping source context hides the failure. Fix: pass the handler parameter as `cause` or log it first with `Effect.tapError(Effect.logError)`.",
     },
   },
-  create(context) {
-    const names = collectEffectModuleNames(context.sourceCode.ast);
+  createOnce(context) {
+    let names: EffectModuleNames | null = null;
 
     return {
+      before() {
+        names = null;
+      },
+      Program(node) {
+        names = collectEffectModuleNames(node);
+      },
       CallExpression(node) {
+        if (names === null || names.size === 0) return;
         const operator = moduleCallName(node, names, "Effect");
         if (operator === null || !narrowingOperators.has(operator)) return;
         const handler = node.arguments.at(-1);

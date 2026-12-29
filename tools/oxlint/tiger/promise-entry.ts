@@ -788,14 +788,17 @@ const noPromiseEntry = defineRule({
 });
 
 const noReexport = defineRule({
-  create(context) {
-    const file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
-
-    if (isInNodeModules(file) || !reexportScopePattern.test(file) || reexportEntryFiles.has(file)) {
-      return {};
-    }
+  createOnce(context) {
+    let file = "";
 
     return {
+      before() {
+        file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
+
+        if (isInNodeModules(file) || !reexportScopePattern.test(file) || reexportEntryFiles.has(file)) {
+          return false;
+        }
+      },
       Program(program) {
         const imported = new Set<string>();
 
@@ -860,15 +863,10 @@ const noReexport = defineRule({
 });
 
 const noCoreImport = defineRule({
-  create(context) {
-    const file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
-
-    if (isInNodeModules(file) || !coreImportRoots.some((prefix) => file.startsWith(prefix))) {
-      return {};
-    }
-
-    const inStore = file.startsWith(storesPrefix);
-    const isRuntimeSource = isRuntimeSourceFile(file);
+  createOnce(context) {
+    let file = "";
+    let inStore = false;
+    let isRuntimeSource = false;
 
     const checkSource = (
       node: ESTree.Node | null | undefined,
@@ -918,6 +916,16 @@ const noCoreImport = defineRule({
     };
 
     return {
+      before() {
+        file = workspacePath(path.resolve(context.cwd, context.filename), context.cwd, workspacePattern);
+
+        if (isInNodeModules(file) || !coreImportRoots.some((prefix) => file.startsWith(prefix))) {
+          return false;
+        }
+
+        inStore = file.startsWith(storesPrefix);
+        isRuntimeSource = isRuntimeSourceFile(file);
+      },
       CallExpression(node) {
         if (node.callee.type === "Super") {
           return;

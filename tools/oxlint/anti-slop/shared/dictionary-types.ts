@@ -54,10 +54,14 @@ function declaredStatement(statement: ESTree.Statement): ESTree.Node | null {
 		: statement;
 }
 
+const typeEnvironmentsByProgram = new WeakMap<ESTree.Program, TypeEnvironment>();
+
 export function createTypeEnvironment(
 	program: ESTree.Program,
 	visitorKeys: Readonly<Record<string, readonly string[]>>,
 ): TypeEnvironment {
+	const cached = typeEnvironmentsByProgram.get(program);
+	if (cached !== undefined) return cached;
 	const interfaces = new Map<string, ESTree.TSInterfaceDeclaration[]>();
 
 	for (const statement of program.body) {
@@ -68,10 +72,12 @@ export function createTypeEnvironment(
 		interfaces.set(declaration.id.name, declarations);
 	}
 
-	return {
+	const environment: TypeEnvironment = {
 		interfaces,
 		typeAliases: createTypeAliasEnvironment(program, visitorKeys),
 	};
+	typeEnvironmentsByProgram.set(program, environment);
+	return environment;
 }
 
 function typeReferenceName(type: ESTree.TSTypeReference): string | null {

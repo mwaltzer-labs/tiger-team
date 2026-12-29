@@ -452,10 +452,16 @@ test("proven read-only commands keep reuse and mutating or unknown commands clea
   const readOnly = [
     ["npm", "run", "lint"],
     ["npm", "run", "check:docs"],
+    ["npm", "run", "check:public-hygiene"],
+    ["npm", "run", "check:resolved"],
     ["node", "tools/architecture/check.ts"],
     ["node", "tools/architecture/check.ts", "--json"],
     ["node", "tools/infra-contract/check.ts"],
     ["node", "scripts/build-loot-guide.ts", "--check"],
+    ["luacheck", "--no-cache", "--config", ".luacheckrc", "addon/TigerQuartermaster"],
+    ["bash", "-euo", "pipefail", "-c", "git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error"],
+    ["sh", "-c", 'test -z "$(gofmt -l tools/qm-uploader/internal tools/qm-uploader/cmd)"'],
+    ["shellcheck", "scripts/safe-worktree-cleanup.sh"],
     ["lua", "addon/test/client.test.lua"],
     ["lua", "addon/test/client.test.lua", "addon/TigerQuartermaster"],
     ["lua", "addon/test/client.test.lua", "addon/TigerQuartermaster", "filter", "status"],
@@ -972,4 +978,42 @@ test("shared counted node test runner passes on matching tests, fails on zero ma
   );
 
   assert.equal(summaryCheck.status, 0, summaryCheck.stdout + summaryCheck.stderr);
+});
+
+test("node --test pattern spellings reuse canonically and agent types invalidates only affected checks", () => {
+  const root = repo(
+    spec(
+      "alpha",
+      ["actionlint", "-config-file", ".github/actionlint.yaml", ".github/workflows/ci.yml"],
+      ["node", "tools/infra-contract/check.ts"],
+      ["node", "--test", "--test-name-pattern", "first", "first.check.mjs"],
+      ["node", "--test", "--test-name-pattern=first", "first.check.mjs"],
+      ["node", "--test", "--test_name_pattern", "first", "first.check.mjs"],
+      ["node", "--test", "--test-name-pattern", "second", "first.check.mjs"],
+      ["node", "--test", "--test-name-pattern=schema", "apps/bot/test/core/data.test.ts"],
+      ["npm", "run", "types", "--workspace", "@tiger/agent"],
+      ["node", "tools/infra-contract/check.ts"],
+      ["node", "--test", "--test-name-pattern=first", "first.check.mjs"],
+      ["actionlint", "-config-file", ".github/actionlint.yaml", ".github/workflows/ci.yml"],
+      ["node", "--test", "--test-name-pattern", "schema", "apps/bot/test/core/data.test.ts"],
+    ),
+  );
+
+  const result = run(root, "--dry-run", "alpha");
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split("\n"), [
+    "Check: actionlint -config-file .github/actionlint.yaml .github/workflows/ci.yml",
+    "Check: node tools/infra-contract/check.ts",
+    "Check: node --test --test-name-pattern first first.check.mjs",
+    "Reuse: node --test --test-name-pattern=first first.check.mjs",
+    "Reuse: node --test --test_name_pattern first first.check.mjs",
+    "Check: node --test --test-name-pattern second first.check.mjs",
+    "Check: node --test --test-name-pattern=schema apps/bot/test/core/data.test.ts",
+    "Check: npm run types --workspace @tiger/agent",
+    "Check: node tools/infra-contract/check.ts",
+    "Check: node --test --test-name-pattern=first first.check.mjs",
+    "Reuse: actionlint -config-file .github/actionlint.yaml .github/workflows/ci.yml",
+    "Reuse: node --test --test-name-pattern schema apps/bot/test/core/data.test.ts",
+  ]);
 });

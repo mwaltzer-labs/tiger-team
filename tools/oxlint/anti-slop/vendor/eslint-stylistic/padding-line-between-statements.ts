@@ -46,14 +46,37 @@ interface NodeTestObject {
   test: NodeTest
 }
 
+export interface PredicateOption {
+  test: (node: ASTNode) => boolean
+  lineMode?: 'any' | 'singleline' | 'multiline'
+}
+
+export type FastStatementMatcher =
+  | Exclude<StatementOption, readonly unknown[]>
+  | PredicateOption
+
+export type FastStatementOption =
+  | FastStatementMatcher
+  | [FastStatementMatcher, ...FastStatementMatcher[]]
+
+export type FastRuleOptions = {
+  blankLine: RuleOptions[number]['blankLine']
+  prev: FastStatementOption
+  next: FastStatementOption
+}[]
+
 const LT = `[${Array.from(LINEBREAKS).join('')}]`
 const PADDING_LINE_SEQUENCE = new RegExp(
   String.raw`^(\s*?${LT})\s*${LT}(\s*;?)$`,
   'u',
 )
 
-function isSelectorOption(option: StatementOption): option is SelectorOption {
-  return typeof option === 'object' && !Array.isArray(option)
+function isSelectorOption(option: FastStatementOption): option is SelectorOption {
+  return typeof option === 'object' && !Array.isArray(option) && 'selector' in option
+}
+
+function isPredicateOption(option: FastStatementOption): option is PredicateOption {
+  return typeof option === 'object' && !Array.isArray(option) && 'test' in option
 }
 
 /**
@@ -69,12 +92,13 @@ function newKeywordTester(
 ): NodeTestObject {
   return {
     test(node, sourceCode): boolean {
-      const isSameKeyword = sourceCode.getFirstToken(node)?.value === keyword
       const isSameType = Array.isArray(type)
         ? type.includes(node.type)
         : type === node.type
+      if (!isSameType)
+        return false
 
-      return isSameKeyword && isSameType
+      return sourceCode.getFirstToken(node)?.value === keyword
     },
   }
 }
@@ -590,7 +614,7 @@ const StatementTypes: Record<string, NodeTestObject> = {
 }
 
 /** Build the vendored padding rule with caller-owned, typed policy options. */
-export default function createPaddingLineRule(options: RuleOptions): CreateRule {
+export default function createPaddingLineRule(options: RuleOptions | FastRuleOptions): CreateRule {
 return {
   meta: {
     type: 'layout',
@@ -661,13 +685,13 @@ return {
       expectedBlankLine: 'Expected blank line before this statement.',
     },
   },
-  create(context) {
-    const sourceCode = context.sourceCode
+  createOnce(context) {
+    let sourceCode!: SourceCode
 
     const selectorMatchedNodes = new Map<string, Set<ASTNode>>()
     const pendingPairs: { prevNode: ASTNode, nextNode: ASTNode }[] = []
 
-    function collectSelectorOption(option: StatementOption): void {
+    function collectSelectorOption(option: FastStatementOption): void {
       if (Array.isArray(option)) {
         for (const item of option)
           collectSelectorOption(item)
@@ -722,14 +746,33 @@ return {
      * @returns `true` if the statement node matched the type.
      * @private
      */
-    function match(node: ASTNode, type: StatementOption): boolean {
+    function match(node: ASTNode, type: FastStatementOption): boolean {
       let innerStatementNode = node
 
       while (innerStatementNode.type === 'LabeledStatement')
         innerStatementNode = innerStatementNode.body
 
-      if (Array.isArray(type))
-        return type.some(match.bind(null, innerStatementNode))
+      if (Array.isArray(type)) {
+        for (const item of type) {
+          if (match(innerStatementNode, item))
+            return true
+        }
+        return false
+      }
+
+      if (isPredicateOption(type)) {
+        if (!type.test(innerStatementNode))
+          return false
+
+        const lineMode = type.lineMode
+
+        if (lineMode === 'singleline')
+          return isSingleLine(innerStatementNode)
+        else if (lineMode === 'multiline')
+          return !isSingleLine(innerStatementNode)
+
+        return true
+      }
 
       if (isSelectorOption(type)) {
         const matchedNodes = selectorMatchedNodes.get(type.selector)
@@ -845,6 +888,8 @@ return {
     function verifyPendingPairs(): void {
       for (const { prevNode, nextNode } of pendingPairs) {
         const type = getPaddingType(prevNode, nextNode)
+        if (type === PaddingTypes.any)
+          continue
         const paddingLines = getPaddingLineSequences(prevNode, nextNode)
 
         type.verify(context, prevNode, nextNode, paddingLines)
@@ -873,6 +918,13 @@ return {
     )
 
     return {
+      before() {
+        sourceCode = context.sourceCode
+        pendingPairs.length = 0
+        scopeInfo = null
+        for (const nodes of selectorMatchedNodes.values())
+          nodes.clear()
+      },
       'Program': enterScope,
       'Program:exit': () => {
         verifyPendingPairs()

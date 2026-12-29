@@ -16,6 +16,7 @@ import {
   isStableVariable,
 } from "./import-identity.ts";
 import type { ImportIdentity } from "./import-identity.ts";
+import { getFileImportIndex } from "./rule-helpers.ts";
 
 const budgetMessage = (what: string, why: string, fix: string) =>
   `${what}. ${why}. Fix: ${fix}.`;
@@ -33,15 +34,25 @@ type FunctionThunk = ESTree.ArrowFunctionExpression | ESTree.Function;
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 
+const workspacePathCache = new Map<string, string>();
+
 const workspacePath = (filename: string) => {
+  const cached = workspacePathCache.get(filename);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const relative = path
     .relative(repoRoot, path.resolve(filename))
     .split(path.sep)
     .join("/");
 
   const match = /(?:^|\/)(?<workspace>(?:apps|packages)\/.+)$/u.exec(relative);
+  const resolved = match?.groups?.workspace ?? relative;
+  workspacePathCache.set(filename, resolved);
 
-  return match?.groups?.workspace ?? relative;
+  return resolved;
 };
 
 const isRuntimeSource = (filename: string) =>
@@ -151,9 +162,9 @@ const isEffectCall = (
   }
 
   const callee = unwrapExpression(node.callee);
-  const scope = context.sourceCode.getScope(node);
 
   if (callee.type === "Identifier") {
+    const scope = context.sourceCode.getScope(node);
     const identity = importIdentity(callee, scope, context);
 
     return (
@@ -170,6 +181,46 @@ const isEffectCall = (
     return false;
   }
 
+  const scope = context.sourceCode.getScope(node);
+  const identity = importIdentity(callee.object, scope, context);
+
+  return (
+    identity !== null &&
+    (identity.module === "effect" || identity.module.startsWith("effect/")) &&
+    (identity.name === "Effect" || identity.name === null)
+  );
+};
+
+const isAnyEffectCall = (
+  node: ESTree.CallExpression,
+  members: ReadonlySet<string>,
+  context: Context
+) => {
+  const callee = unwrapExpression(node.callee);
+
+  if (callee.type === "Identifier") {
+    const scope = context.sourceCode.getScope(node);
+    const identity = importIdentity(callee, scope, context);
+
+    return (
+      identity !== null &&
+      (identity.module === "effect" || identity.module.startsWith("effect/")) &&
+      identity.name !== null &&
+      members.has(identity.name)
+    );
+  }
+
+  if (callee.type !== "MemberExpression") {
+    return false;
+  }
+
+  const member = staticPropertyName(callee);
+
+  if (member === null || !members.has(member)) {
+    return false;
+  }
+
+  const scope = context.sourceCode.getScope(node);
   const identity = importIdentity(callee.object, scope, context);
 
   return (
@@ -181,11 +232,11 @@ const isEffectCall = (
 
 const flagModules = new Set(["@tiger/core/flags", "@tiger/flags"]);
 
-const cacheConstructors = [
+const cacheConstructors = new Set([
   "cached",
   "cachedWithTTL",
   "cachedInvalidateWithTTL",
-];
+]);
 
 const isAlchemyModule = (module: string) =>
   module.startsWith("alchemy") || module.startsWith("@alchemy.run/");
@@ -297,15 +348,28 @@ const isSharedConstruction = (node: ESTree.Node, context: Context) => {
 };
 
 const noSharedPendingCache = defineRule({
-  create(context) {
-    if (!isRuntimeSource(workspacePath(context.filename))) {
-      return {};
-    }
+  createOnce(context) {
+    let active = false;
 
     return {
+      before() {
+        active = false;
+
+        if (!isRuntimeSource(workspacePath(context.filename))) {
+          return false;
+        }
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        active = index.hasDynamicLoader || index.hasEffectModule;
+      },
       CallExpression(node) {
+        if (!active) {
+          return;
+        }
+
         if (
-          cacheConstructors.some((name) => isEffectCall(node, name, context)) &&
+          isAnyEffectCall(node, cacheConstructors, context) &&
           isSharedConstruction(node, context)
         ) {
           context.report({ messageId: "pendingCache", node });
@@ -442,10 +506,19 @@ const returnsCapturedHandle = (node: ESTree.Node, context: Context) => {
 };
 
 const acquireReleaseConstructsInAcquireBody = defineRule({
-  create(context) {
+  createOnce(context) {
+    let active = false;
+
     return {
+      before() {
+        active = false;
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        active = index.hasDynamicLoader || index.hasEffectModule;
+      },
       CallExpression(node) {
-        if (!isEffectCall(node, "acquireRelease", context)) {
+        if (!active || !isEffectCall(node, "acquireRelease", context)) {
           return;
         }
 
@@ -797,12 +870,13 @@ const isVariableMutated = (
 };
 
 const noModuleLevelMutableState = defineRule({
-  create(context) {
-    if (!isRuntimeSource(workspacePath(context.filename))) {
-      return {};
-    }
-
+  createOnce(context) {
     return {
+      before() {
+        if (!isRuntimeSource(workspacePath(context.filename))) {
+          return false;
+        }
+      },
       VariableDeclaration(node) {
         const scope = context.sourceCode.getScope(node);
 
@@ -868,12 +942,25 @@ const waitingConstructors = new Map([
   ["TxSemaphore", new Set(["make"])],
 ]);
 
+const waitingMethodNames = new Set(
+  [...waitingConstructors.values()].flatMap((methods) => [...methods]),
+);
+
 const isWaitingConstructor = (
   node: ESTree.CallExpression,
   context: Context
 ) => {
-  const scope = context.sourceCode.getScope(node);
   const callee = unwrapExpression(node.callee);
+
+  if (callee.type === "MemberExpression") {
+    const method = staticPropertyName(callee);
+
+    if (method === null || !waitingMethodNames.has(method)) {
+      return false;
+    }
+  }
+
+  const scope = context.sourceCode.getScope(node);
   const identity = importIdentity(callee, scope, context);
 
   if (identity?.module.startsWith("effect/") === true) {
@@ -994,13 +1081,26 @@ const sharedWaiterOwner = (
 };
 
 const sharedWaiters = defineRule({
-  create(context) {
-    if (!isRuntimeSource(workspacePath(context.filename))) {
-      return {};
-    }
+  createOnce(context) {
+    let active = false;
 
     return {
+      before() {
+        active = false;
+
+        if (!isRuntimeSource(workspacePath(context.filename))) {
+          return false;
+        }
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        active = index.hasDynamicLoader || index.hasEffectModule;
+      },
       CallExpression(node) {
+        if (!active) {
+          return;
+        }
+
         if (
           sharedWaiterOwner(node, context) !== null &&
           isWaitingConstructor(node, context) &&
@@ -1111,11 +1211,17 @@ const contractName = (
 };
 
 const contractBindingMatchesName = defineRule({
-  create(context) {
+  createOnce(context) {
+    let active = false;
+
     const check = (
       identifier: IdentifierNode,
       expression: ESTree.Expression
     ) => {
+      if (unwrapExpression(expression).type !== "CallExpression") {
+        return;
+      }
+
       const name = contractName(
         expression,
         context.sourceCode.getScope(identifier),
@@ -1141,8 +1247,19 @@ const contractBindingMatchesName = defineRule({
     };
 
     return {
+      before() {
+        active = false;
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        active = index.hasDynamicLoader || index.hasContractModule;
+      },
       AssignmentExpression(node) {
-        if (node.left.type !== "Identifier") {
+        if (
+          !active ||
+          node.left.type !== "Identifier" ||
+          unwrapExpression(node.right).type !== "CallExpression"
+        ) {
           return;
         }
 
@@ -1159,7 +1276,7 @@ const contractBindingMatchesName = defineRule({
         }
       },
       VariableDeclarator(node) {
-        if (node.id.type === "Identifier" && node.init !== null) {
+        if (active && node.id.type === "Identifier" && node.init !== null) {
           check(node.id, node.init);
         }
       },
@@ -1337,10 +1454,8 @@ const variableBinding = (
 };
 
 const watchEffectActors = defineRule({
-  create(context) {
-    if (!isRuntimeSource(workspacePath(context.filename))) {
-      return {};
-    }
+  createOnce(context) {
+    let active = false;
 
     const started: {
       readonly binding: ESTree.VariableDeclarator | null;
@@ -1376,7 +1491,25 @@ const watchEffectActors = defineRule({
     };
 
     return {
+      before() {
+        active = false;
+        started.length = 0;
+        watchedBindings.clear();
+        watchedCalls.clear();
+
+        if (!isRuntimeSource(workspacePath(context.filename))) {
+          return false;
+        }
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        active = index.hasDynamicLoader || index.hasXstateEffectModule;
+      },
       CallExpression(node) {
+        if (!active) {
+          return;
+        }
+
         const identity = callTargetIdentity(node, context);
 
         if (
@@ -1417,6 +1550,10 @@ const watchEffectActors = defineRule({
         }
       },
       "Program:exit"() {
+        if (!active || started.length === 0) {
+          return;
+        }
+
         for (const actor of started) {
           const watched =
             actor.binding === null
@@ -1445,24 +1582,38 @@ const watchEffectActors = defineRule({
 });
 
 const flagRemovalDate = defineRule({
-  create(context) {
-    return {
-      CallExpression(node) {
-        const identity = importIdentity(
-          node.callee,
-          context.sourceCode.getScope(node),
-          context
-        );
+  createOnce(context) {
+    let hasFlagCandidate = false;
 
+    return {
+      before() {
+        hasFlagCandidate = false;
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        hasFlagCandidate = index.hasDynamicLoader || index.hasFlagModule;
+      },
+      CallExpression(node) {
         const direct =
           node.callee.type === "Identifier" &&
           node.callee.name === "defineFlag";
 
-        if (
-          !direct &&
-          !(identity?.name === "defineFlag" && flagModules.has(identity.module))
-        ) {
-          return;
+        if (!direct) {
+          if (!hasFlagCandidate) {
+            return;
+          }
+
+          const identity = importIdentity(
+            node.callee,
+            context.sourceCode.getScope(node),
+            context
+          );
+
+          if (
+            !(identity?.name === "defineFlag" && flagModules.has(identity.module))
+          ) {
+            return;
+          }
         }
 
         const options = node.arguments.at(2);
@@ -1499,10 +1650,19 @@ const flagRemovalDate = defineRule({
 });
 
 const retainNeedsStagePolicy = defineRule({
-  create(context) {
+  createOnce(context) {
+    let active = false;
+
     return {
+      before() {
+        active = false;
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        active = index.hasDynamicLoader || index.hasAlchemyModule;
+      },
       CallExpression(node) {
-        if (node.arguments.length !== 0) {
+        if (!active || node.arguments.length !== 0) {
           return;
         }
 
@@ -1574,11 +1734,8 @@ const isLoop = (node: ESTree.Node) =>
   node.type === "ForInStatement";
 
 const noSleepInLoop = defineRule({
-  create(context) {
-    if (!isRuntimeSource(workspacePath(context.filename))) {
-      return {};
-    }
-
+  createOnce(context) {
+    let active = false;
     const recordsByFunction = new Map<ESTree.Node, RecursiveSleepRecord[]>();
 
     const registerRecord = (
@@ -1626,7 +1783,7 @@ const noSleepInLoop = defineRule({
     const candidateCalls: ESTree.CallExpression[] = [];
 
     const registerNamedFunction = (node: ESTree.Function) => {
-      if (node.id === null) {
+      if (!active || node.id === null) {
         return;
       }
 
@@ -1648,8 +1805,22 @@ const noSleepInLoop = defineRule({
     };
 
     return {
+      before() {
+        active = false;
+        recordsByFunction.clear();
+        sleepCalls.length = 0;
+        candidateCalls.length = 0;
+
+        if (!isRuntimeSource(workspacePath(context.filename))) {
+          return false;
+        }
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        active = index.hasDynamicLoader || index.hasEffectModule;
+      },
       AssignmentExpression(node) {
-        if (node.left.type !== "Identifier") {
+        if (!active || node.left.type !== "Identifier") {
           return;
         }
 
@@ -1673,6 +1844,10 @@ const noSleepInLoop = defineRule({
         }
       },
       CallExpression(node) {
+        if (!active) {
+          return;
+        }
+
         if (isEffectCall(node, "sleep", context)) {
           sleepCalls.push(node);
 
@@ -1705,7 +1880,7 @@ const noSleepInLoop = defineRule({
       FunctionDeclaration: registerNamedFunction,
       FunctionExpression: registerNamedFunction,
       MethodDefinition(node) {
-        if (node.value.type !== "FunctionExpression") {
+        if (!active || node.value.type !== "FunctionExpression") {
           return;
         }
 
@@ -1723,6 +1898,10 @@ const noSleepInLoop = defineRule({
         }
       },
       ObjectExpression(node) {
+        if (!active) {
+          return;
+        }
+
         for (const property of node.properties) {
           if (property.type !== "Property") {
             continue;
@@ -1741,7 +1920,7 @@ const noSleepInLoop = defineRule({
         }
       },
       VariableDeclarator(node) {
-        if (node.id.type !== "Identifier" || node.init === null) {
+        if (!active || node.id.type !== "Identifier" || node.init === null) {
           return;
         }
 
@@ -1765,6 +1944,9 @@ const noSleepInLoop = defineRule({
         }
       },
       "Program:exit"() {
+        if (!active || sleepCalls.length === 0) {
+          return;
+        }
         for (const call of sleepCalls) {
           for (const record of enclosingRecords(call)) {
             record.hasSleep = true;
@@ -1996,16 +2178,17 @@ const unkeyedHtmlRow = (node: ESTree.Expression): boolean => {
 };
 
 const effectUiViewBoundaries = defineRule({
-  create(context) {
-    if (
-      !/^apps\/(?:web\/src\/(?:client|features)|site\/src\/(?:client|features|scripts))\//u.test(
-        workspacePath(context.filename)
-      )
-    ) {
-      return {};
-    }
-
+  createOnce(context) {
     return {
+      before() {
+        if (
+          !/^apps\/(?:web\/src\/(?:client|features)|site\/src\/(?:client|features|scripts))\//u.test(
+            workspacePath(context.filename)
+          )
+        ) {
+          return false;
+        }
+      },
       CallExpression(node) {
         const [argument] = node.arguments;
 
@@ -2061,12 +2244,13 @@ const effectUiViewBoundaries = defineRule({
 });
 
 const noHandRolledHex = defineRule({
-  create(context) {
-    if (!isRuntimeSource(workspacePath(context.filename))) {
-      return {};
-    }
-
+  createOnce(context) {
     return {
+      before() {
+        if (!isRuntimeSource(workspacePath(context.filename))) {
+          return false;
+        }
+      },
       CallExpression(node) {
         if (isByteToHexPair(node) && isHexIterationCallbackOrLoop(node, context)) {
           context.report({ messageId: "hex", node });
@@ -2097,7 +2281,7 @@ const hasCatchHandler = (node: ESTree.Node | undefined) =>
   );
 
 const effectTryNeedsCatch = defineRule({
-  create(context) {
+  createOnce(context) {
     const namespaces = new Set(["Effect"]);
     const directCalls = new Map<string, string>();
 
@@ -2120,6 +2304,11 @@ const effectTryNeedsCatch = defineRule({
     };
 
     return {
+      before() {
+        namespaces.clear();
+        namespaces.add("Effect");
+        directCalls.clear();
+      },
       CallExpression(node) {
         const name = effectTryName(unwrapExpression(node.callee));
 
@@ -2173,11 +2362,7 @@ const effectTryNeedsCatch = defineRule({
 });
 
 const taggedErrorNoMessageOnly = defineRule({
-  create(context) {
-    if (!isRuntimeSource(workspacePath(context.filename))) {
-      return {};
-    }
-
+  createOnce(context) {
     const namespaces = new Set<string>();
     const directTaggedErrors = new Set<string>();
     const directFixedText = new Set<string>();
@@ -2280,6 +2465,16 @@ const taggedErrorNoMessageOnly = defineRule({
     };
 
     return {
+      before() {
+        namespaces.clear();
+        directTaggedErrors.clear();
+        directFixedText.clear();
+        directStructs.clear();
+
+        if (!isRuntimeSource(workspacePath(context.filename))) {
+          return false;
+        }
+      },
       CallExpression(node) {
         const factory = unwrapExpression(node.callee);
 
@@ -2462,11 +2657,8 @@ const isWithin = (inner: ESTree.Node, outer: ESTree.Node) =>
   inner.range[0] >= outer.range[0] && inner.range[1] <= outer.range[1];
 
 const hoistSchemaCompile = defineRule({
-  create(context) {
-    if (!isRuntimeSource(workspacePath(context.filename))) {
-      return {};
-    }
-
+  createOnce(context) {
+    let hasSchemaCandidate = false;
     const purity = new Map<ESTree.Node, boolean>();
     const active = new Set<ESTree.Node>();
 
@@ -2742,7 +2934,36 @@ const hoistSchemaCompile = defineRule({
     };
 
     return {
+      before() {
+        hasSchemaCandidate = false;
+        purity.clear();
+        active.clear();
+
+        if (!isRuntimeSource(workspacePath(context.filename))) {
+          return false;
+        }
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        hasSchemaCandidate = index.hasDynamicLoader || index.hasSchemaModule;
+      },
       CallExpression(node) {
+        const callee = unwrapExpression(node.callee);
+
+        if (callee.type === "MemberExpression") {
+          const method = staticPropertyName(callee);
+
+          if (
+            method === null ||
+            (!parserConstructors.has(method) &&
+              (!hasSchemaCandidate || !schemaCompilers.has(method)))
+          ) {
+            return;
+          }
+        } else if (!hasSchemaCandidate) {
+          return;
+        }
+
         const owners: FunctionThunk[] = [];
 
         for (
@@ -2759,29 +2980,30 @@ const hoistSchemaCompile = defineRule({
           return;
         }
 
-        const scope = context.sourceCode.getScope(node);
-        const callee = unwrapExpression(node.callee);
-        const member = schemaMember(callee, scope);
+        if (hasSchemaCandidate) {
+          const scope = context.sourceCode.getScope(node);
+          const member = schemaMember(callee, scope);
 
-        if (
-          member !== null &&
-          (schemaCompilers.has(member.name) ||
-            (member.namespace === "SchemaParser" &&
-              parserConstructors.has(member.name)))
-        ) {
-          const schema = perCallSchema(node.arguments[0]);
+          if (
+            member !== null &&
+            (schemaCompilers.has(member.name) ||
+              (member.namespace === "SchemaParser" &&
+                parserConstructors.has(member.name)))
+          ) {
+            const schema = perCallSchema(node.arguments[0]);
 
-          if (schema !== null) {
-            report(
-              node,
-              owners,
-              `${member.namespace}.${member.name}`,
-              member.name,
-              schema
-            );
+            if (schema !== null) {
+              report(
+                node,
+                owners,
+                `${member.namespace}.${member.name}`,
+                member.name,
+                schema
+              );
+            }
+
+            return;
           }
-
-          return;
         }
 
         const method =

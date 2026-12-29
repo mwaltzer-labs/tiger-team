@@ -1160,14 +1160,17 @@ function inspectSinkValue(
 }
 
 const noForeignErrorOutput = defineRule({
-  create(context) {
-    if (!isCheckedFile(context)) {
-      return {};
-    }
-
+  createOnce(context) {
     const reported = new Set<ESTree.Node>();
 
     return {
+      before() {
+        reported.clear();
+
+        if (!isCheckedFile(context)) {
+          return false;
+        }
+      },
       CallExpression(node) {
         if (
           !isConsoleSinkCall(node, context) &&

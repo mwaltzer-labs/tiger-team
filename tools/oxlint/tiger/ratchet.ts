@@ -1356,6 +1356,8 @@ async function countIntroducedRulesAtCommit(input: CountBaseRulesInput): Promise
     const wrapperConfig = writeBaseWrapperConfig(baseRoot, headConfigPath);
 
     const run = await runOxlintReport(input.oxlintBin, baseRoot, [
+      "--threads",
+      "2",
       "--format",
       "json",
       "--disable-nested-config",
@@ -1460,7 +1462,17 @@ export async function runCli(argv: readonly string[], cwd: string): Promise<CliO
     return { exitCode: 2, stdout: "", stderr: `${configError}\n` };
   }
 
-  const oxlintArgs = ["--format", "json", "--disable-nested-config", ...options.forwardedFlags];
+  const hasExplicitThreads = options.forwardedFlags.some(
+    (flag) => flag === "--threads" || flag.startsWith("--threads="),
+  );
+
+  const oxlintArgs = [
+    ...(hasExplicitThreads ? [] : ["--threads", "2"]),
+    "--format",
+    "json",
+    "--disable-nested-config",
+    ...options.forwardedFlags,
+  ];
 
   if (options.denyWarnings) {
     oxlintArgs.push("--deny-warnings");

@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, posix, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMainThread, Worker } from "node:worker_threads";
 import * as Schema from "effect/Schema";
 import { analyzeRepoSource } from "./analyzer.ts";
 import {
@@ -8,6 +10,7 @@ import {
   normalizeRepoPath,
   scriptExtensions,
   workspaceRoots,
+  type AnalyzedModule,
   type FenceViolation,
   type SourceInput,
   type Workspace,
@@ -554,7 +557,7 @@ function extractWorkspacePatterns(workspacesValue: WorkspacesField | undefined):
 }
 
 function discoverWorkspacePrefixes(
-  repoRoot: string,
+  manifestContents: ReadonlyMap<string, string>,
   invalidJsonFiles: ReadonlySet<string>,
 ): Map<string, Workspace | undefined> {
   const prefixes = new Map<string, Workspace | undefined>();
@@ -563,13 +566,13 @@ function discoverWorkspacePrefixes(
     prefixes.set(prefix, workspace);
   }
 
-  const rootManifestPath = join(repoRoot, "package.json");
+  const rootManifestText = manifestContents.get("package.json");
 
-  if (!existsSync(rootManifestPath) || invalidJsonFiles.has("package.json")) {
+  if (rootManifestText === undefined || invalidJsonFiles.has("package.json")) {
     return prefixes;
   }
 
-  const rootManifest = decodeManifest(JSON.parse(readFileSync(rootManifestPath, "utf8")));
+  const rootManifest = decodeManifest(JSON.parse(rootManifestText));
   const patterns = extractWorkspacePatterns(rootManifest.workspaces);
 
   if (patterns.length === 0) {
@@ -578,32 +581,21 @@ function discoverWorkspacePrefixes(
 
   const matchers = patterns.map((pattern) => globToRegex(normalizeRepoPath(pattern.replace(/\/+$/u, ""))));
 
-  const walk = (relativeDir: string): void => {
-    const fullDir = relativeDir === "" ? repoRoot : join(repoRoot, relativeDir);
+  for (const relativePath of manifestContents.keys()) {
+    if (posix.basename(relativePath) !== "package.json") continue;
 
-    if (!existsSync(fullDir)) return;
+    const dir = posix.dirname(relativePath);
 
-    const entries = readdirSync(fullDir, { withFileTypes: true });
+    if (dir === ".") continue;
 
-    for (const entry of entries) {
-      if (IGNORED_DIRS.has(entry.name) || !entry.isDirectory()) continue;
+    if (matchers.some((matcher) => matcher.test(dir))) {
+      const prefix = `${dir}/`;
 
-      const relativePath = relativeDir === "" ? entry.name : posix.join(relativeDir, entry.name);
-      const normalized = normalizeRepoPath(relativePath);
-
-      if (matchers.some((matcher) => matcher.test(normalized)) && existsSync(join(repoRoot, normalized, "package.json"))) {
-        const prefix = `${normalized}/`;
-
-        if (!prefixes.has(prefix)) {
-          prefixes.set(prefix, undefined);
-        }
+      if (!prefixes.has(prefix)) {
+        prefixes.set(prefix, undefined);
       }
-
-      walk(relativePath);
     }
-  };
-
-  walk("");
+  }
 
   return prefixes;
 }
@@ -613,10 +605,16 @@ function loadManifests(repoRoot: string) {
   const packageExports = new Map<string, string>();
   const violations: FenceViolation[] = [];
   const invalidJsonFiles = new Set<string>();
+  const manifestContents = new Map<string, string>();
 
   for (const relativePath of findRepoManifestFiles(repoRoot)) {
     const content = readFileSync(join(repoRoot, relativePath), "utf8");
     const allowJsonc = tsconfigFileName.test(posix.basename(relativePath));
+
+    if (!allowJsonc) {
+      manifestContents.set(relativePath, content);
+    }
+
     const scan = scanJsonDuplicateKeys(content, allowJsonc);
 
     if (scan.parseError !== undefined) {
@@ -640,11 +638,11 @@ function loadManifests(repoRoot: string) {
     }
   }
 
-  for (const [prefix, workspace] of discoverWorkspacePrefixes(repoRoot, invalidJsonFiles)) {
+  for (const [prefix, workspace] of discoverWorkspacePrefixes(manifestContents, invalidJsonFiles)) {
     const manifestRelPath = normalizeRepoPath(posix.join(prefix, "package.json"));
-    const manifestFullPath = join(repoRoot, manifestRelPath);
+    const cachedText = manifestContents.get(manifestRelPath);
 
-    if (!existsSync(manifestFullPath) || invalidJsonFiles.has(manifestRelPath)) {
+    if (cachedText === undefined || invalidJsonFiles.has(manifestRelPath)) {
       if (workspace !== undefined) {
         dependencies.set(workspace, new Set());
       }
@@ -652,7 +650,7 @@ function loadManifests(repoRoot: string) {
       continue;
     }
 
-    const manifest = decodeManifest(JSON.parse(readFileSync(manifestFullPath, "utf8")));
+    const manifest = decodeManifest(JSON.parse(cachedText));
 
     if (workspace !== undefined) {
       dependencies.set(workspace, new Set(Object.keys(manifest.dependencies ?? {})));
@@ -724,20 +722,94 @@ function loadManifests(repoRoot: string) {
   return { dependencies, packageExports, violations };
 }
 
-export function runArchitectureCheck(repoRoot: string) {
-  const modules = loadRepoSources(repoRoot).map(analyzeRepoSource);
+const MIN_PARALLEL_SOURCES = 64;
+
+const ANALYZE_WORKER_URL = new URL("./analyze-worker.ts", import.meta.url);
+
+async function analyzeRepoSourcesParallel(sources: readonly SourceInput[]): Promise<readonly AnalyzedModule[]> {
+  const workerCount = Math.min(4, Math.max(1, availableParallelism()));
+
+  if (!isMainThread || workerCount <= 1 || sources.length < MIN_PARALLEL_SOURCES) {
+    return sources.map(analyzeRepoSource);
+  }
+
+  const buckets: SourceInput[][] = Array.from({ length: workerCount }, () => []);
+
+  for (let index = 0; index < sources.length; index += 1) {
+    const source = sources[index];
+
+    if (source !== undefined) {
+      buckets[index % workerCount]?.push(source);
+    }
+  }
+
+  const [localBucket = [], ...remoteBuckets] = buckets.filter(bucket => bucket.length > 0);
+
+  const remotePromise = Promise.all(
+    remoteBuckets.map(
+      bucket =>
+        new Promise<readonly AnalyzedModule[]>((resolve, reject) => {
+          const worker = new Worker(ANALYZE_WORKER_URL);
+          let settled = false;
+
+          const finish = (outcome: { readonly ok: true; readonly modules: readonly AnalyzedModule[] } | { readonly ok: false; readonly error: Error }) => {
+            if (settled) return;
+
+            settled = true;
+            void worker.terminate();
+
+            if (outcome.ok) {
+              resolve(outcome.modules);
+            } else {
+              reject(outcome.error);
+            }
+          };
+
+          worker.once("message", (modules: readonly AnalyzedModule[]) => {
+            finish({ ok: true, modules });
+          });
+
+          worker.once("error", error => {
+            finish({ ok: false, error: error instanceof Error ? error : new Error(String(error)) });
+          });
+
+          worker.once("exit", code => {
+            if (!settled) {
+              finish({ ok: false, error: new Error(`Architecture analyzer worker exited with status ${code}.`) });
+            }
+          });
+
+          worker.postMessage(bucket);
+        }),
+    ),
+  );
+
+  const localModules = localBucket.map(analyzeRepoSource);
+  const shardResults = await remotePromise;
+
+  return [...localModules, ...shardResults.flat()];
+}
+
+function finalizeArchitectureCheck(repoRoot: string, modules: readonly AnalyzedModule[]) {
   const manifests = loadManifests(repoRoot);
   const violations = [...manifests.violations, ...evaluateFence(modules, manifests)].sort(compareViolations);
 
   return { ok: modules.length > 0 && violations.length === 0, modulesScanned: modules.length, violations };
 }
 
-export function runCli(repoRoot: string, args: readonly string[]) {
-  const unknown = args.find(arg => arg !== "--json");
+export function runArchitectureCheck(repoRoot: string) {
+  const modules = loadRepoSources(repoRoot).map(analyzeRepoSource);
 
-  if (unknown !== undefined) return { exitCode: 2, stdout: "", stderr: `Unknown option: ${unknown}\n` };
-  const result = runArchitectureCheck(repoRoot);
+  return finalizeArchitectureCheck(repoRoot, modules);
+}
 
+export async function runArchitectureCheckAsync(repoRoot: string) {
+  const modules = await analyzeRepoSourcesParallel(loadRepoSources(repoRoot));
+
+  return finalizeArchitectureCheck(repoRoot, modules);
+}
+
+function formatCliOutcome(result: ReturnType<typeof finalizeArchitectureCheck>, args: readonly string[]) {
   const summary = result.modulesScanned === 0
     ? "No source files found."
     : `Architecture check: ${result.violations.length} violations in ${result.modulesScanned} modules.`;
@@ -751,9 +823,25 @@ export function runCli(repoRoot: string, args: readonly string[]) {
     : { exitCode: 1, stdout: "", stderr: output + "\n" };
 }
 
+export function runCli(repoRoot: string, args: readonly string[]) {
+  const unknown = args.find(arg => arg !== "--json");
+
+  if (unknown !== undefined) return { exitCode: 2, stdout: "", stderr: `Unknown option: ${unknown}\n` };
+
+  return formatCliOutcome(runArchitectureCheck(repoRoot), args);
+}
+
+export async function runCliAsync(repoRoot: string, args: readonly string[]) {
+  const unknown = args.find(arg => arg !== "--json");
+
+  if (unknown !== undefined) return { exitCode: 2, stdout: "", stderr: `Unknown option: ${unknown}\n` };
+
+  return formatCliOutcome(await runArchitectureCheckAsync(repoRoot), args);
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-  const outcome = runCli(repoRoot, process.argv.slice(2));
+  const outcome = await runCliAsync(repoRoot, process.argv.slice(2));
 
   if (outcome.stdout.length > 0) process.stdout.write(outcome.stdout);
 

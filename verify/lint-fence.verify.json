@@ -56,7 +56,7 @@
     ["node", "--test", "--test-name-pattern=writes no file|stack import guard", "apps/bot/test/infra-contract.test.ts"],
     ["npm", "run", "typecheck:effect"],
     ["node", "--test", "apps/bot/test/effect-diagnostics.test.ts", "apps/bot/test/architecture-fence.test.ts"],
-    ["npm", "run", "test:effect", "--", "lifecycle-effect-actor"],
+    ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "tools/vitest.effect.config.ts", "apps/bot/test/effect/lifecycle-effect-actor.effect.test.ts"],
     ["node", "tools/architecture/check.ts"],
     ["actionlint", "-config-file", ".github/actionlint.yaml", ".github/workflows/ci.yml"],
     ["bash", "-euo", "pipefail", "-c", "git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error"],

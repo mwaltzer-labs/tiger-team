@@ -1,5 +1,6 @@
 import path from "node:path";
 import ts from "typescript";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { strictFields } from "@tiger/core/schema";
@@ -61,6 +62,108 @@ const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/iu;
 
 const TYPESCRIPT_SOURCE_PATTERN = /\.[cm]?tsx?$/iu;
 
+const NODE_MODULES_SEGMENT = `${path.sep}node_modules${path.sep}`;
+
+const baseFileExistsCache = new Map<string, boolean>();
+
+const baseDirectoryExistsCache = new Map<string, boolean>();
+
+const baseRealpathCache = new Map<string, string>();
+
+const nodeModulesSourceFileCache = new Map<string, ts.SourceFile>();
+
+const moduleResolutionCacheByKey = new Map<string, ts.ModuleResolutionCache>();
+
+interface CachedBaseProgramConfig {
+  readonly configDir: string;
+  readonly parsed: ts.ParsedCommandLine;
+  readonly includes: readonly string[];
+  readonly excludes: readonly string[];
+  readonly ambientFiles: readonly string[];
+}
+
+const baseProgramConfigCache = new Map<string, CachedBaseProgramConfig>();
+
+function isNodeModulesPath(resolvedPath: string): boolean {
+  return resolvedPath.includes(NODE_MODULES_SEGMENT);
+}
+
+function cachedFileExists(
+  resolvedPath: string,
+  fallback: (filePath: string) => boolean,
+): boolean {
+  const cached = baseFileExistsCache.get(resolvedPath);
+
+  if (cached !== undefined) return cached;
+
+  const exists = fallback(resolvedPath);
+  baseFileExistsCache.set(resolvedPath, exists);
+
+  return exists;
+}
+
+function cachedDirectoryExists(
+  resolvedPath: string,
+  fallback: ((dirPath: string) => boolean) | undefined,
+): boolean {
+  const cached = baseDirectoryExistsCache.get(resolvedPath);
+
+  if (cached !== undefined) return cached;
+
+  const exists = fallback?.(resolvedPath) ?? false;
+  baseDirectoryExistsCache.set(resolvedPath, exists);
+
+  return exists;
+}
+
+function cachedRealpath(
+  resolvedPath: string,
+  fallback: (filePath: string) => string,
+): string {
+  const cached = baseRealpathCache.get(resolvedPath);
+
+  if (cached !== undefined) return cached;
+
+  const resolved = fallback(resolvedPath);
+  baseRealpathCache.set(resolvedPath, resolved);
+
+  return resolved;
+}
+
+function languageTargetKey(languageVersion: ts.ScriptTarget | ts.CreateSourceFileOptions): number {
+  return Predicate.isNumber(languageVersion) ? languageVersion : languageVersion.languageVersion;
+}
+
+function resolutionCacheKey(currentDirectory: string, options: ts.CompilerOptions): string {
+  return JSON.stringify([
+    currentDirectory,
+    options.module,
+    options.moduleResolution,
+    options.target,
+    options.baseUrl,
+    options.paths,
+    options.types,
+    options.typeRoots,
+    options.customConditions,
+  ]);
+}
+
+function sharedModuleResolutionCache(
+  currentDirectory: string,
+  getCanonicalFileName: (fileName: string) => string,
+  options: ts.CompilerOptions,
+): ts.ModuleResolutionCache {
+  const key = resolutionCacheKey(currentDirectory, options);
+  const cached = moduleResolutionCacheByKey.get(key);
+
+  if (cached !== undefined) return cached;
+
+  const created = ts.createModuleResolutionCache(currentDirectory, getCanonicalFileName, options);
+  moduleResolutionCacheByKey.set(key, created);
+
+  return created;
+}
+
 function normalizeOverlayFiles(
   overlayFiles?: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, string> {
@@ -92,7 +195,7 @@ function createParseConfigHost(overlayFiles: ReadonlyMap<string, string>): ts.Pa
 
   return {
     useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
-    fileExists: filePath => overlayFiles.has(path.resolve(filePath)) || ts.sys.fileExists(filePath),
+    fileExists: filePath => overlayFiles.has(path.resolve(filePath)) || cachedFileExists(path.resolve(filePath), pathArg => ts.sys.fileExists(pathArg)),
     readFile: filePath => overlayFiles.get(path.resolve(filePath)) ?? ts.sys.readFile(filePath),
     readDirectory(rootDir, extensions, excludes, includes, depth) {
       const matched = new Set(ts.sys.readDirectory(rootDir, extensions, excludes, includes, depth).map(filePath => path.resolve(filePath)));
@@ -171,20 +274,17 @@ function hasGlobalAugmentationOrReference(filePath: string, content: string): bo
   return !isExternalModule && hasAmbientDeclaration;
 }
 
-function collectScopedRootFiles(
+function collectAmbientRootFiles(
   parsedFileNames: readonly string[],
-  rootFiles: readonly string[],
   readFile: (filePath: string) => string | undefined,
 ): readonly string[] {
-  const rootNames = new Set(rootFiles.map(file => path.resolve(file)));
+  const ambient: string[] = [];
 
   for (const fileName of parsedFileNames) {
     const resolved = path.resolve(fileName);
 
-    if (rootNames.has(resolved)) continue;
-
     if (DECLARATION_FILE_PATTERN.test(resolved)) {
-      rootNames.add(resolved);
+      ambient.push(resolved);
       continue;
     }
 
@@ -193,8 +293,22 @@ function collectScopedRootFiles(
     const content = readFile(resolved);
 
     if (content !== undefined && hasGlobalAugmentationOrReference(resolved, content)) {
-      rootNames.add(resolved);
+      ambient.push(resolved);
     }
+  }
+
+  return ambient;
+}
+
+function collectScopedRootFiles(
+  parsedFileNames: readonly string[],
+  rootFiles: readonly string[],
+  readFile: (filePath: string) => string | undefined,
+): readonly string[] {
+  const rootNames = new Set(rootFiles.map(file => path.resolve(file)));
+
+  for (const fileName of collectAmbientRootFiles(parsedFileNames, readFile)) {
+    rootNames.add(fileName);
   }
 
   return [...rootNames];
@@ -209,6 +323,122 @@ function parseProgramConfig(tsconfigPath: string, parseHost: ts.ParseConfigHost)
   }
 
   return ts.parseJsonConfigFileContent(configFile.config, parseHost, path.dirname(absoluteConfig));
+}
+
+const decodeTsConfigGlobs = Schema.decodeUnknownOption(Schema.Struct({
+  include: Schema.optional(Schema.Array(Schema.String)),
+  exclude: Schema.optional(Schema.Array(Schema.String)),
+}));
+
+function getCachedBaseProgramConfig(tsconfigPath: string): CachedBaseProgramConfig {
+  const absoluteConfig = path.resolve(tsconfigPath);
+  const cached = baseProgramConfigCache.get(absoluteConfig);
+
+  if (cached !== undefined) return cached;
+
+  const configDir = path.dirname(absoluteConfig);
+  const parsed = parseProgramConfig(absoluteConfig, ts.sys);
+  const globs = decodeTsConfigGlobs(parsed.raw);
+  const includes = Option.isSome(globs) ? (globs.value.include ?? []) : [];
+  const excludes = Option.isSome(globs) ? (globs.value.exclude ?? []) : [];
+
+  const ambientFiles = collectAmbientRootFiles(parsed.fileNames, filePath => ts.sys.readFile(filePath));
+
+  const entry: CachedBaseProgramConfig = {
+    configDir,
+    parsed,
+    includes,
+    excludes,
+    ambientFiles,
+  };
+
+  baseProgramConfigCache.set(absoluteConfig, entry);
+
+  return entry;
+}
+
+function overlayMatchesConfig(
+  overlayPath: string,
+  base: CachedBaseProgramConfig,
+): boolean {
+  if (!TYPESCRIPT_SOURCE_PATTERN.test(overlayPath) && !DECLARATION_FILE_PATTERN.test(overlayPath)) {
+    return false;
+  }
+
+  if (
+    base.includes.length > 0
+    && !base.includes.some(pattern => matchesTsConfigPattern(overlayPath, base.configDir, pattern))
+  ) {
+    return false;
+  }
+
+  if (base.excludes.some(pattern => matchesTsConfigPattern(overlayPath, base.configDir, pattern))) {
+    return false;
+  }
+
+  return true;
+}
+
+interface ResolvedProgramConfig {
+  readonly rootNames: readonly string[];
+  readonly options: ts.CompilerOptions;
+}
+
+function resolveProgramConfigForOverlays(
+  tsconfigPath: string,
+  rootFiles: readonly string[] | undefined,
+  normalizedOverlays: ReadonlyMap<string, string>,
+): ResolvedProgramConfig {
+  const touchesJson = [...normalizedOverlays.keys()].some(filePath => filePath.endsWith(".json"));
+
+  if (touchesJson) {
+    const parseHost = createParseConfigHost(normalizedOverlays);
+    const { fileNames, options } = parseProgramConfig(tsconfigPath, parseHost);
+
+    const rootNames = rootFiles === undefined
+      ? fileNames
+      : collectScopedRootFiles(fileNames, rootFiles, filePath => parseHost.readFile(filePath));
+
+    return { rootNames, options };
+  }
+
+  const base = getCachedBaseProgramConfig(tsconfigPath);
+
+  if (rootFiles === undefined) {
+    if (normalizedOverlays.size === 0) {
+      return { rootNames: base.parsed.fileNames, options: base.parsed.options };
+    }
+
+    const fileNames = new Set(base.parsed.fileNames.map(file => path.resolve(file)));
+
+    for (const overlayPath of normalizedOverlays.keys()) {
+      if (!fileNames.has(overlayPath) && overlayMatchesConfig(overlayPath, base)) {
+        fileNames.add(overlayPath);
+      }
+    }
+
+    return { rootNames: [...fileNames], options: base.parsed.options };
+  }
+
+  const rootNames = new Set(rootFiles.map(file => path.resolve(file)));
+
+  for (const ambientFile of base.ambientFiles) {
+    if (!normalizedOverlays.has(ambientFile)) {
+      rootNames.add(ambientFile);
+    }
+  }
+
+  for (const [overlayPath, content] of normalizedOverlays.entries()) {
+    if (rootNames.has(overlayPath)) continue;
+
+    if (!overlayMatchesConfig(overlayPath, base)) continue;
+
+    if (DECLARATION_FILE_PATTERN.test(overlayPath) || hasGlobalAugmentationOrReference(overlayPath, content)) {
+      rootNames.add(overlayPath);
+    }
+  }
+
+  return { rootNames: [...rootNames], options: base.parsed.options };
 }
 
 export interface ProgramOverlayOptions {
@@ -248,16 +478,7 @@ export function createProgramForConfig(
 ): ts.Program {
   const normalizedOverlays = normalizeOverlayFiles(programOptions?.overlayFiles);
   const oldProgram = programOptions?.oldProgram;
-  const parseHost = createParseConfigHost(normalizedOverlays);
-  const { fileNames, options } = parseProgramConfig(tsconfigPath, parseHost);
-
-  const rootNames = rootFiles === undefined
-    ? fileNames
-    : collectScopedRootFiles(fileNames, rootFiles, filePath => parseHost.readFile(filePath));
-
-  if (normalizedOverlays.size === 0 && oldProgram === undefined) {
-    return ts.createProgram(rootNames, options);
-  }
+  const { rootNames, options } = resolveProgramConfigForOverlays(tsconfigPath, rootFiles, normalizedOverlays);
 
   const host = ts.createCompilerHost(options);
   const overlayDirectories = collectOverlayDirectories(normalizedOverlays);
@@ -265,17 +486,64 @@ export function createProgramForConfig(
   const originalFileExists = host.fileExists.bind(host);
   const originalReadFile = host.readFile.bind(host);
   const originalDirectoryExists = host.directoryExists?.bind(host);
+  const originalRealpath = host.realpath?.bind(host);
+  const getCanonicalFileName = host.getCanonicalFileName.bind(host);
+  const currentDirectory = host.getCurrentDirectory();
 
-  host.fileExists = fileName => normalizedOverlays.has(path.resolve(fileName)) || originalFileExists(fileName);
+  const moduleResolutionCache = normalizedOverlays.size === 0
+    ? sharedModuleResolutionCache(currentDirectory, getCanonicalFileName, options)
+    : ts.createModuleResolutionCache(currentDirectory, getCanonicalFileName, options);
+
+  host.getModuleResolutionCache = () => moduleResolutionCache;
+
+  host.fileExists = fileName => {
+    const resolved = path.resolve(fileName);
+
+    return normalizedOverlays.has(resolved) || cachedFileExists(resolved, originalFileExists);
+  };
+
   host.readFile = fileName => normalizedOverlays.get(path.resolve(fileName)) ?? originalReadFile(fileName);
-  host.directoryExists = dirName =>
-    overlayDirectories.has(path.resolve(dirName)) || (originalDirectoryExists?.(dirName) ?? false);
+
+  host.directoryExists = dirName => {
+    const resolved = path.resolve(dirName);
+
+    return overlayDirectories.has(resolved) || cachedDirectoryExists(resolved, originalDirectoryExists);
+  };
+
+  if (originalRealpath !== undefined) {
+    host.realpath = fileName => {
+      const resolved = path.resolve(fileName);
+
+      return normalizedOverlays.has(resolved) ? resolved : cachedRealpath(resolved, originalRealpath);
+    };
+  }
+
   host.getSourceFile = (fileName, languageVersion, onError, shouldCreate) => {
-    const content = normalizedOverlays.get(path.resolve(fileName));
+    const resolved = path.resolve(fileName);
+    const content = normalizedOverlays.get(resolved);
 
     if (content !== undefined) return ts.createSourceFile(fileName, content, languageVersion);
 
-    return oldProgram?.getSourceFile(fileName) ?? originalGetSourceFile(fileName, languageVersion, onError, shouldCreate);
+    const fromOld = oldProgram?.getSourceFile(fileName);
+
+    if (fromOld !== undefined) return fromOld;
+
+    if (isNodeModulesPath(resolved)) {
+      const cacheKey = `${languageTargetKey(languageVersion)}\0${resolved}`;
+      const cached = nodeModulesSourceFileCache.get(cacheKey);
+
+      if (cached !== undefined) return cached;
+
+      const parsed = originalGetSourceFile(fileName, languageVersion, onError, shouldCreate);
+
+      if (parsed !== undefined) {
+        nodeModulesSourceFileCache.set(cacheKey, parsed);
+      }
+
+      return parsed;
+    }
+
+    return originalGetSourceFile(fileName, languageVersion, onError, shouldCreate);
   };
 
   return ts.createProgram(rootNames, options, host, oldProgram);

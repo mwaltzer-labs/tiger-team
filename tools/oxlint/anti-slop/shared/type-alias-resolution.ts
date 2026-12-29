@@ -82,6 +82,15 @@ function declaredTypeBinding(node: ESTree.Node): {
 	return null;
 }
 
+const skippedTypeContainerNodes: ReadonlySet<string> = new Set([
+	"TSTypeAliasDeclaration",
+	"TSInterfaceDeclaration",
+	"TSEnumDeclaration",
+	"TSTypeAnnotation",
+	"TSTypeParameterDeclaration",
+	"TSTypeParameterInstantiation",
+]);
+
 function collectTypeBindings(
 	node: ESTree.Node,
 	visitorKeys: VisitorKeys,
@@ -94,6 +103,15 @@ function collectTypeBindings(
 		bindings.push({ ...declared, scope: enclosingTypeScope(node) });
 		bindingsByName.set(declared.name, bindings);
 		if (declared.alias !== null) aliases.push(declared.alias);
+	}
+
+	if (skippedTypeContainerNodes.has(node.type)) return;
+
+	if (node.type === "ImportDeclaration") {
+		for (const specifier of node.specifiers) {
+			collectTypeBindings(specifier, visitorKeys, bindingsByName, aliases);
+		}
+		return;
 	}
 
 	// SAFETY: Oxlint's visitor keys identify only ESTree child-node properties.

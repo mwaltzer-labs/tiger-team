@@ -119,6 +119,8 @@ jobs:
     needs: design
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
+    env:
+      NODE_COMPILE_CACHE: /tmp/node-compile-cache
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
         with:
@@ -149,6 +151,7 @@ jobs:
       cancel-in-progress: true
     env:
       CI: "true"
+      NODE_COMPILE_CACHE: /tmp/node-compile-cache
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
         with:
@@ -222,15 +225,35 @@ jobs:
         env:
           COHERENCE_CACHE_HIT: ${{ steps.coherence.outputs.cache-hit }}
         run: |
+          logs="$RUNNER_TEMP/audit-signatures"
+          mkdir -p "$logs"
+          (
+            set +e
+            echo "+ npm audit signatures"
+            npm audit signatures
+            echo "$?" > "$logs/root.status"
+          ) > "$logs/root.log" 2>&1 &
+          (
+            set +e
+            if [ "$COHERENCE_CACHE_HIT" = true ] || npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund; then
+              echo "+ npm audit signatures --prefix tools/coherence --omit=optional"
+              npm audit signatures --prefix tools/coherence --omit=optional
+              echo "$?" > "$logs/coherence.status"
+            else
+              echo "::error::Failed: npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund"
+              echo 1 > "$logs/coherence.status"
+            fi
+          ) > "$logs/coherence.log" 2>&1 &
+          wait || true
           fail=0
-          run() { echo "+ $*"; "$@" || { echo "::error::Failed: $*"; fail=1; }; }
-          run npm audit signatures
-          if [ "$COHERENCE_CACHE_HIT" = true ] || npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund; then
-            run npm audit signatures --prefix tools/coherence --omit=optional
-          else
-            echo "::error::Failed: npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund"
-            fail=1
-          fi
+          for name in root coherence; do
+            status=$(cat "$logs/$name.status" 2>/dev/null || echo 1)
+            cat "$logs/$name.log" 2>/dev/null || true
+            if [ "$status" != 0 ]; then
+              echo "::error::Failed: npm audit signatures ($name, exit $status)"
+              fail=1
+            fi
+          done
           exit "$fail"
 
   typecheck:
@@ -359,11 +382,13 @@ jobs:
           unzip -q "$archive" -d "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/bun-linux-x64-baseline" >> "$GITHUB_PATH"
       - name: Restore the z3 package
+        if: matrix.part == 'rest'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apt
           key: apt-z3-ubuntu-2404-${{ runner.arch }}-${{ hashFiles('tiger-team/.github/scripts/install-apt.sh') }}
       - name: Install Z3 for Spock proofs
+        if: matrix.part == 'rest'
         working-directory: tiger-team
         run: sh .github/scripts/install-apt.sh "$RUNNER_TEMP/apt" z3
       - name: Unit tests
@@ -442,12 +467,14 @@ jobs:
       cancel-in-progress: true
     env:
       CI: "true"
+      NODE_COMPILE_CACHE: /tmp/node-compile-cache
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
         with:
           path: tiger-team
           persist-credentials: false
       - name: Restore node_modules
+        if: matrix.part == 'contracts'
         id: node-modules
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -458,13 +485,14 @@ jobs:
             tiger-team/packages/*/node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('tiger-team/package-lock.json') }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.part == 'contracts'
         with:
           node-version: ">=26.15.0 <27"
           package-manager-cache: ${{ steps.node-modules.outputs.cache-hit != 'true' }}
           cache: ${{ steps.node-modules.outputs.cache-hit != 'true' && 'npm' || '' }}
           cache-dependency-path: tiger-team/package-lock.json
       - name: Install
-        if: steps.node-modules.outputs.cache-hit != 'true'
+        if: matrix.part == 'contracts' && steps.node-modules.outputs.cache-hit != 'true'
         working-directory: tiger-team
         run: npm ci
       - name: Restore Coherence without optional packages
@@ -487,6 +515,7 @@ jobs:
         working-directory: tiger-team
         run: sh .github/scripts/install-go.sh
       - name: Install the pinned Mac app signer
+        if: matrix.part == 'uploader'
         working-directory: tiger-team
         run: sh .github/scripts/install-rcodesign.sh
       # Each command runs even when an earlier one failed, so one run lists
@@ -518,11 +547,38 @@ jobs:
           run() { echo "+ $*"; "$@" || { echo "::error::Failed: $*"; fail=1; }; }
           run npm run build
           run npm run build:site
+          rt_logs="$RUNNER_TEMP/roundtrips"
+          mkdir -p "$rt_logs"
+          rt_idx=0
+          rt_labels=()
+          run() {
+            rt_idx=$((rt_idx + 1))
+            rt_labels+=("$*")
+            local idx="$rt_idx"
+            (
+              set +e
+              echo "+ $*"
+              "$@"
+              echo "$?" > "$rt_logs/$idx.status"
+            ) > "$rt_logs/$idx.log" 2>&1 &
+          }
           run sh addon/test/crafts-roundtrip.test.sh
           run sh addon/test/work-orders-roundtrip.test.sh
           run sh addon/test/ledger-roundtrip.test.sh
           run sh addon/test/gear-roundtrip.test.sh
           run sh addon/test/diagnostics-roundtrip.test.sh
+          wait || true
+          idx=1
+          while [ "$idx" -le "$rt_idx" ]; do
+            status=$(cat "$rt_logs/$idx.status" 2>/dev/null || echo 1)
+            cat "$rt_logs/$idx.log" 2>/dev/null || true
+            if [ "$status" != 0 ]; then
+              echo "::error::Failed: ${rt_labels[$((idx - 1))]}"
+              fail=1
+            fi
+            idx=$((idx + 1))
+          done
+          run() { echo "+ $*"; "$@" || { echo "::error::Failed: $*"; fail=1; }; }
           run env QM_LEGENDARY_SERIALIZATION=1 node .github/scripts/run-counted-node-test.mjs --test-name-pattern='Lua saves reach' apps/bot/test/core/legendary-data.test.ts apps/bot/test/core/legendary-rollover.test.ts
           if [ "$COHERENCE_CACHE_HIT" != true ]; then
             run npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund
@@ -676,6 +732,7 @@ jobs:
       cancel-in-progress: true
     env:
       CI: "true"
+      NODE_COMPILE_CACHE: /tmp/node-compile-cache
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
         with:

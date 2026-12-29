@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { AGENT_CONFIG, agentConfigSchema } from "../../agent/scripts/agent-config.ts";
 import * as Cloudflare from "@alchemy.run/cloudflare";
@@ -175,6 +175,106 @@ const AGENT_ROOT_FILES = agentContractRootFiles(REPO_ROOT);
 
 const agentConfig = agentConfigSnapshot(AGENT_CONFIG);
 
+const IMPORT_GUARD = `
+import { subscribe } from "node:diagnostics_channel";
+const denied = new Set();
+for (const channel of ["fs", "child", "net", "worker", "addon", "wasi", "inspector"]) {
+  subscribe("node:permission-model:" + channel, (message) => denied.add(message.permission));
+}
+process.on("exit", () => process.stdout.write(JSON.stringify([...denied].toSorted())));
+await import(process.argv[1]);
+`;
+
+const decodeDenied = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+interface ImportGuardOutcome {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly errorMessage?: string | undefined;
+}
+
+function importUnderGuardAsync(specifier: string): Promise<ImportGuardOutcome> {
+  return new Promise(resolve => {
+    const child = spawn(
+      process.execPath,
+      ["--permission", "--allow-fs-read=*", "--input-type=module", "--eval", IMPORT_GUARD, specifier],
+      { env: {}, stdio: ["ignore", "pipe", "pipe"] },
+    );
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let settled = false;
+
+    const finish = (outcome: ImportGuardOutcome) => {
+      if (settled) return;
+
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish({
+        status: null,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        errorMessage: `timed out after 60000ms: ${specifier}`,
+      });
+    }, 60_000);
+
+    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+
+    child.on("error", error => {
+      finish({
+        status: null,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        errorMessage: error.message,
+      });
+    });
+
+    child.on("close", status => {
+      finish({
+        status,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+      });
+    });
+  });
+}
+
+function decodeGuardOutcome(specifier: string, outcome: ImportGuardOutcome): readonly string[] {
+  assert.equal(outcome.errorMessage, undefined, `${specifier}\n${outcome.errorMessage ?? ""}`);
+  assert.equal(outcome.status, 0, `${specifier}\n${outcome.stderr}`);
+
+  return decodeDenied(outcome.stdout);
+}
+
+const GUARDED_STACKS = ["../alchemy.run.ts", "../../agent/alchemy.run.ts"] as const;
+
+const IMPURE_GUARD_TARGET = path.join(tmpdir(), `tiger-import-guard-${process.pid}`);
+
+const IMPURE_GUARD_SPECIFIER = `data:text/javascript,${encodeURIComponent(`
+    import { spawnSync } from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    try { writeFileSync(${JSON.stringify(IMPURE_GUARD_TARGET)}, "written"); } catch {}
+    setTimeout(() => { try { spawnSync(process.execPath, ["--version"]); } catch {} }, 10);
+    await fetch("http://127.0.0.1:47999/").catch(() => {});
+  `)}`;
+
+const stackGuardRuns = new Map<string, Promise<ImportGuardOutcome>>(
+  GUARDED_STACKS.map(stack => [stack, importUnderGuardAsync(new URL(stack, import.meta.url).href)]),
+);
+
+const impureGuardRun = importUnderGuardAsync(IMPURE_GUARD_SPECIFIER);
+
+after(async () => {
+  await Promise.allSettled([...stackGuardRuns.values(), impureGuardRun]);
+});
+
 const prodBot = extractWorkerSnapshot(await evaluateStackOffline(BotStack, { stage: "prod" }), "Bot", "bot");
 
 let cachedRepoReport: ReturnType<typeof runInfraContractCheck> | undefined;
@@ -245,7 +345,7 @@ function getRequiredRpcMethods(): readonly string[] {
 }
 
 test("compile-time type contracts accept valid bindings and reject missing, mistyped, and undeclared bindings", () => {
-  const typeContractProgram = createProgramForConfig(
+  let typeContractProgram: ts.Program | undefined = createProgramForConfig(
     INFRA_TSCONFIG,
     [VALID_FILE, DRIFTED_FILE],
     {
@@ -254,25 +354,29 @@ test("compile-time type contracts accept valid bindings and reject missing, mist
     },
   );
 
-  const validSf = typeContractProgram.getSourceFile(VALID_FILE);
+  try {
+    const validSf = typeContractProgram.getSourceFile(VALID_FILE);
 
-  assert.ok(validSf !== undefined);
-  assert.deepEqual(typeContractProgram.getSemanticDiagnostics(validSf), []);
+    assert.ok(validSf !== undefined);
+    assert.deepEqual(typeContractProgram.getSemanticDiagnostics(validSf), []);
 
-  const driftedSf = typeContractProgram.getSourceFile(DRIFTED_FILE);
+    const driftedSf = typeContractProgram.getSourceFile(DRIFTED_FILE);
 
-  assert.ok(driftedSf !== undefined);
+    assert.ok(driftedSf !== undefined);
 
-  const messages = typeContractProgram
-    .getSemanticDiagnostics(driftedSf)
-    .map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+    const messages = typeContractProgram
+      .getSemanticDiagnostics(driftedSf)
+      .map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
 
-  assert.equal(messages.length, 6, messages.join("\n---\n"));
-  assert.equal(messages.filter(message => message.includes('"missing-required"') && message.includes('"LABEL"')).length, 2);
-  assert.ok(messages.some(message => message.includes('"missing-required"') && message.includes('"DB"')));
-  assert.ok(messages.some(message => message.includes('"missing-required", RequiredPropertyKeys<SyntheticConsumer>')));
-  assert.ok(messages.some(message => message.includes('"kind-mismatch"') && message.includes('"FILES"')));
-  assert.ok(messages.some(message => message.includes('"undeclared"') && message.includes('"EXTRA_TYPO"')));
+    assert.equal(messages.length, 6, messages.join("\n---\n"));
+    assert.equal(messages.filter(message => message.includes('"missing-required"') && message.includes('"LABEL"')).length, 2);
+    assert.ok(messages.some(message => message.includes('"missing-required"') && message.includes('"DB"')));
+    assert.ok(messages.some(message => message.includes('"missing-required", RequiredPropertyKeys<SyntheticConsumer>')));
+    assert.ok(messages.some(message => message.includes('"kind-mismatch"') && message.includes('"FILES"')));
+    assert.ok(messages.some(message => message.includes('"undeclared"') && message.includes('"EXTRA_TYPO"')));
+  } finally {
+    typeContractProgram = undefined;
+  }
 });
 
 test("repository infrastructure contract check passes with zero drift across bot and agent", async () => {
@@ -757,49 +861,18 @@ test("deliberate agent config, generated type, evaluated stack, and RPC drift fa
   assert.ok(!findings.some(item => item.detail.includes("describeImage")), "the image RPC is optional");
 });
 
-const IMPORT_GUARD = `
-import { subscribe } from "node:diagnostics_channel";
-const denied = new Set();
-for (const channel of ["fs", "child", "net", "worker", "addon", "wasi", "inspector"]) {
-  subscribe("node:permission-model:" + channel, (message) => denied.add(message.permission));
-}
-process.on("exit", () => process.stdout.write(JSON.stringify([...denied].toSorted())));
-await import(process.argv[1]);
-`;
+for (const stack of GUARDED_STACKS) {
+  test(`importing ${stack} writes no file, uses no network and starts no process`, async () => {
+    const run = stackGuardRuns.get(stack);
 
-const decodeDenied = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-
-function importUnderGuard(specifier: string): readonly string[] {
-  const child = spawnSync(
-    process.execPath,
-    ["--permission", "--allow-fs-read=*", "--input-type=module", "--eval", IMPORT_GUARD, specifier],
-    { encoding: "utf8", env: {}, timeout: 60_000 },
-  );
-
-  assert.equal(child.status, 0, `${specifier}\n${child.stderr}`);
-
-  return decodeDenied(child.stdout);
-}
-
-for (const stack of ["../alchemy.run.ts", "../../agent/alchemy.run.ts"]) {
-  test(`importing ${stack} writes no file, uses no network and starts no process`, () => {
-    assert.deepEqual(importUnderGuard(new URL(stack, import.meta.url).href), []);
+    assert.ok(run !== undefined);
+    assert.deepEqual(decodeGuardOutcome(new URL(stack, import.meta.url).href, await run), []);
   });
 }
 
-test("the stack import guard records a write, a request and a delayed process that the module hides", () => {
-  const target = path.join(tmpdir(), `tiger-import-guard-${process.pid}`);
-
-  const impure = `
-    import { spawnSync } from "node:child_process";
-    import { writeFileSync } from "node:fs";
-    try { writeFileSync(${JSON.stringify(target)}, "written"); } catch {}
-    setTimeout(() => { try { spawnSync(process.execPath, ["--version"]); } catch {} }, 10);
-    await fetch("http://127.0.0.1:47999/").catch(() => {});
-  `;
-
-  assert.deepEqual(importUnderGuard(`data:text/javascript,${encodeURIComponent(impure)}`), ["ChildProcess", "FileSystemWrite", "Net"]);
-  assert.equal(existsSync(target), false);
+test("the stack import guard records a write, a request and a delayed process that the module hides", async () => {
+  assert.deepEqual(decodeGuardOutcome(IMPURE_GUARD_SPECIFIER, await impureGuardRun), ["ChildProcess", "FileSystemWrite", "Net"]);
+  assert.equal(existsSync(IMPURE_GUARD_TARGET), false);
 });
 
 test("JOBS_DLQ_NAME is required on Bot Env and matches the stage DeadJobs queue in prod and test", async () => {

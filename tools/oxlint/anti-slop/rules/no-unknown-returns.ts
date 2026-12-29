@@ -31,27 +31,50 @@ export const noUnknownReturnsRule = defineRule({
     },
   },
   createOnce(context) {
+    let program: ESTree.Program | null = null;
     let environment: TypeAliasEnvironment | null = null;
 
-    const resolvesToUnknown = (type: ESTree.TSType): boolean =>
-      environment !== null &&
-      resolvedTypeMatches(type, environment, (resolved, matches) => {
-        if (resolved.type === "TSUnknownKeyword") return true;
-        if (resolved.type === "TSParenthesizedType") {
-          return matches(resolved.typeAnnotation);
-        }
-        if (resolved.type === "TSUnionType") return resolved.types.some(matches);
-        if (
-          resolved.type !== "TSTypeReference" ||
-          resolved.typeName.type !== "Identifier" ||
-          (resolved.typeName.name !== "Promise" &&
-            resolved.typeName.name !== "PromiseLike")
-        ) {
-          return false;
-        }
-        const value = resolved.typeArguments?.params[0];
-        return value !== undefined && matches(value);
-      });
+    const getEnvironment = (): TypeAliasEnvironment | null => {
+      if (environment === null && program !== null) {
+        environment = createTypeAliasEnvironment(
+          program,
+          context.sourceCode.visitorKeys,
+        );
+      }
+      return environment;
+    };
+
+    const mayResolveToUnknown = (type: ESTree.TSType): boolean =>
+      type.type === "TSUnknownKeyword" ||
+      type.type === "TSParenthesizedType" ||
+      type.type === "TSUnionType" ||
+      type.type === "TSTypeReference";
+
+    const resolvesToUnknown = (type: ESTree.TSType): boolean => {
+      if (!mayResolveToUnknown(type)) return false;
+      if (type.type === "TSUnknownKeyword") return true;
+      const resolved = getEnvironment();
+      return (
+        resolved !== null &&
+        resolvedTypeMatches(type, resolved, (current, matches) => {
+          if (current.type === "TSUnknownKeyword") return true;
+          if (current.type === "TSParenthesizedType") {
+            return matches(current.typeAnnotation);
+          }
+          if (current.type === "TSUnionType") return current.types.some(matches);
+          if (
+            current.type !== "TSTypeReference" ||
+            current.typeName.type !== "Identifier" ||
+            (current.typeName.name !== "Promise" &&
+              current.typeName.name !== "PromiseLike")
+          ) {
+            return false;
+          }
+          const value = current.typeArguments?.params[0];
+          return value !== undefined && matches(value);
+        })
+      );
+    };
 
     const checkReturnType = (node: FunctionWithReturnType) => {
       const annotation = node.returnType;
@@ -61,11 +84,13 @@ export const noUnknownReturnsRule = defineRule({
     };
 
     return {
+      before() {
+        program = null;
+        environment = null;
+      },
       Program(node) {
-        environment = createTypeAliasEnvironment(
-          node,
-          context.sourceCode.visitorKeys,
-        );
+        program = node;
+        environment = null;
       },
       ArrowFunctionExpression: checkReturnType,
       FunctionDeclaration: checkReturnType,

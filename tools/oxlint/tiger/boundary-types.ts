@@ -911,14 +911,20 @@ function resolvesTypeToWideEffectSchemaQuery(
 }
 
 const noWideBoundaryType = defineRule({
-  create(context) {
-    if (!isCheckedFile(context.filename, context.cwd)) {
-      return {};
-    }
+  createOnce(context) {
+    let hasReflect = false;
 
     return {
+      before() {
+        if (!isCheckedFile(context.filename, context.cwd)) {
+          return false;
+        }
+
+        const sourceText = context.sourceCode.text;
+        hasReflect = sourceText.includes("Reflect") || sourceText.includes("\\");
+      },
       CallExpression(node) {
-        if (isGlobalReflectSet(node.callee, context, new Set())) {
+        if (hasReflect && isGlobalReflectSet(node.callee, context, new Set())) {
           context.report({
             messageId: "reflectSet",
             node,

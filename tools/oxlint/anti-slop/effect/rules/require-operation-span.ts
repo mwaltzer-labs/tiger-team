@@ -148,12 +148,12 @@ export const requireOperationSpanRule = defineRule({
         'Operation "{{operation}}" of service "{{service}}" has no span. Traces cannot identify this service operation. Fix: define it with `Effect.fn("{{service}}.{{operation}}")` or add `Effect.withSpan("{{service}}.{{operation}}")`.',
     },
   },
-  create(context) {
-    if (isTestFile(context.filename)) return {};
-    const names = collectEffectModuleNames(context.sourceCode.ast);
-    const { sourceCode } = context;
+  createOnce(context) {
+    let names: EffectModuleNames | null = null;
 
     const checkClass = (node: ESTree.Class) => {
+      if (names === null || names.size === 0) return;
+      const { sourceCode } = context;
       const service = serviceClass(node, names);
       if (service === null) return;
       for (const make of serviceMakes(service)) {
@@ -178,6 +178,16 @@ export const requireOperationSpanRule = defineRule({
       }
     };
 
-    return { ClassDeclaration: checkClass, ClassExpression: checkClass };
+    return {
+      before() {
+        names = null;
+        if (isTestFile(context.filename)) return false;
+      },
+      Program(node) {
+        names = collectEffectModuleNames(node);
+      },
+      ClassDeclaration: checkClass,
+      ClassExpression: checkClass,
+    };
   },
 });

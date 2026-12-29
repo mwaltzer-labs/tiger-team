@@ -80,9 +80,9 @@ export async function answerHook(host, event, input, cwd = process.cwd()) {
     return runHook(event, input, cwd, { contributors: [...contributors, related] });
   }
 
-  const results = [];
-
-  for (const part of patchByProject(input, base)) results.push(await runHook(event, { ...input, tool_input: part }, cwd, { contributors }));
+  const results = await Promise.all(
+    patchByProject(input, base).map(part => runHook(event, { ...input, tool_input: part }, cwd, { contributors })),
+  );
 
   return combine(event, results, relatedChecks(paths));
 }

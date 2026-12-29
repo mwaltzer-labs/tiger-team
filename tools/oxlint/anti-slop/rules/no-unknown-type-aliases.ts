@@ -22,24 +22,50 @@ export const noUnknownTypeAliasesRule = defineRule({
 		},
 	},
 	createOnce(context) {
+		let program: ESTree.Program | null = null;
 		let environment: TypeAliasEnvironment | null = null;
 
-		const resolvesToUnknown = (type: ESTree.TSType): boolean =>
-			environment !== null &&
-			resolvedTypeMatches(type, environment, (resolved, matches) => {
-				if (resolved.type === "TSUnknownKeyword") return true;
-				if (resolved.type === "TSParenthesizedType") {
-					return matches(resolved.typeAnnotation);
-				}
-				return resolved.type === "TSUnionType" && resolved.types.some(matches);
-			});
-
-		return {
-			Program(node) {
+		const getEnvironment = (): TypeAliasEnvironment | null => {
+			if (environment === null && program !== null) {
 				environment = createTypeAliasEnvironment(
-					node,
+					program,
 					context.sourceCode.visitorKeys,
 				);
+			}
+			return environment;
+		};
+
+		const resolvesToUnknown = (type: ESTree.TSType): boolean => {
+			if (
+				type.type !== "TSUnknownKeyword" &&
+				type.type !== "TSParenthesizedType" &&
+				type.type !== "TSUnionType" &&
+				type.type !== "TSTypeReference"
+			) {
+				return false;
+			}
+			if (type.type === "TSUnknownKeyword") return true;
+			const resolved = getEnvironment();
+			return (
+				resolved !== null &&
+				resolvedTypeMatches(type, resolved, (current, matches) => {
+					if (current.type === "TSUnknownKeyword") return true;
+					if (current.type === "TSParenthesizedType") {
+						return matches(current.typeAnnotation);
+					}
+					return current.type === "TSUnionType" && current.types.some(matches);
+				})
+			);
+		};
+
+		return {
+			before() {
+				program = null;
+				environment = null;
+			},
+			Program(node) {
+				program = node;
+				environment = null;
 			},
 			TSTypeAliasDeclaration(node) {
 				if (!resolvesToUnknown(node.typeAnnotation)) return;

@@ -139,7 +139,7 @@ interface InfraContractCheckOptions {
 }
 
 function extractBotContracts(root: string, getBotProgram?: () => ts.Program) {
-  const botProgram = getBotProgram !== undefined
+  let botProgram: ts.Program | undefined = getBotProgram !== undefined
     ? getBotProgram()
     : createProgramForConfig(
         path.join(root, "tools/infra-contract/tsconfig.json"),
@@ -165,6 +165,7 @@ function extractBotContracts(root: string, getBotProgram?: () => ts.Program) {
   });
 
   const requiredRpcMethods = extractRequiredRpcMethods(botProgram, path.join(root, "packages/core/src/pi-bot.ts"));
+  botProgram = undefined;
 
   return {
     botEnvConsumer,

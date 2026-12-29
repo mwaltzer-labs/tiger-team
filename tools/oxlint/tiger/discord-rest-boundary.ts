@@ -33,8 +33,19 @@ const stringTests = new Set(["startsWith", "endsWith", "includes"]);
 
 const baseConstantNames = new Set(["DISCORD_API", "DISCORD_API_ORIGIN", "API_ORIGIN"]);
 
+const workspacePathCache = new Map<string, string>();
+
 function workspacePath(filename: string): string {
-  return path.relative(repoRoot, path.resolve(filename)).split(path.sep).join("/");
+  const cached = workspacePathCache.get(filename);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const resolved = path.relative(repoRoot, path.resolve(filename)).split(path.sep).join("/");
+  workspacePathCache.set(filename, resolved);
+
+  return resolved;
 }
 
 function isCheckedFile(file: string): boolean {
@@ -145,14 +156,30 @@ function requestMethod(context: Context, options: ESTree.Node | undefined): stri
 }
 
 const noDirectRest = defineRule({
-  create(context) {
-    const file = workspacePath(context.filename);
-
-    if (!isCheckedFile(file)) return {};
-
-    const calls = allowedCalls.get(file) ?? [];
+  createOnce(context) {
+    let calls: readonly { readonly method: string; readonly url: string }[] = [];
 
     return {
+      before() {
+        const file = workspacePath(context.filename);
+
+        if (!isCheckedFile(file)) {
+          return false;
+        }
+
+        const sourceText = context.sourceCode.text;
+
+        if (
+          !sourceText.includes("discord.com/api") &&
+          !sourceText.includes("DISCORD_API") &&
+          !sourceText.includes("API_ORIGIN") &&
+          !sourceText.includes("\\")
+        ) {
+          return false;
+        }
+
+        calls = allowedCalls.get(file) ?? [];
+      },
       CallExpression(node) {
         const first = node.arguments[0];
 
@@ -183,16 +210,25 @@ const noDirectRest = defineRule({
 });
 
 const noOriginLiteral = defineRule({
-  create(context) {
-    const file = workspacePath(context.filename);
-
-    if (!isCheckedFile(file) || allowedCalls.has(file)) return {};
-
+  createOnce(context) {
     const check = (node: ESTree.Node, text: string) => {
       if (text.includes("discord.com/api")) context.report({ messageId: "originLiteral", node });
     };
 
     return {
+      before() {
+        const file = workspacePath(context.filename);
+
+        if (!isCheckedFile(file) || allowedCalls.has(file)) {
+          return false;
+        }
+
+        const sourceText = context.sourceCode.text;
+
+        if (!sourceText.includes("discord.com/api") && !sourceText.includes("\\")) {
+          return false;
+        }
+      },
       Literal(node) {
         if (Predicate.isString(node.value)) check(node, node.value);
       },

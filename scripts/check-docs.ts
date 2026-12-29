@@ -207,10 +207,97 @@ function globToRegExp(token: string): RegExp {
   return new RegExp(`^${escaped}(?:/|$)`, "u");
 }
 
+interface RepoCache {
+  readonly exactFiles: ReadonlySet<string>;
+  readonly dirPrefixes: ReadonlySet<string>;
+  readonly pathSuffixes: ReadonlySet<string>;
+  readonly linesByDoc: Map<string, readonly Line[]>;
+  readonly paragraphsByDoc: Map<string, readonly Paragraph[]>;
+  readonly linksByDoc: Map<string, DocLinksResult>;
+}
+
+const repoCacheByRepo = new WeakMap<Repo, RepoCache>();
+
+function getRepoCache(repo: Repo): RepoCache {
+  const cached = repoCacheByRepo.get(repo);
+
+  if (cached !== undefined) return cached;
+
+  const exactFiles = new Set<string>();
+  const dirPrefixes = new Set<string>();
+  const pathSuffixes = new Set<string>();
+
+  for (const file of repo.files) {
+    exactFiles.add(file);
+    pathSuffixes.add(file);
+
+    for (let slash = file.indexOf("/"); slash !== -1; slash = file.indexOf("/", slash + 1)) {
+      dirPrefixes.add(file.slice(0, slash));
+      pathSuffixes.add(file.slice(slash + 1));
+    }
+  }
+
+  const created: RepoCache = {
+    exactFiles,
+    dirPrefixes,
+    pathSuffixes,
+    linesByDoc: new Map(),
+    paragraphsByDoc: new Map(),
+    linksByDoc: new Map(),
+  };
+
+  repoCacheByRepo.set(repo, created);
+
+  return created;
+}
+
+function cachedLines(repo: Repo, doc: string): readonly Line[] {
+  const cache = getRepoCache(repo);
+  const existing = cache.linesByDoc.get(doc);
+
+  if (existing !== undefined) return existing;
+
+  const parsed = linesOf(repo.text.get(doc) ?? "");
+
+  cache.linesByDoc.set(doc, parsed);
+
+  return parsed;
+}
+
+function cachedParagraphs(repo: Repo, doc: string): readonly Paragraph[] {
+  const cache = getRepoCache(repo);
+  const existing = cache.paragraphsByDoc.get(doc);
+
+  if (existing !== undefined) return existing;
+
+  const parsed = paragraphsOf(cachedLines(repo, doc));
+
+  cache.paragraphsByDoc.set(doc, parsed);
+
+  return parsed;
+}
+
+function cachedDocLinks(repo: Repo, doc: string): DocLinksResult {
+  const cache = getRepoCache(repo);
+  const existing = cache.linksByDoc.get(doc);
+
+  if (existing !== undefined) return existing;
+
+  const parsed = extractDocLinks(cachedLines(repo, doc), cachedParagraphs(repo, doc));
+
+  cache.linksByDoc.set(doc, parsed);
+
+  return parsed;
+}
+
 function hasPath(repo: Repo, path: string): boolean {
   const clean = normalize(path).replace(/\/$/u, "");
 
-  return clean === "." || repo.files.some((file) => file === clean || file.startsWith(`${clean}/`));
+  if (clean === ".") return true;
+
+  const cache = getRepoCache(repo);
+
+  return cache.exactFiles.has(clean) || cache.dirPrefixes.has(clean);
 }
 
 function resolves(repo: Repo, doc: string, token: string): boolean {
@@ -229,7 +316,7 @@ function resolves(repo: Repo, doc: string, token: string): boolean {
 
   if (hasPath(repo, clean) || hasPath(repo, join(dirname(doc), clean))) return true;
 
-  return !TOP_LEVEL_DIRS.has(parts[0] ?? "") && repo.files.some((file) => file === clean || file.endsWith(`/${clean}`));
+  return !TOP_LEVEL_DIRS.has(parts[0] ?? "") && getRepoCache(repo).pathSuffixes.has(clean);
 }
 
 function looksLikePath(token: string): boolean {
@@ -713,8 +800,8 @@ function markLineRange(paragraph: Paragraph, startOffset: number, endOffset: num
   }
 }
 
-function extractDocLinks(lines: readonly Line[]): DocLinksResult {
-  const paragraphs = paragraphsOf(lines);
+function extractDocLinks(lines: readonly Line[], precomputedParagraphs?: readonly Paragraph[]): DocLinksResult {
+  const paragraphs = precomputedParagraphs ?? paragraphsOf(lines);
   const definitions = new Map<string, DocLink>();
   const definitionLines = new Set<number>();
   const bodyParagraphs: { readonly paragraph: Paragraph; readonly bodyStart: number }[] = [];
@@ -842,8 +929,7 @@ function nextSlug(base: string, slugs: ReadonlySet<string>): string {
   return `${base}-${suffix}`;
 }
 
-function headingSlugs(text: string): ReadonlySet<string> {
-  const lines = linesOf(text);
+function headingSlugs(lines: readonly Line[]): ReadonlySet<string> {
   const slugs = new Set<string>();
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -896,7 +982,7 @@ const pathRule: Rule = {
     const found: Problem[] = [];
 
     for (const doc of docs) {
-      for (const paragraph of paragraphsOf(linesOf(repo.text.get(doc) ?? ""))) {
+      for (const paragraph of cachedParagraphs(repo, doc)) {
         for (const span of scanCodeSpans(paragraph.text)) {
           const token = span.content.trim().replace(/(?::\d+(?:-\d+)?){1,2}$|#.*$/u, "");
 
@@ -918,7 +1004,7 @@ const linkRule: Rule = {
     const found: Problem[] = [];
 
     for (const doc of docs) {
-      const { links } = extractDocLinks(linesOf(repo.text.get(doc) ?? ""));
+      const { links } = cachedDocLinks(repo, doc);
 
       for (const { line, link } of links) {
         if (link.external || link.path === "") continue;
@@ -940,7 +1026,7 @@ const anchorRule: Rule = {
     const found: Problem[] = [];
 
     for (const doc of docs) {
-      const { links } = extractDocLinks(linesOf(repo.text.get(doc) ?? ""));
+      const { links } = cachedDocLinks(repo, doc);
 
       for (const { line, link } of links) {
         if (link.external || link.fragment === "") continue;
@@ -953,7 +1039,7 @@ const anchorRule: Rule = {
         let slugs = cache.get(target);
 
         if (!slugs) {
-          slugs = headingSlugs(content);
+          slugs = headingSlugs(cachedLines(repo, target));
           cache.set(target, slugs);
         }
 
@@ -972,8 +1058,7 @@ const sourceLineLinkRule: Rule = {
     const found: Problem[] = [];
 
     for (const doc of docs.filter((file) => ACTIVE_PROSE_DOC.test(file))) {
-      const lines = linesOf(repo.text.get(doc) ?? "");
-      const { links, definitionLines } = extractDocLinks(lines);
+      const { links, definitionLines } = cachedDocLinks(repo, doc);
 
       for (const { line, link } of links) {
         if ((!link.external && SOURCE_LINE_TARGET.test(link.raw)) || (link.external && isRepoSourceLineUrl(link.raw))) {
@@ -981,7 +1066,7 @@ const sourceLineLinkRule: Rule = {
         }
       }
 
-      for (const paragraph of paragraphsOf(lines)) {
+      for (const paragraph of cachedParagraphs(repo, doc)) {
         const inlineSpans = scanInlineLinks(paragraph.text, paragraph);
         const strippedLines = stripInlineLinkSpans(paragraph.text, inlineSpans, "]").split("\n");
 
@@ -1017,7 +1102,7 @@ const retiredTermRule: Rule = {
     const found: Problem[] = [];
 
     for (const doc of docs.filter((file) => ACTIVE_PROSE_DOC.test(file))) {
-      for (const paragraph of paragraphsOf(linesOf(repo.text.get(doc) ?? ""))) {
+      for (const paragraph of cachedParagraphs(repo, doc)) {
         const proseLines = retiredTermProse(paragraph.text).split("\n");
 
         for (let index = 0; index < paragraph.lines.length; index += 1) {
@@ -1067,15 +1152,22 @@ const commentDocRule: Rule = {
   why: "A code or workflow comment that names docs/<name>.md names a file that exists.",
   run(repo) {
     const found: Problem[] = [];
+    const { exactFiles } = getRepoCache(repo);
 
     for (const file of repo.files) {
       const code = CODE_ROOTS.some((root) => file.startsWith(root)) && CODE_FILE.test(file) && !SELF.test(file) && !MIGRATION.test(file);
 
       if (!code && !WORKFLOW.test(file)) continue;
 
-      for (const [index, line] of (repo.text.get(file) ?? "").split("\n").entries()) {
+      const text = repo.text.get(file) ?? "";
+
+      if (!text.includes("docs/")) continue;
+
+      for (const [index, line] of text.split("\n").entries()) {
+        if (!line.includes("docs/")) continue;
+
         for (const doc of commentDocs(line)) {
-          if (!repo.files.includes(doc)) found.push(problem(file, index + 1, "comment-doc", `no such doc: ${doc}`));
+          if (!exactFiles.has(doc)) found.push(problem(file, index + 1, "comment-doc", `no such doc: ${doc}`));
         }
       }
     }
@@ -1113,7 +1205,7 @@ const npmScriptRule: Rule = {
     const found: Problem[] = [];
 
     for (const doc of docs) {
-      for (const line of linesOf(repo.text.get(doc) ?? "")) {
+      for (const line of cachedLines(repo, doc)) {
         for (const match of line.text.matchAll(NPM_RUN)) {
           const name = trimPunctuation(match[2] ?? "");
           const where = trimPunctuation(WORKSPACE_FLAG.exec(`${match[1] ?? ""} ${match[3] ?? ""}`)?.[1] ?? "") || ".";
@@ -1142,7 +1234,7 @@ const addonVersionRule: Rule = {
     const found: Problem[] = [];
 
     for (const doc of docs.filter((file) => file.startsWith("addon/") && file.endsWith(".md"))) {
-      for (const line of linesOf(repo.text.get(doc) ?? "")) {
+      for (const line of cachedLines(repo, doc)) {
         for (const pattern of VERSION_CLAIMS) {
           for (const match of line.text.matchAll(pattern)) {
             if (match[1] !== current) found.push(problem(doc, line.n, "addon-version", `version ${match[1]} is not ${current}; write <version>`));

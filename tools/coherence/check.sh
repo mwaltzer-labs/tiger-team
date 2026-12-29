@@ -74,19 +74,56 @@ EOF
     status=0
     projects_dir=$(mktemp -d)
     trap 'rm -rf "$report" "$COHERENCE_LUA_CACHE" "$projects_dir"' EXIT
-    idx=0
-    for project in "$@"; do
-        (cd "$project" && node "$abs_cli" spec --check) || {
-            rc=$?
-            if [ "$status" = 0 ]; then status=$rc; fi
-        }
-        idx=$((idx + 1))
-        out_file="$projects_dir/$idx.json"
-        (cd "$project" && node "$abs_cli" run --no-server --fail-on-not-run --json >"$out_file") || {
-            rc=$?
-            if [ "$status" = 0 ]; then status=$rc; fi
-        }
-    done
+    node --input-type=module -e '
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+
+const [absCli, projectsDir, ...selected] = process.argv.slice(1);
+const concurrency = Math.min(4, selected.length);
+
+function runChild(cwd, args) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const stdout = [];
+    const stderr = [];
+    child.stdout.on("data", chunk => stdout.push(chunk));
+    child.stderr.on("data", chunk => stderr.push(chunk));
+    child.on("error", error => resolve({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(error.message + "\n") }));
+    child.on("close", code => resolve({ status: code ?? 1, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) }));
+  });
+}
+
+const outcomes = new Array(selected.length);
+let nextIndex = 0;
+
+async function worker() {
+  while (nextIndex < selected.length) {
+    const idx = nextIndex;
+    nextIndex += 1;
+    const project = selected[idx];
+    const spec = await runChild(project, [absCli, "spec", "--check"]);
+    const run = await runChild(project, [absCli, "run", "--no-server", "--fail-on-not-run", "--json"]);
+    writeFileSync(path.join(projectsDir, `${idx + 1}.json`), run.stdout);
+    outcomes[idx] = { spec, run };
+  }
+}
+
+await Promise.all(Array.from({ length: concurrency }, worker));
+
+let firstFailure = 0;
+for (const item of outcomes) {
+  if (item.spec.stdout.length > 0) process.stdout.write(item.spec.stdout);
+  if (item.spec.stderr.length > 0) process.stderr.write(item.spec.stderr);
+  if (item.run.stderr.length > 0) process.stderr.write(item.run.stderr);
+  if (firstFailure === 0 && item.spec.status !== 0) firstFailure = item.spec.status;
+  if (firstFailure === 0 && item.run.status !== 0) firstFailure = item.run.status;
+}
+process.exitCode = firstFailure;
+' "$abs_cli" "$projects_dir" "$@" || {
+        rc=$?
+        if [ "$status" = 0 ]; then status=$rc; fi
+    }
     node --input-type=module -e '
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

@@ -7,6 +7,7 @@ import { createImportIdentityResolver, isStableVariable } from "./import-identit
 import {
   constInitOf,
   findVariable,
+  getFileImportIndex,
   propertyName,
   staticStringValue,
   unwrapExpression,
@@ -436,13 +437,39 @@ function catchHandlerArgument(node: ESTree.CallExpression): ESTree.Expression | 
 }
 
 const noSilentEffectRecovery = defineRule({
-  create(context) {
-    if (!isCheckedFile(context.filename, context.cwd)) {
-      return {};
-    }
+  createOnce(context) {
+    let active = false;
 
     return {
+      before() {
+        active = false;
+
+        if (!isCheckedFile(context.filename, context.cwd)) {
+          return false;
+        }
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        active = index.hasDynamicLoader || index.hasEffectModule;
+      },
       CallExpression(node) {
+        if (!active) {
+          return;
+        }
+
+        const callee = unwrapExpression(node.callee);
+
+        if (callee.type === "MemberExpression") {
+          const prop = propertyName(callee);
+
+          if (
+            prop === null ||
+            (prop !== "pipe" && !IGNORE_OPERATIONS.has(prop) && !CATCH_OPERATIONS.has(prop))
+          ) {
+            return;
+          }
+        }
+
         const operation = effectExportName(node.callee, context);
 
         if (operation !== null && IGNORE_OPERATIONS.has(operation)) {
@@ -1455,13 +1482,32 @@ function findIoInStatement(
 }
 
 const noIoInEffectPromise = defineRule({
-  create(context) {
-    if (!isCheckedFile(context.filename, context.cwd)) {
-      return {};
-    }
+  createOnce(context) {
+    let active = false;
 
     return {
+      before() {
+        active = false;
+
+        if (!isCheckedFile(context.filename, context.cwd)) {
+          return false;
+        }
+      },
+      Program(node) {
+        const index = getFileImportIndex(node, context.sourceCode.text);
+        active = index.hasDynamicLoader || index.hasEffectModule;
+      },
       CallExpression(node) {
+        if (!active) {
+          return;
+        }
+
+        const callee = unwrapExpression(node.callee);
+
+        if (callee.type === "MemberExpression" && propertyName(callee) !== "promise") {
+          return;
+        }
+
         if (effectExportName(node.callee, context) !== "promise") {
           return;
         }

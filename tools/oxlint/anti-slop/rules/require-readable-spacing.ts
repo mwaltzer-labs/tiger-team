@@ -1,11 +1,25 @@
-import type { CreateRule } from "@oxlint/plugins";
+import type { CreateRule, ESTree } from "@oxlint/plugins";
 
 import createPaddingLineRule from "../vendor/eslint-stylistic/padding-line-between-statements.ts";
 
+const isTopLevelNonImport = (node: ESTree.Node): boolean =>
+  node.parent?.type === "Program" && node.type !== "ImportDeclaration";
+
+const isOverloadDeclaration = (node: ESTree.Node): boolean =>
+  node.type === "TSDeclareFunction" ||
+  (node.type === "ExportNamedDeclaration" && node.declaration?.type === "TSDeclareFunction");
+
+const isOverloadOrFunctionDeclaration = (node: ESTree.Node): boolean =>
+  node.type === "TSDeclareFunction" ||
+  node.type === "FunctionDeclaration" ||
+  (node.type === "ExportNamedDeclaration" &&
+    (node.declaration?.type === "TSDeclareFunction" ||
+      node.declaration?.type === "FunctionDeclaration"));
+
 const paddingRule = createPaddingLineRule([
   { blankLine: "always", prev: "import", next: "*" },
-  { blankLine: "always", prev: "*", next: { selector: "Program > :not(ImportDeclaration)" } },
-  { blankLine: "always", prev: { selector: "Program > :not(ImportDeclaration)" }, next: "*" },
+  { blankLine: "always", prev: "*", next: { test: isTopLevelNonImport } },
+  { blankLine: "always", prev: { test: isTopLevelNonImport }, next: "*" },
   { blankLine: "always", prev: "*", next: ["function", "class", "interface", "type"] },
   { blankLine: "always", prev: ["function", "class", "interface", "type"], next: "*" },
   {
@@ -23,14 +37,8 @@ const paddingRule = createPaddingLineRule([
   { blankLine: "any", prev: "import", next: "import" },
   {
     blankLine: "any",
-    prev: {
-      selector:
-        ':matches(TSDeclareFunction, ExportNamedDeclaration[declaration.type="TSDeclareFunction"])',
-    },
-    next: {
-      selector:
-        ':matches(TSDeclareFunction, FunctionDeclaration, ExportNamedDeclaration[declaration.type="TSDeclareFunction"], ExportNamedDeclaration[declaration.type="FunctionDeclaration"])',
-    },
+    prev: { test: isOverloadDeclaration },
+    next: { test: isOverloadOrFunctionDeclaration },
   },
 ]);
 

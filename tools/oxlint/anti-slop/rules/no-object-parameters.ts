@@ -34,19 +34,42 @@ export const noObjectParametersRule = defineRule({
 		},
 	},
 	createOnce(context) {
+		let program: ESTree.Program | null = null;
 		let environment: TypeAliasEnvironment | null = null;
 
-		const resolvesToObject = (type: ESTree.TSType): boolean =>
-			environment !== null &&
-			resolvedTypeMatches(type, environment, (resolved, matches) => {
-				if (resolved.type === "TSObjectKeyword") return true;
-				if (resolved.type === "TSParenthesizedType") {
-					return matches(resolved.typeAnnotation);
-				}
-				return (
-					resolved.type === "TSUnionType" && resolved.types.some(matches)
+		const getEnvironment = (): TypeAliasEnvironment | null => {
+			if (environment === null && program !== null) {
+				environment = createTypeAliasEnvironment(
+					program,
+					context.sourceCode.visitorKeys,
 				);
-			});
+			}
+			return environment;
+		};
+
+		const mayResolveToObject = (type: ESTree.TSType): boolean =>
+			type.type === "TSObjectKeyword" ||
+			type.type === "TSParenthesizedType" ||
+			type.type === "TSUnionType" ||
+			type.type === "TSTypeReference";
+
+		const resolvesToObject = (type: ESTree.TSType): boolean => {
+			if (!mayResolveToObject(type)) return false;
+			if (type.type === "TSObjectKeyword") return true;
+			const resolved = getEnvironment();
+			return (
+				resolved !== null &&
+				resolvedTypeMatches(type, resolved, (current, matches) => {
+					if (current.type === "TSObjectKeyword") return true;
+					if (current.type === "TSParenthesizedType") {
+						return matches(current.typeAnnotation);
+					}
+					return (
+						current.type === "TSUnionType" && current.types.some(matches)
+					);
+				})
+			);
+		};
 
 		const checkParameters = (node: ParameterOwner) => {
 			for (const parameter of node.params) {
@@ -62,11 +85,13 @@ export const noObjectParametersRule = defineRule({
 		};
 
 		return {
+			before() {
+				program = null;
+				environment = null;
+			},
 			Program(node) {
-				environment = createTypeAliasEnvironment(
-					node,
-					context.sourceCode.visitorKeys,
-				);
+				program = node;
+				environment = null;
 			},
 			ArrowFunctionExpression: checkParameters,
 			FunctionDeclaration: checkParameters,

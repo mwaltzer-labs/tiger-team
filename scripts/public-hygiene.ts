@@ -183,14 +183,103 @@ function isExemptFromRule(file: string, ruleId: string): boolean {
   return SELF_RULE_EXEMPTIONS.get(file)?.has(ruleId) ?? false;
 }
 
+const RAW_SECRET_PRECHECK_PATTERN =
+  /ghp_|gho_|github_pat_|sk-|AIza|xox[baprs]-|PRIVATE KEY-----|webhooks\//iu;
+
+interface BlockedTokenCache {
+  readonly byLower: Map<string, boolean>;
+  readonly byRaw: Map<string, boolean>;
+}
+
+const blockedTokenCachesBySet = new WeakMap<ReadonlySet<string>, BlockedTokenCache>();
+
+function getBlockedTokenCache(blockedHashes: ReadonlySet<string>): BlockedTokenCache {
+  let cache = blockedTokenCachesBySet.get(blockedHashes);
+
+  if (cache === undefined) {
+    cache = {
+      byLower: new Map<string, boolean>(),
+      byRaw: new Map<string, boolean>(),
+    };
+    blockedTokenCachesBySet.set(blockedHashes, cache);
+  }
+
+  return cache;
+}
+
+function isBlockedInternalToken(
+  token: string,
+  blockedHashes: ReadonlySet<string>,
+  cache: BlockedTokenCache = getBlockedTokenCache(blockedHashes),
+): boolean {
+  const cachedRaw = cache.byRaw.get(token);
+
+  if (cachedRaw !== undefined) return cachedRaw;
+
+  const lower = token.toLowerCase();
+  let matched = cache.byLower.get(lower);
+
+  if (matched === undefined) {
+    matched = blockedHashes.has(hashHygieneToken(lower));
+    cache.byLower.set(lower, matched);
+  }
+
+  cache.byRaw.set(token, matched);
+
+  return matched;
+}
+
+function isAsciiAlnum(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function hasBlockedInternalToken(text: string, context: ScanContext): boolean {
+  const blockedHashes = context.blockedTermHashes ?? BLOCKED_INTERNAL_TERM_HASHES;
+  const cache = getBlockedTokenCache(blockedHashes);
+  const length = text.length;
+  let index = 0;
+
+  while (index < length) {
+    if (!isAsciiAlnum(text.charCodeAt(index))) {
+      index += 1;
+      continue;
+    }
+
+    const start = index;
+    index += 1;
+
+    while (index < length) {
+      const code = text.charCodeAt(index);
+
+      if (isAsciiAlnum(code)) {
+        index += 1;
+      } else if (code === 45 && index + 1 < length && isAsciiAlnum(text.charCodeAt(index + 1))) {
+        index += 2;
+      } else {
+        break;
+      }
+    }
+
+    const token = text.slice(start, index);
+
+    if (isBlockedInternalToken(token, blockedHashes, cache)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function collectPatternMatches(pattern: RegExp, line: string): readonly string[] {
-  const regex = new RegExp(pattern.source, pattern.flags);
+  pattern.lastIndex = 0;
   const found: string[] = [];
 
-  for (const match of line.matchAll(regex)) {
+  for (let match = pattern.exec(line); match !== null; match = pattern.exec(line)) {
     const value = match[0];
 
     if (value !== undefined && value.length > 0) found.push(value);
+
+    if (value === undefined || value.length === 0) pattern.lastIndex += 1;
   }
 
   return found;
@@ -221,9 +310,10 @@ function checkPersonalHomePath(file: string, lines: readonly string[]): readonly
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
-    const regex = new RegExp(HOME_PATH_PATTERN.source, HOME_PATH_PATTERN.flags);
 
-    for (const match of line.matchAll(regex)) {
+    HOME_PATH_PATTERN.lastIndex = 0;
+
+    for (let match = HOME_PATH_PATTERN.exec(line); match !== null; match = HOME_PATH_PATTERN.exec(line)) {
       const fullPath = match[0];
       const username = match[1];
 
@@ -251,10 +341,12 @@ function checkRawSecretPattern(file: string, lines: readonly string[]): readonly
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
 
-    for (const entry of SECRET_PATTERNS) {
-      const matches = collectPatternMatches(entry.pattern, line);
+    if (!RAW_SECRET_PRECHECK_PATTERN.test(line)) continue;
 
-      if (matches.length === 0) continue;
+    for (const entry of SECRET_PATTERNS) {
+      entry.pattern.lastIndex = 0;
+
+      if (!entry.pattern.test(line)) continue;
 
       found.push({
         file,
@@ -298,8 +390,21 @@ function checkInternalHomelab(
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
 
-    for (const token of extractIdentifierTokens(line)) {
-      if (!blockedHashes.has(hashHygieneToken(token))) continue;
+    IDENTIFIER_TOKEN_PATTERN.lastIndex = 0;
+
+    for (
+      let match = IDENTIFIER_TOKEN_PATTERN.exec(line);
+      match !== null;
+      match = IDENTIFIER_TOKEN_PATTERN.exec(line)
+    ) {
+      const token = match[0];
+
+      if (token === undefined || token.length === 0) {
+        IDENTIFIER_TOKEN_PATTERN.lastIndex += 1;
+        continue;
+      }
+
+      if (!isBlockedInternalToken(token, blockedHashes)) continue;
 
       found.push({
         file,
@@ -477,6 +582,53 @@ export function loadScanContext(root: string): ScanContext {
   return { allowedGuildSnowflakes, overwritesChannelSnowflakes };
 }
 
+function mayMatchRule(
+  ruleId: string,
+  file: string,
+  text: string,
+  context: ScanContext,
+): boolean {
+  if (ruleId === "no-tailnet-host") {
+    TAILNET_HOST_PATTERN.lastIndex = 0;
+
+    return TAILNET_HOST_PATTERN.test(text);
+  }
+
+  if (ruleId === "no-personal-home-path") {
+    return text.includes("/home/") || text.includes("/Users/");
+  }
+
+  if (ruleId === "no-raw-secret-pattern") {
+    return RAW_SECRET_PRECHECK_PATTERN.test(text);
+  }
+
+  if (ruleId === "no-private-design-repo") {
+    return text.includes("tiger-team-design") || text.includes("DESIGN_DEPLOY_KEY");
+  }
+
+  if (ruleId === "no-internal-homelab") {
+    return hasBlockedInternalToken(text, context);
+  }
+
+  if (ruleId === "no-editorial-model-notes") {
+    if (!file.startsWith(SITE_CONTENT_PREFIX)) return false;
+
+    EDITORIAL_MODEL_NOTE_PATTERN.lastIndex = 0;
+
+    return EDITORIAL_MODEL_NOTE_PATTERN.test(text);
+  }
+
+  if (ruleId === "no-real-snowflake-in-docs-or-tests") {
+    if (file !== PROD_VARS_PATH && !isSnowflakeScopedFile(file)) return false;
+
+    SNOWFLAKE_PATTERN.lastIndex = 0;
+
+    return SNOWFLAKE_PATTERN.test(text);
+  }
+
+  return true;
+}
+
 export function scanEntries(
   entries: readonly RepoTextEntry[],
   context: ScanContext,
@@ -484,12 +636,20 @@ export function scanEntries(
   const violations: HygieneViolation[] = [];
 
   for (const entry of entries) {
-    const lines = entry.text.split(/\r?\n/u);
+    let lines: readonly string[] | undefined;
+
+    const getLines = (): readonly string[] => {
+      lines ??= entry.text.split(/\r?\n/u);
+
+      return lines;
+    };
 
     for (const rule of PUBLIC_HYGIENE_RULES) {
       if (isExemptFromRule(entry.file, rule.id)) continue;
 
-      for (const violation of rule.check(entry.file, lines, context)) {
+      if (!mayMatchRule(rule.id, entry.file, entry.text, context)) continue;
+
+      for (const violation of rule.check(entry.file, getLines(), context)) {
         violations.push(violation);
       }
     }

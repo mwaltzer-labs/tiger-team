@@ -53,16 +53,16 @@ function loadCommittedSnapshot(): ResolvedConfigSnapshot {
 }
 
 describe("resolved config snapshot", () => {
-  it("matches the committed resolved.json against live configuration", () => {
+  it("matches the committed resolved.json against live configuration", async () => {
     const committed = loadCommittedSnapshot();
-    const live = collectResolvedSnapshot(repoRoot);
+    const live = await collectResolvedSnapshot(repoRoot);
     const comparison = compareResolvedSnapshots(committed, live);
 
     assert.deepEqual(comparison, { ok: true, diffs: [] });
 
     const stdout = createMemoryWriter();
     const stderr = createMemoryWriter();
-    const exitCode = runCli(["--root", repoRoot], repoRoot, stdout.writer, stderr.writer);
+    const exitCode = await runCli(["--root", repoRoot], repoRoot, stdout.writer, stderr.writer);
 
     assert.equal(exitCode, 0);
     assert.equal(stderr.output(), "");
@@ -79,7 +79,7 @@ describe("resolved config snapshot", () => {
     ]);
   });
 
-  it("is deterministic and contains no checkout-specific paths or generated file lists", () => {
+  it("is deterministic and contains no checkout-specific paths or generated file lists", async () => {
     const committedText = readFileSync(committedSnapshotPath, "utf8");
     const committed = loadCommittedSnapshot();
     const realRoot = realpathSync(repoRoot);
@@ -102,8 +102,8 @@ describe("resolved config snapshot", () => {
       assert.equal(Object.hasOwn(entry ?? {}, "files"), false);
     }
 
-    const first = serializeResolvedSnapshot(collectResolvedSnapshot(repoRoot));
-    const second = serializeResolvedSnapshot(collectResolvedSnapshot(repoRoot));
+    const first = serializeResolvedSnapshot(await collectResolvedSnapshot(repoRoot));
+    const second = serializeResolvedSnapshot(await collectResolvedSnapshot(repoRoot));
 
     assert.equal(first, second);
     assert.equal(first, committedText);
@@ -382,7 +382,7 @@ describe("resolved config snapshot", () => {
     });
   });
 
-  it("exits non-zero on drift or missing snapshot and round-trips via --write", () => {
+  it("exits non-zero on drift or missing snapshot and round-trips via --write", async () => {
     const tempDir = mkdtempSync(path.join(os.tmpdir(), "tiger-resolved-test-"));
 
     try {
@@ -390,7 +390,7 @@ describe("resolved config snapshot", () => {
       const missingOut = createMemoryWriter();
       const missingErr = createMemoryWriter();
 
-      const missingCode = runCli(
+      const missingCode = await runCli(
         ["--root", repoRoot, "--snapshot", missingPath],
         repoRoot,
         missingOut.writer,
@@ -429,7 +429,7 @@ describe("resolved config snapshot", () => {
       const driftOut = createMemoryWriter();
       const driftErr = createMemoryWriter();
 
-      const driftCode = runCli(
+      const driftCode = await runCli(
         ["--root", repoRoot, "--snapshot", driftedPath],
         repoRoot,
         driftOut.writer,
@@ -448,7 +448,7 @@ describe("resolved config snapshot", () => {
       const writeOut = createMemoryWriter();
       const writeErr = createMemoryWriter();
 
-      const writeCode = runCli(
+      const writeCode = await runCli(
         ["--write", "--root", repoRoot, "--snapshot", writePath],
         repoRoot,
         writeOut.writer,
@@ -462,7 +462,7 @@ describe("resolved config snapshot", () => {
       const verifyOut = createMemoryWriter();
       const verifyErr = createMemoryWriter();
 
-      const verifyCode = runCli(
+      const verifyCode = await runCli(
         ["--root", repoRoot, "--snapshot", writePath],
         repoRoot,
         verifyOut.writer,

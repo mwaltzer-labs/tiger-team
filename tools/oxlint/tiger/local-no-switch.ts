@@ -7,12 +7,13 @@ function isTestFile(filename: string): boolean {
 }
 
 const noSwitch = defineRule({
-  create(context) {
-    if (isTestFile(context.filename)) {
-      return {};
-    }
-
+  createOnce(context) {
     return {
+      before() {
+        if (isTestFile(context.filename)) {
+          return false;
+        }
+      },
       SwitchStatement(node) {
         context.report({ messageId: "noSwitch", node });
       },

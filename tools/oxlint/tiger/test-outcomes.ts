@@ -766,12 +766,13 @@ function isCauseInspectionReference(identifier: ESTree.Node, context: Context): 
 }
 
 const exactOutcome = defineRule({
-  create(context) {
-    if (!TEST_FILE_PATTERN.test(context.filename)) {
-      return {};
-    }
-
+  createOnce(context) {
     return {
+      before() {
+        if (!TEST_FILE_PATTERN.test(context.filename)) {
+          return false;
+        }
+      },
       CallExpression(node) {
         const selfCompare = selfCompareAssertionHit(node, context);
 

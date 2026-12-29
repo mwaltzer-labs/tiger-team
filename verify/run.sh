@@ -52,9 +52,14 @@ def handle_termination(signum, _frame):
 # read-only checks concurrently until a command outside these lists runs.
 EXACT_ROOT_REUSABLE = frozenset({
     ("npm", "run", "check:docs"),
+    ("npm", "run", "check:public-hygiene"),
+    ("npm", "run", "check:resolved"),
     ("npm", "run", "typecheck"),
     ("node", "tools/infra-contract/check.ts"),
     ("node", "scripts/build-loot-guide.ts", "--check"),
+    ("luacheck", "--no-cache", "--config", ".luacheckrc", "addon/TigerQuartermaster"),
+    ("bash", "-euo", "pipefail", "-c", "git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error"),
+    ("sh", "-c", 'test -z "$(gofmt -l tools/qm-uploader/internal tools/qm-uploader/cmd)"'),
 })
 
 PREFIX_ROOT_REUSABLE = (
@@ -72,6 +77,7 @@ PREFIX_ANY_CWD_REUSABLE = (
     (("go", "test"), {"-C", "--C", "-run", "--run", "-test.run", "--test.run", "-skip", "--skip", "-test.skip", "--test.skip", "-parallel", "-count", "-json", "--json", "-test.json", "--test.json"}),
     (("go", "vet"), {"-C", "--C"}),
     (("actionlint",), {"-config-file"}),
+    (("shellcheck",), {"--severity", "-S", "-x", "-e"}),
     (("python3", "-m", "unittest"), {"-s", "-p"}),
     (("sh", "-n"), set()),
 )
@@ -363,10 +369,73 @@ def unwrap_addon_wrapper(argv):
     return inner, timeout_s
 
 
-def canonical_argv(argv):
-    if argv == ("lua", "addon/test/client.test.lua"):
+AGENT_TYPES_CHECK = ("npm", "run", "types", "--workspace", "@tiger/agent")
+AGENT_TYPES_IMMUNE_PROGRAMS = frozenset({"actionlint", "lua", "luac", "luacheck", "go", "shellcheck"})
+
+
+def canonical_argv(argv, cwd=None):
+    if cwd is None and argv == ("lua", "addon/test/client.test.lua"):
         return ("lua", "addon/test/client.test.lua", ADDON_ROOT_ARG)
+    if parse_node_test(argv) is not None:
+        out = [argv[0]]
+        i = 1
+        while i < len(argv):
+            arg = argv[i]
+            if arg in ("--", "-") or not arg.startswith("-"):
+                out.extend(argv[i:])
+                break
+            raw_flag, sep, val = arg.partition("=")
+            flag = f"--{raw_flag[2:].replace('_', '-')}" if raw_flag.startswith("--") else raw_flag
+            if flag in ("--test-name-pattern", "--test-skip-pattern"):
+                if sep:
+                    out.append(f"{flag}={val}")
+                    i += 1
+                elif i + 1 < len(argv):
+                    out.append(f"{flag}={argv[i + 1]}")
+                    i += 2
+                else:
+                    out.append(arg)
+                    i += 1
+            elif (
+                not sep
+                and flag not in ("--test", "--test-only")
+                and i + 1 < len(argv)
+                and not argv[i + 1].startswith("-")
+                and flag in node_value_flags()
+            ):
+                out.append(arg)
+                out.append(argv[i + 1])
+                i += 2
+            else:
+                out.append(arg)
+                i += 1
+        return tuple(out)
     return argv
+
+
+def unaffected_by_agent_types(key):
+    argv, _, cwd = key
+    if not argv:
+        return False
+    program = os.path.basename(argv[0])
+    if program in AGENT_TYPES_IMMUNE_PROGRAMS:
+        return True
+    if argv[:2] == ("sh", "-n") or argv == ("sh", "-c", 'test -z "$(gofmt -l tools/qm-uploader/internal tools/qm-uploader/cmd)"'):
+        return True
+    if argv == ("bash", "-euo", "pipefail", "-c", "git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error"):
+        return True
+    if cwd is None and parse_node_test(argv) is not None:
+        files = test_files(argv[1:], cwd)
+        return bool(files) and all(file == "apps/bot/test/core/data.test.ts" for file in files)
+    return False
+
+
+def invalidate_passed(passed, argv, cwd):
+    if cwd is None and argv == AGENT_TYPES_CHECK:
+        for key in [k for k in passed if not unaffected_by_agent_types(k)]:
+            passed.pop(key, None)
+        return
+    passed.clear()
 
 
 def timeout_covered(previous, current):
@@ -1709,7 +1778,7 @@ try:
         for check in load(family, specs[family]):
             argv, env, cwd = check
             inner_argv, timeout_s = unwrap_addon_wrapper(argv) if cwd is None else (argv, None)
-            canon_argv = canonical_argv(inner_argv) if cwd is None else inner_argv
+            canon_argv = canonical_argv(inner_argv, cwd)
             if skip_covered and covered_by_ci(family, canon_argv, env, cwd, addon_job):
                 covered.append(check)
                 continue
@@ -1722,7 +1791,7 @@ try:
             if ro:
                 record_timeout(passed, key, timeout_s)
             else:
-                passed.clear()
+                invalidate_passed(passed, canon_argv, cwd)
 
     tracker = ReportTracker(report_path, shard_label, expected_families, plan)
 
