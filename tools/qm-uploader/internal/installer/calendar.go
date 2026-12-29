@@ -461,9 +461,9 @@ func readRetry(w *watcher, now time.Time, failures int, err error) time.Time {
 
 // Older installers stored the sequence only in the game files. Save it before
 // a key or folder change clears them. A state error must never prevent cleanup.
-func (i *Installer) withdrawCalendar(clients []string, revoked bool) error {
+func (i *Installer) withdrawCalendar(clients []string, revoked bool, inboxErr error) error {
 	if len(clients) == 0 && !revoked {
-		return nil
+		return inboxErr
 	}
 	state, err := i.Store.LoadCalendarState()
 	if err == nil {
@@ -478,7 +478,7 @@ func (i *Installer) withdrawCalendar(clients []string, revoked bool) error {
 			err = i.Store.SaveCalendarState(state)
 		}
 	}
-	return errors.Join(err, clearCalendarClients(clients), i.clearFeeds(clients))
+	return i.clearFeeds(clients, revoked, errors.Join(inboxErr, err, clearCalendarClients(clients)))
 }
 
 // clearCalendarFiles replaces CalendarData.lua of each known client with comments only. The file holds the signups and

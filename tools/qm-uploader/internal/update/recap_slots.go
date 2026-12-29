@@ -3,7 +3,6 @@ package update
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -50,16 +49,8 @@ func PublishRecaps(client string, summary combatlog.Summary) error {
 	}
 	defer release()
 	folder := filepath.Join(base, "AddOns", addonFolder)
-	if err := safeFolder(client, folder, false); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err := recoverSwap(base, folder, filepath.Join(base, InstallerSwap.Backup)); err != nil {
-			return err
-		}
-		if err := safeFolder(client, folder, false); err != nil {
-			return ErrNoAddon
-		}
+	if err := recoverCourierAddon(client, folder); err != nil {
+		return err
 	}
 	var existing []combatlog.Pull
 	slots, floor, err := courierRing(client, recapFiles(client, nil, false), func(data []byte) {

@@ -79,6 +79,23 @@ func courierRing(client string, files []inboxFile, visit func([]byte)) ([]courie
 	return slots, floor, nil
 }
 
+// The caller holds the client lock for recovery and publication.
+func recoverCourierAddon(client, folder string) error {
+	base := filepath.Join(client, "Interface")
+	if err := safeFolder(client, folder, false); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := recoverSwap(base, folder, filepath.Join(base, InstallerSwap.Backup)); err != nil {
+			return err
+		}
+		if err := safeFolder(client, folder, false); err != nil {
+			return ErrNoAddon
+		}
+	}
+	return nil
+}
+
 // PublishSync reserves the sequence under the client lock. The envelope is the
 // last rename so a client cannot see it before its persistent files are ready.
 func PublishSync(client string, files map[string][]byte, reserve func(int64) ([]byte, error)) error {
@@ -95,7 +112,7 @@ func PublishSync(client string, files map[string][]byte, reserve func(int64) ([]
 		return errors.New("no sync slot is installed")
 	}
 	folder := filepath.Join(client, "Interface", "AddOns", addonFolder)
-	if err := safeFolder(client, folder, false); err != nil {
+	if err := recoverCourierAddon(client, folder); err != nil {
 		return err
 	}
 	var writes []inboxFile

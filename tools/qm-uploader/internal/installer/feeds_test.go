@@ -361,6 +361,12 @@ func TestSyncSlotsGearResistanceSets(t *testing.T) {
 }
 
 func TestSyncSlotsRetryOnlyTheOriginalBoundCommand(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%t", conflict), func(t *testing.T) { checkFeedRetry(t, conflict) })
+	}
+}
+
+func checkFeedRetry(t *testing.T, conflict bool) {
 	i, clients, _, w, now := calendarPC(t)
 	path := savedFile(clients[0], "owner")
 	writeTestFile(t, path, feedSave(testBinding))
@@ -412,22 +418,27 @@ func TestSyncSlotsRetryOnlyTheOriginalBoundCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	read.feeds[0].binding = testBinding
-	original := read.feeds[0].body
-	read.feeds[0].body = []byte(`{"command_id":"a","op":"clear_goal"}`)
-	if err := send(now.Add(2 * time.Minute)); err != nil {
-		t.Fatal(err)
+	wantCalls := int32(2)
+	if conflict {
+		wantCalls = 1
+		original := read.feeds[0].body
+		read.feeds[0].body = []byte(`{"command_id":"a","op":"clear_goal"}`)
+		if err := send(now.Add(2 * time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if calls.Load() != 1 {
+			t.Fatal("retried early or under another identity")
+		}
+		read.feeds[0].body = original
 	}
-	if calls.Load() != 1 {
-		t.Fatal("retried early or under another identity")
-	}
-	read.feeds[0].body = original
 	if err := send(now.Add(2 * time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if err := send(now.Add(3 * time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 1 || state.Receipts["a"].Outcome != "refused" || !state.Pending {
+	state, err = i.Store.LoadFeeds()
+	if err != nil || calls.Load() != wantCalls || state.Receipts["a"].Outcome != "refused" || !state.Pending {
 		t.Fatal("lost refusal")
 	}
 }

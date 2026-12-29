@@ -75,23 +75,27 @@ func benchQueue(db *lua.Table) []benchSpan {
 	return spans
 }
 
-func (s *Syncer) sendBench(ctx context.Context, ob *Outbox) (bool, error) {
-	changed := false
-	if len(ob.bench) == 0 {
-		return changed, nil
-	}
+func (s *Syncer) benchClient() (*api.Client, error) {
 	c, ok := s.API.(*api.Client)
 	cfg, err := s.Store.LoadConfig()
 	if err != nil {
-		return changed, err
+		return nil, err
 	}
 	member, err := s.Store.LoadInstaller()
 	if err != nil && !errors.Is(err, config.ErrNoKey) {
-		return changed, err
+		return nil, err
 	}
 	if !ok || c == nil || c.Token != cfg.Token || c.Token == member.UpdateKey || c.Unauthorized() {
-		return changed, errors.New("bench commands need an active officer link")
+		return nil, errors.New("bench commands need an active officer link")
 	}
+	return c, nil
+}
+
+func (s *Syncer) sendBench(ctx context.Context, c *api.Client, ob *Outbox) (bool, error) {
+	if len(ob.bench) == 0 {
+		return false, nil
+	}
+	changed := false
 	receipts := s.Store.LoadState().BenchReceipts[ob.InstallID]
 	if receipts == nil {
 		receipts = map[string]config.FeedReceipt{}

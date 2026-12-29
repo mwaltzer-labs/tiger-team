@@ -367,6 +367,9 @@ func Prepare(raw []byte, receipts []Export, now time.Time) (Prepared, error) {
 	return Prepared{Revision: s.Revision, ReceiptsRevision: receiptsRevision, value: value}, nil
 }
 
+// Table returns the prepared table. After Marshal it includes the same sequence as the file.
+func (p Prepared) Table() map[string]any { return p.value }
+
 // Marshal writes CalendarData.lua with seq, which must be in [1, MaxSeq].
 func (p Prepared) Marshal(seq int64) ([]byte, error) {
 	if p.value == nil {

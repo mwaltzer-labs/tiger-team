@@ -14,6 +14,7 @@ import (
 	"tigerteam.gg/qm-uploader/internal/calendar"
 	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/lua"
+	"tigerteam.gg/qm-uploader/internal/membercraft"
 )
 
 const bankPath = "/api/addon/guild-bank"
@@ -21,13 +22,16 @@ const bankPath = "/api/addon/guild-bank"
 var feedID = regexp.MustCompile("^[A-Za-z0-9_-]{1,80}$")
 
 type feedCommand struct {
-	id, binding, path string
-	body              []byte
+	id, binding, path         string
+	body                      []byte
+	shareOwner, withdrawOwner string
+	priorShareRequired        bool
 }
 
 // Read only the queues. Inventory and local reagent tables have no wire form.
 func feedCommands(root map[any]lua.Span) []feedCommand {
 	var commands []feedCommand
+	members := membercraft.ReadGuildMembership(root["guild_sync"])
 	seen := map[string]bool{}
 	for _, domain := range []string{"bounties", "strategies", "ledger", "guild_bank"} {
 		table := root[domain].Fields()
@@ -47,9 +51,15 @@ func feedCommands(root map[any]lua.Span) []feedCommand {
 				return nil
 			}
 			seen[id] = true
+			if domain == "guild_bank" {
+				name, _ := row["character"].String()
+				if _, ok := members.Character(name, row["realm"]); !ok {
+					continue
+				}
+			}
 			path, body := feedBody(domain, id, row)
 			if path != "" {
-				commands = append(commands, feedCommand{id, binding, path, body})
+				commands = append(commands, feedCommand{id: id, binding: binding, path: path, body: body})
 			}
 		}
 	}
@@ -154,6 +164,8 @@ func (i *Installer) sendFeedCommands(ctx context.Context, c *api.Client, w *watc
 		state.BindingID = binding
 		state.Receipts = map[string]config.FeedReceipt{}
 	}
+	var sendErr error
+	blocked := map[string]bool{}
 	for _, path := range w.files {
 		bound, ok := w.bound[path]
 		if !ok || !boundTo(orders, bound) {
@@ -169,19 +181,29 @@ func (i *Installer) sendFeedCommands(ctx context.Context, c *api.Client, w *watc
 			if cmd.binding != binding {
 				continue
 			}
-			digest := keyID(cmd.path + string(cmd.body))
 			receipt, known := state.Receipts[cmd.id]
-			if cmd.path == lockoutPath && receipt.Digest != digest {
-				receipt, known = config.FeedReceipt{}, false
+			if cmd.priorShareRequired && (receipt.SharedOwner == "" || (cmd.withdrawOwner != "" && receipt.SharedOwner != cmd.withdrawOwner)) {
+				continue
 			}
-			if known && (receipt.Digest != digest || receipt.Outcome != "") {
+			digest := keyID(cmd.path + string(cmd.body) + cmd.shareOwner)
+			if known && receipt.Digest != digest && cmd.path == lockoutPath {
+				receipt, known = config.FeedReceipt{SharedOwner: receipt.SharedOwner}, false
+			}
+			if known && receipt.Digest != digest && receipt.Outcome == "" {
+				receipt.Outcome, receipt.At, receipt.RetryAt = "refused", now, time.Time{}
+				state.Receipts[cmd.id], state.Pending = receipt, true
+				if err := i.Store.SaveFeeds(*state); err != nil {
+					return errors.Join(sendErr, err)
+				}
+			}
+			if receipt.Outcome != "" || blocked[cmd.path] {
 				continue
 			}
 			if now.Before(receipt.RetryAt) {
-				if cmd.path == lockoutPath {
-					continue
+				if cmd.path != lockoutPath {
+					blocked[cmd.path] = true
 				}
-				return nil
+				continue
 			}
 			sender := c
 			if cmd.path == bankPath {
@@ -194,20 +216,21 @@ func (i *Installer) sendFeedCommands(ctx context.Context, c *api.Client, w *watc
 				}
 				sender, err = i.NewClient(cfg.Token)
 				if err != nil {
-					return err
+					return errors.Join(sendErr, err)
 				}
+				defer sender.HTTP.CloseIdleConnections()
 				if sender.Token != cfg.Token {
-					return errors.New("invalid officer client")
+					return errors.Join(sendErr, errors.New("invalid officer client"))
 				}
 			}
 			if !w.savesUnchanged(map[string]config.FileSignature{path: w.previous[path]}) {
-				return errSaveChanged
+				return errors.Join(sendErr, errSaveChanged)
 			}
 			receipt.Digest, receipt.At = digest, now
 			if !known {
 				state.Receipts[cmd.id] = receipt
 				if err := i.Store.SaveFeeds(*state); err != nil {
-					return err
+					return errors.Join(sendErr, err)
 				}
 			}
 			result, err := sender.FeedAction(ctx, cmd.path, cmd.body)
@@ -216,14 +239,20 @@ func (i *Installer) sendFeedCommands(ctx context.Context, c *api.Client, w *watc
 				delay := time.Minute
 				if errors.As(err, &refusal) {
 					if refusal.Status == 401 && sender == c {
-						return errCalendarRevoked
+						return errors.Join(sendErr, errCalendarRevoked)
+					}
+					if cmd.path == lockoutPath && refusal.Status == 403 {
+						delay = 15 * time.Minute
 					}
 					delay = max(delay, refusal.RetryAfter)
 				}
 				receipt.RetryAt = now.Add(delay)
 			} else {
-				receipt.Outcome = result
+				receipt.Outcome, receipt.RetryAt = result, time.Time{}
 				if cmd.path == lockoutPath {
+					if result == "applied" {
+						receipt.SharedOwner = cmd.shareOwner
+					}
 					w.nextFeed = time.Time{}
 				} else {
 					state.Pending = true
@@ -231,12 +260,15 @@ func (i *Installer) sendFeedCommands(ctx context.Context, c *api.Client, w *watc
 			}
 			state.Receipts[cmd.id] = receipt
 			if saveErr := i.Store.SaveFeeds(*state); saveErr != nil {
-				return saveErr
+				return errors.Join(sendErr, err, saveErr)
 			}
 			if err != nil {
-				return err
+				sendErr = errors.Join(sendErr, err)
+				if cmd.path != lockoutPath {
+					blocked[cmd.path] = true
+				}
 			}
 		}
 	}
-	return nil
+	return sendErr
 }

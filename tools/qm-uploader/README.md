@@ -79,6 +79,7 @@ Each folder is a LoadOnDemand addon. A compatible reader can load each folder on
 The companion uses empty slots first. Then it replaces the oldest update on disk.
 If WoW has loaded all twelve, reload the interface to read the persistent files.
 The six `TigerTeamCalSlot` folders still carry identical copies of the calendar for older readers.
+The live `slices.calendar` table has the same `seq`, `generated_at`, `receipts_revision` and `receipts` as `CalendarData.lua`.
 
 Each new slot sets `TigerQuartermasterSync` in `Data.lua`. The table has `schema = 1`,
 a local `seq`, the separate `server_seq`, `slices`, `binding_id`, and `receipts`.
@@ -100,7 +101,10 @@ The companion saves the local sequence before it writes the files and advances t
 | guild_bank | `GuildBankData.lua` | `TigerQuartermasterGuildBankData` |
 
 The ledger includes personal attendance and loot incidents. A member key refusal (HTTP 401), a key change,
-or a confirmed `forget` clears the private files and snapshots. The companion keeps the public market and news files.
+or a confirmed `forget` clears the private files and snapshots. This includes `RecapData.lua` and
+`TigerTeamRecapSlot1` through `TigerTeamRecapSlot20`. If a folder is read-only, restore write access.
+The companion keeps the old key ID and client list for the next cleanup attempt.
+It keeps the public market and news files.
 It keeps sequence numbers and withdrawal markers to prevent old data from returning.
 
 ## Read a local pull during play
@@ -165,11 +169,17 @@ A slot maps each settled ID to `applied` or `refused` in `receipts`. Check the b
 | `bounties` | `complete_run` | `run_id` |
 | `strategies` | `mark_boss_ready` | `raid_id`, `boss` |
 | `ledger` | `set_my_character_spec` | `character_id`, `version`, `spec`, optional `role` |
-| `guild_bank` | `stock` | `character`, `designated = true`, `reagents` with `item_id` and `count` |
+| `guild_bank` | `stock` | `character`, optional `realm`, `designated = true`, `reagents` with `item_id` and `count` |
 
 Submit a spec change before the lock. Use the version from the current profile.
 The linked uploader sends bank stock with the officer token only. The bank route replaces the designated snapshot.
-It accepts only the three stock fields. The command ID stays on the PC. Personal alt bags and reagent tables stay local.
+The server receives only `character`, `designated` and `reagents`. The command ID stays on the PC.
+Personal alt bags and reagent tables stay local.
+
+For bank stock and lockout shares, save the optional `realm` beside the character name.
+The companion checks the name and realm against the last complete `guild_sync.members` list before each upload or retry.
+Without `realm`, exactly one guild character must have that name. If the list is missing or invalid, uploads pause.
+The realm and roster stay on the PC.
 
 Save resistance sets with a new `scanned_at` time in the character's `gear.own` observation.
 The optional `resistance_sets` list has up to 12 unique names. Each entry has `name`, `fire`, `nature`, `frost`,
@@ -184,7 +194,7 @@ Use the current work order binding ID in place of the example.
 TigerQuartermasterDB.lockouts = {
     v = 1, binding_id = "current-binding",
     queue = {
-        { character_name = "Alder", shared = true, lockouts = {
+        { character_name = "Alder", realm = "Forever", shared = true, lockouts = {
             { instance_name = "Cave", lockout_id = "a-1", reset_at = 1795654800,
               max_players = 10, killed_bosses = { "Bear" } },
         } },
@@ -197,8 +207,10 @@ The companion sends only the last row for each character to `POST /api/addon/loc
 Use a positive integer or text for the ID and Unix seconds for the reset. Use at most 100 instances,
 100 players per instance and 100 boss names per instance. Keep each request within 32 KiB.
 The PC saves a digest for each character. A changed row replaces the old receipt.
+If the server returns HTTP 403, the companion waits at least 15 minutes before it tries again.
 Set `shared = false` to withdraw a list. The companion sends withdrawals first with an empty list,
-even if a previous share is waiting for a retry. Deleting a row does not withdraw it.
+even if a previous share is waiting for a retry. After a character leaves the guild, the companion can withdraw
+only a list that this PC recorded as shared for that character and binding. Deleting a row does not withdraw it.
 A member key refusal (401) or a confirmed `forget` clears the receipts, `LockoutData.lua` and member slots.
 
 ### Officer bench minutes
@@ -215,6 +227,7 @@ TigerQuartermasterDB.bench = {
 ```
 
 Only the uploader sends these rows to `POST /api/addon/bench`. It uses the officer token.
+If the bench request fails, the uploader still requests the current officer data and reports the error.
 Omit `raid_id` only when one official raid is in progress. Use the full confirmed name.
 Use whole minutes from the scheduled start. Start at 0 or later and end after the start, by minute 600.
 Use a new ID to replace a span. Keep the original ID and fields for a retry.

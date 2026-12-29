@@ -47,6 +47,13 @@ func (s *Syncer) SyncFile(ctx context.Context, path string) (Result, error) {
 		return Result{}, err
 	}
 
+	var officer *api.Client
+	if len(ob.bench) > 0 {
+		officer, err = s.benchClient()
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	var res Result
 	source := stateSource{ob.InstallID, ob.AddonVersion}
 
@@ -97,30 +104,36 @@ func (s *Syncer) SyncFile(ctx context.Context, path string) (Result, error) {
 		acked = r.AckedSeq
 	}
 
-	benchChanged, benchErr := s.sendBench(ctx, ob)
-	if benchErr != nil && reply == nil {
-		return res, errors.Join(gapErr, benchErr)
+	saveAck := func(seq int64) error {
+		res.Acked = seq
+		err := s.Store.UpdateState(func(st *config.State) { st.Acked[ob.InstallID] = seq })
+		if err != nil {
+			s.clearStateETags()
+		}
+		return err
 	}
-	if reply == nil || (benchChanged && benchErr == nil) {
+	if reply != nil {
+		if err := saveAck(reply.AckedSeq); err != nil {
+			return res, errors.Join(gapErr, err)
+		}
+	}
+	benchChanged, benchErr := s.sendBench(ctx, officer, ob)
+	if reply == nil || benchChanged || benchErr != nil {
 		s.ensureDataFileForConditional(source)
 		r, err := s.API.State(ctx, ob.InstallID, ob.AddonVersion)
-
 		if err != nil {
-			return res, err
+			return res, errors.Join(gapErr, benchErr, err)
 		}
-
 		if r.NotModified {
 			res.Acked = acked
-			return res, nil
+			return res, errors.Join(gapErr, benchErr)
+		}
+		if reply == nil || r.AckedSeq > res.Acked {
+			if err := saveAck(r.AckedSeq); err != nil {
+				return res, errors.Join(gapErr, benchErr, err)
+			}
 		}
 		reply = &r
-	}
-
-	res.Acked = reply.AckedSeq
-
-	if err := s.Store.UpdateState(func(st *config.State) { st.Acked[ob.InstallID] = reply.AckedSeq }); err != nil {
-		s.clearStateETags()
-		return res, errors.Join(gapErr, benchErr, err)
 	}
 
 	res.Wrote, err = s.writeState(*reply, source)

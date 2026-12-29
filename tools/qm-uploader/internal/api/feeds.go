@@ -61,6 +61,10 @@ func (c *Client) FeedAction(ctx context.Context, path string, body []byte) (stri
 		}
 		return "applied", nil
 	case 400, 403, 409:
+		// An old officer scan can temporarily prevent lockout ownership checks.
+		if path == "/api/addon/lockouts" && status == http.StatusForbidden {
+			return "", &Error{Status: status, RetryAfter: retry}
+		}
 		return "refused", nil
 	default:
 		return "", &Error{Status: status, RetryAfter: retry}

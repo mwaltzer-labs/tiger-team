@@ -596,7 +596,7 @@ func (i *Installer) syncMemberOrders(ctx context.Context, c *api.Client, w *watc
 				i.memberRefused()
 			}
 			// The calendar holds signups and receipts of the member, so it goes at once.
-			err = errors.Join(err, i.withdrawCalendar(w.clients, true))
+			err = errors.Join(err, i.withdrawCalendar(w.clients, true, nil))
 		}
 	}
 	if changed || err != nil {
@@ -797,7 +797,6 @@ func (i *Installer) clearPreviousKey(saved config.InstallerConfig) error {
 	if prior.KeyID == "" || prior.KeyID == keyID(saved.UpdateKey) {
 		return nil
 	}
-	clients := appendUnique(i.knownClients(saved), prior.Clients)
-	_, err = i.withdrawOrders(clients, time.Now())
+	_, err = i.withdrawSelected(saved, time.Now())
 	return err
 }

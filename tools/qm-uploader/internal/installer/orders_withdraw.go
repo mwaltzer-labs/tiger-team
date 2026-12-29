@@ -94,6 +94,7 @@ func recoverInboxEpoch(clients []string, floor int64) (int64, error) {
 // private orders the next time that the board opens. The caller holds the
 // installer lock. Both parts run, and both errors are returned.
 func (i *Installer) withdrawOrders(clients []string, now time.Time) (config.OrdersState, error) {
+	clients = i.withFeedClients(clients)
 	state, err := i.revokeOrdersState(now)
 	if err != nil && state.Withdrawn == 0 {
 		// The state could not be read or saved, and no epoch of it is known.
@@ -104,7 +105,7 @@ func (i *Installer) withdrawOrders(clients []string, now time.Time) (config.Orde
 	}
 	clearErr := i.clearOrderWithdrawals(clients, &state, withdrawalOf(&state), err == nil)
 	// CalendarData.lua holds signups and receipts of the member, so it goes with the orders.
-	return state, errors.Join(err, clearErr, i.withdrawCalendar(clients, true))
+	return state, i.withdrawCalendar(clients, true, errors.Join(err, clearErr))
 }
 
 // clearOrderWithdrawals retries a wildcard withdrawal if cleanup finds a
@@ -185,7 +186,7 @@ func (i *Installer) clearPreviousInboxes(saved config.InstallerConfig, current [
 		}
 	}
 	// CalendarData.lua and the courier slots of the abandoned folder hold signups and receipts too.
-	return errors.Join(clearInboxes(left, "", "", withdrawalOf(&state)), i.withdrawCalendar(left, false))
+	return i.withdrawCalendar(left, false, clearInboxes(left, "", "", withdrawalOf(&state)))
 }
 
 // keepEpochFloor is the last step of forget. The private state goes, and only

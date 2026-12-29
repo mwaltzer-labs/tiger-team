@@ -137,7 +137,7 @@ func TestLockoutMemberReceiptWithdrawalAndRevocation(t *testing.T) {
 func TestLockoutValidationAndOfficerIsolation(t *testing.T) {
 	for _, change := range [][2]string{{"true", "1"}, {"1795654800", "0"}, {`"a-1"`, "-1"}, {"=10", "=101"}, {`{"Bear"}`, `{""}`}, {`"Cave"`, `" "`}} {
 		root, err := lua.Root([]byte(lockoutSave(strings.Replace(lockoutRow, change[0], change[1], 1))), saveVariable)
-		if err != nil || len(lockoutCommands(root["lockouts"])) != 0 {
+		if err != nil || len(lockoutCommands(root)) != 0 {
 			t.Fatalf("invalid lockout: %v %v", change, err)
 		}
 	}
@@ -293,7 +293,12 @@ func TestFeedLockoutRetryChecksRoster(t *testing.T) {
 			if err := runSavedFeeds(t, i, clients, save, now.Add(time.Second)); err != nil || calls.Load() != 1 {
 				t.Fatal("missing backoff")
 			}
-			later := now.Add(time.Hour)
+			if status == 403 {
+				if err := runSavedFeeds(t, i, clients, save, now.Add(14*time.Minute)); err != nil || calls.Load() != 1 {
+					t.Fatal("retried before the ownership delay")
+				}
+			}
+			later := now.Add(15 * time.Minute)
 			if err := runSavedFeeds(t, i, clients, strings.Replace(save, "alder-forever", "other-forever", 1), later); err != nil || calls.Load() != 1 {
 				t.Error("retried after departure")
 			}

@@ -147,7 +147,40 @@ func (m guildMembership) ownerKey(key any) (owner, realm string, ok bool) {
 	return owner, realm, m[owner].IsTrue()
 }
 
-func readGuildMembership(span lua.Span) guildMembership {
+// Character resolves the saved name and optional realm. A valid name without
+// a match can identify a previous share, but cannot authorize a new upload.
+func (m guildMembership) Character(name string, realm lua.Span) (string, bool) {
+	if name == "" || strings.Contains(name, "-") || !validText(name, 48) {
+		return "", false
+	}
+	name = fold(name)
+	if !realm.IsNil() {
+		r, ok := realm.String()
+		if !ok {
+			return "", false
+		}
+		owner, _, member := m.ownerKey(name + "-" + fold(r))
+		return owner, member
+	}
+	match := ""
+	for key := range m {
+		owner, _, member := m.ownerKey(key)
+		if !member || !strings.HasPrefix(owner, name+"-") {
+			continue
+		}
+		if match != "" {
+			return "", false
+		}
+		match = owner
+	}
+	if match == "" {
+		return name, false
+	}
+	return match, true
+}
+
+// ReadGuildMembership checks the version and guild of the saved roster.
+func ReadGuildMembership(span lua.Span) guildMembership {
 	fields := span.Fields()
 	if v, ok := fields["v"].Integer(); !ok || v != 1 {
 		return nil
@@ -174,7 +207,7 @@ func Decode(root map[any]lua.Span) (Source, error) {
 		return Source{}, errors.New("the saved addon data has no valid install ID")
 	}
 	out := Source{InstallID: id}
-	members := readGuildMembership(root["guild_sync"])
+	members := ReadGuildMembership(root["guild_sync"])
 	if len(members) == 0 {
 		return out, nil
 	}

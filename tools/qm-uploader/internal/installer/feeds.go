@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,6 +46,26 @@ type feedExport struct {
 	slices map[string]any
 }
 
+// Only a duty macro can have line breaks. Keep each break between pipe
+// characters so that two unsafe lines cannot form a valid pair.
+func checkFeedText(name string, value map[string]any) error {
+	duties, ok := value["duties"].([]any)
+	if name == "strategies" && ok {
+		value = maps.Clone(value)
+		duties = slices.Clone(duties)
+		value["duties"] = duties
+		for n, item := range duties {
+			row, _ := item.(map[string]any)
+			if macro, ok := row["macro"].(string); ok && strings.Contains(macro, "\n") {
+				checked := maps.Clone(row)
+				checked["macro"] = strings.ReplaceAll(macro, "\n", " ")
+				duties[n] = checked
+			}
+		}
+	}
+	return lua.CheckWowText(value)
+}
+
 func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 	out := feedExport{map[string][]byte{}, map[string]any{}}
 	for name, raw := range b.Slices {
@@ -61,6 +82,9 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 		if decoder.Decode(&value) != nil || value == nil {
 			return out, fmt.Errorf("invalid %s slice", name)
 		}
+		if err := checkFeedText(name, value); err != nil {
+			return out, err
+		}
 		delete(value, "bench_nights_30d")
 		delete(value, "bench_receipts")
 		for _, field := range spec.lists {
@@ -68,29 +92,33 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 				return out, fmt.Errorf("invalid %s list in %s", field, name)
 			}
 		}
+		var limit int
 		switch name {
+		case "calendar":
+			// Only prepareFeedCalendar can add the calendar to a slot.
+			continue
 		case "ledger":
-			if err := lua.CheckWowText(value); err != nil {
-				return out, err
-			}
 			if _, _, err := ledgerdata.Render(raw, now); err != nil {
 				return out, err
 			}
+			limit = ledgerdata.MaxFile
 		case "strategies":
 			if _, err := strategydata.Render(raw, now); err != nil {
 				return out, err
 			}
+			limit = strategydata.MaxFile
+		}
+		if limit != 0 {
 			value["generated_at"] = now.Unix()
-		case "market", "news", "coach", "bounties", "guild_bank", "orders", "lockouts":
-			if err := lua.CheckWowText(value); err != nil {
-				return out, err
-			}
 		}
 		out.slices[name] = value
 		if spec.file != "" {
 			data, err := lua.Marshal(spec.global, value)
 			if err != nil {
 				return out, err
+			}
+			if limit != 0 && len(data) > limit {
+				return out, fmt.Errorf("%s is too large", spec.file)
 			}
 			out.files[spec.file] = data
 		}
@@ -153,6 +181,7 @@ func (i *Installer) prepareFeedCalendar(cal *config.CalendarState, clients []str
 	if err != nil {
 		return prepared, err
 	}
+	out.slices["calendar"] = prepared.Table()
 	cal.Seq = seq
 	return prepared, i.Store.SaveCalendarState(*cal)
 }
@@ -223,10 +252,11 @@ func (i *Installer) syncFeeds(ctx context.Context, c *api.Client, w *watcher, or
 	if err != nil {
 		return false, err
 	}
-	_, hasCalendar := out.slices["calendar"]
+	rawCalendar, hasCalendar := b.Slices["calendar"]
+	hasCalendar = hasCalendar && !bytes.Equal(rawCalendar, []byte("null"))
 	var prepared calendar.Prepared
 	if hasCalendar {
-		prepared, err = i.prepareFeedCalendar(cal, w.clients, b.Slices["calendar"], now, out)
+		prepared, err = i.prepareFeedCalendar(cal, w.clients, rawCalendar, now, out)
 		if err != nil {
 			return true, err
 		}
@@ -259,15 +289,33 @@ func (i *Installer) syncFeeds(ctx context.Context, c *api.Client, w *watcher, or
 	return hasCalendar || state.CalendarUnavailable, errors.Join(sendErr, i.Store.SaveFeeds(state))
 }
 
-func (i *Installer) clearFeeds(clients []string) error {
-	prior, err := i.Store.LoadFeeds()
+// A previous pass can have published to a different client. clearFeeds
+// reports a read error after it tries every known folder.
+func (i *Installer) withFeedClients(clients []string) []string {
+	prior, _ := i.Store.LoadFeeds()
+	return appendUnique(slices.Clone(clients), prior.Clients)
+}
+
+func (i *Installer) clearFeeds(clients []string, revoked bool, err error) error {
+	prior, loadErr := i.Store.LoadFeeds()
+	err = errors.Join(err, loadErr)
 	floor := prior.Seq
 	for _, client := range clients {
 		seq, clearErr := update.ClearFeeds(client, []byte(calendarPlaceholder))
 		floor = max(floor, seq)
 		err = errors.Join(err, clearErr)
+		if revoked {
+			err = errors.Join(err, update.ClearRecaps(client))
+		}
+	}
+	if loadErr != nil {
+		return err
 	}
 	clean := config.FeedState{Seq: floor}
+	if err != nil {
+		// Keep the cleanup targets until all private files have been cleared.
+		clean.KeyID, clean.Clients = prior.KeyID, prior.Clients
+	}
 	if prior.KeyID != "" || floor != prior.Seq || err != nil {
 		err = errors.Join(err, i.Store.SaveFeeds(clean))
 	}

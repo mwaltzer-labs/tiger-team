@@ -11,10 +11,11 @@ import (
 const feedFile = "installer-feeds.json"
 
 type FeedReceipt struct {
-	At      time.Time
-	Digest  string
-	Outcome string
-	RetryAt time.Time `json:",omitzero"`
+	SharedOwner string `json:",omitempty"`
+	At          time.Time
+	Digest      string
+	Outcome     string
+	RetryAt     time.Time `json:",omitzero"`
 }
 
 // Seq is the local courier floor. Cursor and ETag belong to the member on the server.

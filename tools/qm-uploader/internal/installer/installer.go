@@ -377,7 +377,8 @@ func (i *Installer) keepKey(key string, clients []string, withUploader bool) err
 		return err
 	}
 	now := time.Now()
-	if previous.UpdateKey != "" && previous.UpdateKey != key {
+	keyChanged := previous.UpdateKey != "" && previous.UpdateKey != key
+	if keyChanged {
 		prior, err := i.Store.LoadOrdersState()
 		if errors.Is(err, config.ErrOrdersState) || (err == nil && noOrderState(prior)) {
 			// This must run before the caches of the old key go, below: the
@@ -404,10 +405,13 @@ func (i *Installer) keepKey(key string, clients []string, withUploader bool) err
 	// The binding of the same key is not ended here, so it is not named.
 	withdrawal.Bound = ""
 	targets := appendUnique(slices.Clone(clients), i.knownClients(previous))
+	if keyChanged {
+		targets = i.withFeedClients(targets)
+	}
 	clearErr := i.clearOrderWithdrawals(targets, &state, withdrawal, true)
-	if previous.UpdateKey != "" && previous.UpdateKey != key {
+	if keyChanged {
 		// The calendar file and the courier slots hold signups and receipts of the old key.
-		clearErr = errors.Join(clearErr, i.withdrawCalendar(targets, true))
+		clearErr = i.withdrawCalendar(targets, true, clearErr)
 	}
 	if clearErr != nil {
 		return fmt.Errorf("could not withdraw the old member files: %w", clearErr)
@@ -502,9 +506,6 @@ func (i *Installer) Forget(ctx context.Context) error {
 		// from writing in the meantime.
 		clients := i.knownClients(saved)
 		ended, err = i.withdrawOrders(clients, time.Now())
-		for _, client := range clients {
-			err = errors.Join(err, update.ClearRecaps(client))
-		}
 	}
 	err = errors.Join(err, i.Stop(ctx))
 	if i.Store != nil {

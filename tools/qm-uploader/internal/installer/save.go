@@ -60,7 +60,7 @@ func (w *watcher) load(path string, stamp config.FileSignature, parse bool) (*sa
 		default:
 			if !same {
 				s.read.outbox, s.read.err = orders.Decode(root)
-				s.read.feeds = append(lockoutCommands(root["lockouts"]), feedCommands(root)...)
+				s.read.feeds = append(lockoutCommands(root), feedCommands(root)...)
 				s.read.calendar, s.read.calendarErr = calendar.Decode(root)
 			}
 			s.source, s.sourceErr = membercraft.Decode(root)

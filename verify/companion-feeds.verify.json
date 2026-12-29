@@ -1,0 +1,15 @@
+{
+  "family": "companion-feeds",
+  "scope": "Go companion uploads, private files and addon updates. Use the addon development shell.",
+  "promises": [
+    "Lockout shares and bank stock require a complete saved guild roster. Match the realm or require a unique name. Check each retry. A departed character can withdraw only a share that this PC recorded.",
+    "A temporary ownership refusal delays the next lockout attempt. A failed route does not block other routes. A changed command with an open receipt gets a refusal. Bank clients close idle connections.",
+    "Strategy and calendar text cannot contain WoW escapes. Only a duty macro can contain line breaks. The ledger has the local time. The complete ledger and strategy files stay within their size limits.",
+    "The live calendar uses the same checked fields, receipts, revision, generation time and sequence as the saved calendar.",
+    "A key change, a 401 or a confirmed forget clears private files and recap slots. A failed cleanup keeps the old key ID and client list for a retry. Publication recovers an interrupted addon update.",
+    "A bench error does not prevent an officer state refresh. A failed refresh preserves the loot acknowledgement and reports any sequence gap."
+  ],
+  "checks": [
+    ["go", "-C", "tools/qm-uploader", "test", "-p", "1", "-run", "^Test(Feed|Lockout|SyncSlots|PublishSync|Bench|ForgetClearsLocalRecapSlots)", "./internal/installer", "./internal/syncer", "./internal/update"]
+  ]
+}

@@ -6,6 +6,7 @@ import (
 
 	"tigerteam.gg/qm-uploader/internal/calendar"
 	"tigerteam.gg/qm-uploader/internal/lua"
+	"tigerteam.gg/qm-uploader/internal/membercraft"
 )
 
 const lockoutPath = "/api/addon/lockouts"
@@ -63,14 +64,15 @@ func sharedInstances(value lua.Span) ([]instanceLock, bool) {
 }
 
 // A snapshot replaces the previous one for this character. The last saved choice wins.
-func lockoutCommands(value lua.Span) []feedCommand {
-	table := value.Fields()
+func lockoutCommands(root map[any]lua.Span) []feedCommand {
+	table := root["lockouts"].Fields()
 	version, _ := table["v"].Integer()
 	binding, _ := table["binding_id"].String()
 	queue := table["queue"].Fields()
 	if version != 1 || binding == "" || len(queue) > calendar.MaxQueue {
 		return nil
 	}
+	members := membercraft.ReadGuildMembership(root["guild_sync"])
 	var withdrawals, shares []feedCommand
 	seen := map[string]bool{}
 	for _, entry := range slices.Backward(lua.SortedEntries(queue)) {
@@ -81,6 +83,10 @@ func lockoutCommands(value lua.Span) []feedCommand {
 		}
 		seen[name] = true
 		shared := row["shared"].IsTrue()
+		owner, member := members.Character(name, row["realm"])
+		if owner == "" || (shared && !member) {
+			continue
+		}
 		locks := []instanceLock{}
 		if shared {
 			var ok bool
@@ -95,12 +101,19 @@ func lockoutCommands(value lua.Span) []feedCommand {
 		if len(body) > 32<<10 {
 			continue
 		}
-		cmd := feedCommand{"lockout:" + keyID(name), binding, lockoutPath, body}
+		cmd := feedCommand{id: "lockout:" + keyID(name), binding: binding, path: lockoutPath, body: body}
 		if shared {
+			cmd.shareOwner = keyID(owner)
 			shares = append(shares, cmd)
-		} else {
-			withdrawals = append(withdrawals, cmd)
+			continue
 		}
+		if !member {
+			cmd.priorShareRequired = true
+			if !row["realm"].IsNil() {
+				cmd.withdrawOwner = keyID(owner)
+			}
+		}
+		withdrawals = append(withdrawals, cmd)
 	}
 	return append(withdrawals, shares...)
 }
