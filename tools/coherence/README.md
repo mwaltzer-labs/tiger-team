@@ -37,10 +37,10 @@ The hooks check rule syntax, declared lists and the use of the QA schema. They a
 1. Tests with the name of the edited file, in the project `test`, `test/effect`, or `test/core` folder, or next to the file. Go and Python tests follow the language convention.
 2. Tests with other names from the `covers` table in [`related.mjs`](related.mjs).
 3. Tests that import the edited file, ordered with same-stem tests first and tests with fewer imports next.
-4. Plans in `verify/` that name the edited file, one of its tests, or a `verify/tsconfig.*.json` file that includes it.
+4. Plans in `verify/` that name the edited file or a matching glob in `sources`, in `checks`, via one of its tests, or in a `verify/tsconfig.*.json` file that includes it.
 5. When no test and no direct plan match, plans that name a folder of the edited file.
 
-Files outside the projects in `coherence.config.json`, such as `scripts`, get the same list in Codex and Claude. Antigravity gives advice only for files in a project. To link a new or moved file to its checks, name the file, its folder or its type-check config in a plan. Add a table row only for a test that imports and plans cannot link.
+Files outside the projects in `coherence.config.json`, such as `scripts`, get the same list in Codex and Claude. Antigravity gives advice only for files in a project. To link a new or moved file to its checks, name the file, its folder or a glob in `sources` in a plan. Add a table row only for a test that imports and plans cannot link.
 
 For projects with declared component boundaries, run the following command from the project folder to refresh the import checks after a boundary change.
 

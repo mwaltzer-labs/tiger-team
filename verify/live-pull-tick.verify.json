@@ -1,6 +1,11 @@
 {
   "family": "live-pull-tick",
   "scope": "Focused offline checks with the fake guild stack and a fake database. No check calls Warcraft Logs, Discord or a model. Full repository checks run in hosted CI.",
+  "sources": [
+    "apps/bot/src/warcraftlogs-live.ts",
+    "apps/bot/src/warcraftlogs-reads.ts",
+    "apps/bot/src/live-pull-tools.ts"
+  ],
   "promises": [
     "If two raids start together, the longer raid still needs an officer link after the shorter watch ends.",
     "The production cron fires every minute. On each fifth minute the full maintenance runs as before, and its live pull part finds the live logs: one shared search of up to three pages for all groups, one read for each live report, and the work on the queue of pulls and summaries. On the other minutes only the live pull minute runs, so no other task, record or outage count moves.",
