@@ -69,3 +69,25 @@ func TestAMissingOrBrokenAddonStillNeedsTheInstall(t *testing.T) {
 		t.Fatalf("the addon is %q", v)
 	}
 }
+
+func TestInstalledVersionReadsVersionAfterNewlineAndRefusesDowngrade(t *testing.T) {
+	_, addon := newInterface(t)
+	if err := os.MkdirAll(addon, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toc := "## Interface: 16001\n## Version:\n9.0.0\n"
+	if err := os.WriteFile(filepath.Join(addon, "TigerQuartermaster.toc"), []byte(toc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, found := InstalledVersion(addon)
+	if !found || got != "9.0.0" {
+		t.Fatalf("InstalledVersion = (%q, %v), want (%q, true)", got, found, "9.0.0")
+	}
+	if NeedsAddon(addon, "0.14.0") {
+		t.Fatal("NeedsAddon accepted an older candidate when TOC had version after newline")
+	}
+	if !NeedsAddon(addon, "9.0.1") {
+		t.Fatal("NeedsAddon refused a newer candidate")
+	}
+}

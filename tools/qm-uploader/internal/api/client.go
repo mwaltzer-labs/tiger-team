@@ -560,32 +560,46 @@ func maybeGzip(path string, body []byte) ([]byte, bool) {
 func readReply(body io.Reader, contentLength int64, limit int64) ([]byte, error) {
 	if contentLength > 0 && contentLength <= limit {
 		raw := make([]byte, contentLength)
-		n, err := io.ReadFull(body, raw)
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return raw[:n], nil
-		}
-		if err != nil {
-			return raw[:n], err
+		n := 0
+		for n < len(raw) {
+			k, err := body.Read(raw[n:])
+			n += k
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return raw[:n], nil
+				}
+				return raw[:n], err
+			}
 		}
 		var more [1]byte
-		extra, err := io.ReadFull(body, more[:])
-		if extra == 0 && errors.Is(err, io.EOF) {
-			return raw, nil
-		}
-		if extra > 0 {
-			// Server sent more than Content-Length; drain remainder up to limit+1.
-			buf := bytes.NewBuffer(make([]byte, 0, contentLength+1+int64(extra)))
-			buf.Write(raw)
-			buf.Write(more[:extra])
-			rem := limit + 1 - int64(buf.Len())
-			if rem > 0 {
-				if _, copyErr := io.Copy(buf, io.LimitReader(body, rem)); copyErr != nil {
-					return buf.Bytes(), copyErr
+		for {
+			extra, err := body.Read(more[:])
+			if extra > 0 {
+				// Server sent more than Content-Length; drain remainder up to limit+1.
+				buf := bytes.NewBuffer(make([]byte, 0, contentLength+1+int64(extra)))
+				buf.Write(raw)
+				buf.Write(more[:extra])
+				if err != nil {
+					if errors.Is(err, io.EOF) {
+						return buf.Bytes(), nil
+					}
+					return buf.Bytes(), err
 				}
+				rem := limit + 1 - int64(buf.Len())
+				if rem > 0 {
+					if _, copyErr := io.Copy(buf, io.LimitReader(body, rem)); copyErr != nil {
+						return buf.Bytes(), copyErr
+					}
+				}
+				return buf.Bytes(), nil
 			}
-			return buf.Bytes(), nil
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return raw, nil
+				}
+				return raw, err
+			}
 		}
-		return raw, err
 	}
 
 	buf := replyBufPool.Get().(*bytes.Buffer)
@@ -716,18 +730,36 @@ func (c *Client) Download(ctx context.Context, a Asset) ([]byte, error) {
 	}
 
 	data := make([]byte, a.Size)
-	n, err := io.ReadFull(resp.Body, data)
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	n := 0
+	eof := false
+	for n < len(data) {
+		k, err := resp.Body.Read(data[n:])
+		n += k
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				eof = true
+				break
+			}
+			return nil, err
+		}
+	}
+	if int64(n) != a.Size {
 		return nil, fmt.Errorf("the download has %d bytes, not %d", n, a.Size)
 	}
-	if err != nil {
-		return nil, err
-	}
-	var more [1]byte
-	if extra, readErr := io.ReadFull(resp.Body, more[:]); extra > 0 {
-		return nil, fmt.Errorf("the download has %d bytes, not %d", int64(n)+int64(extra), a.Size)
-	} else if readErr != nil && !errors.Is(readErr, io.EOF) {
-		return nil, readErr
+	if !eof {
+		var more [1]byte
+		for {
+			extra, readErr := resp.Body.Read(more[:])
+			if extra > 0 {
+				return nil, fmt.Errorf("the download has %d bytes, not %d", int64(n)+int64(extra), a.Size)
+			}
+			if readErr != nil {
+				if errors.Is(readErr, io.EOF) {
+					break
+				}
+				return nil, readErr
+			}
+		}
 	}
 
 	sum := sha256.Sum256(data)

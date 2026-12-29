@@ -314,7 +314,7 @@ func optStr(m map[string]any, key string) (string, bool, bool) {
 
 func (c *checker) checkStr(s string, maxBytes int) bool {
 	c.strings++
-	if c.strings > maxStrings || len(s) > maxBytes {
+	if c.strings > maxStrings || len(s) > maxBytes || !utf8.ValidString(s) {
 		return false
 	}
 	return !lua.HasLonePipe(s)

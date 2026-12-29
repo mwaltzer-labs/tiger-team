@@ -103,3 +103,40 @@ func TestTOCDirective(t *testing.T) {
 		}
 	}
 }
+
+func TestTOCDirectiveMultilineMatchesRegexReference(t *testing.T) {
+	re := regexp.MustCompile(`(?im)^##\s*Version\s*:\s*(.+?)\s*$`)
+	cases := []string{
+		"",
+		"## Version:",
+		"## Version:\n",
+		"## Version:\n\n",
+		"## Version:\r\n",
+		"## Version:   ",
+		"## Version:   \n",
+		"## Version:  \r\n  ",
+		"## Version: 0.14.9",
+		"## Version:\n9.0.0",
+		"## Version:\n9.0.0\n",
+		"## Version:\r\n9.0.0\r\n",
+		"## Version:  \n\n  9.0.0  \n",
+		"##\nVersion\n:\n9.0.0\n",
+		"## Interface: 16001\n## Version:\n9.0.0\n## Title: X\n",
+		"## Version: 1.0  beta  \n",
+		"## Version:\n\n## Title: Foo\n",
+		"# Version: 9.0.0\n## Version: 1.0.0",
+		"##   version :  1.2.3  \r\n",
+	}
+	for _, tc := range cases {
+		got, ok := TOCDirectiveMultiline([]byte(tc), "Version")
+		m := re.FindSubmatch([]byte(tc))
+		wantOK := m != nil
+		var want string
+		if wantOK {
+			want = string(m[1])
+		}
+		if ok != wantOK || string(got) != want {
+			t.Errorf("TOCDirectiveMultiline(%q): got (%q,%v), want (%q,%v)", tc, got, ok, want, wantOK)
+		}
+	}
+}

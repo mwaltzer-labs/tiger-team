@@ -31,12 +31,28 @@ func benchQueue(span lua.Span) []benchSpan {
 	}
 	version, _ := box["v"].Integer()
 	queue := box["queue"].Fields()
-	if version != 1 || len(queue) == 0 || len(queue) > calendar.MaxQueue {
+	if version != 1 || len(queue) == 0 {
+		return nil
+	}
+	nonNil := 0
+	for _, entry := range queue {
+		if entry.IsNil() {
+			continue
+		}
+		nonNil++
+		if nonNil > calendar.MaxQueue {
+			return nil
+		}
+	}
+	if nonNil == 0 {
 		return nil
 	}
 	var spans []benchSpan
 	seen := map[string]bool{}
 	for _, entry := range lua.SortedEntries(queue) {
+		if entry.IsNil() {
+			continue
+		}
 		row := entry.Fields()
 		if len(row) == 0 {
 			continue

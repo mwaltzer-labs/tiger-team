@@ -121,7 +121,7 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 		if name == "calendar" && bytes.Equal(raw, []byte("null")) {
 			continue
 		}
-		value, err := lua.DecodeJSONObject(raw)
+		value, meta, err := lua.DecodeJSONObjectMeta(raw)
 		if err != nil {
 			return out, fmt.Errorf("invalid %s slice", name)
 		}
@@ -140,12 +140,20 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 			// Only prepareFeedCalendar can add the calendar to a slot.
 			continue
 		case "ledger":
-			if err := ledgerdata.ValidateValue(value); err != nil {
+			if meta.InvalidUTF8 || meta.DuplicateKey || meta.NonLowerKey {
+				if err := ledgerdata.Validate(raw); err != nil {
+					return out, err
+				}
+			} else if err := ledgerdata.ValidateValue(value); err != nil {
 				return out, err
 			}
 			value["generated_at"] = now.Unix()
 		case "strategies":
-			if err := strategydata.ValidateValue(value); err != nil {
+			if meta.InvalidUTF8 || meta.DuplicateKey || meta.NonLowerKey {
+				if err := strategydata.Validate(raw); err != nil {
+					return out, err
+				}
+			} else if err := strategydata.ValidateValue(value); err != nil {
 				return out, err
 			}
 			value["generated_at"] = now.Unix()

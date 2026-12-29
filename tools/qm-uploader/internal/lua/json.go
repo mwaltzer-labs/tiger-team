@@ -24,6 +24,16 @@ var (
 		return t
 	}()
 
+	jsonPlainLowerKey = func() [256]bool {
+		var t [256]bool
+		for c := 0x20; c < utf8.RuneSelf; c++ {
+			if c != '"' && c != '\\' && !(c >= 'A' && c <= 'Z') {
+				t[c] = true
+			}
+		}
+		return t
+	}()
+
 	jsonWS = func() [256]bool {
 		var t [256]bool
 		t[' '] = true
@@ -42,10 +52,18 @@ var (
 	}()
 )
 
+// JSONMeta records non-canonical JSON input features observed during decoding.
+type JSONMeta struct {
+	InvalidUTF8  bool
+	DuplicateKey bool
+	NonLowerKey  bool
+}
+
 type jsonDecoder struct {
 	src   []byte
 	pos   int
 	depth int
+	meta  JSONMeta
 	keys  map[string]string
 	strs  map[string]any
 }
@@ -64,6 +82,7 @@ func getJSONDecoder(src []byte) *jsonDecoder {
 	d.src = src
 	d.pos = 0
 	d.depth = 0
+	d.meta = JSONMeta{}
 	return d
 }
 
@@ -78,38 +97,50 @@ func putJSONDecoder(d *jsonDecoder) {
 	jsonDecPool.Put(d)
 }
 
-// DecodeJSON decodes a single RFC 8259 JSON value into plain Go values matching
-// encoding/json.NewDecoder with UseNumber(), without reflection or streaming fetch buffers.
-func DecodeJSON(src []byte) (any, error) {
+func decodeJSON(src []byte) (any, JSONMeta, error) {
 	d := getJSONDecoder(src)
 	defer putJSONDecoder(d)
 
 	d.skipWS()
 	if d.pos >= len(d.src) {
-		return nil, errInvalidJSON
+		return nil, JSONMeta{}, errInvalidJSON
 	}
 	val, err := d.value()
 	if err != nil {
-		return nil, err
+		return nil, JSONMeta{}, err
 	}
 	d.skipWS()
 	if d.pos != len(d.src) {
-		return nil, errInvalidJSON
+		return nil, JSONMeta{}, errInvalidJSON
 	}
-	return val, nil
+	return val, d.meta, nil
+}
+
+// DecodeJSON decodes a single RFC 8259 JSON value into plain Go values matching
+// encoding/json.NewDecoder with UseNumber(), without reflection or streaming fetch buffers.
+func DecodeJSON(src []byte) (any, error) {
+	val, _, err := decodeJSON(src)
+	return val, err
 }
 
 // DecodeJSONObject decodes a single JSON object into map[string]any with json.Number numbers.
 func DecodeJSONObject(src []byte) (map[string]any, error) {
-	val, err := DecodeJSON(src)
+	obj, _, err := DecodeJSONObjectMeta(src)
+	return obj, err
+}
+
+// DecodeJSONObjectMeta decodes a single JSON object and reports whether the raw input
+// contained invalid UTF-8 bytes, duplicate keys, or non-lowercase ASCII keys.
+func DecodeJSONObjectMeta(src []byte) (map[string]any, JSONMeta, error) {
+	val, meta, err := decodeJSON(src)
 	if err != nil {
-		return nil, err
+		return nil, JSONMeta{}, err
 	}
 	obj, ok := val.(map[string]any)
 	if !ok || obj == nil {
-		return nil, errInvalidJSON
+		return nil, JSONMeta{}, errInvalidJSON
 	}
-	return obj, nil
+	return obj, meta, nil
 }
 
 func (d *jsonDecoder) skipWS() {
@@ -193,7 +224,11 @@ func (d *jsonDecoder) object() (map[string]any, error) {
 			d.depth--
 			return nil, err
 		}
+		prevLen := len(obj)
 		obj[key] = val
+		if len(obj) == prevLen {
+			d.meta.DuplicateKey = true
+		}
 		d.skipWS()
 		if d.pos >= len(d.src) {
 			d.depth--
@@ -261,7 +296,7 @@ func (d *jsonDecoder) keyString() (string, error) {
 	src := d.src
 	start := d.pos + 1
 	pos := start
-	for pos < len(src) && jsonPlainStr[src[pos]] {
+	for pos < len(src) && jsonPlainLowerKey[src[pos]] {
 		pos++
 	}
 	if pos < len(src) && src[pos] == '"' {
@@ -279,6 +314,7 @@ func (d *jsonDecoder) keyString() (string, error) {
 		}
 		return string(raw), nil
 	}
+	d.meta.NonLowerKey = true
 	return d.stringSlow(start, pos)
 }
 
@@ -393,6 +429,7 @@ func (d *jsonDecoder) stringSlow(start, pos int) (string, error) {
 		// Non-ASCII UTF-8 byte sequence: replace invalid bytes with U+FFFD like encoding/json.
 		r, size := utf8.DecodeRune(src[pos:])
 		if r == utf8.RuneError && size == 1 {
+			d.meta.InvalidUTF8 = true
 			out = utf8.AppendRune(out, utf8.RuneError)
 		} else {
 			out = append(out, src[pos:pos+size]...)

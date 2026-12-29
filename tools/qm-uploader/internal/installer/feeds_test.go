@@ -702,3 +702,52 @@ func TestFeedFolderChangeKeepsSelectedClient(t *testing.T) {
 		t.Fatal("folder change did not clear only the previous client")
 	}
 }
+
+func TestFeedRejectsInvalidUTF8LedgerKeysAndConflictingDuplicateAwardsTotal(t *testing.T) {
+	now := time.Unix(1795651999, 0)
+	cases := []struct {
+		name  string
+		slice string
+		raw   string
+	}{
+		{
+			name:  "invalid UTF-8 ledger key",
+			slice: "ledger",
+			raw:   strings.TrimSuffix(releaseLedger, "}") + ",\"bad\xffkey\":1}",
+		},
+		{
+			name:  "invalid UTF-8 nested ledger key",
+			slice: "ledger",
+			raw:   strings.Replace(releaseLedger, `"name":"Season 2"`, "\"name\":\"Season 2\",\"bad\xff\":1", 1),
+		},
+		{
+			name:  "invalid UTF-8 ledger value",
+			slice: "ledger",
+			raw:   strings.Replace(releaseLedger, `"Season 2"`, "\"Season \xff2\"", 1),
+		},
+		{
+			name:  "conflicting duplicate awards_total",
+			slice: "ledger",
+			raw:   strings.Replace(releaseLedger, `"awards_total":0`, `"awards_total":"bad","awards_total":0`, 1),
+		},
+		{
+			name:  "conflicting case-folded duplicate awards_total",
+			slice: "ledger",
+			raw:   strings.Replace(releaseLedger, `"awards_total":0`, `"Awards_Total":"bad","awards_total":0`, 1),
+		},
+		{
+			name:  "conflicting duplicate strategies schema",
+			slice: "strategies",
+			raw:   strings.Replace(strategyBody(strategyRevision, "Fire"), `"schema":1`, `"schema":"bad","schema":1`, 1),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := api.Bundle{Slices: map[string]json.RawMessage{tc.slice: []byte(tc.raw)}}
+			if _, err := renderBundle(&b, now); err == nil {
+				t.Fatalf("renderBundle accepted %s", tc.name)
+			}
+		})
+	}
+}

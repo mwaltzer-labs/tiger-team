@@ -61,3 +61,30 @@ func TestDecodeJSONRejectsMalformed(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeJSONObjectMetaFlags(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want JSONMeta
+	}{
+		{"clean lowercase", `{"a":1,"nested":{"b":"ok"}}`, JSONMeta{}},
+		{"duplicate top-level key", `{"a":"bad","a":1}`, JSONMeta{DuplicateKey: true}},
+		{"duplicate nested key", `{"nested":{"b":1,"b":2}}`, JSONMeta{DuplicateKey: true}},
+		{"uppercase key", `{"Awards_Total":1}`, JSONMeta{NonLowerKey: true}},
+		{"invalid UTF-8 key", "{\"bad\xff\":1}", JSONMeta{InvalidUTF8: true, NonLowerKey: true}},
+		{"invalid UTF-8 value", "{\"ok\":\"bad\xff\"}", JSONMeta{InvalidUTF8: true}},
+		{"valid UTF-8 value", `{"ok":"Zoë 界 🙂"}`, JSONMeta{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, got, err := DecodeJSONObjectMeta([]byte(tc.src))
+			if err != nil {
+				t.Fatalf("DecodeJSONObjectMeta failed: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("meta = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

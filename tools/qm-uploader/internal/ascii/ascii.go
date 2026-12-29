@@ -311,3 +311,51 @@ func TOCDirective(line []byte, key string, trimRight bool) ([]byte, bool) {
 	}
 	return line[i:end], true
 }
+
+// TOCDirectiveMultiline matches (?im)^##\s*<key>\s*:\s*(.+?)\s*$ across data,
+// including newline whitespace between tokens as RE2's \s does.
+func TOCDirectiveMultiline(data []byte, key string) ([]byte, bool) {
+	n := len(data)
+	for pos := 0; pos < n; {
+		if pos+2 <= n && data[pos] == '#' && data[pos+1] == '#' {
+			i := pos + 2
+			for i < n && isRE2Space(data[i]) {
+				i++
+			}
+			if i+len(key) <= n && equalFoldASCII(data[i:i+len(key)], key) {
+				i += len(key)
+				for i < n && isRE2Space(data[i]) {
+					i++
+				}
+				if i < n && data[i] == ':' {
+					colonEnd := i + 1
+					wsEnd := colonEnd
+					for wsEnd < n && isRE2Space(data[wsEnd]) {
+						wsEnd++
+					}
+					if wsEnd < n {
+						lineEnd := wsEnd
+						for lineEnd < n && data[lineEnd] != '\n' {
+							lineEnd++
+						}
+						trimEnd := lineEnd
+						for trimEnd > wsEnd && isRE2Space(data[trimEnd-1]) {
+							trimEnd--
+						}
+						return data[wsEnd:trimEnd], true
+					}
+					for k := n - 1; k >= colonEnd; k-- {
+						if data[k] != '\n' {
+							return data[k : k+1], true
+						}
+					}
+				}
+			}
+		}
+		for pos < n && data[pos] != '\n' {
+			pos++
+		}
+		pos++
+	}
+	return nil, false
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -635,5 +636,45 @@ func TestAnUnaskedNotModifiedIsAnErrorAndNotAPanic(t *testing.T) {
 	}
 	if _, err := c.Calendar(context.Background()); err == nil {
 		t.Fatal("Calendar accepted a 304 that it did not ask for")
+	}
+}
+
+func writeTruncated409(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		t.Fatal("response writer does not support hijacking")
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = buf.WriteString("HTTP/1.1 409 Conflict\r\nContent-Length: 40\r\nContent-Type: application/json\r\n\r\n{\"error\":\"half")
+	_ = buf.Flush()
+	_ = conn.Close()
+}
+
+func TestTruncated409ReturnsUnexpectedEOFAndRetries(t *testing.T) {
+	c := newClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeTruncated409(t, w)
+	}))
+
+	outcome, err := c.FeedAction(context.Background(), "/api/addon/bench", []byte(`{}`))
+	if !errors.Is(err, io.ErrUnexpectedEOF) || outcome != "" {
+		t.Fatalf("FeedAction on truncated 409 = (%q, %v), want unexpected EOF", outcome, err)
+	}
+
+	var calls atomic.Int32
+	c2 := newClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			writeTruncated409(t, w)
+			return
+		}
+		_, _ = w.Write([]byte(`{"acked_seq":1,"state":{}}`))
+	}))
+
+	got, err := c2.Sync(context.Background(), "abc", nil, "")
+	if err != nil || got.AckedSeq != 1 || calls.Load() != 2 {
+		t.Fatalf("Sync after truncated 409 = (%+v, %v) calls=%d, want retry success", got, err, calls.Load())
 	}
 }

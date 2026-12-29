@@ -182,3 +182,30 @@ func TestBenchStateFailureKeepsLootAckAndGap(t *testing.T) {
 		t.Fatalf("lost ack, gap or state error: %v, %v", res, err)
 	}
 }
+
+func TestBenchSkipsExplicitNilEntriesBeforeQueueLimit(t *testing.T) {
+	rows := strings.Repeat("nil,", 16) + benchRow
+	out, err := ParseOutbox(benchSave(rows))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.bench) != 1 || out.bench[0].ID != "bench_7" {
+		t.Fatalf("bench queue with 16 nil entries before valid command = %+v, want [bench_7]", out.bench)
+	}
+
+	var over strings.Builder
+	over.WriteString(strings.Repeat("nil,", 16))
+	for i := range 17 {
+		if i > 0 {
+			over.WriteByte(',')
+		}
+		over.WriteString(strings.Replace(benchRow, "bench_7", "bench_"+string(rune('a'+i)), 1))
+	}
+	outOver, err := ParseOutbox(benchSave(over.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outOver.bench) != 0 {
+		t.Fatalf("bench queue with 17 non-nil commands should be discarded, got %d", len(outOver.bench))
+	}
+}

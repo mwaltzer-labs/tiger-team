@@ -33,22 +33,8 @@ func InstalledVersion(addonDir string) (string, bool) {
 		return "", false
 	}
 
-	trimmed := bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	for pos := 0; pos <= len(trimmed); {
-		end := bytes.IndexByte(trimmed[pos:], '\n')
-		var line []byte
-		if end < 0 {
-			line = trimmed[pos:]
-		} else {
-			line = trimmed[pos : pos+end]
-		}
-		if val, ok := ascii.TOCDirective(line, "Version", true); ok {
-			return string(val), true
-		}
-		if end < 0 {
-			break
-		}
-		pos += end + 1
+	if val, ok := ascii.TOCDirectiveMultiline(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), "Version"); ok {
+		return string(val), true
 	}
 
 	return "", true
