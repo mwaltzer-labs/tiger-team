@@ -1,6 +1,6 @@
 import { escapeHtml as esc } from "@tiger/ui/escape-html";
 import * as Match from "effect/Match";
-import { barScale, chartScale, chartSeries, chartTick, chartDates, lineRuns, reportSourceLabel, barPercent, formatCell, type DataReport } from "@tiger/ui/data-report";
+import { barScale, chartScale, chartSeries, chartTick, chartDates, lineRuns, reportSourceLabel, barPercent, formatCell, type DataReport } from "@tiger/ui/data-report-format";
 
 export interface ReportBrowser {
   quickAction(action: "screenshot", options: ReportScreenshotOptions): Promise<Response>;

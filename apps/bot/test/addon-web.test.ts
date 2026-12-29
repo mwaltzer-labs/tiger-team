@@ -1164,4 +1164,54 @@ test("the loot officer handbook opens for officers only, returns there after sig
 
   assert.match(login?.headers.get("Set-Cookie") ?? "", /tt_event_next=\/officers\/handbook/u);
   assert.equal((await f.web("/officers/handbook", { method: "POST" }))?.status, 405);
+
+  const head = await f.web("/officers/handbook", { method: "HEAD", headers: { Cookie: `tt_event_session=${SESSION_OFFICER}` } });
+
+  assert.equal(head?.status, 200);
+  assert.equal(await head?.text(), "");
+  assert.equal(head?.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(head?.headers.get("Vary"), "Cookie");
+  assert.ok((head?.headers.get("Content-Security-Policy") ?? "").includes("frame-ancestors 'none'"));
+  f.database.close();
+});
+
+test("repeated signed-in addon views memoize manifest reads per ASSETS binding", async () => {
+  const f = fixture();
+
+  try {
+    await f.session(OFFICER, SESSION_OFFICER);
+    let manifestFetches = 0;
+    const baseAssets = f.env.ASSETS;
+
+    const env = {
+      ...f.env,
+      ASSETS: {
+        async fetch(request: Request) {
+          if (new URL(request.url).pathname === "/downloads/manifest.json") manifestFetches += 1;
+
+          return baseAssets.fetch(request);
+        },
+      },
+    };
+
+    const read = () => runEffect(
+      env,
+      handleAddonWebRequest(
+        new Request(`${ORIGIN}/addon`, { headers: { Cookie: `tt_event_session=${SESSION_OFFICER}` } }),
+        env,
+        withDiscordGlobalLimit(f.transport, createDiscordGlobalLimit()),
+        NOW,
+      ),
+    );
+
+    const first = await read();
+    const second = await read();
+
+    assert.equal(first?.status, 200);
+    assert.equal(second?.status, 200);
+    assert.equal(await first?.text(), await second?.text());
+    assert.equal(manifestFetches, 1);
+  } finally {
+    f.database.close();
+  }
 });

@@ -12,16 +12,27 @@ export function publicCacheKey(origin: string, pathname: string, releaseId: stri
   return new Request(`${origin}${pathname}?release=${encodeURIComponent(publicReleaseId(releaseId))}`);
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
+export function encodeUtf8(value: string): Uint8Array<ArrayBuffer> {
+  return new Uint8Array(UTF8_ENCODER.encode(value));
+}
+
 export function withReleaseId(response: Response, releaseId: string | undefined): Response {
+  const expected = publicReleaseId(releaseId);
+
+  if (response.headers.get(RELEASE_HEADER) === expected) return response;
+
   const headers = new Headers(response.headers);
 
-  headers.set(RELEASE_HEADER, publicReleaseId(releaseId));
+  headers.set(RELEASE_HEADER, expected);
 
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-export async function weakEtag(body: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+export async function weakEtag(body: string | Uint8Array<ArrayBuffer>): Promise<string> {
+  const bytes = body instanceof Uint8Array ? body : encodeUtf8(body);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
 
   return `W/"${Hex.encode(new Uint8Array(digest))}"`;
 }

@@ -36,6 +36,7 @@ const socialCard = '/og.png?v=2';
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <Fragment set:html={fontPreloadHtml + displayFontPreloadHtml} />
+    <slot name="head" />
     <link rel="stylesheet" href={siteCssHref} />
     <link rel="stylesheet" href={siteOverrides} />
   </head>

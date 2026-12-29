@@ -1,8 +1,31 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { SITE_CSS_HASH, siteCssHref } from "../src/page.ts";
 import { siteCss } from "../src/styles.ts";
 import { tokensCss } from "../src/tokens.ts";
+
+function fnv1aHex(text: string): string {
+  let hash = 0x811c9dc5;
+
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+test("SITE_CSS_HASH matches siteCss and page.ts stays decoupled from styles.ts", async () => {
+  const expected = fnv1aHex(siteCss);
+
+  assert.equal(SITE_CSS_HASH, expected);
+  assert.equal(siteCssHref, `/styles/site.${expected}.css`);
+
+  const pageSource = await readFile(new URL("../src/page.ts", import.meta.url), "utf8");
+
+  assert.equal(pageSource.includes("./styles.ts"), false, "page.ts must not embed siteCss into Worker bundles");
+});
 
 test("no custom property is defined twice, so a token cannot be shadowed by a layout variable", () => {
   const names = Array.from(siteCss.matchAll(/(?<![\w-])(--[a-z][a-z0-9-]*)\s*:/gu), match => match[1] ?? "");

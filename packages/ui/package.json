@@ -12,6 +12,7 @@
     "./apply-types": "./src/apply-types.ts",
     "./discord-cards": "./src/discord-cards.ts",
     "./data-report": "./src/data-report.ts",
+    "./data-report-format": "./src/data-report-format.ts",
     "./roster-cards": "./src/roster-cards.ts",
     "./escape-html": "./src/escape-html.ts",
     "./styles": "./src/styles.ts",

@@ -16,7 +16,6 @@
   },
   "dependencies": {
     "@discord/embedded-app-sdk": "2.5.0",
-    "@js-temporal/polyfill": "0.5.1",
     "@tiger/core": "*",
     "@tiger/ui": "*",
     "astro": "7.5.3"

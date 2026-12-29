@@ -1,7 +1,7 @@
 import { readCopy } from "./page-copy.ts";
-import * as Option from "effect/Option";
-import { publicFeeds, type PublicRoster } from "@tiger/core/contracts";
+import type { PublicRoster } from "@tiger/core/contracts";
 import { loadPublicFeed } from "../client/public-feed.ts";
+import { publicRosterFeed } from "../client/public-roster-feed.ts";
 import { updatedText } from "../lib/updated.ts";
 import { crewSeam, crewSideEntries, say, type CrewCopy, type CrewMember } from "../lib/crew-seam.ts";
 
@@ -172,10 +172,10 @@ function startLiveRoster(): void {
   async function refresh(): Promise<void> {
     if (document.querySelector("[data-crew-seam], [data-updated]") === null) return;
 
-    const roster = await loadPublicFeed(publicFeeds.roster);
+    const roster = await loadPublicFeed(publicRosterFeed);
 
-    if (Option.isNone(roster)) return;
-    applyRoster(roster.value);
+    if (roster === null) return;
+    applyRoster(roster);
   }
 
   void refresh();

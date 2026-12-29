@@ -3,7 +3,8 @@ import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { barScale, dataReport, formatCell, reportFormat, reportKind, type DataReport } from "@tiger/ui/data-report";
+import { dataReport, reportFormat, reportKind, type DataReport } from "@tiger/ui/data-report";
+import { barScale, formatCell } from "@tiger/ui/data-report-format";
 
 const noUnsafeText = Schema.makeFilter((value: string) => !/[\r\n]|<@|@everyone|@here|\x60\x60\x60|https?:\/\//iu.test(value));
 

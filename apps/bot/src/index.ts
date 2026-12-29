@@ -6,6 +6,17 @@ import * as Schema from "effect/Schema";
 import type { D1Database } from "@tiger/core/d1-types";
 import type { DiscordFetch } from "@tiger/core/discord";
 import { publicFeeds, type PublicLoot, type PublicPrized, type PublicProgress } from "@tiger/core/public-feeds";
+import {
+  PUBLIC_FEED_CACHE_CONTROL,
+  RELEASE_HEADER,
+  encodeUtf8,
+  matchesIfNoneMatch,
+  notModifiedResponse,
+  publicCacheKey,
+  publicReleaseId,
+  weakEtag,
+  withReleaseId,
+} from "./public-cache.ts";
 import type { PublicCache } from "./request-context.ts";
 import { enterStores, tryD1, type D1Failed, type EntryRun, type WaitUntilContext } from "./stores/d1.ts";
 import type { PublicRosterSent } from "./stores/public-store.ts";
@@ -514,17 +525,6 @@ async function rankCommand(input: CommandInput, { env, context, transport }: Com
 }
 
 async function publicFeed(request: Request, env: Env, context: WaitUntilContext, cache?: PublicCache, telemetry?: DefectTelemetry): Promise<Response> {
-  const {
-    PUBLIC_FEED_CACHE_CONTROL,
-    RELEASE_HEADER,
-    matchesIfNoneMatch,
-    notModifiedResponse,
-    publicCacheKey,
-    publicReleaseId,
-    weakEtag,
-    withReleaseId,
-  } = await import("./public-cache.ts");
-
   const url = new URL(request.url);
   const key = publicCacheKey(url.origin, url.pathname, env.RELEASE_ID);
   const bypassCache = Boolean(env.E2E_KEY) && request.headers.get("X-E2E-Bypass") === env.E2E_KEY;
@@ -558,10 +558,10 @@ async function publicFeed(request: Request, env: Env, context: WaitUntilContext,
         return url.pathname === publicFeeds.prized.path ? store.publicPrized(actor) : store.publicLoot(actor);
       }));
 
-      const body = JSON.stringify(payload);
-      const etag = await weakEtag(body);
+      const bytes = encodeUtf8(JSON.stringify(payload));
+      const etag = await weakEtag(bytes);
 
-      const response = new Response(body, {
+      const response = new Response(bytes, {
         headers: {
           "Content-Type": "application/json",
           "Cache-Control": bypassCache ? "no-store" : PUBLIC_FEED_CACHE_CONTROL,
@@ -1024,9 +1024,15 @@ export async function handleRequest(request: Request, env: Env, context: WaitUnt
   if (isAddonWebPath(path)) {
     const discord = await getDiscord();
     const { handleAddonWebRequest } = await import("./addon-web.ts");
-    const addonWebResponse = await withBotStores(env, context, stores => stores(handleAddonWebRequest(request, env, discord, clock().toISOString())), httpTelemetry);
+    const program = handleAddonWebRequest(request, env, discord, clock().toISOString());
 
-    if (addonWebResponse !== null) return addonWebResponse;
+    if (isSettledSuccess(program)) {
+      if (program.value !== null) return program.value;
+    } else {
+      const addonWebResponse = await withBotStores(env, context, stores => stores(program), httpTelemetry);
+
+      if (addonWebResponse !== null) return addonWebResponse;
+    }
   }
 
   if (path === "/officers/prized") {

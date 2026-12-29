@@ -1,19 +1,8 @@
 import { escapeHtml } from "./escape-html.ts";
 
-import { siteCss } from "./styles.ts";
+export const SITE_CSS_HASH = "46d597da";
 
-function contentHash(text: string): string {
-  let hash = 0x811c9dc5;
-
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
-
-export const siteCssHref = `/styles/site.${contentHash(siteCss)}.css`;
+export const siteCssHref = `/styles/site.${SITE_CSS_HASH}.css`;
 
 export const siteCssLinkHtml = `<link rel="stylesheet" href="${siteCssHref}">`;
 
@@ -80,6 +69,8 @@ const PLAIN_ELEMENTS = new Set(["title", "a", "button", "option", "textarea", "l
 const HTML_PARTS = /(<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>|<!--[\s\S]*?-->)|(<[^>]*>)|([^<]+)/giu;
 
 export function markGuildName(html: string): string {
+  if (!html.includes(GUILD_NAME)) return html;
+
   let plainDepth = 0;
 
   return html.replace(HTML_PARTS, (part: string, raw: string | undefined, tag: string | undefined) => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Temporal } from "@js-temporal/polyfill";
-import { raidForDate } from "@tiger/core/raid-schedule";
+import { raidForDate, type CalendarDate } from "@tiger/core/raid-schedule";
+import { addCalendarDays, eventInstant } from "./events.ts";
 import { FIRST_RAID_DATE, guildDate, localStart, longDate, nextRaidNight } from "./raid-band.ts";
 
 test("the first raid date includes the day of the week", () => {
@@ -39,21 +39,38 @@ test("the start follows the fall-back change of the first Sunday in November 202
 test("the raid nights and hours are those of the shared raid schedule, on every day across two years of time changes", () => {
   const anyFirstDate = "2000-01-01";
 
-  for (let date = Temporal.PlainDate.from("2026-12-01"); Temporal.PlainDate.compare(date, "2028-12-31") <= 0; date = date.add({ days: 1 })) {
-    const raid = raidForDate(date);
-    const midday = new Date(`${date.toString()}T18:00:00Z`);
+  const calendarDate = (isoDate: string): CalendarDate<{ readonly epochMilliseconds: number; readonly epochNanoseconds: bigint }> => {
+    const utcDay = new Date(`${isoDate}T00:00:00Z`).getUTCDay();
+
+    return {
+      dayOfWeek: utcDay === 0 ? 7 : utcDay,
+      toZonedDateTime({ timeZone, plainTime }) {
+        const epochMilliseconds = Date.parse(eventInstant(`${isoDate}T${plainTime}`, timeZone));
+
+        return {
+          toInstant() {
+            return { epochMilliseconds, epochNanoseconds: BigInt(epochMilliseconds) * 1_000_000n };
+          },
+        };
+      },
+    };
+  };
+
+  for (let isoDate = "2026-12-01"; isoDate <= "2028-12-31"; isoDate = addCalendarDays(isoDate, 1)) {
+    const raid = raidForDate(calendarDate(isoDate));
+    const midday = new Date(`${isoDate}T18:00:00Z`);
 
     if (raid === null) {
-      assert.notEqual(nextRaidNight(midday, anyFirstDate)?.date, date.toString(), `${date.toString()} has no raid`);
+      assert.notEqual(nextRaidNight(midday, anyFirstDate)?.date, isoDate, `${isoDate} has no raid`);
       continue;
     }
 
     const start = raid.startsAt.epochMilliseconds;
     const end = raid.endsAt.epochMilliseconds;
 
-    assert.equal(nextRaidNight(midday, anyFirstDate)?.startsAt.getTime(), start, `${date.toString()} starts with the shared schedule`);
-    assert.equal(nextRaidNight(new Date(end - 1), anyFirstDate)?.date, date.toString(), `${date.toString()} is still the next night just before it ends`);
-    assert.notEqual(nextRaidNight(new Date(end), anyFirstDate)?.date, date.toString(), `${date.toString()} ends with the shared schedule`);
+    assert.equal(nextRaidNight(midday, anyFirstDate)?.startsAt.getTime(), start, `${isoDate} starts with the shared schedule`);
+    assert.equal(nextRaidNight(new Date(end - 1), anyFirstDate)?.date, isoDate, `${isoDate} is still the next night just before it ends`);
+    assert.notEqual(nextRaidNight(new Date(end), anyFirstDate)?.date, isoDate, `${isoDate} ends with the shared schedule`);
   }
 });
 

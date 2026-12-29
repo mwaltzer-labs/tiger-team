@@ -1,6 +1,6 @@
 ---
 import EventsApp from "../components/EventsApp.astro";
-import { siteCssHref } from "@tiger/ui";
+import { displayFontPreloadHtml, fontPreloadHtml, siteCssHref } from "@tiger/ui";
 ---
 <!doctype html>
 <html lang="en">
@@ -8,7 +8,7 @@ import { siteCssHref } from "@tiger/ui";
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Guild events · Tiger Team</title>
-    <link rel="preload" href="/fonts/ibm-plex-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <Fragment set:html={fontPreloadHtml + displayFontPreloadHtml} />
     <link rel="stylesheet" href={siteCssHref} />
   </head>
   <body>

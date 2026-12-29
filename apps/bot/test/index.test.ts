@@ -1304,3 +1304,40 @@ test("signed Legendary commands, integer raid autocomplete, and confirmation but
     database.close();
   }
 });
+
+test("signed-out addon, events, and download doors settle without touching D1 and preserve security headers", async () => {
+  const { db, calls } = failingDatabase();
+  const env = envFor(db, "00".repeat(32));
+  const { context } = contextForTests();
+
+  for (const path of ["/addon", "/events"]) {
+    const first = await handleRequest(new Request(`${PUBLIC_ORIGIN}${path}`), env, context);
+    const second = await handleRequest(new Request(`${PUBLIC_ORIGIN}${path}`), env, context);
+    const head = await handleRequest(new Request(`${PUBLIC_ORIGIN}${path}`, { method: "HEAD" }), env, context);
+
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), "");
+
+    const firstBody = await first.text();
+    const secondBody = await second.text();
+
+    assert.equal(firstBody, secondBody);
+    assert.ok(firstBody.includes("Member sign-in with Discord"));
+
+    for (const response of [first, second, head]) {
+      assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+      assert.equal(response.headers.get("Vary"), "Cookie");
+      assert.equal(response.headers.get("X-Frame-Options"), "DENY");
+      assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
+      assert.ok((response.headers.get("Content-Security-Policy") ?? "").includes("frame-ancestors 'none'"));
+    }
+  }
+
+  const download = await handleRequest(new Request(`${PUBLIC_ORIGIN}/downloads/TigerQuartermaster-0.4.0.zip`), env, context);
+
+  assert.equal(download.status, 401);
+  assert.equal(download.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(calls(), 0);
+});

@@ -2,7 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { formatCell, reportFormat } from "../src/data-report.ts";
+import { reportFormat, type DataReport as SchemaDataReport, type ReportCanvas as SchemaReportCanvas } from "../src/data-report.ts";
+import { formatCell, type DataReport as FormatDataReport, type ReportCanvas as FormatReportCanvas } from "../src/data-report-format.ts";
+
+type AssertAssignable<To, From extends To> = [To, From];
+
+export type DataReportParity = [
+  AssertAssignable<FormatDataReport, SchemaDataReport>,
+  AssertAssignable<SchemaDataReport, FormatDataReport>,
+  AssertAssignable<FormatReportCanvas, SchemaReportCanvas>,
+  AssertAssignable<SchemaReportCanvas, FormatReportCanvas>,
+];
 
 test("reportFormat rejects unknown names and prototype keys", () => {
   const decode = Schema.decodeUnknownOption(reportFormat);

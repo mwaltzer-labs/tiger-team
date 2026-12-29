@@ -1,8 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chartDates, lineRuns, barPercent, chartSeries, chartScale, chartTick, formatCell, type DataReport } from "@tiger/ui/data-report";
+import { chartDates, lineRuns, barPercent, chartSeries, chartScale, chartTick, formatCell, type DataReport } from "@tiger/ui/data-report-format";
+import { dataReportFields, reportCanvas, rowsMatchColumns } from "@tiger/ui/data-report";
+import { strictFields } from "@tiger/core/schema";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import { barDescription, decodeReportResponse, visibleRows } from "./data-report.ts";
+
+const trimmedAnswerSchema = Schema.String.pipe(
+  Schema.decodeTo(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1500)), SchemaTransformation.trim()),
+);
+
+const storedReportSchema = Schema.Struct({ ...dataReportFields, answer: Schema.optional(trimmedAnswerSchema) }).check(rowsMatchColumns);
+
+const decodeCanvasSchema = Schema.decodeUnknownOption(reportCanvas, strictFields);
+
+const decodeStoredSchema = Schema.decodeUnknownOption(storedReportSchema);
 
 const report: DataReport = {
   source: "ah_price", kind: "TrendChart", title: "Prices", subtitle: "", stats: [],
@@ -85,14 +99,36 @@ test("report responses accept ordered canvas sections and reject invalid reports
   ] };
 
   const parsed = decodeReportResponse(canvas);
-  assert.equal(Option.isSome(parsed), true);
+  assert.notEqual(parsed, null);
 
-  if (Option.isSome(parsed) && parsed.value.kind === "Canvas") {
-    assert.deepEqual(parsed.value.sections.map(section => section.type), ["Checklist", "Report", "Draft", "Report"]);
+  if (parsed !== null && parsed.kind === "Canvas") {
+    assert.deepEqual(parsed.sections.map(section => section.type), ["Checklist", "Report", "Draft", "Report"]);
   }
 
-  assert.equal(Option.isSome(decodeReportResponse({ ...canvas, sections: [{ type: "Report", report: { ...report, rows: [] } }, canvas.sections[0]] })), false);
-  assert.equal(Option.isSome(decodeReportResponse({ ...report, answer: "A summary" })), true);
+  assert.equal(decodeReportResponse({ ...canvas, sections: [{ type: "Report", report: { ...report, rows: [] } }, canvas.sections[0]] }), null);
+  assert.notEqual(decodeReportResponse({ ...report, answer: "A summary" }), null);
+
+  const expected = <Input>(input: Input) => Option.getOrNull(Option.orElse(decodeCanvasSchema(input), () => decodeStoredSchema(input)));
+
+  const parityCases: readonly unknown[] = [
+    canvas,
+    { ...canvas, title: "  Plan  ", answer: "  Start here  " },
+    { ...canvas, extra: true },
+    { ...canvas, title: "Line 1\nLine 2" },
+    { ...canvas, answer: "ping @everyone" },
+    { ...canvas, sections: [canvas.sections[0], canvas.sections[1], canvas.sections[0]] },
+    { ...canvas, sections: [canvas.sections[0], { type: "Section", props: { title: "Only prose", text: "No report" } }] },
+    { ...canvas, sections: [canvas.sections[1], { type: "Section", props: { title: "Hi", text: "Body", extra: 1 } }] },
+    { ...report, title: "  Prices  ", answer: "  Summary  ", extraField: "ignored" },
+    { ...report, answer: "   " },
+    { ...report, rows: [{ cells: ["only-one"] }] },
+    { ...report, columns: [{ label: "A", format: "text" }, { label: "B", format: "bad" }] },
+    null,
+  ];
+
+  for (const sample of parityCases) {
+    assert.deepEqual(decodeReportResponse(sample), expected(sample), JSON.stringify(sample));
+  }
 });
 
 test("price ticks stay in gold for narrow ranges and fractional seconds remain exact", () => {

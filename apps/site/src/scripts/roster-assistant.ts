@@ -1,9 +1,8 @@
-import * as Effect from "effect/Effect";
-import { Command, Renderer } from "effect/ui";
-import { Html } from "effect/ui/html";
-import { boardAction, eventAction as action, hidden, ref, type Tags, type EventAction } from "./events-model.ts";
+import { boardAction, eventAction as action, hidden, type Tags, type EventAction } from "./events-model.ts";
+import { assistantPanel, conversation } from "./events-commands.ts";
+import { assistantDock, messageForm } from "./roster-assistant-dock.ts";
 import type { mountEvents } from "./events-ui.ts";
-import { assistantReplySchema, chatMeasure, type Seat, type Board, type Chat, type Entry } from "./roster-model.ts";
+import { assistantReplySchema, type chatMeasure, type Seat, type Board, type Chat, type Entry } from "./roster-model.ts";
 import { eventOperations, type Request } from "./event-operations.ts";
 
 import { reportSections } from "@tiger/ui/roster-cards";
@@ -85,95 +84,21 @@ function changeCard(h: Tags, entry: Entry, index: number) {
   ];
 }
 
-export const assistantPanel = Html.ref("assistant-panel", "dialog");
-
-const messageInput = Html.ref("assistant-message", "textarea");
-
-const conversation = Html.ref("assistant-log", "div");
-
-export const measureChat = Command.make("MeasureChat", { args: { target: chatMeasure } }, ({ target }) =>
-  Effect.gen(function* () {
-    const refs = yield* Renderer.Refs;
-
-    if (target === "resize") {
-      const input = yield* refs.lookup(messageInput);
-
-      return Option.isSome(input) ? action.ChatHeight({ height: input.value.scrollHeight }) : action.Done();
-    }
-
-    const log = yield* refs.lookup(conversation);
-
-    if (Option.isNone(log)) return action.Done();
-    const { scrollHeight, clientHeight, scrollTop, lastElementChild } = log.value;
-
-    if (target === "scroll") return action.ChatScroll({ scroll: scrollTop, latest: scrollHeight - clientHeight - scrollTop >= 24 });
-    const scroll = target === "reply" && lastElementChild instanceof HTMLElement ? lastElementChild.offsetTop - 8 : scrollHeight;
-
-    return action.ChatScroll({ scroll, latest: false });
-  }),
-);
-
-function messageForm(h: Tags, { input, busy, height, open }: Chat) {
-  return h.form
-    .attr("data-assistant-form", "")
-    .on("submit", boardAction("send"))
+function renderChatReply(h: Tags, entry: Entry, answer: string, index: number, narrow: boolean, hint: Board["hint"]) {
+  return h.article
+    .class("chat-reply")
+    .attr("aria-label", "Raid assistant")
     .children(
-      h.button
-        .ref(ref("assistant-toggle"))
-        .attrs({
-          type: "button",
-          "data-assistant-toggle": "",
-          "aria-label": "Open raid assistant",
-          title: "Open raid assistant",
-          "aria-controls": "roster-assistant",
-          "aria-haspopup": "dialog",
-        })
-        .on("click", boardAction("open-assistant")),
-      h.textarea
-        .id("assistant-message")
-        .ref(messageInput)
-        .attrs({
-          "aria-label": "Message the raid assistant",
-          placeholder: "Ask a question",
-          "data-assistant-input": "",
-          rows: "1",
-          maxlength: "1000",
-          required: "",
-        })
-        .value(input)
-        .style({ height: height ? height + "px" : "auto" })
-        .on("input", ({ value }) => action.Conversation({ input: value }))
-        .on(
-          "keydown",
-          ({ key, shift, composing }) =>
-            key === "Escape" && open
-              ? boardAction("close-assistant")
-              : key === "Enter" && !shift && !composing
-                ? boardAction(input.trim() ? "send" : "open-assistant")
-                : undefined,
-          { preventDefault: true },
-        ),
-      h.button
-        .attrs({
-          type: "button",
-          "data-assistant-stop": "",
-          "aria-label": "Stop reply",
-          title: "Stop reply",
-          hidden: hidden(!busy),
-        })
-        .on("click", boardAction("stop"))
-        .children(
-          h.svg
-            .attrs({ viewBox: "0 0 24 24", "aria-hidden": "true" })
-            .children(h.rect.attrs({ x: "6", y: "6", width: "12", height: "12", rx: "2", fill: "currentColor" })),
-        ),
-      h.button
-        .class("events-primary")
-        .disabled(busy || !input.trim())
-        .attrs({ type: "submit", "data-assistant-send": "", "aria-label": "Send message", hidden: hidden(busy) })
-        .children(
-          h.svg.attrs({ viewBox: "0 0 24 24", "aria-hidden": "true" }).children(h.path.attr("d", "M12 20V4m-7 7 7-7 7 7")),
-        ),
+      response(h, answer),
+      customReport(h, entry.sections),
+      entry.card === "RaidReadiness" &&
+        entry.snapshot &&
+        readinessCard(h, { narrow, hint }, index, {
+          ...entry.snapshot,
+          players: [...entry.snapshot.players],
+          seats: [...entry.snapshot.seats],
+        }),
+      changeCard(h, entry, index),
     );
 }
 
@@ -191,9 +116,7 @@ export function assistantView(h: Tags, m: Board) {
     .attrs({ "data-assistant": "", "aria-labelledby": "assistant-heading", inert: hidden(saving) });
 
   return [
-    h.div
-      .attrs({ "data-assistant-dock": "", hidden: hidden(!m.roster), inert: hidden(saving) })
-      .children(!open && messageForm(h, chat)),
+    assistantDock(h, m),
     (narrow ? panel.modal(open) : panel.open(open))
       .on("cancel", close)
       .on("close", close)
@@ -239,21 +162,14 @@ export function assistantView(h: Tags, m: Board) {
                 .attr("aria-label", "You")
                 .children(entry.question, entry.stopped && h.small("Stopped")),
               entry.answer !== null &&
-                h.article
-                  .class("chat-reply")
-                  .attr("aria-label", "Raid assistant")
-                  .children(
-                    response(h, entry.answer),
-                    customReport(h, entry.sections),
-                    entry.card === "RaidReadiness" &&
-                      entry.snapshot &&
-                      readinessCard(h, m, index, {
-                        ...entry.snapshot,
-                        players: [...entry.snapshot.players],
-                        seats: [...entry.snapshot.seats],
-                      }),
-                    changeCard(h, entry, index),
-                  ),
+                h.lazy(
+                  renderChatReply,
+                  entry,
+                  entry.answer,
+                  index,
+                  narrow,
+                  m.hint && (m.hint.scope === `report-${index}` || m.hint.scope.startsWith(`report-${index}-`)) ? m.hint : null,
+                ),
             ]),
             partial &&
               h.article

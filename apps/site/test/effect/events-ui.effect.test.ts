@@ -4,7 +4,7 @@ import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { HtmlServer } from "effect/ui/html";
-import { newFields } from "../../src/scripts/events-editor.ts";
+import { editorView, newFields } from "../../src/scripts/events-editor.ts";
 import { initialModel, type Model } from "../../src/scripts/events-model.ts";
 import { eventsComponent } from "../../src/scripts/events-ui.ts";
 import { guildEventSchema } from "../../src/lib/events.ts";
@@ -36,7 +36,7 @@ const event = Schema.decodeUnknownSync(guildEventSchema)({
 
 function render(changes: Partial<Model>) {
   return Effect.gen(function* () {
-    const component = eventsComponent({ ...initial, session, ...changes });
+    const component = eventsComponent({ ...initial, session, ...changes }, { editorView });
     const result = yield* HtmlServer.renderToHtml(component, {}, { static: true });
 
     assert.deepEqual(result.failures, []);
@@ -73,5 +73,25 @@ it.effect("member raids keep saved duration and group capacity without role limi
 
     assert.match(details, /Tank · 0<\/h4>/u);
     assert.match(details, /data-event-google-calendar/u);
+  }),
+);
+
+it.effect("opening the roster board skips hidden schedule rows while keeping the hidden rosters landmark closed on schedule", () =>
+  Effect.gen(function* () {
+    const schedule = yield* render({ events: [event], activeIds: [event.id], upcomingIds: [event.id], loaded: true });
+
+    assert.match(schedule, /data-rosters\b[^>]*\bhidden\b/u);
+    assert.match(schedule, /class="events-row"/u);
+
+    const rosterOpen = yield* render({
+      events: [event],
+      activeIds: [event.id],
+      upcomingIds: [event.id],
+      loaded: true,
+      board: { ...initial.board, open: true },
+    });
+
+    assert.match(rosterOpen, /data-events-content\b[^>]*\bhidden\b/u);
+    assert.doesNotMatch(rosterOpen, /class="events-row"/u);
   }),
 );

@@ -66,7 +66,7 @@ import { Temporal } from "@js-temporal/polyfill";
 import { applicationDigest } from "./application-security.ts";
 import { commandReply, stringOption, integerOption, verifyCommandId, type CommandComponentInput, type CommandContext, type CommandInput } from "./command-context.ts";
 import { eventSignInPath, eventAuth, eventChannels, eventRoles, type EventActionCause, type EventActionFailure, type EventChannel, eventSettingsAllowed, eventCookie, eventResponse, privateEventJson, eventSession, eventSetCookie, eventWriteAllowed, loadEventActor, membershipFailure, readEventError, type EventActor, type EventMemberEnv } from "./events-access.ts";
-import { renderPublicDoorResponse } from "./public-door.ts";
+import { createStaticPublicDoor } from "./public-door.ts";
 import {
   decodeEventInputOption,
   decodeEventInputStrippedOption,
@@ -1373,20 +1373,17 @@ function handleAuthenticatedEventRequest(
 
 const PUBLIC_EVENTS_PATHS = new Set(["/events", "/events.html", "/events/index.html"]);
 
-function publicEventsDoor(headOnly: boolean): Response {
-  return renderPublicDoorResponse({
-    id: "events-door",
-    currentPath: "/events",
-    title: "Guild events",
-    lede: "Where Tiger Team schedules raids, dungeons, and battlegrounds.",
-    summary: "Official raids run Wednesday and Sunday, 8:00 to 10:00 pm Central. Current members sign up, pick roles, and post dungeon or battleground runs here.",
-    signInHref: "/events/auth/login",
-    memberNote: "Event sign-ups and rosters are for current members. Discord tells us who you are. It does not share your messages.",
-    imageBase: "/images/addon/events-list",
-    imageAlt: "Guild events list in Tiger Quartermaster",
-    headOnly,
-  });
-}
+const publicEventsDoor = createStaticPublicDoor(() => ({
+  id: "events-door",
+  currentPath: "/events",
+  title: "Guild events",
+  lede: "Where Tiger Team schedules raids, dungeons, and battlegrounds.",
+  summary: "Official raids run Wednesday and Sunday, 8:00 to 10:00 pm Central. Current members sign up, pick roles, and post dungeon or battleground runs here.",
+  signInHref: "/events/auth/login",
+  memberNote: "Event sign-ups and rosters are for current members. Discord tells us who you are. It does not share your messages.",
+  imageBase: "/images/addon/events-list",
+  imageAlt: "Guild events list in Tiger Quartermaster",
+}));
 
 function unauthenticatedEventResponse(url: URL, path: string, reportPage: boolean, reportId: string | null, method: string): Response {
   if (!path.startsWith("/events/api/") && (method === "GET" || method === "HEAD")) {

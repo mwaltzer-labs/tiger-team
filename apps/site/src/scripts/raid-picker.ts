@@ -53,7 +53,7 @@ function tile(h: Tags, player: Player, selected: number | null) {
   );
 }
 
-export function raidPicker(h: Tags, players: readonly Player[], { selected, filters }: Board) {
+export function raidPicker(h: Tags, players: readonly Player[], { selected, filters }: Pick<Board, "selected" | "filters">) {
   const { query, role, crew, signup, className, showBlocked } = filters;
   const change = (patch: Partial<Board["filters"]>) => action.Filter({ filters: { ...filters, ...patch } });
 

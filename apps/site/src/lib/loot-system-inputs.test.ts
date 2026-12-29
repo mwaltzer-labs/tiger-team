@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as Option from "effect/Option";
 import { decodeContestClaimants, decodeLedgers, decodeScenarios } from "./loot-system-inputs.ts";
 import { dropSeries, waterfallReadout } from "./loot-system-steps.ts";
 import { awardInLedger } from "./quartermaster.ts";
@@ -56,10 +55,10 @@ const VALID_LEDGERS = [
 test("decodeScenarios decodes valid scenarios and feeds waterfallReadout", () => {
   const decoded = decodeScenarios(JSON.stringify(VALID_SCENARIOS), CHECK_NAMES.length);
 
-  assert.ok(Option.isSome(decoded));
-  assert.equal(decoded.value.length, 1);
+  assert.notEqual(decoded, null);
+  assert.equal(decoded?.length, 1);
 
-  const first = decoded.value[0];
+  const first = decoded?.[0];
 
   assert.ok(first);
   const readout = waterfallReadout(first.people, CHECK_NAMES, CHECK_NAMES.length);
@@ -92,15 +91,15 @@ test("decodeScenarios rejects malformed JSON, missing/multiple winners, empty ar
   ];
 
   for (const [raw, checks] of invalidInputs) {
-    assert.ok(Option.isNone(decodeScenarios(raw, checks)), raw);
+    assert.equal(decodeScenarios(raw, checks), null, raw);
   }
 });
 
 test("decodeContestClaimants decodes valid claimants and feeds dropSeries", () => {
   const decoded = decodeContestClaimants(JSON.stringify(VALID_CLAIMANTS));
 
-  assert.ok(Option.isSome(decoded));
-  const series = dropSeries(decoded.value, 3);
+  assert.notEqual(decoded, null);
+  const series = dropSeries(decoded ?? [], 3);
 
   assert.equal(series.length, 1 + 3 * 4 + 1);
   assert.equal(series[0]?.label, "Before the first drop");
@@ -119,17 +118,17 @@ test("decodeContestClaimants rejects fewer than 2 claimants, non-int num, non-po
   ];
 
   for (const raw of invalidInputs) {
-    assert.ok(Option.isNone(decodeContestClaimants(raw)), raw);
+    assert.equal(decodeContestClaimants(raw), null, raw);
   }
 });
 
 test("decodeLedgers allows Astro projection fields and feeds awardInLedger", () => {
   const decoded = decodeLedgers(JSON.stringify(VALID_LEDGERS));
 
-  assert.ok(Option.isSome(decoded));
-  assert.equal(decoded.value.length, 2);
+  assert.notEqual(decoded, null);
+  assert.equal(decoded?.length, 2);
 
-  const award = awardInLedger(decoded.value, "prized");
+  const award = awardInLedger(decoded ?? [], "prized");
 
   assert.equal(award.ledger, "prized");
   assert.equal(award.award.winner, "Blair");
@@ -145,6 +144,6 @@ test("decodeLedgers rejects empty arrays and invalid ledger claimants", () => {
   ];
 
   for (const raw of invalidInputs) {
-    assert.ok(Option.isNone(decodeLedgers(raw)), raw);
+    assert.equal(decodeLedgers(raw), null, raw);
   }
 });

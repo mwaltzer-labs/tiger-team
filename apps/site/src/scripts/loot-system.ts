@@ -1,6 +1,5 @@
-import * as Option from 'effect/Option';
-import { publicFeeds } from '@tiger/core/contracts';
 import { loadPublicFeed } from '../client/public-feed.ts';
+import { publicPrizedFeed } from '../client/public-prized-feed.ts';
 import { decodeContestClaimants, decodeLedgers, decodeScenarios, type Scenario } from '../lib/loot-system-inputs.ts';
 import { dropSeries, ledgerAwardReadout, ledgerStartReadout, seasonReadout, waterfallReadout, type Raider, type Readout } from '../lib/loot-system-steps.ts';
 import { add, awardInLedger, compare, formatCredit, fraction, type Claimant, type Ledger, type LedgerAward } from '../lib/quartermaster.ts';
@@ -66,8 +65,6 @@ function startLootSystem(): void {
   const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   if ('IntersectionObserver' in window && !still) {
-    document.documentElement.classList.add('qm-motion');
-
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
@@ -77,13 +74,19 @@ function startLootSystem(): void {
       }
     }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 });
 
+    const aboveFold: HTMLElement[] = [];
+    const belowFold: HTMLElement[] = [];
+
     for (const element of revealElements) {
-      if (element.getBoundingClientRect().top < window.innerHeight) {
-        element.classList.add('is-visible');
-      } else {
-        observer.observe(element);
-      }
+      if (element.getBoundingClientRect().top < window.innerHeight) aboveFold.push(element);
+      else belowFold.push(element);
     }
+
+    document.documentElement.classList.add('qm-motion');
+
+    for (const element of aboveFold) element.classList.add('is-visible');
+
+    for (const element of belowFold) observer.observe(element);
   } else {
     for (const element of revealElements) element.classList.add('is-visible');
   }
@@ -191,10 +194,10 @@ function startLootSystem(): void {
 
   const decodedScenarios = scenarioData && waterfall && waterfallRows
     ? decodeScenarios(scenarioData.textContent ?? '', checkCount)
-    : Option.none<readonly Scenario[]>();
+    : null;
 
-  if (waterfall && waterfallRows && Option.isSome(decodedScenarios)) {
-    const scenarios = decodedScenarios.value;
+  if (waterfall && waterfallRows && decodedScenarios !== null) {
+    const scenarios = decodedScenarios;
     const picker = document.querySelector<HTMLElement>('[data-scenarios]');
     const note = document.querySelector<HTMLElement>('[data-scenario-note]');
 
@@ -340,10 +343,10 @@ function startLootSystem(): void {
 
   const decodedStart = contest && setupData
     ? decodeContestClaimants(setupData.textContent ?? '')
-    : Option.none<readonly Claimant[]>();
+    : null;
 
-  if (contest && Option.isSome(decodedStart)) {
-    const start = decodedStart.value;
+  if (contest && decodedStart !== null) {
+    const start = decodedStart;
     const rows = Array.from(contest.querySelectorAll<HTMLElement>('[data-rows] li'));
     const contestReadout = contest.querySelector('[data-readout="contest"]');
     const stepRow = contest.querySelector<HTMLElement>('[data-step]');
@@ -526,19 +529,19 @@ function startLootSystem(): void {
 
   const decodedLedgers = awardTools && awardTable && ledgerSetup
     ? decodeLedgers(ledgerSetup.textContent ?? '')
-    : Option.none<readonly Ledger[]>();
+    : null;
 
   const awardButtons = awardTools ? Array.from(awardTools.querySelectorAll<HTMLButtonElement>('[data-award]')) : [];
 
-  const validLedgers = Option.isSome(decodedLedgers)
+  const validLedgers = decodedLedgers !== null
     && awardButtons.every((button) => {
       const ledgerId = button.dataset['award'];
 
-      return ledgerId !== undefined && decodedLedgers.value.some(ledger => ledger.id === ledgerId);
+      return ledgerId !== undefined && decodedLedgers.some(ledger => ledger.id === ledgerId);
     });
 
-  if (awardTools && awardTable && Option.isSome(decodedLedgers) && validLedgers) {
-    const start = decodedLedgers.value;
+  if (awardTools && awardTable && decodedLedgers !== null && validLedgers) {
+    const start = decodedLedgers;
     const members = Array.from(awardTable.querySelectorAll<HTMLElement>('[data-award-row]'));
     const readout = awardTools.querySelector('[data-readout="ledger"]');
     const status = awardTools.querySelector<HTMLElement>('[data-award-status]');
@@ -679,9 +682,9 @@ function startLootSystem(): void {
     const unavailableText = prizedRoot.dataset['unavailableText'] ?? 'The prized list is temporarily unavailable. Refresh to try again.';
 
     void (async () => {
-      const parsed = await loadPublicFeed(publicFeeds.prized);
+      const parsed = await loadPublicFeed(publicPrizedFeed);
 
-      if (Option.isNone(parsed)) {
+      if (parsed === null) {
         if (prizedRoot.dataset['prizedSource'] === 'fallback') {
           say(revElement, '');
 
@@ -695,7 +698,7 @@ function startLootSystem(): void {
         return;
       }
 
-      const { revision, prized } = parsed.value;
+      const { revision, prized } = parsed;
 
       prizedRoot.dataset['prizedSource'] = 'live';
       say(revElement, versionTemplate.replace('{revision}', String(revision)));

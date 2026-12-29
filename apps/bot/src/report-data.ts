@@ -6,7 +6,8 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { looseStruct } from "@tiger/core/schema";
 import { D1Failed } from "./stores/d1.ts";
 import type { ReplyStore } from "./stores/reply-store.ts";
-import { dataReport, formatCell, type DataReport, type ReportKind, type ReportSource } from "@tiger/ui/data-report";
+import { dataReport, type DataReport, type ReportKind, type ReportSource } from "@tiger/ui/data-report";
+import { formatCell } from "@tiger/ui/data-report-format";
 import { formatCopper } from "./auction-money.ts";
 import { SECTIONS, type Section } from "./capabilities/warcraftlogs-sections.ts";
 

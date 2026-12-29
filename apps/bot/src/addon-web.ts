@@ -13,7 +13,7 @@ import {
 import { applicationSignatures } from "./application-security.ts";
 import { addonVisitor, type Audience, type Visitor } from "./addon-visitor.ts";
 import { eventSessionCookie, eventSignInPath, type EventAccessEnv } from "./events-access.ts";
-import { renderPublicDoorResponse } from "./public-door.ts";
+import { createStaticPublicDoor } from "./public-door.ts";
 import { bearer, refusal } from "./addon-http.ts";
 import { authenticated, replyWithEtag } from "./addon-api.ts";
 import { failureCode } from "./background-failures.ts";
@@ -58,11 +58,41 @@ export function platformFor(userAgent: string): Platform | null {
   return /linux|x11/iu.test(userAgent) ? "linux-amd64" : null;
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
+const ADDON_PAGE_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Content-Security-Policy": contentSecurityPolicy,
+  "Cache-Control": "private, no-store",
+  "Referrer-Policy": "same-origin",
+  "X-Robots-Tag": "noindex, nofollow",
+  "Vary": "Cookie",
+} as const;
+
+function lazyHtml(build: () => string): () => string {
+  let cached: string | undefined;
+
+  return () => {
+    if (cached === undefined) cached = build();
+
+    return cached;
+  };
+}
+
+function createStaticAddonPage(buildHtml: () => string): (headOnly: boolean) => Response {
+  let cachedBytes: Uint8Array<ArrayBuffer> | undefined;
+
+  return (headOnly: boolean): Response => {
+    if (headOnly) return new Response(null, { status: 200, headers: ADDON_PAGE_HEADERS });
+
+    if (cachedBytes === undefined) cachedBytes = new Uint8Array(UTF8_ENCODER.encode(buildHtml()));
+
+    return new Response(cachedBytes, { status: 200, headers: ADDON_PAGE_HEADERS });
+  };
+}
+
 function page(body: string, status = 200): Response {
-  return new Response(body, { status, headers: {
-    "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": contentSecurityPolicy, "Cache-Control": "private, no-store",
-    "Referrer-Policy": "same-origin", "X-Robots-Tag": "noindex, nofollow", "Vary": "Cookie",
-  } });
+  return new Response(body, { status, headers: ADDON_PAGE_HEADERS });
 }
 
 function addonPage(id: string, title: string, bodyHtml: string, status = 200, lede?: string): Response {
@@ -81,20 +111,27 @@ function signInRedirect(returnTo: string): Response {
   return new Response(null, { status: 302, headers: { Location: eventSignInPath(returnTo), "Cache-Control": "no-store" } });
 }
 
-function publicAddonDoor(headOnly: boolean): Response {
-  return renderPublicDoorResponse({
-    id: "raider-addon",
-    currentPath: "/addon",
-    title: "The Tiger Team addon",
-    lede: "Our own in-game tool for boss loot, guild crafting, raid plans and the guild calendar.",
-    signInHref: eventSignInPath("/addon"),
-    memberNote: "The download is for current members. Discord tells us who you are. It does not share your messages.",
-    imageBase: "/images/addon/raid-overview",
-    imageAlt: "The raid overview in Tiger Quartermaster",
-    extraHtml: `<style>${ADDON_PAGE_STYLES}</style>${renderFeatures()}`,
-    headOnly,
-  });
-}
+const publicAddonDoor = createStaticPublicDoor(() => ({
+  id: "raider-addon",
+  currentPath: "/addon",
+  title: "The Tiger Team addon",
+  lede: "Our own in-game tool for boss loot, guild crafting, raid plans and the guild calendar.",
+  signInHref: eventSignInPath("/addon"),
+  memberNote: "The download is for current members. Discord tells us who you are. It does not share your messages.",
+  imageBase: "/images/addon/raid-overview",
+  imageAlt: "The raid overview in Tiger Quartermaster",
+  extraHtml: `<style>${ADDON_PAGE_STYLES}</style>${renderFeatures()}`,
+}));
+
+const officerHandbookPage = createStaticAddonPage(() => renderPage({
+  id: "officer-handbook",
+  title: "Loot officer handbook",
+  lede: "The addon picks every winner. You hand items out, record what went wrong, and sort new drops after the raid.",
+  name: "Tiger Team",
+  back: "Back to the site",
+  wide: true,
+  bodyHtml: HANDBOOK_HTML,
+}));
 
 function buildLink(builds: Builds, platform: Platform, label: string): string {
   const asset = downloadFor(builds, platform);
@@ -226,7 +263,7 @@ const ADDON_PAGE_STYLES = `
 @media(max-width:560px){.addon-tabs:not([hidden]){gap:var(--space-5)}.addon-tab{font-size:var(--text-h3)}.addon-get-head img{display:none}}
 `;
 
-function renderFeatures(): string {
+function buildFeaturesHtml(): string {
   const tabs = ADDON_FEATURES.map((feature, index) => `<button type="button" role="tab" id="tab-${feature.id}" aria-controls="${feature.id}" aria-selected="${index === 0}" tabindex="${index === 0 ? "0" : "-1"}" class="addon-tab">${escapeHtml(feature.label)}</button>`).join("");
 
   const features = ADDON_FEATURES.map(feature => {
@@ -240,6 +277,18 @@ function renderFeatures(): string {
 <script>${addonTabsScript(".addon-features", { syncHash: true })}</script>`;
 }
 
+const renderFeatures = lazyHtml(buildFeaturesHtml);
+
+const raiderGuideHtml = lazyHtml(() => {
+  const privacySection = findLootGuideSection("privacy");
+  const updatesSection = findLootGuideSection("updates");
+
+  return [
+    privacySection === undefined ? "" : renderAddonGuideSection(privacySection),
+    updatesSection === undefined ? "" : renderAddonGuideSection(updatesSection, "How the addon stays updated"),
+  ].filter(Boolean).join("\n");
+});
+
 function raiderDownloadPage(manifest: Manifest | null, userAgent: string): Response {
   if (manifest === null) return addonPage("raider-addon", "Tiger Team addon", "<p>The loot addon is not published yet. Try again after the next release.</p>");
 
@@ -248,13 +297,7 @@ function raiderDownloadPage(manifest: Manifest | null, userAgent: string): Respo
   const asset = own === null || installer === undefined ? undefined : downloadFor(installer, own);
   const mac = own === "darwin-arm64" && asset !== undefined;
   const button = own === null || asset === undefined ? "" : `<p class="addon-download-primary"><a href="${escapeHtml(asset.path)}" download>Download for ${escapeHtml(PLATFORM_LABELS[own])}</a></p>`;
-  const privacySection = findLootGuideSection("privacy");
-  const updatesSection = findLootGuideSection("updates");
-
-  const guideHtml = [
-    privacySection === undefined ? "" : renderAddonGuideSection(privacySection),
-    updatesSection === undefined ? "" : renderAddonGuideSection(updatesSection, "How the addon stays updated"),
-  ].filter(Boolean).join("\n");
+  const guideHtml = raiderGuideHtml();
 
   return addonPage(
     "raider-addon",
@@ -529,7 +572,7 @@ export function handleAddonWebRequest(request: Request, env: AddonWebEnv, transp
       );
     }
 
-    if (path === HANDBOOK_PATH) return addonPage("officer-handbook", "Loot officer handbook", HANDBOOK_HTML, 200, "The addon picks every winner. You hand items out, record what went wrong, and sort new drops after the raid.");
+    if (path === HANDBOOK_PATH) return officerHandbookPage(request.method === "HEAD");
 
     if (target.confirm === null) {
       const manifest = yield* tryWeb("readManifest", () => readManifest(env, request.url));

@@ -1,14 +1,17 @@
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
+export interface PublicFeedClient<T> {
+  readonly path: string;
+  readonly decode: <Input>(input: Input) => T | null;
+}
 
-export async function loadPublicFeed<T>(feed: { readonly path: string; readonly schema: Schema.Decoder<T> }): Promise<Option.Option<T>> {
+export async function loadPublicFeed<T>(feed: PublicFeedClient<T>): Promise<T | null> {
   try {
     const response = await fetch(feed.path, { headers: { Accept: "application/json" } });
 
-    if (!response.ok) return Option.none();
+    if (!response.ok) return null;
+    const payload: unknown = JSON.parse(await response.text());
 
-    return Schema.decodeUnknownOption(feed.schema)(await response.json());
+    return feed.decode(payload);
   } catch {
-    return Option.none();
+    return null;
   }
 }

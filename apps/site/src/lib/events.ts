@@ -249,8 +249,24 @@ function utcMillis(year: number, month: number, day: number, hour = 0, minute = 
   return date.getTime();
 }
 
-function zonedFormatter(timeZone: string): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat("en-US", {
+function memoize<Key, Value>(build: (key: Key) => Value): (key: Key) => Value {
+  const entries = new Map<Key, Value>();
+
+  return key => {
+    const cached = entries.get(key);
+
+    if (cached !== undefined) return cached;
+    const value = build(key);
+
+    if (entries.size >= 128) entries.clear();
+    entries.set(key, value);
+
+    return value;
+  };
+}
+
+const zonedFormatter = memoize((timeZone: string) =>
+  new Intl.DateTimeFormat("en-US", {
     timeZone,
     era: "short",
     year: "numeric",
@@ -260,8 +276,8 @@ function zonedFormatter(timeZone: string): Intl.DateTimeFormat {
     minute: "2-digit",
     second: "2-digit",
     hourCycle: "h23",
-  });
-}
+  }),
+);
 
 function parseOffsetTimeZone(value: string): number | null {
   const match = /^([+-])(\d{2})(?::?(\d{2}))?$/u.exec(value);
@@ -314,7 +330,7 @@ function extractBracketedTimeZone(annotations: string, original: string): string
   return zone;
 }
 
-function resolveTimeZone(timeZone: string): ResolvedTimeZone {
+function resolveTimeZoneUncached(timeZone: string): ResolvedTimeZone {
   const directOffset = parseOffsetTimeZone(timeZone);
 
   if (directOffset !== null) return { kind: "offset", offsetMs: directOffset };
@@ -353,6 +369,47 @@ function resolveTimeZone(timeZone: string): ResolvedTimeZone {
 
   return resolveDirectTimeZone(timeZone);
 }
+
+const resolveTimeZone = memoize(resolveTimeZoneUncached);
+
+function createCalendarDateFormatter() {
+  const entries = new Map<string, Intl.DateTimeFormat>();
+
+  return (locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat => {
+    let key = locale ?? "";
+
+    for (const [name, value] of Object.entries(options).sort(([left], [right]) => left.localeCompare(right))) {
+      if (value !== undefined) key += `|${name}=${String(value)}`;
+    }
+
+    const cached = entries.get(key);
+
+    if (cached !== undefined) return cached;
+    const formatter = new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" });
+
+    if (entries.size >= 128) entries.clear();
+    entries.set(key, formatter);
+
+    return formatter;
+  };
+}
+
+const calendarDateFormatter = createCalendarDateFormatter();
+
+const guildTimeFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: DUNGEON_TIME_ZONE,
+  weekday: "short",
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  timeZoneName: "short",
+});
+
+const monthLabelFormatter = memoize((locale: string) =>
+  new Intl.DateTimeFormat(locale === "" ? undefined : locale, { month: "long", year: "numeric", timeZone: "UTC" }),
+);
 
 function pad2(value: number): string {
   return String(value).padStart(2, "0");
@@ -506,7 +563,7 @@ export function addCalendarDays(date: string, days: number): string {
 export function formatCalendarDate(date: string, options: Intl.DateTimeFormatOptions, locale?: string): string {
   const { year, month, day } = parseDateParts(date);
 
-  return new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" }).format(new Date(utcMillis(year, month, day)));
+  return calendarDateFormatter(locale, options).format(new Date(utcMillis(year, month, day)));
 }
 
 export function eventCurrentDate(timeZone: string, now: Date = new Date()): string {
@@ -578,7 +635,7 @@ export function eventEditorStart(event: Pick<GuildEvent, "startsAt" | "timeZone"
 }
 
 export function eventGuildTime(localTime: string, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-US", { timeZone: DUNGEON_TIME_ZONE, weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(eventInstant(localTime, timeZone)));
+  return guildTimeFormatter.format(new Date(eventInstant(localTime, timeZone)));
 }
 
 interface EventTimeParts { hour: string; minute: string; period: "AM" | "PM" }
@@ -666,7 +723,7 @@ export function eventAccessWasLost(path: string, status: number): boolean {
 export function eventMonthLabel(month: string, locale?: string): string {
   const { year, month: monthNumber } = parseYearMonth(month);
 
-  return new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(utcMillis(year, monthNumber, 1)));
+  return monthLabelFormatter(locale ?? "").format(new Date(utcMillis(year, monthNumber, 1)));
 }
 
 export function rosterAccessRecovery(status: number, surface: "activity" | "website") {

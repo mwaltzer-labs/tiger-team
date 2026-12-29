@@ -29,11 +29,11 @@ const decodeKnowledge = Schema.decodeUnknownSync(Schema.Array(looseStruct({ url:
 
 const RECRUITING_TEXT = [/open roles/iu, /\bwe need\b/iu, /still need/iu, /\d+ open\b/iu, /roster is full/iu, /no openings/iu, /role is filled/iu, /founding seats/iu, /seats filled/iu];
 
-const DOCUMENT_SCRIPT_LIMIT = 92_000;
+const DOCUMENT_SCRIPT_LIMIT = 16_000;
 
-const EVENTS_SCRIPT_LIMIT = 336_000;
+const EVENTS_SCRIPT_LIMIT = 296_000;
 
-const ACTIVITY_SCRIPT_LIMIT = 490_000;
+const ACTIVITY_SCRIPT_LIMIT = 448_000;
 
 function relativeStaticImports(file: string, content: string): string[] {
   const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);

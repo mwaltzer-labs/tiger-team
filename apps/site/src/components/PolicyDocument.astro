@@ -35,7 +35,7 @@ const policy = splitPolicy(await compiledContent(), policyNotes);
   .qm-policy-copy th { white-space: nowrap; }
   .qm-policy-copy pre { max-width: 100%; overflow-x: auto; margin: var(--space-6) 0; padding: var(--space-4); border-left: 1px solid var(--line); color: var(--text); font-size: var(--text-small); }
   .qm-policy-copy code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
-  .qm-policy-section { border-top: 1px solid var(--line); scroll-margin-top: 1rem; }
+  .qm-policy-section { border-top: 1px solid var(--line); scroll-margin-top: 1rem; content-visibility: auto; contain-intrinsic-size: auto 360px; }
   .qm-policy-section:last-child { border-bottom: 1px solid var(--line); }
   .qm-policy-section > summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(10rem, 17rem); gap: var(--space-6); padding: var(--space-4) 0; cursor: pointer; list-style: none; }
   .qm-policy-section > summary::-webkit-details-marker { display: none; }

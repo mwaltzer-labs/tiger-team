@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatCell, type DataReport } from "@tiger/ui/data-report";
+import { formatCell, type DataReport } from "@tiger/ui/data-report-format";
 import { reportImage, type ReportBrowser } from "../src/report-image.ts";
 
 type Options = Parameters<ReportBrowser["quickAction"]>[1];

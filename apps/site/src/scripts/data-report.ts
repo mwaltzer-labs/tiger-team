@@ -1,8 +1,6 @@
-import * as Match from "effect/Match";
-import * as Option from "effect/Option";
 import { requestReport } from "../client/events.ts";
 import { ascending, barDescription, decodeReportResponse, visibleRows } from "../lib/data-report.ts";
-import { chartDates, lineRuns, chartScale, chartSeries, chartTick, isNumber, reportSourceLabel, barPercent, formatCell, type DataReport, type ReportCanvas } from "@tiger/ui/data-report";
+import { chartDates, lineRuns, chartScale, chartSeries, chartTick, isNumber, reportSourceLabel, barPercent, formatCell, type DataReport, type ReportCanvas } from "@tiger/ui/data-report-format";
 
 type Row = DataReport["rows"][number];
 
@@ -56,8 +54,8 @@ async function load() {
     if (!response.ok) return showError("The report could not load. Try again.", true);
     const parsed = decodeReportResponse(await response.json());
 
-    if (Option.isNone(parsed)) return showError("The report data is invalid. Try again.", true);
-    render(parsed.value);
+    if (parsed === null) return showError("The report data is invalid. Try again.", true);
+    render(parsed);
   } catch {
     showError("The report could not load. Check your connection and try again.", true);
   }
@@ -309,11 +307,11 @@ function renderRows(container: HTMLElement, report: DataReport) {
   select.addEventListener("change", () => {
     const [index, direction] = select.value.split(":");
     sortColumn = direction ? Number(index) : -1;
-    sortDirection = Match.value(direction).pipe(
-      Match.when("first", () => 1),
-      Match.when("reverse", () => 2),
-      Match.orElse(() => 0),
-    );
+
+    if (direction === "first") sortDirection = 1;
+    else if (direction === "reverse") sortDirection = 2;
+    else sortDirection = 0;
+
     update();
   });
   more.addEventListener("click", () => { limit += pageSize(); update(); });

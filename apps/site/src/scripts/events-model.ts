@@ -211,7 +211,7 @@ export const eventAction = UiSchema.TaggedEnum({
 
 export type EventAction = typeof eventAction.Type;
 
-export type Tags = Html.Tags<EventAction>;
+export type Tags = Html.H<EventAction>;
 
 export type Click = Data.TaggedEnum.Value<EventAction, "Click">["name"];
 

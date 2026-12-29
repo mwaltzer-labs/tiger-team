@@ -50,15 +50,40 @@ export function downloadFor(builds: ManifestBuilds, platform: Platform): Manifes
   return builds[platform === "darwin-arm64" ? "darwin-app" : platform];
 }
 
-export async function readManifest(env: AddonAssetsEnv, base: string): Promise<Manifest | null> {
-  if (env.ASSETS === undefined) return null;
+function createManifestReader() {
+  const byAssets = new WeakMap<NonNullable<AddonAssetsEnv["ASSETS"]>, Map<string, Manifest>>();
 
-  try {
-    const response = await env.ASSETS.fetch(new Request(new URL("/downloads/manifest.json", base)));
-    const parsed = response.status === 200 ? decodeManifest(await response.json()) : Option.none();
+  return async (env: AddonAssetsEnv, base: string): Promise<Manifest | null> => {
+    const assets = env.ASSETS;
 
-    return Option.isSome(parsed) ? parsed.value : null;
-  } catch {
-    return null;
-  }
+    if (assets === undefined) return null;
+
+    const url = new URL("/downloads/manifest.json", base).href;
+    const cached = byAssets.get(assets)?.get(url);
+
+    if (cached !== undefined) return cached;
+
+    try {
+      const response = await assets.fetch(new Request(url));
+      const parsed = response.status === 200 ? decodeManifest(await response.json()) : Option.none();
+
+      if (Option.isNone(parsed)) return null;
+
+      let entries = byAssets.get(assets);
+
+      if (entries === undefined) {
+        entries = new Map();
+        byAssets.set(assets, entries);
+      }
+
+      if (entries.size >= 16) entries.clear();
+      entries.set(url, parsed.value);
+
+      return parsed.value;
+    } catch {
+      return null;
+    }
+  };
 }
+
+export const readManifest = createManifestReader();

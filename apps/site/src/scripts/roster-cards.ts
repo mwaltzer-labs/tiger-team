@@ -5,7 +5,7 @@ import { eventAction as action, type Tags } from "./events-model.ts";
 import type { Board } from "./roster-model.ts";
 import * as Match from "effect/Match";
 
-export function readinessCard(h: Tags, m: Board, index: number, board: PlanningBoard) {
+export function readinessCard(h: Tags, m: Pick<Board, "hint" | "narrow">, index: number, board: PlanningBoard) {
   const data = cardProps("RaidReadiness", readiness(board));
 
   const counts = [

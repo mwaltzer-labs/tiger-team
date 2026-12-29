@@ -1,5 +1,4 @@
 import { eventAttempts, eventVersionBody, type AttemptStorage } from "../lib/event-request-state.ts";
-import { readRosterStream } from "../lib/roster-stream.ts";
 import { signupAttempts, signupResponsePolicy } from "../lib/signup-attempt.ts";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
@@ -25,13 +24,26 @@ import {
   type EventPeriod,
   type GuildEvent,
 } from "../lib/events.ts";
-import { mountEvents, upcomingRuns } from "./events-ui.ts";
+import { mountEvents, upcomingRuns, type EventLazyViews } from "./events-ui.ts";
 import { initialModel, blank, eventAction, type Model, type EventAction, type Notice, type Click } from "./events-model.ts";
-import { newFields, changeField } from "./events-editor.ts";
-import { raidRosters } from "./raid-rosters.ts";
+import type { changeField as ChangeField, editorView as EditorView, newFields as NewFields } from "./events-editor.ts";
+import type { raidRosters as RaidRosters } from "./raid-rosters.ts";
+import type { readRosterStream as ReadRosterStream } from "../lib/roster-stream.ts";
 import { eventOperations, type EventOperation, type EventRequestOptions, type RunEndpoint } from "./event-operations.ts";
 
 import type { EventTransport } from "../lib/event-transport.ts";
+
+interface EditorModule {
+  readonly newFields: typeof NewFields;
+  readonly changeField: typeof ChangeField;
+  readonly editorView: typeof EditorView;
+}
+
+interface RosterStreamModule {
+  readonly readRosterStream: typeof ReadRosterStream;
+}
+
+type RostersController = ReturnType<typeof RaidRosters>;
 
 const decodeFailureBody = Schema.decodeUnknownOption(
   Schema.Struct({ error: Schema.optional(Schema.String), message: Schema.optional(Schema.String) }),
@@ -61,13 +73,23 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
   const viewerTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const currentMonth = () => eventCurrentDate(viewerTimeZone).slice(0, 7);
   const initial = initialModel(transport.surface === "activity", currentMonth());
-  const views = mount(container, initial, onEmit);
+  const lazyViews: EventLazyViews = {};
+  const views = mount(container, initial, onEmit, lazyViews);
 
   app.querySelector("[data-events-startup]")?.remove();
 
   const { get, patch, focus } = views;
+  const listeners = new AbortController();
+  const { signal: lifecycleSignal } = listeners;
   const pages = new Map<EventPeriod, { ids: Set<string>; nextCursor: string | null; count: number }>();
-  const rosters = raidRosters(views, request, () => openEditor(null, "raid"));
+  let rosters: RostersController | null = null;
+  let rostersPromise: Promise<RostersController> | null = null;
+  let rosterRequest = 0;
+  let editorModule: EditorModule | null = null;
+  let editorPromise: Promise<EditorModule> | null = null;
+  let editorRequest = 0;
+  let rosterStreamModule: RosterStreamModule | null = null;
+  let rosterStreamPromise: Promise<RosterStreamModule> | null = null;
   let privateRevision = 0;
   let creationAttempt: { payload: string; key: string } | null = null;
   const signupAttempt = signupAttempts();
@@ -90,7 +112,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
       const target = get().editor ? "editorNotice" : get().selected ? "detailNotice" : "notice";
       const text = cause instanceof Error ? cause.message : "The request failed. Try again.";
 
-      if (get().board.open && !get().editor) rosters.message(text);
+      if (get().board.open && !get().editor && rosters) rosters.message(text);
       else say(target, text, true);
     }
   }
@@ -107,7 +129,9 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
   }
 
   function clearPrivateData(reason: "session" | "pagehide" = "session") {
-    rosters.clear();
+    rosterRequest++;
+    editorRequest++;
+    rosters?.clear();
     stopDetailRefresh();
     privateRevision++;
     transport.clear();
@@ -122,6 +146,95 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
 
     const { browse, height, top, view, kind, month } = get();
     patch({ ...initialModel(initial.activity, month), notice: blank, browse, height, top, view, kind });
+  }
+
+  async function loadRosterStream(): Promise<RosterStreamModule> {
+    if (rosterStreamModule) return rosterStreamModule;
+
+    if (!rosterStreamPromise) {
+      rosterStreamPromise = (async () => {
+        try {
+          const loaded = await import("../lib/roster-stream.ts");
+          rosterStreamModule = loaded;
+
+          return loaded;
+        } catch (cause) {
+          rosterStreamPromise = null;
+          throw cause;
+        }
+      })();
+    }
+
+    return rosterStreamPromise;
+  }
+
+  async function loadEditor(): Promise<EditorModule> {
+    if (editorModule) return editorModule;
+
+    if (!editorPromise) {
+      editorPromise = (async () => {
+        try {
+          const loaded = await import("./events-editor.ts");
+          editorModule = loaded;
+          lazyViews.editorView = loaded.editorView;
+
+          return loaded;
+        } catch (cause) {
+          editorPromise = null;
+          throw cause;
+        }
+      })();
+    }
+
+    return editorPromise;
+  }
+
+  async function loadRosters(): Promise<RostersController> {
+    if (rosters) return rosters;
+
+    if (!rostersPromise) {
+      rostersPromise = (async () => {
+        try {
+          const loaded = await import("./raid-rosters.ts");
+
+          if (lifecycleSignal.aborted) throw new DOMException("The event page closed.", "AbortError");
+          const controller = loaded.raidRosters(views, request, () => openEditor(null, "raid"), lifecycleSignal);
+          rosters = controller;
+          lazyViews.rosterView = controller.view;
+
+          return controller;
+        } catch (cause) {
+          rostersPromise = null;
+          throw cause;
+        }
+      })();
+    }
+
+    return rostersPromise;
+  }
+
+  async function openRosters(eventId?: string): Promise<void> {
+    if (!get().session?.canManageRosters || get().board.open) return;
+
+    if (rosters) {
+      await rosters.open(eventId);
+
+      return;
+    }
+
+    const revision = privateRevision;
+    const ticket = ++rosterRequest;
+
+    try {
+      const controller = await loadRosters();
+
+      if (revision !== privateRevision || ticket !== rosterRequest || !get().session?.canManageRosters) return;
+      await controller.open(eventId);
+    } catch (cause) {
+      if (revision !== privateRevision || ticket !== rosterRequest) return;
+      reportError(cause);
+      say("notice", cause instanceof Error ? errorText(cause) : "Could not load raid rosters. Try again.", true);
+    }
   }
 
   async function request<Result>(
@@ -154,7 +267,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
 
     if (body !== undefined) init.body = body;
     const raw = await transport.request(path, init);
-    const response = onText ? await readRosterStream(raw, onText) : raw;
+    const response = onText ? await (await loadRosterStream()).readRosterStream(raw, onText) : raw;
 
     signal?.throwIfAborted();
 
@@ -465,7 +578,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
       }
 
       patch({ session: checked });
-      rosters.setAccess(checked.canManageRosters === true);
+      rosters?.setAccess(checked.canManageRosters === true);
 
       if (!checked.canManage) {
         publicationAttempt.clear();
@@ -541,12 +654,12 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     return url.href;
   }
 
-  function openEditor(event: GuildEvent | null, kind = "dungeon") {
+  function applyOpenEditor(loaded: EditorModule, event: GuildEvent | null, kind: string) {
     const { session } = get();
 
     if (!session || (event && !eventCanManage(event, session))) return;
     stopDetailRefresh();
-    const editor = newFields(event, kind);
+    const editor = loaded.newFields(event, kind);
     patch({
       editing: event,
       editor,
@@ -559,6 +672,36 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
       detailNotice: blank,
     });
     focus("title");
+  }
+
+  async function openEditorAsync(event: GuildEvent | null, kind: string, revision: number, ticket: number) {
+    try {
+      const loaded = await loadEditor();
+
+      if (revision !== privateRevision || ticket !== editorRequest) return;
+      applyOpenEditor(loaded, event, kind);
+    } catch (cause) {
+      if (revision !== privateRevision || ticket !== editorRequest) return;
+      reportError(cause);
+      const text = cause instanceof Error ? errorText(cause) : "Could not open the form. Try again.";
+
+      if (get().board.open && rosters) rosters.message(text);
+      else say(get().selected ? "detailNotice" : "notice", text, true);
+    }
+  }
+
+  function openEditor(event: GuildEvent | null, kind = "dungeon") {
+    const { session } = get();
+
+    if (!session || (event && !eventCanManage(event, session))) return;
+
+    if (editorModule) {
+      applyOpenEditor(editorModule, event, kind);
+
+      return;
+    }
+
+    void openEditorAsync(event, kind, privateRevision, ++editorRequest);
   }
 
   async function saveEvent(): Promise<void> {
@@ -649,12 +792,12 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
 
     patch({ editor: null, editing: null });
 
-    if (get().board.open) rosters.back();
+    if (get().board.open) rosters?.back();
     updateEvent(result);
 
     if (!editing && result.kind === "raid" && !result.unofficial && get().session?.canManageRosters) {
       clearDetail();
-      await rosters.open(result.id);
+      await openRosters(result.id);
 
       return;
     }
@@ -832,19 +975,21 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     else if (name === "create") openEditor(null);
     else if (name === "edit") openEditor(selected);
     else if (name === "close-detail") closeDetail();
-    else if (name === "close-editor") patch({ editor: null, editing: null, picker: false });
-    else if (name === "save") void act(saveEvent, "editorNotice");
+    else if (name === "close-editor") {
+      editorRequest++;
+      patch({ editor: null, editing: null, picker: false });
+    } else if (name === "save") void act(saveEvent, "editorNotice");
     else if (name === "date-toggle" && editor) {
       const date = calendarDates(dateMonth).some((day) => day.date === editor.startDate) ? editor.startDate : dateMonth + "-01";
       patch({ picker: !picker, dateFocus: date });
       focus(picker ? "date-toggle" : "date-" + date);
     } else if (name === "pad-minute" && editor && /^\d$/u.test(editor.startMinute))
       patch({ editor: { ...editor, startMinute: "0" + editor.startMinute } });
-    else if (name === "rosters-open") void rosters.open();
-    else if (name === "roster-create" && session?.canManageRosters) rosters.create();
+    else if (name === "rosters-open") void openRosters();
+    else if (name === "roster-create" && session?.canManageRosters) rosters?.create();
     else if (name === "plan-raid" && selected && session?.canManageRosters) {
       closeDetail();
-      void rosters.open(selected.id);
+      void openRosters(selected.id);
     } else if (name === "refresh") void refreshSchedule();
     else if (name === "load-more") {
       stopDetailRefresh();
@@ -875,7 +1020,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     if (Predicate.isTagged(message, "Browse")) {
       patch({ browse: message.open });
 
-      if (!message.open) rosters.closeAssistant();
+      if (!message.open) rosters?.closeAssistant();
 
       return;
     }
@@ -905,13 +1050,18 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
         Month: ({ step }) =>
           patch({ month: step === 0 ? currentMonth() : moveEventMonth(m.month, step), calendarDay: "" }),
         Field: (field) =>
-          m.editor ? patch({ editor: changeField(m.editor, field.name, field.value) }) : rosters.handle(field),
+          m.editor ? patch({ editor: editorModule ? editorModule.changeField(m.editor, field.name, field.value) : m.editor }) : rosters?.handle(field),
         DateMonth: (move) =>
           m.editor
             ? patch({ dateMonth: moveEventMonth(m.dateMonth, move.step), dateFocus: m.editor.startDate })
-            : rosters.handle(move),
+            : rosters?.handle(move),
         PickDate: (pick) => {
-          if (!m.editor) return rosters.handle(pick);
+          if (!m.editor) {
+            rosters?.handle(pick);
+
+            return;
+          }
+
           patch({ editor: { ...m.editor, startDate: pick.date }, picker: false });
           focus("startHour");
         },
@@ -921,7 +1071,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
           focus("date-" + next);
         },
       },
-      (forwarded) => rosters.handle(forwarded),
+      (forwarded) => rosters?.handle(forwarded),
     );
   }
 
@@ -971,7 +1121,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
       count: 1,
     });
 
-    rosters.setAccess(session.canManageRosters === true);
+    rosters?.setAccess(session.canManageRosters === true);
     drawSchedule();
   }
 
@@ -983,7 +1133,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     const rosterLaunch =
       session?.canManageRosters && (session.openRosters || new URL(location.href).searchParams.get("roster") === "1");
 
-    const board = rosterLaunch ? rosters.open() : null;
+    const board = rosterLaunch ? openRosters() : null;
 
     let googleLoaded = true;
 
@@ -1017,6 +1167,8 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
 
   window.addEventListener("pageshow", (event) => {
     if (!event.persisted) return;
+    layoutObserver.observe(app, { attributes: true, attributeFilter: ["data-layout"] });
+    watchViewport();
     clearPrivateData();
 
     if (transport.surface === "activity") {
@@ -1027,16 +1179,16 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     }
 
     void act(loadSession);
-  });
+  }, { signal: lifecycleSignal });
   window.addEventListener("focus", () => {
     if (Date.now() - lastFocusRefresh < 1000) return;
     lastFocusRefresh = Date.now();
     void refreshSchedule();
-  });
+  }, { signal: lifecycleSignal });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopDetailRefresh();
     else void refreshSchedule();
-  });
+  }, { signal: lifecycleSignal });
   transport.onDisconnect(() => {
     clearPrivateData();
     patch({ retry: true });
@@ -1096,16 +1248,15 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
   syncLayout();
   watchViewport();
 
-  window.addEventListener("pageshow", () => {
-    layoutObserver.observe(app, { attributes: true, attributeFilter: ["data-layout"] });
-    watchViewport();
-  });
   window.addEventListener("pagehide", (event) => {
     layoutObserver.disconnect();
     stopViewport();
     clearPrivateData("pagehide");
 
-    if (!event.persisted) views.dispose();
-  });
+    if (!event.persisted) {
+      listeners.abort();
+      views.dispose();
+    }
+  }, { signal: lifecycleSignal });
   void act(() => loadSession(true));
 }

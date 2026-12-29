@@ -41,14 +41,32 @@ import {
   type EventAction,
   type Model,
 } from "./events-model.ts";
-import { editorView } from "./events-editor.ts";
-import { measureHint } from "./raid-buff-strip.ts";
-import { assistantPanel, measureChat } from "./roster-assistant.ts";
-import { rosterView } from "./raid-rosters.ts";
+import { assistantPanel, measureChat, measureHint } from "./events-commands.ts";
+import type { editorView as EditorView } from "./events-editor.ts";
+import type { rosterView as RosterView } from "./raid-rosters.ts";
+import type { Board } from "./roster-model.ts";
+
+export interface EventLazyViews {
+  editorView?: typeof EditorView;
+  rosterView?: (h: Tags, board: Board) => ReturnType<typeof RosterView>;
+}
 
 type Area = NonNullable<Model["opener"]>;
 
 const localTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
+const shortDay = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
+
+const monthDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+const localDateTime = new Intl.DateTimeFormat(undefined, {
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
 
 const zone = localTime.resolvedOptions().timeZone;
 
@@ -98,9 +116,7 @@ function runRow(h: Tags, working: boolean, event: GuildEvent, status: EventMembe
   const start = new Date(event.startsAt);
   const time = localTime.format(start);
 
-  const day =
-    eventDayWord(event.startsAt, now, zone) ??
-    start.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  const day = eventDayWord(event.startsAt, now, zone) ?? shortDay.format(start);
 
   const when = `${day}, ${time}`;
 
@@ -195,7 +211,7 @@ function agendaRow(h: Tags, working: boolean, event: GuildEvent, now: string, sc
 
   const post =
     scheduled && event.publishAt !== null && event.status !== "cancelled"
-      ? `Posts ${new Date(event.publishAt).toLocaleString()}. `
+      ? `Posts ${localDateTime.format(new Date(event.publishAt))}. `
       : "";
 
   const organizer = organizerName(event);
@@ -208,7 +224,7 @@ function agendaRow(h: Tags, working: boolean, event: GuildEvent, now: string, sc
     .children(
       h.time
         .attr("datetime", event.startsAt)
-        .children(h.strong(date.toLocaleDateString(undefined, { month: "short", day: "numeric" })), localTime.format(date)),
+        .children(h.strong(monthDay.format(date)), localTime.format(date)),
       h.div(
         h.div
           .class("events-row-title")
@@ -676,6 +692,8 @@ function results(h: Tags, m: Model) {
 }
 
 function content(h: Tags, m: Model, runs: Memberships) {
+  if (m.board.open) return h.div.class("events-full-content").attrs({ "data-events-content": "", hidden: "" });
+
   const { session, working, expanded, showAll, now } = m;
 
   return h.div
@@ -889,19 +907,21 @@ function nextRunLabel(m: Model, hasNext: boolean, hasOwn: boolean): string {
   return m.upcomingMore ? "Open Browse options to load more runs." : "No upcoming runs. Open Browse options to organize one.";
 }
 
-function render(h: Tags, m: Model) {
-  const runs = upcomingRuns(m);
+function render(h: Tags, m: Model, lazyViews: EventLazyViews) {
+  const skipSchedule = m.board.open && !m.activity;
+  const runs = skipSchedule ? [] : upcomingRuns(m);
   const own = runs[0];
 
-  const next =
-    own?.event ??
-    scheduleEvents(
-      m.events.filter((event) => m.upcomingIds.includes(event.id)),
-      "upcoming",
-      m.now,
-    ).find((event) => event.status === "published" && !eventHeld(event));
+  const next = skipSchedule
+    ? undefined
+    : own?.event ??
+      scheduleEvents(
+        m.events.filter((event) => m.upcomingIds.includes(event.id)),
+        "upcoming",
+        m.now,
+      ).find((event) => event.status === "published" && !eventHeld(event));
 
-  const label = nextRunLabel(m, next !== undefined, own !== undefined);
+  const label = skipSchedule ? "" : nextRunLabel(m, next !== undefined, own !== undefined);
 
   return h.div
     .attr("aria-busy", m.working ? "true" : "false")
@@ -943,16 +963,20 @@ function render(h: Tags, m: Model) {
                     control(h, "logout", m.working).class("events-quiet").attr("hidden", hidden(!m.session)).children("Sign out"),
                   ),
               ),
-            rosterView(h, m.board),
+            m.board.open && lazyViews.rosterView
+              ? lazyViews.rosterView(h, m.board)
+              : h.section
+                  .ref(Html.ref("rosters", "section"))
+                  .attrs({ "data-rosters": "", "aria-label": "Raid rosters", hidden: "" }),
             content(h, m, runs),
           ),
       ),
       m.selected && dialog(h, m, m.selected),
-      m.editor && editorView(h, m, m.editor),
+      m.editor && lazyViews.editorView?.(h, m, m.editor),
     );
 }
 
-export function eventsComponent(initial: Model) {
+export function eventsComponent(initial: Model, lazyViews: EventLazyViews = {}) {
   const done = () => eventAction.Done();
 
   return Html.component({ name: "GuildEvents", model: eventsModel, message: eventAction, events: eventAction }).make({
@@ -993,13 +1017,18 @@ export function eventsComponent(initial: Model) {
         },
         (forwarded) => $.emit(forwarded),
       ),
-    view: render,
+    view: (h, m) => render(h, m, lazyViews),
   });
 }
 
-export function mountEvents(container: HTMLElement, initial: Model, onEmit: (message: EventAction) => void) {
+export function mountEvents(
+  container: HTMLElement,
+  initial: Model,
+  onEmit: (message: EventAction) => void,
+  lazyViews: EventLazyViews = {},
+) {
   const scope = Scope.makeUnsafe();
-  const component = eventsComponent(initial);
+  const component = eventsComponent(initial, lazyViews);
 
   const root = Effect.runSync(
     BrowserHost.mountEffect(component, {}, container, {

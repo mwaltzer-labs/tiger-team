@@ -158,6 +158,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .m td { padding: var(--space-3) var(--space-3) var(--space-3) 0; border-bottom: 1px solid var(--line); vertical-align: top; }
   /* Loot log: grouped by raid night, distinct kind marks using only the site's ink, line, and accent tokens. */
   .loot-nights { display: flex; flex-direction: column; gap: var(--space-10); }
+  .loot-night { content-visibility: auto; contain-intrinsic-size: auto 420px; }
   .loot-night-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-3); padding-bottom: var(--space-2); margin-bottom: var(--space-3); border-bottom: 1px solid var(--line-strong); }
   .loot-night-head h2 { font-family: var(--font-display); font-weight: 700; font-size: var(--text-h2); line-height: 1.1; letter-spacing: 0; }
   .loot-night-count { color: var(--dim); font-size: var(--text-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -529,7 +530,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .crew-intro h2 { font: 700 var(--text-h2)/1.1 var(--font-display); }
   .crew-heads > div:first-child, .crew-side:first-child { text-align: right; padding-right: var(--space-4); }
   .crew-heads p { font-size: var(--text-small); }
-  .crew-row { margin-top: var(--space-6); }
+  .crew-row { margin-top: var(--space-6); content-visibility: auto; contain-intrinsic-size: auto 240px; }
   .crew-row h3 { text-align: center; font-size: var(--text-small); }
   .crew-side { color: var(--text); min-width: 0; }
   .crew-side[data-crew="amber"] { border-color: var(--accent); }

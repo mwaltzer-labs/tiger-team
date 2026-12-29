@@ -15,6 +15,19 @@ export interface PublicDoorOptions {
   readonly headOnly?: boolean;
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
+const PUBLIC_DOOR_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Content-Security-Policy": contentSecurityPolicy,
+  "Cache-Control": "private, no-store",
+  "Referrer-Policy": "same-origin",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "X-Robots-Tag": "noindex, nofollow",
+  "Vary": "Cookie",
+} as const;
+
 function publicNavLinks(currentPath: "/addon" | "/events"): readonly SiteLink[] {
   return [
     { href: "/raiding", label: "How we raid" },
@@ -26,7 +39,7 @@ function publicNavLinks(currentPath: "/addon" | "/events"): readonly SiteLink[] 
   ];
 }
 
-export function renderPublicDoorResponse(options: PublicDoorOptions): Response {
+function renderPublicDoorHtml(options: Omit<PublicDoorOptions, "headOnly">): string {
   const summaryHtml = options.summary === undefined ? "" : `<p>${escapeHtml(options.summary)}</p>`;
   const image600 = escapeHtml(`${options.imageBase}-600.webp`);
   const imageFull = escapeHtml(`${options.imageBase}.webp`);
@@ -45,7 +58,7 @@ export function renderPublicDoorResponse(options: PublicDoorOptions): Response {
   </div>
 </section>${options.extraHtml ?? ""}`;
 
-  const html = renderPage({
+  return renderPage({
     id: options.id,
     title: options.title,
     lede: options.lede,
@@ -55,18 +68,28 @@ export function renderPublicDoorResponse(options: PublicDoorOptions): Response {
     nav: publicNavLinks(options.currentPath),
     bodyHtml: doorHtml,
   });
+}
 
-  return new Response(options.headOnly === true ? null : html, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": contentSecurityPolicy,
-      "Cache-Control": "private, no-store",
-      "Referrer-Policy": "same-origin",
-      "X-Content-Type-Options": "nosniff",
-      "X-Frame-Options": "DENY",
-      "X-Robots-Tag": "noindex, nofollow",
-      "Vary": "Cookie",
-    },
-  });
+export function renderPublicDoorResponse(options: PublicDoorOptions): Response {
+  if (options.headOnly === true) {
+    return new Response(null, { status: 200, headers: PUBLIC_DOOR_HEADERS });
+  }
+
+  return new Response(renderPublicDoorHtml(options), { status: 200, headers: PUBLIC_DOOR_HEADERS });
+}
+
+export function createStaticPublicDoor(buildOptions: () => Omit<PublicDoorOptions, "headOnly">): (headOnly: boolean) => Response {
+  let cachedBytes: Uint8Array<ArrayBuffer> | undefined;
+
+  return (headOnly: boolean): Response => {
+    if (headOnly) {
+      return new Response(null, { status: 200, headers: PUBLIC_DOOR_HEADERS });
+    }
+
+    if (cachedBytes === undefined) {
+      cachedBytes = new Uint8Array(UTF8_ENCODER.encode(renderPublicDoorHtml(buildOptions())));
+    }
+
+    return new Response(cachedBytes, { status: 200, headers: PUBLIC_DOOR_HEADERS });
+  };
 }
