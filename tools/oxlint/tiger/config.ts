@@ -24,7 +24,6 @@ export const tigerRuntimeSourceFiles = [
 
 export const tigerVendoredIgnorePatterns = [
   "tools/oxlint/tiger/oxlint-plugin-*.ts",
-  "tools/oxlint/tiger/oxlint-debt-ledger.config.ts",
   "tools/oxlint/tiger/check-suppressions.ts",
 ] as const;
 

@@ -79,8 +79,6 @@ export const activeTsConfigPaths = [
   "apps/agent/tsconfig.json",
   "apps/site/tsconfig.json",
   "packages/core/tsconfig.build.json",
-  "tools/architecture/tsconfig.json",
-  "tools/capabilities/tsconfig.json",
   "tools/infra-contract/tsconfig.json",
   "tools/oxlint/tiger/tsconfig.json",
 ] as const;

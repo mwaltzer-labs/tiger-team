@@ -7,7 +7,7 @@ Usage:
                                             [--top-hotspots N]
 
 Exit codes:
-  0 when docs, architecture, Go vet, and baseline checks pass.
+  0 when garden, cartridge removal, Go vet, and baseline checks pass.
   1 when any of those checks fail.
 """
 from __future__ import annotations
@@ -29,7 +29,6 @@ MAX_SUPPRESSION_ROWS = 40
 MAX_LINE_LENGTH = 200
 
 IGNORED_DIRS = frozenset({
-    ".agent",
     ".agents",
     ".alchemy",
     ".astro",
@@ -39,6 +38,7 @@ IGNORED_DIRS = frozenset({
     ".coherence",
     ".git",
     ".jj",
+    ".opencode",
     ".pi",
     "__pycache__",
     "dist",
@@ -83,6 +83,8 @@ class CheckResult:
     summary: str
     details: tuple[str, ...] = ()
     exit_code: int = 0
+    raw_output: str = ""
+    omitted_detail_lines: int = 0
 
 
 @dataclass(frozen=True)
@@ -120,8 +122,8 @@ class Hotspot:
 
 @dataclass(frozen=True)
 class MaintenanceReport:
-    docs: CheckResult
-    architecture: CheckResult
+    garden: CheckResult
+    cartridge_removal: CheckResult
     go_vet: CheckResult
     suppressions: SuppressionReport
     hotspots: tuple[Hotspot, ...]
@@ -141,6 +143,27 @@ def clean_inline(text: str, limit: int = MAX_LINE_LENGTH) -> str:
     return cleaned[: limit - 1] + "..."
 
 
+def summarize_failure_details(lines: Sequence[str], limit: int = MAX_DETAIL_LINES) -> tuple[tuple[str, ...], int]:
+    if len(lines) <= limit:
+        return tuple(lines), 0
+
+    fail_indices = [idx for idx, line in enumerate(lines) if line.startswith("[FAIL]")]
+    selected_indices: list[int] = list(fail_indices)
+    selected_set = set(selected_indices)
+    remaining_budget = max(0, limit - len(selected_indices))
+    for idx in range(len(lines)):
+        if remaining_budget <= 0:
+            break
+        if idx in selected_set:
+            continue
+        selected_indices.append(idx)
+        selected_set.add(idx)
+        remaining_budget -= 1
+    selected_indices.sort()
+    selected = tuple(lines[idx] for idx in selected_indices)
+    return selected, max(0, len(lines) - len(selected))
+
+
 def run_command_check(name: str, command: Sequence[str], cwd: Path) -> CheckResult:
     try:
         completed = subprocess.run(
@@ -157,24 +180,32 @@ def run_command_check(name: str, command: Sequence[str], cwd: Path) -> CheckResu
             summary=f"failed to run command ({exc})",
             details=(clean_inline(str(exc)),),
             exit_code=127,
+            raw_output=str(exc),
         )
 
+    raw_parts = [part for part in (completed.stdout, completed.stderr) if part]
+    raw_output = "\n".join(raw_parts)
     lines = [
         clean_inline(line)
-        for line in (completed.stdout + "\n" + completed.stderr).splitlines()
+        for line in raw_output.splitlines()
         if line.strip()
     ]
     ok = completed.returncode == 0
     if ok:
         summary = lines[-1] if lines else "passed"
+        details: tuple[str, ...] = tuple(lines[:MAX_DETAIL_LINES])
+        omitted = max(0, len(lines) - len(details))
     else:
         summary = f"exited with status {completed.returncode}"
+        details, omitted = summarize_failure_details(lines)
     return CheckResult(
         name=name,
         ok=ok,
         summary=summary,
-        details=tuple(lines[:MAX_DETAIL_LINES]),
+        details=details,
         exit_code=completed.returncode,
+        raw_output=raw_output,
+        omitted_detail_lines=omitted,
     )
 
 
@@ -370,8 +401,12 @@ def run_maintenance(
     command_runner: CommandRunner | None = None,
 ) -> MaintenanceReport:
     runner = command_runner or run_command_check
-    docs = runner("Documentation health", ["npm", "run", "check:docs"], repo_root)
-    architecture = runner("Architecture fence", ["node", "tools/architecture/check.ts"], repo_root)
+    garden = runner("Garden checks", ["npm", "run", "garden:check"], repo_root)
+    cartridge_removal = runner(
+        "Cartridge removal proofs",
+        ["node", "--test", "apps/bot/test/cartridge-removal.test.ts"],
+        repo_root,
+    )
     go_vet = runner("Go vet", ["go", "-C", "tools/qm-uploader", "vet", "./..."], repo_root)
     suppressions = collect_suppressions(repo_root)
     hotspots, commits_scanned, hotspot_error = detect_hotspots(
@@ -380,10 +415,10 @@ def run_maintenance(
         min_hits=min_hotspot_hits,
         limit=top_hotspots,
     )
-    ok = docs.ok and architecture.ok and go_vet.ok and suppressions.ok
+    ok = garden.ok and cartridge_removal.ok and go_vet.ok and suppressions.ok
     return MaintenanceReport(
-        docs=docs,
-        architecture=architecture,
+        garden=garden,
+        cartridge_removal=cartridge_removal,
         go_vet=go_vet,
         suppressions=suppressions,
         hotspots=hotspots,
@@ -405,8 +440,8 @@ def render_markdown(report: MaintenanceReport) -> str:
         "",
         "| Check | Status | Summary |",
         "| --- | --- | --- |",
-        f"| Documentation health | {'PASS' if report.docs.ok else 'FAIL'} | {escape_cell(report.docs.summary)} |",
-        f"| Architecture fence | {'PASS' if report.architecture.ok else 'FAIL'} | {escape_cell(report.architecture.summary)} |",
+        f"| Garden checks | {'PASS' if report.garden.ok else 'FAIL'} | {escape_cell(report.garden.summary)} |",
+        f"| Cartridge removal proofs | {'PASS' if report.cartridge_removal.ok else 'FAIL'} | {escape_cell(report.cartridge_removal.summary)} |",
         f"| Go vet | {'PASS' if report.go_vet.ok else 'FAIL'} | {escape_cell(report.go_vet.summary)} |",
     ]
 
@@ -436,12 +471,17 @@ def render_markdown(report: MaintenanceReport) -> str:
         )
     lines.append(f"| Recent fix/revert hotspots | INFO | {hotspot_summary} |")
 
-    for check in (report.docs, report.architecture, report.go_vet):
+    for check in (report.garden, report.cartridge_removal, report.go_vet):
         if not check.ok:
             lines.extend(["", f"## {check.name} failure", ""])
             if check.details:
                 for detail in check.details:
                     lines.append(f"- `{detail}`")
+                if check.omitted_detail_lines > 0:
+                    lines.append(
+                        f"- ... {check.omitted_detail_lines} additional diagnostic line(s) omitted; "
+                        "see full job log for complete output"
+                    )
             else:
                 lines.append(f"- {check.summary}")
 
@@ -510,6 +550,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         min_hotspot_hits=args.min_hotspot_hits,
         top_hotspots=args.top_hotspots,
     )
+    for check in (report.garden, report.cartridge_removal, report.go_vet):
+        if not check.ok and check.raw_output:
+            sys.stdout.write(f"=== {check.name} full output ===\n")
+            sys.stdout.write(check.raw_output)
+            if not check.raw_output.endswith("\n"):
+                sys.stdout.write("\n")
+            sys.stdout.write(f"=== end {check.name} full output ===\n\n")
+
     markdown = render_markdown(report)
     sys.stdout.write(markdown)
 

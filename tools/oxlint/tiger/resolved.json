@@ -112,64 +112,6 @@
         "./packages/core/dist"
       ]
     },
-    "tools/architecture/tsconfig.json": {
-      "compilerOptions": {
-        "allowImportingTsExtensions": true,
-        "erasableSyntaxOnly": true,
-        "exactOptionalPropertyTypes": true,
-        "isolatedModules": true,
-        "module": "nodenext",
-        "moduleDetection": "force",
-        "moduleResolution": "nodenext",
-        "noFallthroughCasesInSwitch": true,
-        "noImplicitOverride": true,
-        "noUncheckedIndexedAccess": true,
-        "noUnusedLocals": true,
-        "preserveConstEnums": true,
-        "rewriteRelativeImportExtensions": true,
-        "skipLibCheck": true,
-        "strict": true,
-        "target": "es2023",
-        "types": [
-          "node"
-        ],
-        "verbatimModuleSyntax": true
-      },
-      "include": [
-        "./**/*.ts",
-        "../../apps/bot/test/architecture*.test.ts"
-      ]
-    },
-    "tools/capabilities/tsconfig.json": {
-      "compilerOptions": {
-        "allowImportingTsExtensions": true,
-        "erasableSyntaxOnly": true,
-        "exactOptionalPropertyTypes": true,
-        "isolatedModules": true,
-        "module": "nodenext",
-        "moduleDetection": "force",
-        "moduleResolution": "nodenext",
-        "noFallthroughCasesInSwitch": true,
-        "noImplicitOverride": true,
-        "noUncheckedIndexedAccess": true,
-        "noUnusedLocals": true,
-        "preserveConstEnums": true,
-        "rewriteRelativeImportExtensions": true,
-        "skipLibCheck": true,
-        "strict": true,
-        "target": "es2023",
-        "types": [
-          "node"
-        ],
-        "verbatimModuleSyntax": true
-      },
-      "include": [
-        "capabilities.ts",
-        "../../apps/bot/test/offline-imports.ts",
-        "../../apps/bot/test/capability-tools.test.ts",
-        "../../apps/bot/src/cloudflare-workflows.d.ts"
-      ]
-    },
     "tools/infra-contract/tsconfig.json": {
       "compilerOptions": {
         "allowImportingTsExtensions": true,
@@ -276,7 +218,6 @@
       "apps/agent/worker-configuration.d.ts",
       "tools/oxlint/anti-slop/**",
       "tools/oxlint/tiger/check-suppressions.ts",
-      "tools/oxlint/tiger/oxlint-debt-ledger.config.ts",
       "tools/oxlint/tiger/oxlint-plugin-*.ts"
     ],
     "jsPlugins": [
@@ -442,6 +383,10 @@
       "tiger-schema/no-zod": "error",
       "tiger-tests/exact-outcome": "error",
       "tiger-types/no-wide-boundary-type": "error",
+      "typescript/ban-ts-comment": "error",
+      "typescript/no-explicit-any": "error",
+      "typescript/no-non-null-assertion": "error",
+      "unicorn/no-abusive-eslint-disable": "error",
       "xstate-effect/no-inline-effect": "error"
     },
     "overrides": [

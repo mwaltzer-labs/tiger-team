@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -20,7 +20,7 @@ export interface GardenCheckResult extends GardenCheckOutcome {
 
 export interface GardenCheckSpec {
   readonly id: string;
-  readonly run: (root: string) => GardenCheckOutcome;
+  readonly run: (root: string) => GardenCheckOutcome | Promise<GardenCheckOutcome>;
 }
 
 export interface GardenReport {
@@ -29,11 +29,23 @@ export interface GardenReport {
   readonly totalMs: number;
 }
 
+type CommandCapture =
+  | { readonly ok: true; readonly stdout: Buffer; readonly stderr: Buffer }
+  | { readonly ok: false; readonly detail: string };
+
 const DEFAULT_ROOT = fileURLToPath(new URL("../", import.meta.url));
+
+const MAX_COMMAND_BUFFER = 32 * 1024 * 1024;
+
+const MAX_REFERENCE_BUFFER = 16 * 1024 * 1024;
 
 const BASELINE_PATH = "tools/oxlint/tiger/baseline.json";
 
 const AGENT_TOOL_ACCESS_DOC = "docs/agent-tool-access.md";
+
+const CHECK_DOCS_SCRIPT = "scripts/check-docs.ts";
+
+const RESOLVED_SCRIPT = "tools/oxlint/tiger/resolved.ts";
 
 const CAPABILITIES_SCRIPT = "tools/capabilities/capabilities.ts";
 
@@ -41,46 +53,130 @@ const INFRA_CONTRACT_SCRIPT = "tools/infra-contract/check.ts";
 
 const ARCHITECTURE_SCRIPT = "tools/architecture/check.ts";
 
+const PUBLIC_HYGIENE_SCRIPT = "scripts/public-hygiene.ts";
+
 function isJsonRecord(value: JsonEntry | undefined): value is { readonly [key: string]: JsonEntry } {
   return value !== null && value !== undefined && Object.prototype.toString.call(value) === "[object Object]";
 }
 
-export function runCommandCheck(
+function captureCommand(
   root: string,
   command: string,
   args: readonly string[],
-): GardenCheckOutcome {
-  const result = spawnSync(command, args, {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 32 * 1024 * 1024,
-  });
+  maxBytes: number,
+): Promise<CommandCapture> {
+  return new Promise((finish) => {
+    const child = spawn(command, args, {
+      cwd: root,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
 
-  if (result.error !== undefined) {
-    return {
-      ok: false,
-      detail: `${command} ${args.join(" ")} failed to start: ${result.error.message}`,
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const settle = (outcome: CommandCapture): void => {
+      if (settled) return;
+      settled = true;
+      finish(outcome);
     };
-  }
+
+    const appendChunk = (target: Buffer[], chunk: Buffer | string): void => {
+      if (settled) return;
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
+      totalBytes += buffer.length;
+
+      if (totalBytes > maxBytes) {
+        child.kill("SIGKILL");
+        settle({
+          ok: false,
+          detail: `${command} ${args.join(" ")} exceeded ${String(maxBytes)} byte output limit`,
+        });
+
+        return;
+      }
+
+      target.push(buffer);
+    };
+
+    child.stdout.on("data", (chunk: Buffer | string) => {
+      appendChunk(stdoutChunks, chunk);
+    });
+
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      appendChunk(stderrChunks, chunk);
+    });
+
+    child.on("error", (error: Error) => {
+      settle({
+        ok: false,
+        detail: `${command} ${args.join(" ")} failed to start: ${error.message}`,
+      });
+    });
+
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      const stdout = Buffer.concat(stdoutChunks);
+      const stderr = Buffer.concat(stderrChunks);
+
+      if (code !== 0) {
+        const parts: string[] = [];
+        const stdoutTrimmed = stdout.toString("utf8").trim();
+        const stderrTrimmed = stderr.toString("utf8").trim();
+
+        if (stdoutTrimmed.length > 0) parts.push(stdoutTrimmed);
+
+        if (stderrTrimmed.length > 0) parts.push(stderrTrimmed);
+
+        const combined = parts.join("\n");
+
+        if (combined.length > 0) {
+          settle({ ok: false, detail: combined });
+
+          return;
+        }
+
+        if (signal !== null) {
+          settle({
+            ok: false,
+            detail: `${command} ${args.join(" ")} terminated by signal ${signal}`,
+          });
+
+          return;
+        }
+
+        settle({
+          ok: false,
+          detail: `${command} ${args.join(" ")} exited with status ${String(code)}`,
+        });
+
+        return;
+      }
+
+      settle({ ok: true, stdout, stderr });
+    });
+  });
+}
+
+export async function runCommandCheck(
+  root: string,
+  command: string,
+  args: readonly string[],
+): Promise<GardenCheckOutcome> {
+  const captured = await captureCommand(root, command, args, MAX_COMMAND_BUFFER);
+
+  if (!captured.ok) return captured;
 
   const parts: string[] = [];
-  const stdoutTrimmed = (result.stdout ?? "").trim();
-  const stderrTrimmed = (result.stderr ?? "").trim();
+  const stdoutTrimmed = captured.stdout.toString("utf8").trim();
+  const stderrTrimmed = captured.stderr.toString("utf8").trim();
 
   if (stdoutTrimmed.length > 0) parts.push(stdoutTrimmed);
 
   if (stderrTrimmed.length > 0) parts.push(stderrTrimmed);
 
-  const combined = parts.join("\n");
-
-  if (result.status !== 0) {
-    return {
-      ok: false,
-      detail: combined.length > 0 ? combined : `${command} ${args.join(" ")} exited with status ${String(result.status)}`,
-    };
-  }
-
-  const lines = combined.split("\n").filter((line) => line.trim().length > 0);
+  const lines = parts.join("\n").split("\n").filter((line) => line.trim().length > 0);
 
   return {
     ok: true,
@@ -88,8 +184,11 @@ export function runCommandCheck(
   };
 }
 
-function checkInfraContract(root: string): GardenCheckOutcome {
-  const types = runCommandCheck(root, "npm", ["run", "types", "--workspace", "@tiger/agent"]);
+async function checkInfraContract(
+  root: string,
+  prebuiltAgentTypes?: GardenCheckOutcome,
+): Promise<GardenCheckOutcome> {
+  const types = prebuiltAgentTypes ?? await runCommandCheck(root, "npm", ["run", "types", "--workspace", "@tiger/agent"]);
 
   if (!types.ok) {
     return {
@@ -166,10 +265,10 @@ export function checkZeroDebtBaseline(root: string): GardenCheckOutcome {
   };
 }
 
-export function checkAgentToolAccessFreshness(
+export async function checkAgentToolAccessFreshness(
   root: string,
   expectedOutput?: Buffer,
-): GardenCheckOutcome {
+): Promise<GardenCheckOutcome> {
   const docFile = join(root, AGENT_TOOL_ACCESS_DOC);
 
   if (!existsSync(docFile)) {
@@ -184,30 +283,16 @@ export function checkAgentToolAccessFreshness(
   if (expectedOutput !== undefined) {
     generated = expectedOutput;
   } else {
-    const run = spawnSync(process.execPath, [join(root, CAPABILITIES_SCRIPT), "reference"], {
-      cwd: root,
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const captured = await captureCommand(
+      root,
+      process.execPath,
+      [join(root, CAPABILITIES_SCRIPT), "reference"],
+      MAX_REFERENCE_BUFFER,
+    );
 
-    if (run.error !== undefined) {
-      return {
-        ok: false,
-        detail: `Failed to run ${CAPABILITIES_SCRIPT} reference: ${run.error.message}`,
-      };
-    }
+    if (!captured.ok) return captured;
 
-    if (run.status !== 0) {
-      const stderrText = run.stderr.toString("utf8").trim();
-
-      return {
-        ok: false,
-        detail: stderrText.length > 0
-          ? stderrText
-          : `${CAPABILITIES_SCRIPT} reference exited with status ${String(run.status)}`,
-      };
-    }
-
-    generated = run.stdout;
+    generated = captured.stdout;
   }
 
   const committed = readFileSync(docFile);
@@ -228,15 +313,15 @@ export function checkAgentToolAccessFreshness(
 export const DEFAULT_GARDEN_CHECKS: readonly GardenCheckSpec[] = [
   {
     id: "check:docs",
-    run: (root) => runCommandCheck(root, "npm", ["run", "check:docs"]),
+    run: (root) => runCommandCheck(root, process.execPath, [join(root, CHECK_DOCS_SCRIPT)]),
   },
   {
     id: "check:resolved",
-    run: (root) => runCommandCheck(root, "npm", ["run", "check:resolved"]),
+    run: (root) => runCommandCheck(root, process.execPath, [join(root, RESOLVED_SCRIPT)]),
   },
   {
     id: "infra-contract",
-    run: checkInfraContract,
+    run: (root) => checkInfraContract(root),
   },
   {
     id: "architecture",
@@ -252,29 +337,39 @@ export const DEFAULT_GARDEN_CHECKS: readonly GardenCheckSpec[] = [
   },
   {
     id: "public-hygiene",
-    run: (root) => runCommandCheck(root, "npm", ["run", "check:public-hygiene"]),
+    run: (root) => runCommandCheck(root, process.execPath, [join(root, PUBLIC_HYGIENE_SCRIPT)]),
   },
 ];
 
-export function runGardenChecks(
+export async function runGardenChecks(
   root: string = DEFAULT_ROOT,
   checks: readonly GardenCheckSpec[] = DEFAULT_GARDEN_CHECKS,
-): GardenReport {
+): Promise<GardenReport> {
   const started = performance.now();
-  const results: GardenCheckResult[] = [];
+  let effectiveChecks = checks;
 
-  for (const check of checks) {
-    const checkStarted = performance.now();
-    const outcome = check.run(root);
-    const durationMs = Math.round(performance.now() - checkStarted);
-
-    results.push({
-      id: check.id,
-      ok: outcome.ok,
-      durationMs,
-      detail: outcome.detail,
-    });
+  if (checks === DEFAULT_GARDEN_CHECKS) {
+    const agentTypes = await runCommandCheck(root, "npm", ["run", "types", "--workspace", "@tiger/agent"]);
+    effectiveChecks = checks.map((check) =>
+      check.id === "infra-contract"
+        ? { id: check.id, run: (targetRoot) => checkInfraContract(targetRoot, agentTypes) }
+        : check);
   }
+
+  const results = await Promise.all(
+    effectiveChecks.map(async (check): Promise<GardenCheckResult> => {
+      const checkStarted = performance.now();
+      const outcome = await check.run(root);
+      const durationMs = Math.round(performance.now() - checkStarted);
+
+      return {
+        id: check.id,
+        ok: outcome.ok,
+        durationMs,
+        detail: outcome.detail,
+      };
+    }),
+  );
 
   const totalMs = Math.round(performance.now() - started);
 
@@ -312,11 +407,11 @@ export function formatGardenReport(report: GardenReport): string {
   return `${lines.join("\n")}\n`;
 }
 
-export function runCli(
+export async function runCli(
   root: string = DEFAULT_ROOT,
   checks: readonly GardenCheckSpec[] = DEFAULT_GARDEN_CHECKS,
-): number {
-  const report = runGardenChecks(root, checks);
+): Promise<number> {
+  const report = await runGardenChecks(root, checks);
   const output = formatGardenReport(report);
 
   if (report.ok) {
@@ -334,5 +429,5 @@ const isEntryPoint =
   process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isEntryPoint) {
-  process.exitCode = runCli();
+  process.exitCode = await runCli();
 }

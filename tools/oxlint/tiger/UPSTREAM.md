@@ -14,7 +14,6 @@ Copied on 2026-12-17 from the pinned upstream snapshot:
 
 - `LICENSE` (unchanged)
 - `oxlint-plugin-debt-ledger.ts` (adapted)
-- `oxlint-debt-ledger.config.ts` (adapted)
 - `oxlint-plugin-effect-tests.ts` (adapted)
 - `oxlint-plugin-no-comments.ts` (unchanged)
 - `check-suppressions.ts` (adapted)
