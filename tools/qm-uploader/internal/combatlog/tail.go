@@ -56,13 +56,6 @@ func (t *Tail) Poll(path string, now time.Time) (int, error) {
 		return 0, err
 	} else if !first.Mode().IsRegular() {
 		return 0, errors.New("the combat log is not a regular file")
-	} else if t.parser != nil && t.path == path && first.Size() == t.offset &&
-		first.ModTime().Equal(t.info.ModTime()) && os.SameFile(t.info, first) {
-		t.parser.CloseIdle(now)
-		if len(t.parser.done) == 0 {
-			return 0, nil
-		}
-		return t.collect(), nil
 	}
 
 	f, err := os.Open(path)
@@ -193,6 +186,10 @@ func (t *Tail) rememberStart(f *os.File) {
 // collect moves the finished pulls into the kept list, the oldest first. A pull that is already there
 // is skipped.
 func (t *Tail) collect() int {
+	if len(t.parser.done) == 0 {
+		return 0
+	}
+
 	added := 0
 
 	for _, pull := range t.parser.Take() {

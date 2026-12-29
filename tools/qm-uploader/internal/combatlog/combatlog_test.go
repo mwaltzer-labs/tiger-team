@@ -728,6 +728,44 @@ func TestTailFollowsRotationAndTruncation(t *testing.T) {
 	}
 }
 
+func TestTailDetectsSameSizeRewriteWithPreservedModTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "WoWCombatLog.txt")
+	tail := NewTail(Options{Location: loc, Year: 2026})
+
+	first := start(0, 1, "Alpha") + end(5, 1, "Alpha", 1)
+	second := start(0, 1, "Bravo") + end(5, 1, "Bravo", 1)
+	if len(first) != len(second) {
+		t.Fatalf("fixture sizes differ: %d vs %d", len(first), len(second))
+	}
+
+	writeFile(t, path, first)
+	origInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := poll(t, tail, path); n != 1 || len(tail.Pulls()) != 1 || tail.Pulls()[0].Boss != "Alpha" {
+		t.Fatalf("first poll: n=%d pulls=%+v", n, tail.Pulls())
+	}
+
+	writeFile(t, path, second)
+	if err := os.Chtimes(path, origInfo.ModTime(), origInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+
+	afterInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Size() != origInfo.Size() || !afterInfo.ModTime().Equal(origInfo.ModTime()) || !os.SameFile(origInfo, afterInfo) {
+		t.Fatalf("rewrite did not preserve size, modtime, and file identity")
+	}
+
+	if n := poll(t, tail, path); n != 1 || len(tail.Pulls()) != 2 || tail.Pulls()[1].Boss != "Bravo" {
+		t.Fatalf("same-size rewrite with preserved modtime was missed: n=%d pulls=%+v", n, tail.Pulls())
+	}
+}
+
 func TestTailKeepsOnlyTheNewestPulls(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "WoWCombatLog.txt")
 	tail := NewTail(Options{Location: loc, Year: 2026})

@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
@@ -138,8 +140,21 @@ func (w *luaEncoder) quoted(s string) {
 	if w.err != nil {
 		return
 	}
+	if next, err := lua.AppendQuoted(w.buf, s); err == nil {
+		w.buf = next
+		return
+	} else if utf8.ValidString(s) {
+		w.err = err
+		return
+	}
+	// Replace each invalid UTF-8 byte with U+FFFD to match encoding/json.Marshal.
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		b.WriteRune(r)
+	}
 	var err error
-	w.buf, err = lua.AppendQuoted(w.buf, s)
+	w.buf, err = lua.AppendQuoted(w.buf, b.String())
 	if err != nil {
 		w.err = err
 	}

@@ -207,6 +207,75 @@ func TestDirectRenderMatchesJSONLuaMarshalByteForByte(t *testing.T) {
 	}
 }
 
+func TestRenderMalformedUTF8MatchesJSONParity(t *testing.T) {
+	now := time.Unix(1795651210, 0)
+	pull := Pull{
+		Boss:       "Boss\xffName",
+		Result:     ResultWipe,
+		StartedAt:  1795651200,
+		DurationMS: 10000,
+		Deaths: []Death{{
+			T:          9000,
+			Name:       "Tank\xe2\x82",
+			Source:     "Source\xff\xfeOne",
+			Spell:      "Spell\x80Bolt",
+			HealerMana: map[string]int{"Priest\xff": 42},
+			Trail:      []Event{},
+		}},
+		Taken:     []Ability{},
+		Players:   []PlayerTaken{},
+		Healing:   []Healer{},
+		Damage:    []Dealer{},
+		Cooldowns: []Cooldown{},
+	}
+	summary := NewSummary([]Pull{pull}, now)
+
+	referenceMarshal := func(assignment string, valueToWrite any) []byte {
+		t.Helper()
+		raw, err := json.Marshal(valueToWrite)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var value any
+		if err := dec.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		out, err := lua.Marshal(assignment, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	gotSummary, err := RenderRecapData(summary)
+	if err != nil {
+		t.Fatalf("RenderRecapData failed on malformed UTF-8: %v", err)
+	}
+	wantSummary := referenceMarshal(Assignment, summary)
+	if !bytes.Equal(gotSummary, wantSummary) {
+		t.Fatalf("RenderRecapData malformed UTF-8 differs:\ngot:\n%s\nwant:\n%s", gotSummary, wantSummary)
+	}
+	if _, err := lua.Parse(gotSummary); err != nil {
+		t.Fatalf("RenderRecapData output is not valid Lua: %v", err)
+	}
+
+	gotSlot, err := RenderSlot(pull, 1795651210001, 2, now)
+	if err != nil {
+		t.Fatalf("RenderSlot failed on malformed UTF-8: %v", err)
+	}
+	wantSlot := referenceMarshal(SlotAssignment, map[string]any{
+		"schema": Schema, "seq": int64(1795651210001), "next_slot": 2, "generated_at": now.Unix(), "pull": pull,
+	})
+	if !bytes.Equal(gotSlot, wantSlot) {
+		t.Fatalf("RenderSlot malformed UTF-8 differs:\ngot:\n%s\nwant:\n%s", gotSlot, wantSlot)
+	}
+	if _, err := lua.Parse(gotSlot); err != nil {
+		t.Fatalf("RenderSlot output is not valid Lua: %v", err)
+	}
+}
+
 func BenchmarkParseCausalMultiMB(b *testing.B) {
 	data := buildCausalMultiMBLog(10, 3000)
 	opts := Options{Location: loc, Year: 2026}
