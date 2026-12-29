@@ -513,10 +513,10 @@ export class AddonSyncStore extends Context.Service<AddonSyncStore, {
         (await db.prepare("SELECT install_id FROM addon_events WHERE device_id = ? ORDER BY received_at DESC, seq DESC LIMIT 1").bind(deviceId).first<{ readonly install_id: string }>())?.install_id ?? null),
       readRaidWindows: (leadSeconds, maxTime, overtimeSeconds, minTime) => tryD1("addon-sync.readRaidWindows", async () =>
         (await db.prepare(`SELECT id, CASE WHEN title <> '' THEN title ELSE instance END AS title,
-        CAST(strftime('%s', starts_at) AS INTEGER) AS start, CAST(strftime('%s', ends_at) AS INTEGER) AS "end", is_optional AS optional
+        unixepoch(starts_at) AS start, unixepoch(ends_at) AS "end", is_optional AS optional
       FROM raids WHERE status <> 'cancelled'
-        AND CAST(strftime('%s', starts_at) AS INTEGER) - ? <= ? AND CAST(strftime('%s', ends_at) AS INTEGER) + ? >= ?
-      ORDER BY is_optional ASC, starts_at DESC, id DESC`).bind(leadSeconds, maxTime, overtimeSeconds, minTime).all<RaidWindow>()).results),
+        AND unixepoch(ends_at) >= ? AND unixepoch(starts_at) <= ?
+      ORDER BY is_optional ASC, starts_at DESC, id DESC`).bind(minTime - overtimeSeconds, maxTime + leadSeconds).all<RaidWindow>()).results),
       readClaimedRaidWindows: idsJson => tryD1("addon-sync.readClaimedRaidWindows", async () =>
         (await db.prepare(`SELECT id, CASE WHEN title <> '' THEN title ELSE instance END AS title,
         CAST(strftime('%s', starts_at) AS INTEGER) AS start, CAST(strftime('%s', ends_at) AS INTEGER) AS "end", is_optional AS optional

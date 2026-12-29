@@ -48,10 +48,12 @@ export interface AttendanceDraft {
   readonly spans: readonly Span[];
 }
 
+const fnvEncoder = new TextEncoder();
+
 export function fnv1a32(text: string): number {
   let hash = 0x81_1c_9d_c5;
 
-  for (const byte of new TextEncoder().encode(text)) hash = Math.imul(hash ^ byte, 0x01_00_01_93) >>> 0;
+  for (const byte of fnvEncoder.encode(text)) hash = Math.imul(hash ^ byte, 0x01_00_01_93) >>> 0;
 
   return hash;
 }

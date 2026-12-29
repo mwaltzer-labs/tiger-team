@@ -1,6 +1,10 @@
 import { readStreamBytes } from "./bounded-stream.ts";
 import { hmacSha256Hex, hmacSha256VerifyHex } from "./crypto.ts";
 
+const utf8Encoder = new TextEncoder();
+
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
 export function signRequestHook(secret: string, timestamp: string, body: string): Promise<string> {
   return hmacSha256Hex(secret, `${timestamp}.${body}`);
 }
@@ -15,7 +19,7 @@ export async function readRequestHook(request: Request, secret: string, now: str
 
   if (bytes === null) return null;
 
-  const prefix = new TextEncoder().encode(`${timestamp}.`);
+  const prefix = utf8Encoder.encode(`${timestamp}.`);
   const data = new Uint8Array(prefix.length + bytes.byteLength);
   data.set(prefix);
   data.set(bytes, prefix.length);
@@ -23,7 +27,7 @@ export async function readRequestHook(request: Request, secret: string, now: str
   if (!await hmacSha256VerifyHex(secret, data, signature)) return null;
 
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return utf8Decoder.decode(bytes);
   } catch {
     return null;
   }

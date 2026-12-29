@@ -10,7 +10,6 @@ import * as Schema from "effect/Schema";
 import { looseStruct } from "@tiger/core/schema";
 import { AGENT_RULES } from "../src/agent-prompt.ts";
 import { AGENT_TOOLS } from "../src/agent-tool-registry.ts";
-import { warcraftLogsOfficerTools, warcraftLogsSearchTools, warcraftLogsTools } from "../src/agent-warcraftlogs.ts";
 import { routeCommand } from "../src/command-routes.ts";
 import type { CommandComponentInput, CommandInput } from "../src/command-context.ts";
 import { lookTools } from "../src/look-tools.ts";
@@ -23,7 +22,7 @@ import { askOfficersToPick, linkRaidReport } from "../src/warcraftlogs-officer.t
 import { bestEarlierPull, readComparison, readFight, readPlayer, readSummary, wclRuntime, type Read, type WclRuntime } from "../src/warcraftlogs-reads.ts";
 import type { WclEnv } from "../src/warcraftlogs-client.ts";
 import type { BotOperation } from "../src/operation-layer.ts";
-import { type Json, CODE, ENV_SECRETS, FakeWcl, livePull, MEMBER_ID, NOW, NO_CALLS, OFFICER_ID, OTHER_CODE, QUOTA, RAID, REPORT_END, guildReports, testFight, reportBody, searchHit, strictThis, tableBody, fixture } from "./warcraftlogs-fixture.ts";
+import { type Json, CODE, ENV_SECRETS, FakeWcl, livePull, MEMBER_ID, NOW, NO_CALLS, OFFICER_ID, OTHER_CODE, QUOTA, RAID, REPORT_END, guildReports, testFight, reportBody, searchHit, strictThis, tableBody, fixture, testWclOfficerTools, testWclSearchTools, testWclTools } from "./warcraftlogs-fixture.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 import { runOptional, effectTools, boundIn, present } from "./bound-tools.ts";
 
@@ -170,7 +169,7 @@ test("two links at once keep one: a raid has one report and a report has one rai
 });
 
 const officerTool = (f: ReturnType<typeof fixture>, transport: typeof fetch, requester = OFFICER_ID) => {
-  const ready = effectTools(f.db, warcraftLogsOfficerTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester, now: NOW }));
+  const ready = effectTools(f.db, testWclOfficerTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester, now: NOW }));
 
   return async (args: Args) => {
     const [tool] = await ready;
@@ -253,7 +252,7 @@ test("a link is refused for a member, another guild, a time that does not fit, a
 });
 
 function tools(f: ReturnType<typeof fixture>, transport: typeof fetch, now = NOW, secrets: WclEnv = ENV_SECRETS) {
-  const list = effectTools(f.db, warcraftLogsTools({ ...secrets }, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester: MEMBER_ID, now }));
+  const list = effectTools(f.db, testWclTools({ ...secrets }, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester: MEMBER_ID, now }));
 
   const call = async (name: string, args: Args) => {
     const tool = (await list).find(item => item.definition.function.name === name);
@@ -612,9 +611,9 @@ test("the read tools are for every member and the link tool is for officers", as
   assert.deepEqual(AGENT_TOOLS.live_pull_analysis, { access: "write", who: "officer", where: "anywhere", private: false });
   const f = fixture();
 
-  assert.deepEqual((effectTools(f.db, warcraftLogsTools({}, withDiscordGlobalLimit(NO_CALLS, createDiscordGlobalLimit()), { requester: MEMBER_ID, now: NOW }))).map(tool => tool.definition.function.name), ["raid_log_summary", "raid_log_fight", "raid_log_pull", "raid_log_player", "raid_log_compare"]);
-  assert.deepEqual((effectTools(f.db, warcraftLogsOfficerTools({}, withDiscordGlobalLimit(NO_CALLS, createDiscordGlobalLimit()), { requester: OFFICER_ID, now: NOW }))).map(tool => tool.definition.function.name), ["link_raid_log", "live_pull_analysis"]);
-  assert.deepEqual((effectTools(f.db, warcraftLogsSearchTools({}, withDiscordGlobalLimit(NO_CALLS, createDiscordGlobalLimit()), { requester: MEMBER_ID, requestId: "run-1", now: NOW }))).map(tool => tool.definition.function.name), ["wcl_search", "wcl_query", "compare_report", "review_player", "raid_night_review", "save_goal", "my_goals", "drop_goal"]);
+  assert.deepEqual((effectTools(f.db, testWclTools({}, withDiscordGlobalLimit(NO_CALLS, createDiscordGlobalLimit()), { requester: MEMBER_ID, now: NOW }))).map(tool => tool.definition.function.name), ["raid_log_summary", "raid_log_fight", "raid_log_pull", "raid_log_player", "raid_log_compare"]);
+  assert.deepEqual((effectTools(f.db, testWclOfficerTools({}, withDiscordGlobalLimit(NO_CALLS, createDiscordGlobalLimit()), { requester: OFFICER_ID, now: NOW }))).map(tool => tool.definition.function.name), ["link_raid_log", "live_pull_analysis"]);
+  assert.deepEqual((effectTools(f.db, testWclSearchTools({}, withDiscordGlobalLimit(NO_CALLS, createDiscordGlobalLimit()), { requester: MEMBER_ID, requestId: "run-1", now: NOW }))).map(tool => tool.definition.function.name), ["wcl_search", "wcl_query", "compare_report", "review_player", "raid_night_review", "save_goal", "my_goals", "drop_goal"]);
 });
 
 test("the readers return refusals, never throw, for a read with no link or a missing fight", async () => {
@@ -654,7 +653,7 @@ test("the chat tools read for active members only, like /raid log", async () => 
   const args: readonly (readonly [string, Args])[] = [["raid_log_summary", {}], ["raid_log_fight", { fight: 4, section: "deaths" }], ["raid_log_player", { player: "Nix" }], ["raid_log_compare", { baseline: "last_week" }]];
 
   for (const requester of [MEMBER_ID, "400000000000000099"]) {
-    const list = effectTools(f.db, warcraftLogsTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(fake.fetch, createDiscordGlobalLimit()), { requester, now: NOW }));
+    const list = effectTools(f.db, testWclTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(fake.fetch, createDiscordGlobalLimit()), { requester, now: NOW }));
 
     for (const [name, input] of args) {
       const tool = list.find(item => item.definition.function.name === name);
@@ -906,7 +905,7 @@ test("API denial, outage, and disabled states never permit web_search or read_so
     ["disabled", "disabled", {}, new FakeWcl()],
   ] as const) {
     const f = fixtureWithLink();
-    const summaryTool = (effectTools(f.db, warcraftLogsTools({ ...envExtra }, withDiscordGlobalLimit(fake.fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, now: NOW }))).find(item => item.definition.function.name === "raid_log_summary");
+    const summaryTool = (effectTools(f.db, testWclTools({ ...envExtra }, withDiscordGlobalLimit(fake.fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, now: NOW }))).find(item => item.definition.function.name === "raid_log_summary");
     assert.ok(summaryTool, label);
     const read = Schema.decodeUnknownSync(result)(JSON.parse(await runPure(summaryTool.run("{}"))));
 
@@ -961,7 +960,7 @@ test("API denial, outage, and disabled states never permit web_search or read_so
 test("a failed store read in a raid log tool is a typed failure of the call, not a defect", async () => {
   const f = fixture();
   f.database.exec("ALTER TABLE members RENAME TO members_gone");
-  const [summary] = warcraftLogsTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(new FakeWcl().standard().fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, now: NOW });
+  const [summary] = testWclTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(new FakeWcl().standard().fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, now: NOW });
   assert.ok(summary !== undefined);
 
   const exit = await runExit(f.db, summary.run("{}", { id: "c" }));
@@ -972,7 +971,7 @@ test("a failed store read in a raid log tool is a typed failure of the call, not
 
 test("a raid log tool call is refused after the entry closed", async () => {
   const f = fixture();
-  const [summary] = warcraftLogsTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(new FakeWcl().standard().fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, now: NOW });
+  const [summary] = testWclTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(new FakeWcl().standard().fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, now: NOW });
   assert.ok(summary !== undefined);
   let closed: Parameters<Parameters<typeof withTestStores>[1]>[0] | undefined;
 
@@ -1172,7 +1171,7 @@ test("raid_log_compare reuses the resolved viewer and checks Discord channel vis
     return fake.fetch(input, init);
   };
 
-  const list = effectTools(f.db, warcraftLogsTools({ ...ENV_SECRETS, DISCORD_BOT_TOKEN: "tok", DISCORD_GUILD_ID: "700000000000000000", DISCORD_OFFICERS_CHANNEL_ID: "700000000000000001" }, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester: OFFICER_ID, channelId: "700000000000000002", now: NOW }));
+  const list = effectTools(f.db, testWclTools({ ...ENV_SECRETS, DISCORD_BOT_TOKEN: "tok", DISCORD_GUILD_ID: "700000000000000000", DISCORD_OFFICERS_CHANNEL_ID: "700000000000000001" }, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester: OFFICER_ID, channelId: "700000000000000002", now: NOW }));
   const compareTool = list.find(item => item.definition.function.name === "raid_log_compare");
   assert.ok(compareTool);
   await runPure(compareTool.run(JSON.stringify({ baseline: "last_week" })));

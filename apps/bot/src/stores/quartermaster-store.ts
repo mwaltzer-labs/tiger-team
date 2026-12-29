@@ -984,7 +984,7 @@ export class QuartermasterStore extends Context.Service<QuartermasterStore, {
         Effect.map(loadActiveLedgers(seasonId, "open", now), active => standingFromLedger(active, ledger, memberId)),
       lastAward: itemName => Effect.gen(function* () {
         const row = yield* tryD1("quartermaster.lastAward", () =>
-          db.prepare(`SELECT ${DROP_COLUMNS} FROM qm_drops WHERE lower(item_name) = lower(?) AND state IN ('delivered', 'unallocated') ORDER BY closed_at DESC, id DESC LIMIT 1`).bind(itemName.trim()).first<DropRow>());
+          db.prepare(`SELECT ${DROP_COLUMNS} FROM qm_drops WHERE item_name = ? COLLATE NOCASE AND state IN ('delivered', 'unallocated') ORDER BY closed_at DESC, id DESC LIMIT 1`).bind(itemName.trim()).first<DropRow>());
 
         if (row === null) return null;
         const drop = toDrop(row);

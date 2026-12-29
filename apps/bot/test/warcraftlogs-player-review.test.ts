@@ -8,7 +8,6 @@ import * as Schema from "effect/Schema";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 import { TOOL_RESULT_BYTES } from "@tiger/core/pi-bot";
 import { AGENT_TOOLS } from "../src/agent-tool-registry.ts";
-import { warcraftLogsSearchTools } from "../src/agent-warcraftlogs.ts";
 import { AgentUsageStore } from "../src/stores/agent-usage-store.ts";
 import { PlayerReview, type Breakdown } from "../src/capabilities/player-review.ts";
 import { saveLink } from "../src/warcraftlogs-link.ts";
@@ -25,7 +24,7 @@ import { compareHealers, healerSheetOf, manaOf, type Heal, type ManaCast } from 
 import { compareTanks, takenOf, tankSheetOf, type Blow } from "../src/warcraftlogs-player-review-tank.ts";
 import { effectTools } from "./bound-tools.ts";
 import { run as runEffect, runPure } from "./run-effect.ts";
-import { CODE, ENV_SECRETS, FIGHTS, FakeWcl, GUILD, LEFT_ID, MEMBER_ID, NOW, QUOTA, addLeftMember, fixture, reportBody, type Json } from "./warcraftlogs-fixture.ts";
+import { CODE, ENV_SECRETS, FIGHTS, FakeWcl, GUILD, LEFT_ID, MEMBER_ID, NOW, QUOTA, addLeftMember, fixture, reportBody, testWclSearchTools, type Json } from "./warcraftlogs-fixture.ts";
 
 const THEM = "QrStUvWx55556666";
 
@@ -469,7 +468,7 @@ async function setup(options: Options = {}) {
 
   const call = async (args: Record<string, Json>, input: { readonly requester?: string; readonly requestText?: string } = {}) => {
     const env = { DB: f.db, ...ENV_SECRETS };
-    const tools = effectTools(env, warcraftLogsSearchTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester: input.requester ?? MEMBER_ID, requestId: "run-1", channelId: CHANNEL, now: NOW, requestText: input.requestText ?? "help me with my DPS" }));
+    const tools = effectTools(env, testWclSearchTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester: input.requester ?? MEMBER_ID, requestId: "run-1", channelId: CHANNEL, now: NOW, requestText: input.requestText ?? "help me with my DPS" }));
     const tool = tools.find(item => item.definition.function.name === "review_player");
 
     if (tool === undefined) throw new Error("No review_player");

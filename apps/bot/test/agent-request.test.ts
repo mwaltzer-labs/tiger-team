@@ -307,7 +307,7 @@ test("Pi receives discovery with read access and the caller's existing officer b
   assert.ok(discovery, "the member's Pi request includes discovery");
   assert.equal(discovery.access, "read");
   assert.match(discovery.description, /exact Discord slash-command help.*caller/u);
-  assert.deepEqual(discovery.parameters, { type: "object", properties: {}, additionalProperties: false });
+  assert.deepEqual(discovery.parameters, { type: "object", properties: { command: { type: "string", maxLength: 64 } }, additionalProperties: false });
   assert.equal(member?.tools.some(tool => tool.name === "channel_create"), false);
   assert.equal(officer?.tools.some(tool => tool.name === "discover_capabilities"), true);
   assert.equal(officer?.tools.some(tool => tool.name === "channel_create"), true);

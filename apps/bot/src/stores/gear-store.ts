@@ -1,3 +1,4 @@
+import { CHARACTER_CLASSES } from "@tiger/core/character-classes";
 import { RAID_RANKS, RAID_RANK_SQL } from "./raid-ranks.ts";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
@@ -87,7 +88,49 @@ export interface GearLootRecord {
   readonly review_post_ref: string | null;
 }
 
-export interface BisInput { readonly spec?: string | undefined; }
+export interface BisInput {
+  readonly spec?: string | undefined;
+  readonly className?: string | undefined;
+}
+
+interface BisSelector {
+  readonly className: string;
+  readonly spec: string;
+}
+
+function parseBisSelector(rawSpec: string, rawClass?: string): BisSelector {
+  const trimmedSpec = rawSpec.trim();
+  const trimmedClass = rawClass?.trim() ?? "";
+
+  if (trimmedClass !== "") return { className: trimmedClass, spec: trimmedSpec };
+
+  const colon = trimmedSpec.indexOf(":");
+
+  if (colon > 0 && colon < trimmedSpec.length - 1) {
+    const classPart = trimmedSpec.slice(0, colon).trim();
+    const specPart = trimmedSpec.slice(colon + 1).trim();
+
+    if (classPart !== "" && specPart !== "") return { className: classPart, spec: specPart };
+  }
+
+  const lower = trimmedSpec.toLowerCase();
+
+  for (const cls of CHARACTER_CLASSES) {
+    if (lower.endsWith(` ${cls}`)) {
+      const specPart = trimmedSpec.slice(0, trimmedSpec.length - cls.length - 1).trim();
+
+      if (specPart !== "") return { className: cls, spec: specPart };
+    }
+
+    if (lower.startsWith(`${cls} `)) {
+      const specPart = trimmedSpec.slice(cls.length + 1).trim();
+
+      if (specPart !== "") return { className: cls, spec: specPart };
+    }
+  }
+
+  return { className: "", spec: trimmedSpec };
+}
 
 export interface RecordLootInput {
   readonly raidId: number;
@@ -222,6 +265,7 @@ export function lootRecordStatements(db: D1Database, actor: Actor, input: LootRe
 
 export class GearStore extends Context.Service<GearStore, {
   readonly bis: (actor: Actor, input: BisInput) => Effect.Effect<{ outcome: GearOutcome; rows: readonly GearBisRow[] }, D1Failed>;
+  readonly bisByListId: (actor: Actor, listId: number) => Effect.Effect<{ outcome: GearOutcome; rows: readonly GearBisRow[] }, D1Failed>;
   readonly recordLoot: (actor: Actor, input: RecordLootInput) => Effect.Effect<{
     outcome: GearOutcome; record: GearLootRecord | null; created: boolean; reviewJobId: string | null;
   }, D1Failed>;
@@ -305,17 +349,21 @@ export class GearStore extends Context.Service<GearStore, {
 
         if (member === null || !RAID_RANKS.has(member.rank)) return { outcome: "not_authorized", rows: [] };
         let spec = input.spec?.trim() ?? "";
-        let className = "";
+        let className = input.className?.trim() ?? "";
 
-        if (spec === "") {
+        if (spec === "" && className === "") {
           const main = yield* readMain(actor.member_id);
 
           if (main === null) return { outcome: "missing_main", rows: [] };
           spec = main.spec;
           className = main.class;
+        } else {
+          const parsed = parseBisSelector(spec, className);
+          spec = parsed.spec;
+          className = parsed.className;
         }
 
-        if (spec.length === 0 || spec.length > 100) return { outcome: "invalid", rows: [] };
+        if (spec.length === 0 || spec.length > 100 || className.length > 100) return { outcome: "invalid", rows: [] };
 
         const rows = yield* tryD1("gear.bis", () => db.prepare(`
         SELECT bl.id AS list_id, bl.class, bl.spec, bl.phase, bl.version, bi.slot AS item_slot, bi.rank, bi.item_id, bi.item_name, bi.item_url, bi.source AS item_source, kd.id AS kb_doc_id, kd.title AS kb_title, kd.source AS kb_source
@@ -323,6 +371,25 @@ export class GearStore extends Context.Service<GearStore, {
         WHERE bl.status = 'approved' AND lower(bl.spec) = lower(?) AND (? = '' OR lower(bl.class) = lower(?)) AND trim(kd.body_r2_key) <> '' AND trim(kd.source) <> '' AND trim(bi.source) <> ''
         ORDER BY bl.class, bl.phase, bi.slot, bi.rank
       `).bind(spec, className, className).all<GearBisRow>());
+
+        return rows.results.length === 0 ? { outcome: "not_approved", rows: [] } : { outcome: "ok", rows: rows.results };
+      }),
+      bisByListId: (actor, listId) => Effect.gen(function* () {
+        const actorError = checkActor("gear.bisByListId", actor);
+
+        if (actorError !== null) return yield* Effect.fail(actorError);
+        const member = yield* readActiveMember(actor.member_id);
+
+        if (member === null || !RAID_RANKS.has(member.rank)) return { outcome: "not_authorized", rows: [] };
+
+        if (!Number.isSafeInteger(listId) || listId < 1) return { outcome: "invalid", rows: [] };
+
+        const rows = yield* tryD1("gear.bisByListId", () => db.prepare(`
+        SELECT bl.id AS list_id, bl.class, bl.spec, bl.phase, bl.version, bi.slot AS item_slot, bi.rank, bi.item_id, bi.item_name, bi.item_url, bi.source AS item_source, kd.id AS kb_doc_id, kd.title AS kb_title, kd.source AS kb_source
+        FROM bis_lists AS bl INNER JOIN bis_items AS bi ON bi.list_id = bl.id INNER JOIN kb_docs AS kd ON kd.id = bl.kb_doc_id
+        WHERE bl.id = ? AND bl.status = 'approved' AND trim(kd.body_r2_key) <> '' AND trim(kd.source) <> '' AND trim(bi.source) <> ''
+        ORDER BY bl.class, bl.phase, bi.slot, bi.rank
+      `).bind(listId).all<GearBisRow>());
 
         return rows.results.length === 0 ? { outcome: "not_approved", rows: [] } : { outcome: "ok", rows: rows.results };
       }),

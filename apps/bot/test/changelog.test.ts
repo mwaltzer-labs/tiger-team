@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit, withHiddenMarker } from "@tiger/core/discord";
+import { BOT_VERSION as LIGHT_BOT_VERSION } from "../src/bot-version.ts";
 import { ADDON_VERSION, addonVersionOf, BOT_VERSION, botVersionOf, RELEASES, releaseId, releaseMessage, releaseTitle, type Release } from "../src/release-notes.ts";
 
 const TWO: readonly Release[] = [
@@ -24,6 +25,7 @@ test("release notes are unique, dated, in order for each product, and written fo
   const ids = RELEASES.map(releaseId);
 
   assert.equal(new Set(ids).size, ids.length);
+  assert.equal(LIGHT_BOT_VERSION, BOT_VERSION, "bot-version.ts matches release-notes.ts BOT_VERSION");
   assert.equal(RELEASES.map(botVersionOf).filter(version => version !== undefined).at(-1), "1.0.0");
 
   for (const pick of [botVersionOf, addonVersionOf]) {

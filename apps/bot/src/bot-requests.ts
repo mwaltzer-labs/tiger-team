@@ -71,6 +71,7 @@ export interface BotRequestEnv extends WebResearchEnv {
   readonly INCIDENT_FIXER_WEBHOOK_URL?: string | undefined;
   readonly DISCORD_RAID_SIGNUPS_CHANNEL_ID?: string;
   readonly DISCORD_OPTIONAL_RAIDS_CHANNEL_ID?: string;
+  readonly RELEASE_ID?: string | undefined;
   readonly BOT_AGENT_HINTS?: string | undefined;
   readonly BOT_RUN_MODEL_ROUNDS?: string | undefined;
   readonly BOT_RUN_TOOL_CALLS?: string | undefined;

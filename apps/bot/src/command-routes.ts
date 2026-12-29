@@ -90,17 +90,19 @@ const defaultRaid = (which: "next" | "last", now: string): Effect.Effect<string 
   );
 };
 
-export const routeCommand = (
-  input: CommandInput,
-  now: string,
-): Effect.Effect<CommandInput, D1Failed, RaidStore | RaidViewStore> => {
+export interface PlannedCommandRoute {
+  readonly input: CommandInput;
+  readonly defaultRaid?: "next" | "last";
+}
+
+export const planCommandRoute = (input: CommandInput): PlannedCommandRoute => {
   const key = input.path.join(" ");
 
-  if (key === "raid plan") return Effect.succeed({ ...input, name: raidPlanHandler, path: [raidPlanHandler, input.values.has("boss") ? "boss" : "show"] });
+  if (key === "raid plan") return { input: { ...input, name: raidPlanHandler, path: [raidPlanHandler, input.values.has("boss") ? "boss" : "show"] } };
 
   const route = ROUTES.get(key);
 
-  if (route === undefined) return Effect.succeed(input);
+  if (route === undefined) return { input };
 
   const values = new Map(input.values);
 
@@ -116,15 +118,35 @@ export const routeCommand = (
     if (!values.has(name)) values.set(name, value);
   }
 
-  if (route.raid === undefined || values.has("raid")) {
-    return Effect.succeed({ ...input, name: route.path[0], path: route.path, values });
-  }
+  const mapped: CommandInput = { ...input, name: route.path[0], path: route.path, values };
 
-  return defaultRaid(route.raid, now).pipe(
+  return route.raid === undefined || values.has("raid")
+    ? { input: mapped }
+    : { input: mapped, defaultRaid: route.raid };
+};
+
+export const resolveDefaultRaid = (
+  input: CommandInput,
+  which: "next" | "last",
+  now: string,
+): Effect.Effect<CommandInput, D1Failed, RaidStore | RaidViewStore> =>
+  defaultRaid(which, now).pipe(
     Effect.map(raid => {
-      if (raid !== null) values.set("raid", raid);
+      if (raid === null) return input;
+      const values = new Map(input.values);
+      values.set("raid", raid);
 
-      return { ...input, name: route.path[0], path: route.path, values };
+      return { ...input, values };
     }),
   );
+
+export const routeCommand = (
+  input: CommandInput,
+  now: string,
+): Effect.Effect<CommandInput, D1Failed, RaidStore | RaidViewStore> => {
+  const planned = planCommandRoute(input);
+
+  return planned.defaultRaid === undefined
+    ? Effect.succeed(planned.input)
+    : resolveDefaultRaid(planned.input, planned.defaultRaid, now);
 };

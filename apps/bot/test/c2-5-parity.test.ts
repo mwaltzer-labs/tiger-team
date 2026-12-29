@@ -389,7 +389,7 @@ test("C2-5 converted catch blocks preserve retry, fallback reply, and LeaseLost 
 
   assert.ok(gearReply !== null);
   assert.equal(gearReply.status, 200);
-  assert.match(await gearReply.text(), /gear service did not answer/iu);
+  assert.match(await gearReply.text(), /couldn't load the BiS list/iu);
 
   const memberReply = await run(failingDb(new Error("boom")), handleMemberCommand({
     id: "m-fail", name: "schedule", path: ["schedule"], actorId: M1, token: "t", channelId: CH,

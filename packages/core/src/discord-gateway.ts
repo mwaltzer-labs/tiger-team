@@ -7,7 +7,7 @@ const packetSchema = Schema.Struct({
   op: Schema.Int,
   s: Schema.optional(Schema.NullOr(Schema.Int)),
   t: Schema.optional(Schema.NullOr(Schema.String)),
-  d: Schema.optional(Schema.Json),
+  d: Schema.optional(Schema.Unknown),
 });
 
 const helloSchema = Schema.Struct({ heartbeat_interval: Schema.Finite.check(Schema.isGreaterThan(0)) });
@@ -210,6 +210,40 @@ export async function connectGateway(options: GatewayOptions): Promise<number> {
         } else if (packet.t === "GUILD_DELETE") {
           session.botRoleIds.delete(decodeGuild(packet.d).id);
         } else if (packet.t === "MESSAGE_CREATE") {
+          const raw = packet.d;
+
+          if (Predicate.isObject(raw) && !Array.isArray(raw)) {
+            const rawAuthor = raw["author"];
+
+            if (Predicate.isObject(rawAuthor) && !Array.isArray(rawAuthor) && Predicate.isString(rawAuthor["id"]) && Predicate.isString(rawAuthor["username"])) {
+              if (rawAuthor["bot"] === true || (Predicate.isString(raw["webhook_id"]) && raw["webhook_id"] !== "")) {
+                if (Predicate.isString(raw["id"]) && Predicate.isString(raw["channel_id"]) && Predicate.isString(raw["content"]) && Array.isArray(raw["mentions"])) {
+                  if (packet.s !== undefined && packet.s !== null) session.sequence = packet.s;
+                  await options.checkpoint?.(session);
+
+                  return;
+                }
+              }
+
+              if (Predicate.isString(raw["guild_id"]) && raw["guild_id"] !== "" && Predicate.isString(raw["id"]) && Predicate.isString(raw["channel_id"]) && Predicate.isString(raw["content"]) && Array.isArray(raw["mentions"])) {
+                const roleId = session.botRoleIds.get(raw["guild_id"]);
+                const hasBotMention = session.botId !== null && raw["mentions"].some(user => Predicate.isObject(user) && user["id"] === session.botId);
+                const hasRoleMention = session.botId !== null && roleId !== undefined && Array.isArray(raw["mention_roles"]) && raw["mention_roles"].includes(roleId);
+                const refMsg = raw["referenced_message"];
+                const refAuthor = Predicate.isObject(refMsg) && !Array.isArray(refMsg) ? refMsg["author"] : undefined;
+                const repliesToBot = session.botId !== null && Predicate.isObject(refAuthor) && !Array.isArray(refAuthor) && refAuthor["id"] === session.botId;
+                const isReportChannel = raw["channel_id"] === options.reportChannelId;
+
+                if (!hasBotMention && !hasRoleMention && !repliesToBot && !isReportChannel) {
+                  if (packet.s !== undefined && packet.s !== null) session.sequence = packet.s;
+                  await options.checkpoint?.(session);
+
+                  return;
+                }
+              }
+            }
+          }
+
           const message = decodeMessage(packet.d);
           const { referenced_message: _reference, mention_roles: _roles, attachments, ...fields } = message;
           let forwarded: Mention = attachments?.length ? { ...fields, has_attachments: true } : fields;

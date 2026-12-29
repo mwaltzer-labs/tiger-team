@@ -2,13 +2,14 @@ import { GUILD_TIME_ZONE } from "@tiger/core/raid-schedule";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { postOnce, type DiscordFetch } from "@tiger/core/discord";
-import type { CommandContext, CommandInput } from "./command-context.ts";
-import { commandReply, stringOption } from "./command-context.ts";
+import type { CommandComponentInput, CommandContext, CommandInput, CommandReplyActionRow } from "./command-context.ts";
+import { commandReply, signCommandId, stringOption, verifyCommandId } from "./command-context.ts";
 import { discordMessages, postOnceLedger } from "./discord-rest.ts";
 import { resolveCommandRaidContext, resolveCommandRaids } from "./domain/raid-commands.ts";
+import { specClassLabel } from "./labels.ts";
 import type { RaidCommandRecord } from "./stores/raid-store.ts";
 import { D1Failed, tryD1 } from "./stores/d1.ts";
-import { GearStore, gearDeliveryPostOnceFence, mapGearError, type GearDeliveryRecord, type GearLootRecord, type GearOutcome } from "./stores/gear-store.ts";
+import { GearStore, gearDeliveryPostOnceFence, mapGearError, type GearBisRow, type GearDeliveryRecord, type GearLootRecord, type GearOutcome } from "./stores/gear-store.ts";
 import { JobsStore, type JobClaimListener, type JobRecord } from "./stores/jobs-store.ts";
 import { recoverEffectVoid } from "./background-failures.ts";
 import { PostOnceStore } from "./stores/post-once-store.ts";
@@ -34,6 +35,7 @@ export interface GearCommandEnv {
   readonly DISCORD_GUILD_ID: string;
   readonly DISCORD_BOT_TOKEN: string;
   readonly DISCORD_OFFICERS_CHANNEL_ID?: string;
+  readonly FORM_SECRET?: string | undefined;
 }
 
 export type GearContext = Omit<CommandContext, "env"> & { readonly env: GearCommandEnv };
@@ -77,8 +79,106 @@ function limitedContent(lines: readonly string[]): string {
   return content.length <= MAX_DISCORD_CONTENT ? content : `${content.slice(0, MAX_DISCORD_CONTENT - 1)}…`;
 }
 
-function bisText(rows: readonly { readonly item_slot: string; readonly item_name: string; readonly item_source: string; readonly item_url: string | null }[]): string {
-  return rows.length === 0 ? "No approved list for this spec yet." : limitedContent(rows.map(row => `${row.item_slot}: ${row.item_name} · ${row.item_source}${row.item_url === null ? "" : ` · ${row.item_url}`}`));
+function bisLine(row: Pick<GearBisRow, "item_slot" | "item_name" | "item_source" | "item_url">): string {
+  const line = `${row.item_slot}: ${row.item_name} · ${row.item_source}${row.item_url === null ? "" : ` · ${row.item_url}`}`;
+
+  return line.length <= 1_800 ? line : `${line.slice(0, 1_799)}…`;
+}
+
+interface BisPages {
+  readonly header: string;
+  readonly pages: readonly (readonly string[])[];
+}
+
+function bisPages(rows: readonly GearBisRow[]): BisPages {
+  const first = rows[0];
+  const header = first === undefined ? "" : `**${specClassLabel(first.spec, first.class)} BiS** (${rows.length} items)`;
+  const lines = rows.map(bisLine);
+  const single = [header, ...lines].join("\n");
+
+  if (single.length <= MAX_DISCORD_CONTENT) return { header, pages: [lines] };
+
+  const footerReserve = "\nPage 999 of 999".length;
+  const maxBody = MAX_DISCORD_CONTENT - header.length - 1 - footerReserve;
+  const pages: string[][] = [];
+  let current: string[] = [];
+  let currentLength = 0;
+
+  for (const line of lines) {
+    const added = current.length === 0 ? line.length : line.length + 1;
+
+    if (current.length > 0 && currentLength + added > maxBody) {
+      pages.push(current);
+      current = [line];
+      currentLength = line.length;
+    } else {
+      current.push(line);
+      currentLength += added;
+    }
+  }
+
+  if (current.length > 0) pages.push(current);
+
+  return { header, pages };
+}
+
+function bisPageReply(
+  rows: readonly GearBisRow[],
+  requestedPage: number,
+  formSecret: string | undefined,
+  update: boolean,
+): Effect.Effect<Response, D1Failed> {
+  if (rows.length === 0) return Effect.succeed(commandReply("No approved list for this spec yet."));
+
+  const classes = [...new Set(rows.map(row => row.class))];
+
+  if (classes.length > 1) {
+    const spec = rows[0]?.spec ?? "that spec";
+    const options = classes.map(cls => specClassLabel(spec, cls)).join(", ");
+
+    return Effect.succeed(commandReply(`Which class did you mean for ${spec}? Available: ${options}. Pick one from autocomplete or include the class name.`));
+  }
+
+  const first = rows[0];
+  const { header, pages } = bisPages(rows);
+  const total = pages.length;
+  const pageIndex = Math.max(0, Math.min(requestedPage, total - 1));
+  const pageLines = pages[pageIndex] ?? [];
+
+  const content = total === 1
+    ? [header, ...pageLines].join("\n")
+    : [header, ...pageLines, `Page ${pageIndex + 1} of ${total}`].join("\n");
+
+  return Effect.gen(function* () {
+    let components: CommandReplyActionRow[] | undefined = update ? [] : undefined;
+
+    if (total > 1 && first !== undefined && formSecret !== undefined && formSecret !== "") {
+      const prevPage = Math.max(0, pageIndex - 1);
+      const nextPage = Math.min(total - 1, pageIndex + 1);
+
+      const [prevId, nextId] = yield* tryD1("gear.signBisPage", () => Promise.all([
+        signCommandId("gear", "bis", `${first.list_id}_p_${prevPage}`, formSecret),
+        signCommandId("gear", "bis", `${first.list_id}_n_${nextPage}`, formSecret),
+      ]));
+
+      components = [{
+        type: 1,
+        components: [
+          { type: 2, style: 2, label: "Previous", custom_id: prevId, disabled: pageIndex === 0 },
+          { type: 2, style: 2, label: "Next", custom_id: nextId, disabled: pageIndex >= total - 1 },
+        ],
+      }];
+    }
+
+    if (update) {
+      return Response.json({
+        type: 7,
+        data: { content, allowed_mentions: { parse: [] }, components: components ?? [] },
+      });
+    }
+
+    return commandReply(content, components);
+  });
 }
 
 function lootText(record: GearLootRecord): string {
@@ -268,18 +368,46 @@ export function selectedRaid(
 
 const GEAR_SERVICE_ERROR = "The gear service did not answer. The saved award can be retried by the bot.";
 
-function gearCommand(input: CommandInput): Effect.Effect<Response, never, GearCommandStores> {
+const BIS_READ_ERROR = "I couldn't load the BiS list. Try again in a minute.";
+
+function gearCommand(input: CommandInput, ctx: GearContext): Effect.Effect<Response, never, GearCommandStores> {
   const actor = { member_id: input.actorId };
   const [group, action] = input.path.slice(1);
 
   if (group === "bis" && action === undefined) {
     return withGear(store => store.bis(actor, { spec: stringOption(input, "spec") })).pipe(
-      Effect.map(result => commandReply(result.outcome === "ok" ? bisText(result.rows) : outcomeMessage(result.outcome))),
-      Effect.catch(() => Effect.succeed(commandReply(GEAR_SERVICE_ERROR))),
+      Effect.flatMap(result => result.outcome === "ok"
+        ? bisPageReply(result.rows, 0, ctx.env.FORM_SECRET, false)
+        : Effect.succeed(commandReply(outcomeMessage(result.outcome)))),
+      Effect.catch(() => Effect.succeed(commandReply(BIS_READ_ERROR))),
     );
   }
 
   return Effect.succeed(commandReply("That gear command doesn't work."));
+}
+
+export async function prepareGearComponent(
+  input: CommandComponentInput,
+  ctx: GearContext,
+): Promise<Effect.Effect<Response | null, never, GearCommandStores>> {
+  const secret = ctx.env.FORM_SECRET;
+
+  if (secret === undefined || secret === "") return Effect.succeed(null);
+  const verified = await verifyCommandId(input.customId, secret);
+
+  if (verified?.scope !== "gear" || verified.action !== "bis") return Effect.succeed(null);
+  const match = /^(\d+)_[pn]_(\d+)$/u.exec(verified.reference);
+
+  if (match === null) return Effect.succeed(commandReply("That BiS page button is no longer valid."));
+  const listId = Number(match[1]);
+  const page = Number(match[2]);
+
+  return withGear(store => store.bisByListId({ member_id: input.actorId }, listId)).pipe(
+    Effect.flatMap(result => result.outcome === "ok"
+      ? bisPageReply(result.rows, page, secret, true)
+      : Effect.succeed(commandReply(outcomeMessage(result.outcome)))),
+    Effect.catch(() => Effect.succeed(commandReply(BIS_READ_ERROR))),
+  );
 }
 
 function lootCommand(input: CommandInput, ctx: GearContext): Effect.Effect<Response, never, GearCommandStores> {
@@ -322,5 +450,5 @@ export function handleGearCommand(
 ): Effect.Effect<Response | null, never, GearCommandStores> {
   if (input.name !== "gear" && input.name !== "loot") return Effect.succeed(null);
 
-  return input.name === "gear" ? gearCommand(input) : lootCommand(input, ctx);
+  return input.name === "gear" ? gearCommand(input, ctx) : lootCommand(input, ctx);
 }

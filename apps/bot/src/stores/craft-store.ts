@@ -550,8 +550,13 @@ export class CraftStore extends Context.Service<CraftStore, {
 
       return CraftStore.of({
         readRecipeReagents: name => tryD1("craft.readRecipeReagents", async () => {
-          const row = await db.prepare(`SELECT recipe_id, profession, recipe_name, item_name, reagents, observed_at FROM addon_recipe_reagents
-    WHERE recipe_name = ?1 COLLATE NOCASE OR item_name = ?1 COLLATE NOCASE ORDER BY (recipe_name = ?1 COLLATE NOCASE) DESC, observed_at DESC LIMIT 1`)
+          const row = await db.prepare(`SELECT recipe_id, profession, recipe_name, item_name, reagents, observed_at FROM (
+      SELECT recipe_id, profession, recipe_name, item_name, reagents, observed_at, 0 AS match_rank
+      FROM addon_recipe_reagents WHERE recipe_name = ?1 COLLATE NOCASE
+      UNION ALL
+      SELECT recipe_id, profession, recipe_name, item_name, reagents, observed_at, 1 AS match_rank
+      FROM addon_recipe_reagents WHERE item_name = ?1 COLLATE NOCASE
+    ) ORDER BY match_rank ASC, observed_at DESC LIMIT 1`)
             .bind(name.trim()).first<{ readonly recipe_id: number; readonly profession: string; readonly recipe_name: string; readonly item_name: string | null; readonly reagents: string; readonly observed_at: number }>();
 
           if (row === null) return null;

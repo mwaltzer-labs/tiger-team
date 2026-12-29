@@ -3,7 +3,6 @@ import { test } from "node:test";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AGENT_TOOLS } from "../src/agent-tool-registry.ts";
-import { warcraftLogsSearchTools } from "../src/agent-warcraftlogs.ts";
 import { livePullTools } from "../src/live-pull-tools.ts";
 import type { BotOperation } from "../src/operation-layer.ts";
 import { WCL_QUERY_BYTES, WCL_QUERY_CALLS, capReply, readOnlyQuery, type ReportGuard } from "../src/capabilities/warcraftlogs-query.ts";
@@ -14,7 +13,7 @@ import { foreignNames, redactNames, hasUnknownPlayer } from "../src/warcraftlogs
 import { wclRuntime } from "../src/warcraftlogs-reads.ts";
 import { boundTool, effectTools, effectToolsIn } from "./bound-tools.ts";
 import { run as runEffect, withTestStores, runWithStores, runPure } from "./run-effect.ts";
-import { CODE, ENV_SECRETS, FakeWcl, MEMBER_ID, NOW, NO_CALLS, OFFICER_ID, OTHER_CODE, QUOTA, fixture } from "./warcraftlogs-fixture.ts";
+import { CODE, ENV_SECRETS, FakeWcl, MEMBER_ID, NOW, NO_CALLS, OFFICER_ID, OTHER_CODE, QUOTA, fixture, testWclSearchTools } from "./warcraftlogs-fixture.ts";
 import { liveWcl } from "./live-pull-fixture.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 
@@ -410,7 +409,7 @@ test("a non-member is refused before any read, and a member and an officer run i
   const f = fixture();
   linkOurReport(f);
 
-  const tools = (requester: string) => effectTools(f.db, warcraftLogsSearchTools({ ...ENV_SECRETS, DISCORD_OFFICERS_CHANNEL_ID: OFFICERS }, withDiscordGlobalLimit(fake.fetch, createDiscordGlobalLimit()), { requester, requestId: "run-1", channelId: OFFICERS, now: NOW }));
+  const tools = (requester: string) => effectTools(f.db, testWclSearchTools({ ...ENV_SECRETS, DISCORD_OFFICERS_CHANNEL_ID: OFFICERS }, withDiscordGlobalLimit(fake.fetch, createDiscordGlobalLimit()), { requester, requestId: "run-1", channelId: OFFICERS, now: NOW }));
 
   const named = async (requester: string) => {
     const found = (await tools(requester)).find(item => item.definition.function.name === "wcl_query");
@@ -434,7 +433,7 @@ test("parallel chat tool calls share the query limit and normalized receipts in 
   linkOurReport(f);
 
   const query = async (requestId: string) => {
-    const found = (effectTools(f.db, warcraftLogsSearchTools({ ...ENV_SECRETS, DISCORD_OFFICERS_CHANNEL_ID: OFFICERS }, withDiscordGlobalLimit(fake.fetch, createDiscordGlobalLimit()), { requester: OFFICER_ID, requestId, channelId: OFFICERS, now: NOW }))).find(item => item.definition.function.name === "wcl_query");
+    const found = (effectTools(f.db, testWclSearchTools({ ...ENV_SECRETS, DISCORD_OFFICERS_CHANNEL_ID: OFFICERS }, withDiscordGlobalLimit(fake.fetch, createDiscordGlobalLimit()), { requester: OFFICER_ID, requestId, channelId: OFFICERS, now: NOW }))).find(item => item.definition.function.name === "wcl_query");
 
     if (found === undefined) throw new Error("No wcl_query");
 

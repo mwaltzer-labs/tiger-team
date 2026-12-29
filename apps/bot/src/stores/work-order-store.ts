@@ -392,23 +392,30 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
       return { order: cleanView(order), digest };
     };
 
-    const runExpireOrders = async (now: string): Promise<number> => {
-      const result = await db.prepare(`UPDATE guild_work_orders SET state = ${sqlTarget("expire")}, closed_at = ?, updated_at = ?
-      WHERE ${sqlSourcesMatch("state", "expire")} AND expires_at <= ?`).bind(now, now, now).run();
+    const prepareExpireOrders = (now: string) =>
+      db.prepare(`UPDATE guild_work_orders SET state = ${sqlTarget("expire")}, closed_at = ?, updated_at = ?
+      WHERE ${sqlSourcesMatch("state", "expire")} AND expires_at <= ?`).bind(now, now, now);
 
-      return result.meta.changes;
-    };
+    const runExpireOrders = async (now: string): Promise<number> =>
+      (await prepareExpireOrders(now).run()).meta.changes;
 
     const expireStale = (now: string): Effect.Effect<number, D1Failed> =>
-      tryD1("work-order.expireStale", () => runExpireOrders(now)).pipe(
-        Effect.flatMap(changes =>
-          isoMillis("work-order.expireStale", Date.parse(now) - WORK_ORDER_RECEIPT_KEEP_MS).pipe(
-            Effect.flatMap(cutoff => tryD1("work-order.expireStale", async () => {
-              await db.prepare("DELETE FROM guild_work_order_actions WHERE created_at < ?").bind(cutoff).run();
+      isoMillis("work-order.expireStale", Date.parse(now) - WORK_ORDER_RECEIPT_KEEP_MS).pipe(
+        Effect.flatMap(cutoff => tryD1("work-order.expireStale", async () => {
+          const expireStmt = prepareExpireOrders(now);
+          const pruneStmt = db.prepare("DELETE FROM guild_work_order_actions WHERE created_at < ?").bind(cutoff);
 
-              return changes;
-            })),
-          )),
+          if (db.batch !== undefined) {
+            const [expired] = await db.batch([expireStmt, pruneStmt]);
+
+            return expired?.meta.changes ?? 0;
+          }
+
+          const expired = await expireStmt.run();
+          await pruneStmt.run();
+
+          return expired.meta.changes;
+        })),
       );
 
     const listAvailable = (memberId: string, now: string, limit: number) =>

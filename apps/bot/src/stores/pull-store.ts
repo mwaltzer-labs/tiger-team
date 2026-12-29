@@ -144,7 +144,7 @@ const LIST_WATCH_EVIDENCE_SQL = "SELECT scope, group_id, evidence_at FROM live_w
 
 const LIST_WATCHES_SQL = "SELECT scope, group_id, report_code FROM live_watch";
 
-const LIST_FRESH_WATCHES_SQL = "SELECT scope, group_id, report_code FROM live_watch WHERE julianday(evidence_at) >= julianday(?)";
+const LIST_FRESH_WATCHES_SQL = "SELECT scope, group_id, report_code FROM live_watch WHERE evidence_at >= ?";
 
 export const LIVE_WATCH_FRESH_MS = 10 * 60_000;
 

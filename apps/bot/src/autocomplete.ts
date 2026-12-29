@@ -1,6 +1,8 @@
 import { classSpecs } from "@tiger/core/character-classes";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { nameIncludes } from "@tiger/core/name-fold";
 import { GUILD_TIME_ZONE } from "@tiger/core/raid-schedule";
@@ -44,6 +46,8 @@ export const autocompleteSchema = Schema.Struct({
   user: Schema.optional(looseStruct({ id: Snowflake })),
   data: Schema.Struct({ name: Schema.String.check(Schema.isMaxCodePoints(32)), options: Schema.optional(Schema.Array(suppliedOption).check(Schema.isMaxLength(25))) }),
 });
+
+export const decodeAutocompleteOption = Schema.decodeUnknownOption(autocompleteSchema);
 
 export interface Choice {
   readonly name: string;
@@ -165,7 +169,7 @@ function pureSpecChoices(request: AutocompleteRequest): Choice[] {
 
 function bisSpecChoices(request: AutocompleteRequest): Effect.Effect<Choice[], D1Failed, AutocompleteStore> {
   return Effect.flatMap(AutocompleteStore, store => store.readApprovedBisSpecs()).pipe(
-    Effect.map(rows => rows.flatMap(row => matches(request.query, row.class, row.spec) ? [choice(specClassLabel(row.spec, row.class), row.spec)] : [])),
+    Effect.map(rows => rows.flatMap(row => matches(request.query, row.class, row.spec) ? [choice(specClassLabel(row.spec, row.class), `${row.class}:${row.spec}`)] : [])),
   );
 }
 
@@ -259,6 +263,8 @@ function suggestions(request: AutocompleteRequest, now: string): Effect.Effect<C
   );
 }
 
+const AUTOCOMPLETE_DEADLINE_MS = 2_000;
+
 export function handleAutocomplete(
   envelope: typeof autocompleteSchema.Type,
   now: string,
@@ -270,7 +276,15 @@ export function handleAutocomplete(
 
   if (pure !== null) return Effect.succeed(reply(pure));
 
-  return recoverCauseWith("autocomplete_recovery", "suggestions", (): Choice[] => [], suggestions(request, now)).pipe(
+  return recoverCauseWith(
+    "autocomplete_recovery",
+    "suggestions",
+    (): Choice[] => [],
+    suggestions(request, now).pipe(
+      Effect.timeoutOption(Duration.millis(AUTOCOMPLETE_DEADLINE_MS)),
+      Effect.map(Option.getOrElse((): Choice[] => [])),
+    ),
+  ).pipe(
     Effect.map(reply),
   );
 }

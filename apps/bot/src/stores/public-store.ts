@@ -89,11 +89,13 @@ const PUBLIC_ROSTER_SQL = `
 
 const PUBLIC_ROSTER_UPDATED_SQL = `
   SELECT MAX(at) AS updated_at FROM (
-    SELECT joined_at AS at FROM members
-    UNION ALL SELECT rank_set_at FROM members WHERE rank_set_at IS NOT NULL
-    UNION ALL SELECT crew_set_at FROM members WHERE crew_set_at IS NOT NULL
-    UNION ALL SELECT left_at FROM members WHERE left_at IS NOT NULL
-    UNION ALL SELECT archived_at FROM characters WHERE archived_at IS NOT NULL
+    SELECT NULLIF(MAX(
+      COALESCE(MAX(joined_at), ''),
+      COALESCE(MAX(rank_set_at), ''),
+      COALESCE(MAX(crew_set_at), ''),
+      COALESCE(MAX(left_at), '')
+    ), '') AS at FROM members
+    UNION ALL SELECT MAX(archived_at) FROM characters WHERE archived_at IS NOT NULL
   )
 `;
 

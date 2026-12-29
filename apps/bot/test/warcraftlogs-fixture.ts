@@ -1,8 +1,14 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type { DiscordFetch } from "@tiger/core/discord";
 import { looseStruct } from "@tiger/core/schema";
 import type { DatabaseSync } from "node:sqlite";
 import { openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
+import { warcraftLogsOfficerTools, warcraftLogsSearchTools, warcraftLogsTools, type LogToolEnv } from "../src/agent-warcraftlogs.ts";
+import { livePullsEnabled, setLivePulls } from "../src/live-pulls.ts";
+import type { BotOperation } from "../src/operation-layer.ts";
+import { linkRaidReport } from "../src/warcraftlogs-officer.ts";
+import { wclRuntime } from "../src/warcraftlogs-reads.ts";
 
 export const GUILD = 835194;
 
@@ -204,4 +210,33 @@ export function searchHit(code: string, options: { readonly guild?: number; read
 
 export function livePull(f: Fixture, code: string, fight: number, state: string, raid = 1): void {
   f.database.prepare("INSERT INTO live_pulls (report_code, fight, raid_id, boss, pull_number, state, created_at, updated_at) VALUES (?, ?, ?, 'Rage Winterchill', 1, ?, ?, ?)").run(code, fight, raid, state, NOW, NOW);
+}
+
+export function testWclTools(
+  env: LogToolEnv,
+  transport: DiscordFetch<BotOperation>,
+  context: Omit<Parameters<typeof warcraftLogsTools>[2], "runtime">,
+) {
+  return warcraftLogsTools(env, transport, { ...context, runtime: () => wclRuntime(env, transport, context.now) });
+}
+
+export function testWclOfficerTools(
+  env: LogToolEnv,
+  transport: DiscordFetch<BotOperation>,
+  context: Omit<Parameters<typeof warcraftLogsOfficerTools>[2], "linkReport" | "configured" | "livePulls">,
+) {
+  return warcraftLogsOfficerTools(env, transport, {
+    ...context,
+    linkReport: linkRaidReport,
+    configured: () => Effect.succeed(true),
+    livePulls: { enabled: livePullsEnabled, set: enabled => setLivePulls(enabled, context.requester, context.now) },
+  });
+}
+
+export function testWclSearchTools(
+  env: LogToolEnv,
+  transport: DiscordFetch<BotOperation>,
+  context: Omit<Parameters<typeof warcraftLogsSearchTools>[2], "runtime">,
+) {
+  return warcraftLogsSearchTools(env, transport, { ...context, runtime: () => wclRuntime(env, transport, context.now) });
 }

@@ -5,7 +5,6 @@ import { test } from "node:test";
 import * as Exit from "effect/Exit";
 import type { D1Database } from "@tiger/core/d1-types";
 import { PROD_VARS } from "../prod-vars.ts";
-import { warcraftLogsOfficerTools } from "../src/agent-warcraftlogs.ts";
 import worker, { consumeJobs, type Env } from "../src/index.ts";
 import { livePullsEnabled, processLivePullJob, runLivePullMinute, runLivePullWatcher, setLivePulls } from "../src/live-pulls.ts";
 import * as Effect from "effect/Effect";
@@ -14,7 +13,7 @@ import { MemoryAuctionBucket } from "./auction-bucket.ts";
 import { FORUM, GUILD_ID, LIVE_NOW, NIGHT_TICKS, stack } from "./live-pull-fixture.ts";
 import { trackAllStores } from "./store-runtime-tracker.ts";
 import { run, runPure } from "./run-effect.ts";
-import { CODE, ENV_SECRETS, OFFICER_ID } from "./warcraftlogs-fixture.ts";
+import { CODE, ENV_SECRETS, OFFICER_ID, testWclOfficerTools } from "./warcraftlogs-fixture.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 
 function makeWorkerEnv(d1: D1Database, base: ReturnType<typeof stack>["env"]): Env {
@@ -87,7 +86,7 @@ test("live-pulls entry points open zero runtimes when skipped and one when activ
   assert.equal(Exit.isExit(skippedOther) && Exit.isSuccess(skippedOther) && skippedOther.value === false, true);
   tracker.assertAllReleased();
 
-  const officerTools = effectTools(s.env, warcraftLogsOfficerTools(s.env, withDiscordGlobalLimit(s.transport, createDiscordGlobalLimit()), { requester: OFFICER_ID, channelId: "300000000000000002", now: LIVE_NOW }));
+  const officerTools = effectTools(s.env, testWclOfficerTools(s.env, withDiscordGlobalLimit(s.transport, createDiscordGlobalLimit()), { requester: OFFICER_ID, channelId: "300000000000000002", now: LIVE_NOW }));
   const toggleTool = officerTools.find(item => item.definition.function.name === "live_pull_analysis");
   assert.ok(toggleTool !== undefined);
   await runPure(toggleTool.run(JSON.stringify({ enabled: false }), { id: "t1" }));

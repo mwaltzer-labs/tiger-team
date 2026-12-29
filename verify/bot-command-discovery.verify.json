@@ -19,7 +19,8 @@
     "The tool catalog represents every tool in the real caller toolbox, including discovery itself, with nonempty distinct descriptions and accurate read/write and result-privacy summaries.",
     "Members receive no officer command or officer tools. Discovery grants no execution access and runs no command, other tool, or Discord write.",
     "Discovery returns public command metadata and capability summaries only, never tool parameter schemas, private records, credentials, or run details.",
-    "The normal Pi handoff includes discovery with read access and preserves the existing member/officer tool boundary. The guild-info skill and generated skill data stay canonical."
+    "The normal Pi handoff includes discovery with read access and preserves the existing member/officer tool boundary. The guild-info skill and generated skill data stay canonical.",
+    "discover_capabilities supports an optional command path filter applied after caller access checks, and /loot bis autocomplete encodes class and spec values so shared spec names do not collide."
   ],
   "checks": [
     [

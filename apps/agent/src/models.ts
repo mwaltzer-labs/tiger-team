@@ -2,18 +2,29 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { createModels, createProvider } from "@earendil-works/pi-ai/models";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { looseStruct } from "@tiger/core/schema";
 import { OUTPUT_TOKENS } from "@tiger/core/text-model";
 import { BotRunLimitReached } from "./bot-run-limit.ts";
 import { awaitInitialResponse, routeChat } from "./model-fallback.ts";
-import { claudeCacheRequest, createPromptCacheWarning } from "./prompt-cache.ts";
+import { claudeCachePayload, claudeCacheRequest, createPromptCacheWarning, decodeChatPayload, decodeStripPayload, stripClaudeCacheMarkers } from "./prompt-cache.ts";
 import type { FallbackTelemetry, ModelFallback } from "./model-fallback.ts";
 import type { AssistantMessage, FetchFunction, Model, StreamFunction, StreamOptions } from "@earendil-works/pi-ai";
 
 const decodeModelBody = Schema.decodeUnknownSync(looseStruct({ model: Schema.String }));
 
-const decodePayloadRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.UndefinedOr(Schema.Json)));
+const modelRequestPayloadSchema = looseStruct({
+  max_tokens: Schema.optional(Schema.Finite),
+  tool_choice: Schema.optional(Schema.Unknown),
+  tools: Schema.optional(Schema.Array(Schema.Unknown)),
+  messages: Schema.optional(Schema.Array(Schema.Unknown)),
+  response_format: Schema.optional(Schema.Unknown),
+});
+
+export type ModelRequestPayload = typeof modelRequestPayloadSchema.Type;
+
+const decodeModelRequestPayload = Schema.decodeUnknownSync(modelRequestPayloadSchema);
 
 export function forcesTools(modelId: string): boolean {
   return !/(?:^|\/)claude-/u.test(modelId);
@@ -32,7 +43,7 @@ interface GoModelsConfig {
   readonly onFallbackEvent?: FallbackTelemetry | undefined;
   readonly extraModelIds?: readonly string[];
   readonly omitImages?: { readonly read: () => Promise<boolean | undefined>; readonly save: () => Promise<void> };
-  readonly beforeRequest?: (payload: Record<string, Schema.Json | undefined>) => Promise<object>;
+  readonly beforeRequest?: (payload: ModelRequestPayload) => Promise<object>;
 }
 
 export function goModels(config: GoModelsConfig) {
@@ -53,7 +64,7 @@ export function goModels(config: GoModelsConfig) {
   const model = entry(config.modelId);
   const promptCacheWarning = createPromptCacheWarning();
 
-  const fetchGateway = (modelId: string): FetchFunction => async (input, init) => {
+  const fetchGateway = (modelId: string, readTaggedModel: () => string | null): FetchFunction => async (input, init) => {
     const request = new Request(input, init);
 
     if (request.url !== `${baseUrl}/chat/completions` || request.method !== "POST") {
@@ -67,6 +78,12 @@ export function goModels(config: GoModelsConfig) {
 
     const privateFetch = async (input: Request, id: string): Promise<Response> => {
       const mode = config.promptCache?.();
+      const taggedModel = readTaggedModel();
+
+      if (taggedModel !== null && !forcesTools(id)) {
+        return config.gateway.fetch(input);
+      }
+
       const body = mode === undefined || forcesTools(id) ? input : await claudeCacheRequest(input, mode, promptCacheWarning);
 
       return config.gateway.fetch(body);
@@ -143,15 +160,42 @@ export function goModels(config: GoModelsConfig) {
 
     if (deadlineMonotonic !== undefined && performance.now() >= deadlineMonotonic) throw new BotRunLimitReached({ reason: "time" });
     console.warn(JSON.stringify({ event: "named_model_failed", status: attempt.response?.status ?? (attempt.timedOut ? "timeout" : "network"), model: modelId }));
-    const body = decodeModelBody(JSON.parse(rawBody));
+    const rawParsed: unknown = JSON.parse(rawBody);
+    const body = decodeModelBody(rawParsed);
+    const stripCandidate = readTaggedModel() !== null && forcesTools(config.modelId) ? decodeStripPayload(rawParsed) : Option.none();
 
-    return routed(new Request(request.url, { method: request.method, headers: request.headers, body: JSON.stringify({ ...body, model: config.modelId }), signal: request.signal }));
+    const rewritten = Option.isSome(stripCandidate)
+      ? { ...stripClaudeCacheMarkers(stripCandidate.value), model: config.modelId }
+      : { ...body, model: config.modelId };
+
+    return routed(new Request(request.url, { method: request.method, headers: request.headers, body: JSON.stringify(rewritten), signal: request.signal }));
   };
 
   const api = openAICompletionsApi();
 
-  const onPayload: NonNullable<StreamOptions["onPayload"]> = async payload => {
-    if (config.beforeRequest) return config.beforeRequest({ ...decodePayloadRecord(payload) });
+  const makeOnPayload = (modelId: string, markTagged: (id: string | null) => void): NonNullable<StreamOptions["onPayload"]> => async payload => {
+    markTagged(null);
+    let next: unknown = payload;
+
+    if (config.beforeRequest) {
+      next = await config.beforeRequest(decodeModelRequestPayload(payload));
+    }
+
+    const mode = config.promptCache?.();
+
+    if (mode !== undefined && !forcesTools(modelId)) {
+      const checked = decodeChatPayload(next);
+
+      if (Option.isSome(checked)) {
+        markTagged(modelId);
+
+        return claudeCachePayload(checked.value, mode);
+      }
+
+      promptCacheWarning();
+    }
+
+    return next === payload ? undefined : next;
   };
 
   const wrapStream = <Options extends StreamOptions>(stream: StreamFunction<"openai-completions", Options>): StreamFunction<"openai-completions", Options> =>
@@ -216,8 +260,28 @@ export function goModels(config: GoModelsConfig) {
       },
     },
     api: {
-      stream: wrapStream((selected, context, options) => api.stream(selected, context, { ...options, fetch: fetchGateway(selected.id), onPayload, maxRetries: 0, maxTokens: OUTPUT_TOKENS })),
-      streamSimple: wrapStream((selected, context, options) => api.streamSimple(selected, context, { ...options, fetch: fetchGateway(selected.id), onPayload, maxRetries: 0, maxTokens: OUTPUT_TOKENS })),
+      stream: wrapStream((selected, context, options) => {
+        let taggedModel: string | null = null;
+
+        return api.stream(selected, context, {
+          ...options,
+          fetch: fetchGateway(selected.id, () => taggedModel),
+          onPayload: makeOnPayload(selected.id, id => { taggedModel = id; }),
+          maxRetries: 0,
+          maxTokens: OUTPUT_TOKENS,
+        });
+      }),
+      streamSimple: wrapStream((selected, context, options) => {
+        let taggedModel: string | null = null;
+
+        return api.streamSimple(selected, context, {
+          ...options,
+          fetch: fetchGateway(selected.id, () => taggedModel),
+          onPayload: makeOnPayload(selected.id, id => { taggedModel = id; }),
+          maxRetries: 0,
+          maxTokens: OUTPUT_TOKENS,
+        });
+      }),
     },
   }));
 

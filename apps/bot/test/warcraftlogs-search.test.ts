@@ -3,14 +3,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as Schema from "effect/Schema";
-import { warcraftLogsOfficerTools, warcraftLogsSearchTools } from "../src/agent-warcraftlogs.ts";
 import { livePullsEnabled } from "../src/live-pulls.ts";
 import { run, runPure } from "./run-effect.ts";
 
 import { readSkillTool } from "../src/agent-skills.ts";
 import { AGENT_TOOLS } from "../src/agent-tool-registry.ts";
 import { SEARCH_PAGE_LIMIT } from "../src/warcraftlogs-search.ts";
-import { CODE, ENV_SECRETS, FakeWcl, GUILD, LEFT_ID, MEMBER_ID, NOW, OFFICER_ID, OTHER_CODE, QUOTA, addLeftMember, fixture, type Json } from "./warcraftlogs-fixture.ts";
+import { CODE, ENV_SECRETS, FakeWcl, GUILD, LEFT_ID, MEMBER_ID, NOW, OFFICER_ID, OTHER_CODE, QUOTA, addLeftMember, fixture, testWclOfficerTools, testWclSearchTools, type Json } from "./warcraftlogs-fixture.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 
 const officers = "700000000000000001";
@@ -48,7 +47,7 @@ function setup(extra: Readonly<Record<string, string>> = {}) {
   };
 
   async function call(name: string, args: Record<string, Json>, overrides: { requester?: string; channelId?: string; requestId?: string; now?: string } = {}) {
-    const tools = effectTools(env, warcraftLogsSearchTools(env, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester: OFFICER_ID, channelId: officers, requestId: "run", now: NOW, ...overrides }));
+    const tools = effectTools(env, testWclSearchTools(env, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester: OFFICER_ID, channelId: officers, requestId: "run", now: NOW, ...overrides }));
     const tool = tools.find(item => item.definition.function.name === name);
     assert.ok(tool);
 
@@ -193,7 +192,7 @@ test("a member cannot link a report or change the live pull analysis", async t =
     const { database, db, env, transport } = setup();
     t.after(() => database.close());
     const before = await run(db, livePullsEnabled());
-    const tools = effectTools(env, warcraftLogsOfficerTools(env, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester: MEMBER_ID, channelId: channel, now: NOW }));
+    const tools = effectTools(env, testWclOfficerTools(env, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester: MEMBER_ID, channelId: channel, now: NOW }));
     assert.deepEqual(tools.map(item => item.definition.function.name).sort(), ["link_raid_log", "live_pull_analysis"]);
 
     const attempts = new Map<string, Record<string, Json>[]>([["link_raid_log", [{ report: `https://www.warcraftlogs.com/reports/${CODE}` }, { report: `https://www.warcraftlogs.com/reports/${CODE}`, confirm: true }]], ["live_pull_analysis", [{ enabled: !before }, {}]]]);

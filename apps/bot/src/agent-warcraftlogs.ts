@@ -14,8 +14,7 @@ import type { ReadOnlyTextTool } from "@tiger/core/text-model";
 import {
   compareReportAction, linkRaidLogAction, livePullAnalysisAction, LivePullSetting, raidLogCompareAction, raidLogFightAction, raidLogPlayerAction, raidLogPullAction, RaidLinks, RaidLogReads, raidLogSummaryAction, MEMBERS_ONLY, ReportCompares, WclSearch, wclSearchAction,
 } from "./capabilities/warcraftlogs.ts";
-import { livePullsEnabled, setLivePulls } from "./live-pulls.ts";
-import { linkRaidReport, type LinkRequest, type LinkResult } from "./warcraftlogs-officer.ts";
+import type { LinkRequest, LinkResult } from "./warcraftlogs-officer.ts";
 import { linkedFor, readReportCompare } from "./warcraftlogs-compare.ts";
 import { PlayerReviews, reviewPlayerAction } from "./capabilities/player-review.ts";
 import { readPlayerReview } from "./warcraftlogs-player-review.ts";
@@ -29,7 +28,7 @@ import { discoveredReport, searchReports } from "./warcraftlogs-search.ts";
 import { foreignNames } from "./warcraftlogs-names.ts";
 import { WCL_QUERY_CALLS, wclQueryAction, type ReportGuard } from "./capabilities/warcraftlogs-query.ts";
 import { wclQueryServices } from "./warcraftlogs-query.ts";
-import { readComparison, readFight, readPlayer, readPull, readSummary, wclRuntime, type WclRuntime } from "./warcraftlogs-reads.ts";
+import { readComparison, readFight, readPlayer, readPull, readSummary, type WclRuntime } from "./warcraftlogs-reads.ts";
 import { D1Failed } from "./stores/d1.ts";
 import { LogReportStore } from "./stores/log-report-store.ts";
 
@@ -37,7 +36,7 @@ export type LogToolEnv = WclEnv & { readonly DISCORD_OFFICERS_CHANNEL_ID?: strin
 
 type Transport = DiscordFetch<BotOperation>;
 
-function logAccess(env: LogToolEnv, transport: Transport, context: LogToolContext) {
+function logAccess(env: LogToolEnv, transport: Transport, context: LogAccessContext) {
   let cachedViewer: string | undefined;
 
   const viewer = () => cachedViewer !== undefined
@@ -71,18 +70,21 @@ function logAccess(env: LogToolEnv, transport: Transport, context: LogToolContex
   return { isMember, memberRefusal, viewer, pickLoggedRaidId, pickVisibleRaid };
 }
 
-interface LogToolContext {
+interface LogAccessContext {
   readonly requester: string;
   readonly channelId?: string | undefined;
   readonly now: string;
   readonly onPrivacy?: ((privacy: PrivacyClass | "channel") => void) | undefined;
-  readonly runtime?: () => Operation<WclRuntime<BotOperation>>;
 }
 
-interface OfficerLogToolContext extends LogToolContext {
-  readonly linkReport?: (request: LinkRequest) => Operation<LinkResult>;
-  readonly configured?: () => Operation<boolean>;
-  readonly livePulls?: {
+interface LogToolContext extends LogAccessContext {
+  readonly runtime: () => Operation<WclRuntime<BotOperation>>;
+}
+
+interface OfficerLogToolContext extends LogAccessContext {
+  readonly linkReport: (request: LinkRequest) => Operation<LinkResult>;
+  readonly configured: () => Operation<boolean>;
+  readonly livePulls: {
     readonly enabled: () => Operation<boolean>;
     readonly set: (enabled: boolean) => Operation<boolean>;
   };
@@ -101,9 +103,8 @@ const withRuntime = <A>(open: () => Operation<WclRuntime<BotOperation>>, fn: (ru
   Effect.flatMap(open(), fn);
 
 export function warcraftLogsTools(env: LogToolEnv, transport: Transport, context: LogToolContext): LogTool[] {
-  const { now } = context;
   const access = logAccess(env, transport, context);
-  const openRuntime = context.runtime ?? (() => wclRuntime(env, transport, now));
+  const openRuntime = context.runtime;
   const use = <A>(fn: (runtime: WclRuntime<BotOperation>) => Operation<A>) => withRuntime(openRuntime, fn);
 
   const pickLoggedRaidId = (raid: number | undefined): Operation<number | null> => Effect.gen(function* () {
@@ -144,15 +145,13 @@ export function warcraftLogsTools(env: LogToolEnv, transport: Transport, context
 }
 
 export function warcraftLogsOfficerTools(env: LogToolEnv, transport: Transport, context: OfficerLogToolContext): LogTool[] {
-  const { requester, now } = context;
+  const { requester, now, linkReport, configured, livePulls } = context;
   const access = logAccess(env, transport, context);
-  const linkReport = context.linkReport ?? linkRaidReport;
-  const configured = context.configured;
 
   const links = Context.make(RaidLinks, {
     refusal: () => officerRefusal(requester),
     link: request => Effect.gen(function* () {
-      if (configured !== undefined && !(yield* configured())) {
+      if (!(yield* configured())) {
         return { outcome: "refused" as const, message: `${WCL_NOT_CONFIGURED} Nothing was changed.` };
       }
 
@@ -168,14 +167,14 @@ export function warcraftLogsOfficerTools(env: LogToolEnv, transport: Transport, 
 
       if (denied !== null) return denied;
 
-      if (configured !== undefined && !(yield* configured())) {
+      if (!(yield* configured())) {
         return { error: `${WCL_NOT_CONFIGURED} Nothing was changed.` };
       }
 
       return null;
     }),
-    enabled: () => context.livePulls === undefined ? livePullsEnabled() : context.livePulls.enabled(),
-    set: enabled => context.livePulls === undefined ? setLivePulls(enabled, requester, now) : context.livePulls.set(enabled),
+    enabled: () => livePulls.enabled(),
+    set: enabled => livePulls.set(enabled),
   });
 
   return [chatTool(linkRaidLogAction, links), chatTool(livePullAnalysisAction, setting)];
@@ -185,7 +184,7 @@ export function warcraftLogsSearchTools(env: LogToolEnv, transport: Transport, c
   const { requester, now } = context;
   const access = logAccess(env, transport, context);
   const linkedOf = (code: string | null) => linkedFor(context.channelId, now, context.requestText ?? "", code);
-  const openRuntime = context.runtime ?? (() => wclRuntime(env, transport, now));
+  const openRuntime = context.runtime;
   const use = <A>(fn: (runtime: WclRuntime<BotOperation>) => Operation<A>) => withRuntime(openRuntime, fn);
   const refusal = access.memberRefusal;
 

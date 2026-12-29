@@ -18,9 +18,10 @@ import { chatTool } from "./capabilities/chat-tool.ts";
 import type { ReadOnlyTextTool } from "@tiger/core/text-model";
 import { RequestTime } from "./capabilities/contract.ts";
 import {
-  EarlierAnswersRecords, HISTORY_DAYS, TURN_TEXT,
-  conversation, OwnConversation, earlierAnswers, type Turn,
+  EarlierAnswersRecords,
+  conversation, OwnConversation, earlierAnswers,
 } from "./capabilities/history.ts";
+import { readTurns, type AgentRequest } from "./agent-turns.ts";
 import { publicSearchTool, PublicWebSearch } from "./capabilities/public-search.ts";
 import { reactTools } from "./react-tools.ts";
 import { createForeverLookupCache, foreverLookup, macroTool, macrosIn, type ForeverLookupCacheState } from "./wow-macro.ts";
@@ -54,24 +55,6 @@ import { readSkillTool } from "./agent-skills.ts";
 import { capabilityDiscoveryTool } from "./agent-discovery.ts";
 import { BOT_CARTRIDGE_RUNTIMES } from "./cartridges-runtime.ts";
 import { mergeOrderedItems } from "./cartridges/types.ts";
-
-export interface AgentRequest {
-  readonly message_id: string;
-  readonly channel_id: string;
-  readonly requester_id: string;
-  readonly request_text: string;
-  readonly created_at: string;
-  readonly reference_id: string | null;
-}
-
-export function readTurns(row: AgentRequest, before: string, limit: number): Effect.Effect<Turn[], D1Failed, AgentRequestStore> {
-  const since = new Date(Date.parse(row.created_at) - HISTORY_DAYS * 86_400_000).toISOString();
-
-  return Effect.map(
-    Effect.flatMap(AgentRequestStore, store => store.readTurns(row.requester_id, row.channel_id, before, since, limit)),
-    rows => [...rows].reverse().map(item => ({ at: item.at, request: item.request.slice(0, TURN_TEXT), answer: item.answer?.slice(0, TURN_TEXT) ?? null })),
-  );
-}
 
 function earlierMacros(row: AgentRequest): Effect.Effect<{ readonly where: string; readonly at: string; readonly text: string }[], D1Failed, AgentRequestStore> {
   const since = new Date(Date.parse(row.created_at) - 14 * 86_400_000).toISOString();

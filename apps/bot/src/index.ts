@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type { D1Database } from "@tiger/core/d1-types";
 import type { DiscordFetch } from "@tiger/core/discord";
@@ -171,78 +172,9 @@ async function withBotStores<A>(
   return enterStores(() => botOperationLayer(env, telemetry), context, body);
 }
 
-async function createInteractionRuntime() {
-  const [
-    { commandEnvelopeSchema, commandComponentSchema, commandDispatcher, normalizeCommandComponent },
-    { autocompleteSchema, handleAutocomplete },
-    { applicationComponentSchema, prepareApplicationComponent },
-    { commandReply, deferCommandReply },
-    { eventAppLaunch },
-  ] = await Promise.all([
-    import("./command-dispatch.ts"),
-    import("./autocomplete.ts"),
-    import("./application-jobs.ts"),
-    import("./command-context.ts"),
-    import("./events.ts"),
-  ]);
-
-  const decodeCommandEnvelopeOption = Schema.decodeUnknownOption(commandEnvelopeSchema);
-
-  const decodeAutocompleteOption = Schema.decodeUnknownOption(autocompleteSchema);
-
-  const decodeCommandComponentOption = Schema.decodeUnknownOption(commandComponentSchema);
-
-  const decodeApplicationComponentOption = Schema.decodeUnknownOption(applicationComponentSchema);
-
-  const decodeInteraction = (rawBody: string) => {
-    let rawJson: unknown;
-
-    try {
-      rawJson = JSON.parse(rawBody);
-    } catch {
-      return { ok: false as const, error: "Invalid JSON" };
-    }
-
-    const decoded = Option.orElse(Option.map(decodePingOption(rawJson), value => ({ kind: "ping" as const, value })), () =>
-      Option.orElse(Option.map(decodeCommandEnvelopeOption(rawJson), value => ({ kind: "command" as const, value })), () =>
-        Option.orElse(Option.map(decodeAutocompleteOption(rawJson), value => ({ kind: "autocomplete" as const, value })), () =>
-          Option.orElse(Option.map(decodeCommandComponentOption(rawJson), value => ({ kind: "command_component" as const, value })), () =>
-            Option.map(decodeApplicationComponentOption(rawJson), value => ({ kind: "application_component" as const, value }))))));
-
-    return Option.isSome(decoded) ? { ok: true as const, value: decoded.value } : { ok: false as const, error: "Invalid interaction" };
-  };
-
-  const makeRunCommand = (stores: BotStores) => commandDispatcher(async (normalized, commandContext) => {
-    const { env, context, transport, now } = commandContext;
-
-    if (["raid signup", "officer raid create"].includes(normalized.path.join(" "))) return eventAppLaunch(normalized.guildId, env);
-
-    const { routeCommand } = await import("./command-routes.ts");
-    const input = await stores(routeCommand(normalized, now));
-
-    const work = async () => {
-      const reply = await commandHandlers.get(input.name)?.(input, commandContext, stores) ?? null;
-
-      if (LOOT_WRITE_COMMANDS.has(input.path.join(" "))) await stores(deferLootBoardRefresh(env, transport, context));
-
-      return reply;
-    };
-
-    if (commandOpensModal(input)) return (await work()) ?? commandReply("That command doesn't work.");
-
-    return deferCommandReply(input, commandContext, work);
-  });
-
-  return {
-    decodeInteraction,
-    normalizeCommandComponent,
-    handleAutocomplete,
-    prepareApplicationComponent,
-    commandReply,
-    deferCommandReply,
-    eventAppLaunch,
-    makeRunCommand,
-  };
+function interactionMatchesApp(envelope: { readonly application_id: string; readonly guild_id?: string | undefined }, env: Env): boolean {
+  return envelope.application_id === env.DISCORD_APPLICATION_ID
+    && (envelope.guild_id === undefined || envelope.guild_id === env.DISCORD_GUILD_ID);
 }
 
 async function scopeDiscordFetch(transport: typeof fetch): Promise<DiscordFetch> {
@@ -260,59 +192,142 @@ async function interactions(request: Request, env: Env, context: WaitUntilContex
     return new Response("Invalid signature", { status: 401 });
   }
 
-  const runtime = await createInteractionRuntime();
-  const decoded = runtime.decodeInteraction(rawBody);
+  let rawJson: unknown;
 
-  if (!decoded.ok) {
-    return new Response(decoded.error, { status: 400 });
+  try {
+    rawJson = JSON.parse(rawBody);
+  } catch {
+    return new Response("Invalid JSON", { status: 400 });
   }
 
-  const parsed = decoded.value;
-
-  if (parsed.kind === "ping") {
-    return Response.json({ type: 1 });
+  if (!Predicate.isObject(rawJson) || Array.isArray(rawJson)) {
+    return new Response("Invalid interaction", { status: 400 });
   }
 
-  if (parsed.value.application_id !== env.DISCORD_APPLICATION_ID || (parsed.value.guild_id !== undefined && parsed.value.guild_id !== env.DISCORD_GUILD_ID)) {
-    return new Response("Wrong application or server", { status: 403 });
+  const kind = rawJson["type"];
+
+  if (kind === 1) {
+    return Option.isSome(decodePingOption(rawJson))
+      ? Response.json({ type: 1 })
+      : new Response("Invalid interaction", { status: 400 });
+  }
+
+  if (kind === 4) {
+    const { decodeAutocompleteOption, handleAutocomplete } = await import("./autocomplete.ts");
+    const decoded = decodeAutocompleteOption(rawJson);
+
+    if (Option.isNone(decoded)) return new Response("Invalid interaction", { status: 400 });
+
+    if (!interactionMatchesApp(decoded.value, env)) return new Response("Wrong application or server", { status: 403 });
+
+    return withBotStores(env, context, async stores => stores(handleAutocomplete(decoded.value, now)), telemetry);
+  }
+
+  if (kind === 3 || kind === 5) {
+    const rawData = rawJson["data"];
+    const customId = Predicate.isObject(rawData) && !Array.isArray(rawData) && Predicate.isString(rawData["custom_id"]) ? rawData["custom_id"] : "";
+
+    if (customId.startsWith("tiger-team:command:")) {
+      const [{ decodeCommandComponentOption, normalizeCommandComponent }, { commandReply, deferCommandReply }] = await Promise.all([
+        import("./command-dispatch.ts"),
+        import("./command-context.ts"),
+      ]);
+
+      const decoded = decodeCommandComponentOption(rawJson);
+
+      if (Option.isNone(decoded)) return new Response("Invalid command control", { status: 400 });
+
+      if (!interactionMatchesApp(decoded.value, env)) return new Response("Wrong application or server", { status: 403 });
+
+      return withBotStores(env, context, async (stores, scopedContext) => {
+        const input = normalizeCommandComponent(decoded.value);
+
+        if (input === null) return new Response("Invalid command control", { status: 400 });
+
+        const commandContext = { env, context: scopedContext, transport: discordFetch, now };
+        const work = () => dispatchCommandComponent(input, commandContext, stores);
+
+        const privatePage = input.customId.startsWith("tiger-team:command:plan:rows:") && Boolean((input.message?.flags ?? 0) & 64);
+
+        return await componentDefers(input, env)
+          ? deferCommandReply(input, commandContext, work, { update: privatePage || input.customId.startsWith("tiger-team:command:wcl:pull:") || input.customId.startsWith("tiger-team:command:gear:bis:") })
+          : (await work()) ?? commandReply("That button doesn't work anymore.");
+      }, telemetry);
+    }
+
+    const { decodeApplicationComponentOption, prepareApplicationComponent } = await import("./application-jobs.ts");
+    const decoded = decodeApplicationComponentOption(rawJson);
+
+    if (Option.isNone(decoded)) return new Response("Invalid interaction", { status: 400 });
+
+    if (!interactionMatchesApp(decoded.value, env)) return new Response("Wrong application or server", { status: 403 });
+
+    return withBotStores(env, context, async (stores, scopedContext) =>
+      (await stores(await prepareApplicationComponent(decoded.value, env, scopedContext, discordFetch)))
+      ?? new Response("Invalid interaction", { status: 400 }), telemetry);
+  }
+
+  if (kind !== 2) {
+    return new Response("Invalid interaction", { status: 400 });
+  }
+
+  const [{ commandDispatcher, decodeCommandEnvelopeOption }, { commandReply, deferCommandReply }] = await Promise.all([
+    import("./command-dispatch.ts"),
+    import("./command-context.ts"),
+  ]);
+
+  const decoded = decodeCommandEnvelopeOption(rawJson);
+
+  if (Option.isNone(decoded)) return new Response("Invalid interaction", { status: 400 });
+
+  const command = decoded.value;
+
+  if (!interactionMatchesApp(command, env)) return new Response("Wrong application or server", { status: 403 });
+
+  const memberId = command.member?.user.id ?? command.user?.id;
+
+  if (memberId === undefined) {
+    return new Response("Missing user", { status: 400 });
+  }
+
+  if (command.data.type === 4) {
+    const { eventAppLaunch } = await import("./events.ts");
+
+    return eventAppLaunch(command.guild_id, env);
   }
 
   return withBotStores(env, context, async (stores, scopedContext) => {
-    if (parsed.kind === "autocomplete") return stores(runtime.handleAutocomplete(parsed.value, now));
+    const runCommand = commandDispatcher(async (normalized, commandContext) => {
+      const { env: cmdEnv, context: cmdContext, transport, now: cmdNow } = commandContext;
 
-    if (parsed.kind === "command_component") {
-      const input = runtime.normalizeCommandComponent(parsed.value);
+      if (["raid signup", "officer raid create"].includes(normalized.path.join(" "))) {
+        const { eventAppLaunch } = await import("./events.ts");
 
-      if (input === null) return new Response("Invalid command control", { status: 400 });
+        return eventAppLaunch(normalized.guildId, cmdEnv);
+      }
 
-      const commandContext = { env, context: scopedContext, transport: discordFetch, now };
-      const work = () => dispatchCommandComponent(input, commandContext, stores);
+      const { planCommandRoute, resolveDefaultRaid } = await import("./command-routes.ts");
+      const planned = planCommandRoute(normalized);
 
-      const privatePage = input.customId.startsWith("tiger-team:command:plan:rows:") && Boolean((input.message?.flags ?? 0) & 64);
+      const work = async () => {
+        const input = planned.defaultRaid === undefined
+          ? planned.input
+          : await stores(resolveDefaultRaid(planned.input, planned.defaultRaid, cmdNow));
 
-      return await componentDefers(input, env)
-        ? runtime.deferCommandReply(input, commandContext, work, { update: privatePage || input.customId.startsWith("tiger-team:command:wcl:pull:") })
-        : (await work()) ?? runtime.commandReply("That button doesn't work anymore.");
-    }
+        const reply = await commandHandlers.get(input.name)?.(input, commandContext, stores) ?? null;
 
-    if (parsed.kind === "application_component") {
-      if (parsed.value.data.custom_id.startsWith("tiger-team:command:")) return new Response("Invalid command control", { status: 400 });
+        if (LOOT_WRITE_COMMANDS.has(input.path.join(" "))) await stores(deferLootBoardRefresh(cmdEnv, transport, cmdContext));
 
-      return (await stores(await runtime.prepareApplicationComponent(parsed.value, env, scopedContext, discordFetch)))
-        ?? new Response("Invalid interaction", { status: 400 });
-    }
+        return reply;
+      };
 
-    const command = parsed.value;
-    const memberId = command.member?.user.id ?? command.user?.id;
+      if (commandOpensModal(planned.input)) return (await work()) ?? commandReply("That command doesn't work.");
 
-    if (memberId === undefined) {
-      return new Response("Missing user", { status: 400 });
-    }
+      return deferCommandReply(planned.input, commandContext, work);
+    });
 
-    if (command.data.type === 4) return runtime.eventAppLaunch(command.guild_id, env);
-
-    return (await runtime.makeRunCommand(stores)(command, { env, context: scopedContext, transport: discordFetch, now }))
-      ?? runtime.commandReply("That doesn't match the command menu. Open the menu and try again.");
+    return (await runCommand(command, { env, context: scopedContext, transport: discordFetch, now }))
+      ?? commandReply("That doesn't match the command menu. Open the menu and try again.");
   }, telemetry);
 }
 
@@ -400,6 +415,7 @@ async function dispatchCommandComponent(input: CommandComponentInput, context: C
     Match.when("news", async () => stores(await (await import("./forever-news-role.ts")).prepareNewsComponent(input, context))),
     Match.when("nudge", async () => stores(await (await import("./signup-reminders.ts")).prepareNudgeComponent(input, context))),
     Match.when("professions", async () => stores(await (await import("./professions.ts")).prepareProfessionsComponent(input, context))),
+    Match.when("gear", async () => stores(await (await import("./gear-commands.ts")).prepareGearComponent(input, context))),
     Match.when("wcl", async () => {
       const { verifyCommandId } = await import("./command-context.ts");
       const verified = await verifyCommandId(input.customId, context.env.FORM_SECRET);

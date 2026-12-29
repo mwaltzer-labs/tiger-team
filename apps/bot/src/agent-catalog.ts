@@ -14,11 +14,32 @@ function stripUnavailableToolReferrals(description: string): string {
     toolAccess(toolName) === undefined ? "" : sentence);
 }
 
+const MEMBER_POINTER_CACHE = new WeakMap<AiToolDefinition, AiToolDefinition>();
+
+const OFFICER_POINTER_CACHE = new WeakMap<AiToolDefinition, AiToolDefinition>();
+
 export function withSkillPointer(
   definition: AiToolDefinition,
   audience: Audience = "member",
   catalog?: readonly Skill[],
 ): AiToolDefinition {
+  if (catalog === undefined) {
+    const cache = audience === "officer" ? OFFICER_POINTER_CACHE : MEMBER_POINTER_CACHE;
+    const known = cache.get(definition);
+
+    if (known !== undefined) return known;
+    const fn = definition.function;
+    const skill = skillOf(fn.name, audience === "officer");
+    const pointer = skill === undefined ? "" : ` Skill: ${skill.name} (read_skill).`;
+    const baseDescription = stripUnavailableToolReferrals(fn.description ?? "");
+    const description = `${baseDescription}${pointer}`.trim();
+    const updated: AiToolDefinition = { ...definition, function: { ...fn, description } };
+
+    cache.set(definition, updated);
+
+    return updated;
+  }
+
   const fn = definition.function;
   const skill = skillOf(fn.name, audience === "officer", catalog);
   const pointer = skill === undefined ? "" : ` Skill: ${skill.name} (read_skill).`;

@@ -22,7 +22,7 @@ import { runTrackedAgent } from "./agent-usage.ts";
 import { RUN_TOKEN_SECONDS, signRunToken } from "@tiger/core/run-token";
 import { BOT_RUN_MODEL, BOT_RUN_REQUEST_BYTES, type BotRunBudget, type BotRunLimit, type BotRunModel } from "@tiger/core/pi-bot";
 import { piRequestBytes } from "@tiger/core/pi-tools-client";
-import { plannerTrace, syncKnowledge } from "./bot-history.ts";
+import { ensureKnowledgeSynced, plannerTrace } from "./bot-history.ts";
 import { findLeaseLost } from "./capabilities/lease.ts";
 import type { BotRequestEnv, RequestEnv } from "./bot-requests.ts";
 import { readPreload, readSavedPreload, recordPreload, type Preload } from "./channel-context.ts";
@@ -40,7 +40,9 @@ import { readPreviousTurn } from "./agent-followup.ts";
 import { readRosterSummary } from "./agent-guild-facts.ts";
 import { readProposalReply, type ProposalReply } from "./raid-proposal-reply.ts";
 import { ANSWER_TEXT, HISTORY_TURNS, TURN_TEXT } from "./capabilities/history.ts";
-import { readTurns, toolbox, type AgentRequest } from "./agent-tools.ts";
+import { requestReadDedupe } from "./agent-run-reads.ts";
+import { toolbox } from "./agent-tools.ts";
+import { readTurns, readTurnsWithIds, type AgentRequest } from "./agent-turns.ts";
 import { PrivacyLedger } from "./privacy-ledger.ts";
 import { resolveChannelAudience } from "./channel-posts.ts";
 import { ackCandidate, ackOf, dedupeParagraphs, dropUnkeptPromises, enabledHints, hintAi, HINT_MODELS, logHint } from "./agent-hints.ts";
@@ -173,6 +175,7 @@ function mentionedMembers(texts: readonly string[]): Effect.Effect<{ readonly me
 }
 
 interface EarlierReply {
+  readonly id: string;
   readonly to: string | null;
   readonly text: string;
 }
@@ -182,7 +185,7 @@ function recentReplies(channel: string, before: string, limit: number, direct: b
 
   return Effect.map(
     Effect.flatMap(AgentRequestStore, store => store.readRecentReplies(channel, since, before, limit)),
-    rows => [...rows].reverse().map(row => ({ to: row.requester === null || direct ? null : `<@${row.requester}>`, text: row.text })),
+    rows => [...rows].reverse().map(row => ({ id: row.id, to: row.requester === null || direct ? null : `<@${row.requester}>`, text: row.text })),
   );
 }
 
@@ -300,8 +303,12 @@ function savedPrompt<R>(id: string, build: () => Effect.Effect<string, D1Failed,
   });
 }
 
+const PROMPT_ENCODER = new TextEncoder();
+
+const GUILD_TIME_FORMAT = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+
 export function guildTime(iso: string): string {
-  return new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(new Date(iso));
+  return GUILD_TIME_FORMAT.format(new Date(iso));
 }
 
 function cleanedReply(row: AgentRequest, text: string): Effect.Effect<string, D1Failed, AgentHintStore | AgentRequestStore> {
@@ -378,14 +385,16 @@ export function runAgent(env: RequestEnv, transport: DiscordFetch<BotOperation>,
     const piAgent = env.PI_AGENT;
 
     if (piAgent === undefined) return { text: AGENT_DOWN, capped: false };
-    yield* adoptForward(env, transport, id, requester);
+    const startupTransport = requestReadDedupe(transport);
+
+    yield* adoptForward(env, startupTransport, id, requester);
 
     const direct = yield* isDmChannel(channel);
-    const named = yield* requests.readActiveMemberName(requester);
+    const caller = yield* requests.readActiveCaller(requester);
 
-    const intakeWork = readIntake(env, transport, id, requester, direct).pipe(
+    const intakeWork = readIntake(env, startupTransport, id, requester, direct).pipe(
       Effect.catchCause(cause => Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.map(reportDefect("agent_request_intake", cause), () => NO_INTAKE)),
-      Effect.flatMap(found => readPromptImages(env, transport, found).pipe(
+      Effect.flatMap(found => readPromptImages(env, startupTransport, found).pipe(
         Effect.map(images => [found, images] as const),
       )),
     );
@@ -393,15 +402,14 @@ export function runAgent(env: RequestEnv, transport: DiscordFetch<BotOperation>,
     const [[intake, images], preload, emojis] = yield* Effect.all([
       intakeWork,
       direct
-        ? readDirectPreload(env, transport, channel, id, requester, row.reference_id, named ?? "the member")
-        : loadPreload(env, transport, id, requester),
-      serverEmojiNames(env, transport),
+        ? readDirectPreload(env, startupTransport, channel, id, requester, row.reference_id, caller?.name ?? "the member")
+        : loadPreload(env, startupTransport, id, requester),
+      serverEmojiNames(env, startupTransport),
     ], { concurrency: "unbounded" });
 
     yield* recordPreload(id, preload);
-    yield* syncKnowledge(env);
+    yield* ensureKnowledgeSynced(env);
 
-    const caller = yield* requests.readActiveCaller(requester);
     const tag = yield* requests.readRequestTag(id);
     const officer = caller !== null && ["gm", "officer"].includes(caller.rank);
     const holds = rolesOf(caller?.rank, storedStrings(caller?.duties ?? "[]"));
@@ -423,7 +431,7 @@ export function runAgent(env: RequestEnv, transport: DiscordFetch<BotOperation>,
       mentionedMembers([question, ...own.map(reply => reply.text), ..."error" in preload ? [] : [...preload.messages.map(item => item.content), preload.replyTarget?.content ?? ""]]),
     ], { concurrency: "unbounded" });
 
-    const audience = !officer || direct ? undefined : yield* dieOnLeaseStop(resolveChannelAudience(env, transport, channel));
+    const audience = !officer || direct ? undefined : yield* dieOnLeaseStop(resolveChannelAudience(env, startupTransport, channel));
 
     const tools = yield* toolbox(env, transport, row, { holds, dm: direct, audience, intake, ledger: new PrivacyLedger(), question });
     const elsewhere = blockedTools({ holds, dm: direct, audience }, "place");
@@ -441,14 +449,29 @@ export function runAgent(env: RequestEnv, transport: DiscordFetch<BotOperation>,
 
     const system = officer ? OFFICER_GUILD_SYSTEM : GUILD_SYSTEM;
     const input = (content: string) => ({ messages: [{ role: "system" as const, content: system }, { role: "user" as const, content }] });
-    const fits = (content: string) => piRequestBytes(`agent-${id}`, requester, input(content), options()) <= BOT_RUN_REQUEST_BYTES;
+    const baseBytes = piRequestBytes(`agent-${id}`, requester, input(""), options());
+    const fits = (content: string) => baseBytes + PROMPT_ENCODER.encode(JSON.stringify(content)).length - 2 <= BOT_RUN_REQUEST_BYTES;
 
     const saved = yield* savedPrompt(id, () => Effect.gen(function* () {
-      const turns = yield* readTurns(row, id, HISTORY_TURNS);
+      const turnsWithIds = yield* readTurnsWithIds(row, id, HISTORY_TURNS);
+      const turnIds = new Set(turnsWithIds.map(turn => turn.id));
+      const ownById = new Map(own.map((reply, index) => [reply.id, { reply, isWhole: index >= own.length - WHOLE_REPLIES }] as const));
+
+      const turns = turnsWithIds.map(({ id: turnId, at, request, answer }) => {
+        const matched = ownById.get(turnId);
+
+        if (matched !== undefined && matched.isWhole && answer !== null && matched.reply.text.length > TURN_TEXT) {
+          return { at, request, answer: matched.reply.text.slice(0, ANSWER_TEXT) };
+        }
+
+        return { at, request, answer };
+      });
+
+      const otherReplies = own.flatMap((reply, index) => turnIds.has(reply.id) ? [] : [whole(reply, index >= own.length - WHOLE_REPLIES)]);
       const chain = (yield* recoverEffectWith("agent_request_recovery", "reply_chain", () => [], replyChain(id, channel, requester))).slice(0, -1);
       const hint = yield* ackHint(env, row, intake, direct);
       const roster = yield* readRosterSummary();
-      const proposal = yield* recoverEffectWith("agent_request_recovery", "read_proposal_reply", () => null, readProposalReply(env, transport, { requester, requestId: id, now }));
+      const proposal = yield* recoverEffectWith("agent_request_recovery", "read_proposal_reply", () => null, readProposalReply(env, startupTransport, { requester, requestId: id, now }));
 
       const text = fitPrompt(JSON.stringify({
         messageId: id,
@@ -467,7 +490,7 @@ export function runAgent(env: RequestEnv, transport: DiscordFetch<BotOperation>,
         outside: outsideField(intake),
         recentChannelMessages: channelField(preload),
         mentionedMembers: mentioned.length === 0 ? undefined : mentioned,
-        yourRecentReplies: own.length === 0 ? undefined : { note: "Your own last replies in this channel, to any member (to), oldest first. A reply that went out in several messages is one entry. The newest are whole; a cut one says so, and earlier_answers reads it whole. Do not repeat their jokes or phrases. When a member goes on from something you gave another member, build on it.", replies: own.map((reply, index) => whole(reply, index >= own.length - WHOLE_REPLIES)) },
+        yourRecentReplies: otherReplies.length === 0 ? undefined : { note: "Your own last replies in this channel, to any member (to), oldest first. A reply that went out in several messages is one entry. The newest are whole; a cut one says so, and earlier_answers reads it whole. Do not repeat their jokes or phrases. When a member goes on from something you gave another member, build on it.", replies: otherReplies },
       }), fits);
 
       const ledger = new PrivacyLedger();

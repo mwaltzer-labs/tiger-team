@@ -45,8 +45,13 @@ export const plannerTrace = (
 
 const decodeKnowledge = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ title: Schema.String.check(Schema.isMaxLength(300)), url: Schema.String.check(Schema.isMaxLength(300)), text: Schema.String.check(Schema.isMaxLength(4_000)) })).check(Schema.isMaxLength(500)));
 
+export interface KnowledgeSyncEnv {
+  readonly ASSETS?: { fetch(request: Request): Promise<Response> };
+  readonly RELEASE_ID?: string | undefined;
+}
+
 export const syncKnowledge = (
-  env: { readonly ASSETS?: { fetch(request: Request): Promise<Response> } },
+  env: KnowledgeSyncEnv,
 ): Effect.Effect<void, D1Failed, BotHistoryStore> => {
   if (!env.ASSETS) return Effect.void;
   const assets = env.ASSETS;
@@ -65,7 +70,21 @@ export const syncKnowledge = (
     });
 
     if (sections === null) return;
-    yield* Effect.flatMap(BotHistoryStore, store => store.syncKnowledgeSections(sections));
+    yield* Effect.flatMap(BotHistoryStore, store => store.syncKnowledgeSections(sections, env.RELEASE_ID));
+  });
+};
+
+export const ensureKnowledgeSynced = (
+  env: KnowledgeSyncEnv,
+): Effect.Effect<void, D1Failed, BotHistoryStore> => {
+  if (!env.ASSETS) return Effect.void;
+
+  return Effect.gen(function* () {
+    const state = yield* Effect.flatMap(BotHistoryStore, store => store.readKnowledgeSyncState());
+    const releaseId = env.RELEASE_ID !== undefined && env.RELEASE_ID !== "" ? env.RELEASE_ID : undefined;
+
+    if (state.hasRows && (releaseId === undefined || state.releaseId === releaseId)) return;
+    yield* syncKnowledge(env);
   });
 };
 

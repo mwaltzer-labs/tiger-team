@@ -272,6 +272,8 @@ const applicationComponentSchema = Schema.Struct({
 
 export type ApplicationComponent = typeof applicationComponentSchema.Type;
 
+export const decodeApplicationComponentOption = Schema.decodeUnknownOption(applicationComponentSchema);
+
 export { applicationComponentSchema };
 
 const applicationIdPayloadSchema = Schema.Struct({

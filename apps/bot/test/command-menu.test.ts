@@ -346,7 +346,7 @@ test("/loot bis suggests approved specs, and item options suggest items from the
   const specs = decodeChoices(await (await run(recordingDb([{ class: "paladin", spec: "holy" }], bis), handleAutocomplete(autocompleteEnvelope([{ type: 1, name: "bis", options: [{ type: 3, name: "spec", value: "hol", focused: true }] }], "loot"), NOW))).json()).data.choices;
   const items: string[] = [];
 
-  assert.deepEqual(specs.map(spec => spec.value), ["holy"]);
+  assert.deepEqual(specs.map(spec => spec.value), ["paladin:holy"]);
   assert.ok(bis.some(sql => sql.includes("bis_lists")));
 
   const anyItem = await run(recordingDb([{ item_name: "Tier Helm" }], items), handleAutocomplete(autocompleteEnvelope([{ type: 1, name: "item", options: [{ type: 3, name: "item", value: "", focused: true }] }], "loot"), NOW));

@@ -166,7 +166,33 @@ const officerOnly = (skill: Skill): boolean =>
   skill.audience === "officer"
   || (skill.tools.length > 0 && skill.tools.every(name => toolAccess(name)?.who !== "member"));
 
+const MEMBER_SKILLS: readonly Skill[] = SKILLS.filter(skill => !officerOnly(skill));
+
+const OFFICER_SKILLS: readonly Skill[] = SKILLS;
+
+function buildSkillByTool(skills: readonly Skill[]): ReadonlyMap<string, Skill> {
+  const index = new Map<string, Skill>();
+
+  for (const skill of skills) {
+    for (const tool of skill.tools) {
+      if (!index.has(tool)) index.set(tool, skill);
+    }
+  }
+
+  return index;
+}
+
+const MEMBER_SKILL_BY_TOOL = buildSkillByTool(MEMBER_SKILLS);
+
+const OFFICER_SKILL_BY_TOOL = buildSkillByTool(OFFICER_SKILLS);
+
+const MEMBER_SKILL_INDEX = MEMBER_SKILLS.map(skill => `- ${skill.name}: ${skill.description}`).join("\n");
+
+const OFFICER_SKILL_INDEX = OFFICER_SKILLS.map(skill => `- ${skill.name}: ${skill.description}`).join("\n");
+
 export function skillsFor(officer: boolean, catalog: readonly Skill[] = SKILLS): readonly Skill[] {
+  if (catalog === SKILLS) return officer ? OFFICER_SKILLS : MEMBER_SKILLS;
+
   return catalog.filter(skill => officer || !officerOnly(skill));
 }
 
@@ -175,10 +201,14 @@ export function agentSkillCatalog(officer: boolean, catalog: readonly Skill[] = 
 }
 
 export function skillOf(tool: string, officer = false, catalog: readonly Skill[] = SKILLS): Skill | undefined {
+  if (catalog === SKILLS) return (officer ? OFFICER_SKILL_BY_TOOL : MEMBER_SKILL_BY_TOOL).get(tool);
+
   return skillsFor(officer, catalog).find(skill => skill.tools.includes(tool));
 }
 
 export function skillIndex(officer: boolean, catalog: readonly Skill[] = SKILLS): string {
+  if (catalog === SKILLS) return officer ? OFFICER_SKILL_INDEX : MEMBER_SKILL_INDEX;
+
   return skillsFor(officer, catalog).map(skill => `- ${skill.name}: ${skill.description}`).join("\n");
 }
 
@@ -195,14 +225,19 @@ export function parseReference(file: string, text: string): SkillReference {
   return { id: `${name[1]}/${name[2]}`, skill: name[1] ?? "", description: decodeReferenceHeader(fields).description, body };
 }
 
-export function referencesWithCartridges(cartridges: readonly BotCartridgeDefinition[] = BOT_CARTRIDGES): readonly SkillReference[] {
+export function referencesWithCartridges(
+  cartridges: readonly BotCartridgeDefinition[] = BOT_CARTRIDGES,
+  parsedSkills?: readonly Skill[],
+): readonly SkillReference[] {
   const legacyReferences: Readonly<Record<string, string>> = SKILL_REFERENCE_FILES;
   const accessOf = cartridgeAccessLookup(cartridges);
 
-  const availableSkills = new Set<string>([
-    ...Object.entries(SKILL_FILES).map(([file, text]) => parseSkill(file, text).name),
-    ...cartridges.flatMap(cartridge => (cartridge.skills ?? []).map(skill => parseSkill(skill.file, skill.markdown).name)),
-  ]);
+  const availableSkills = parsedSkills !== undefined
+    ? new Set(parsedSkills.map(skill => skill.name))
+    : new Set<string>([
+      ...Object.entries(SKILL_FILES).map(([file, text]) => parseSkill(file, text).name),
+      ...cartridges.flatMap(cartridge => (cartridge.skills ?? []).map(skill => parseSkill(skill.file, skill.markdown).name)),
+    ]);
 
   const hasTool = (name: string): boolean => accessOf(name) !== undefined;
   const seenCartridgeRefs = new Map<string, { readonly markdown: string; readonly audience: "member" | "officer" }>();
@@ -254,13 +289,22 @@ export function referencesWithCartridges(cartridges: readonly BotCartridgeDefini
     .sort((left, right) => left.id.localeCompare(right.id, "en"));
 }
 
-export const SKILL_REFERENCES: readonly SkillReference[] = referencesWithCartridges(BOT_CARTRIDGES);
+export const SKILL_REFERENCES: readonly SkillReference[] = referencesWithCartridges(BOT_CARTRIDGES, SKILLS);
+
+const MEMBER_VISIBLE_SKILLS = new Set(MEMBER_SKILLS.map(skill => skill.name));
+
+const OFFICER_VISIBLE_SKILLS = new Set(OFFICER_SKILLS.map(skill => skill.name));
+
+const MEMBER_REFERENCES: readonly SkillReference[] = SKILL_REFERENCES.filter(reference => reference.audience !== "officer" && MEMBER_VISIBLE_SKILLS.has(reference.skill));
+
+const OFFICER_REFERENCES: readonly SkillReference[] = SKILL_REFERENCES.filter(reference => OFFICER_VISIBLE_SKILLS.has(reference.skill));
 
 export function referencesFor(
   officer: boolean,
   catalog: readonly SkillReference[] = SKILL_REFERENCES,
   skills: readonly Skill[] = SKILLS,
 ): readonly SkillReference[] {
+  if (catalog === SKILL_REFERENCES && skills === SKILLS) return officer ? OFFICER_REFERENCES : MEMBER_REFERENCES;
   const visible = new Set(skillsFor(officer, skills).map(skill => skill.name));
 
   return catalog.filter(reference => (officer || reference.audience !== "officer") && visible.has(reference.skill));

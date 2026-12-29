@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { createRegistry, defineTool, Harness } from "@earendil-works/pi-durable";
 import type { ImageContent, ModelThinkingLevel, TextContent } from "@earendil-works/pi-ai";
@@ -131,13 +132,37 @@ export abstract class BotRun extends DurableObject<Env> {
             },
             beforeRequest: async payload => {
             const request = this.request;
-            const count = await this.ctx.storage.get<number>("modelCalls") ?? 0;
 
             if (!request) throw new BotRunLimitReached({ reason: "missing_request" });
 
-            if (await this.isAborted()) throw new BotRunLimitReached({ reason: "aborted" });
+            const keysToRead = [
+              "modelCalls",
+              ...(this.aborted === undefined ? ["aborted"] : []),
+              ...(this.startedAtMonotonic === undefined ? ["expires"] : []),
+              "lastRound",
+            ];
+
+            const state = await this.ctx.storage.get(keysToRead);
+            const rawCount = state.get("modelCalls");
+            const count = Predicate.isNumber(rawCount) ? rawCount : 0;
+
+            if (this.aborted === undefined) {
+              this.aborted = Boolean(state.get("aborted"));
+            }
+
+            if (this.aborted) throw new BotRunLimitReached({ reason: "aborted" });
             const budget = budgetOf(request);
-            const remaining = await this.remainingMs(budget);
+
+            if (this.startedAtMonotonic === undefined) {
+              const rawExpires = state.get("expires");
+
+              if (Predicate.isNumber(rawExpires)) {
+                const restoredElapsed = Math.max(0, Date.now() - (rawExpires - budget.elapsedMs));
+                this.startedAtMonotonic = performance.now() - restoredElapsed;
+              }
+            }
+
+            const remaining = this.startedAtMonotonic === undefined ? 0 : budget.elapsedMs - Math.max(0, performance.now() - this.startedAtMonotonic);
 
             if (count >= budget.modelRounds || remaining <= 0) {
               const reason = count >= budget.modelRounds ? "rounds" : "time";
@@ -148,33 +173,43 @@ export abstract class BotRun extends DurableObject<Env> {
             const answerTime = Math.min(FINAL_ROUND_RESERVE_MS, budget.elapsedMs / 2);
             const timeLimit = request.budget !== undefined && count > 0 && remaining <= answerTime;
 
-            if (timeLimit && await this.ctx.storage.get("lastRound")) throw new BotRunLimitReached({ reason: "time" });
+            if (timeLimit && Boolean(state.get("lastRound"))) throw new BotRunLimitReached({ reason: "time" });
 
             await this.ctx.storage.put("modelCalls", count + 1);
-            payload.max_tokens = OUTPUT_TOKENS;
+            const { tools: existingTools, tool_choice: existingToolChoice, messages: existingMessages, response_format: existingResponseFormat, ...restPayload } = payload;
 
             const claude = !forcesTools(request.model ?? this.env.MODEL_ID);
             const forced = count === 0 && request.mode !== "agent" && !claude ? request.initialTool : undefined;
-
-            if (forced) payload.tool_choice = { type: "function", function: { name: forced } };
+            let nextTools = existingTools;
+            let nextToolChoice = forced ? { type: "function", function: { name: forced } } : existingToolChoice;
+            let nextMessages = existingMessages;
 
             if (timeLimit || count === budget.modelRounds - 1) {
-              if (claude && request.mode === "agent" && Array.isArray(payload.tools) && payload.tools.length > 0) {
-                payload.tool_choice = "none";
+              if (claude && request.mode === "agent" && Array.isArray(existingTools) && existingTools.length > 0) {
+                nextToolChoice = "none";
               } else {
-                delete payload.tools;
-                delete payload.tool_choice;
+                nextTools = undefined;
+                nextToolChoice = undefined;
               }
 
-              if (count > 0 && Array.isArray(payload.messages)) payload.messages = [...payload.messages, { role: "user", content: LAST_ROUND_NOTICE }];
+              if (count > 0 && Array.isArray(existingMessages)) nextMessages = [...existingMessages, { role: "user", content: LAST_ROUND_NOTICE }];
 
               if (timeLimit) await this.ctx.storage.put({ lastRound: true, limit: "time" });
               else await this.ctx.storage.put("lastRound", true);
             }
 
-            if (request.responseFormat && !forced) payload.response_format = request.responseFormat;
+            const nextResponseFormat = request.responseFormat && !forced ? request.responseFormat : existingResponseFormat;
+            const out = { ...restPayload, max_tokens: OUTPUT_TOKENS };
 
-            return payload;
+            if (nextTools !== undefined) Object.assign(out, { tools: nextTools });
+
+            if (nextToolChoice !== undefined) Object.assign(out, { tool_choice: nextToolChoice });
+
+            if (nextMessages !== undefined) Object.assign(out, { messages: nextMessages });
+
+            if (nextResponseFormat !== undefined) Object.assign(out, { response_format: nextResponseFormat });
+
+            return out;
           } }),
           onWake: wake => {
             onWake(wake);
@@ -453,7 +488,14 @@ export abstract class BotRun extends DurableObject<Env> {
   }
 
   private async runLimit(): Promise<BotRunLimit | undefined> {
-    return await this.ctx.storage.get<BotRunLimit>("limit") ?? (await this.ctx.storage.get("toolLimit") ? "tools" : undefined) ?? (await this.ctx.storage.get("lastRound") ? "rounds" : undefined);
+    const state = await this.ctx.storage.get(["limit", "toolLimit", "lastRound"]);
+    const limit = state.get("limit");
+
+    if (limit === "rounds" || limit === "tools" || limit === "time") return limit;
+
+    if (state.get("toolLimit")) return "tools";
+
+    return state.get("lastRound") ? "rounds" : undefined;
   }
 
   private async finish(request: BotRunRequest, text?: string): Promise<BotRunState> {

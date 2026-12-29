@@ -1,6 +1,8 @@
+const secretEncoder = new TextEncoder();
+
 export function sameSecret(given: string, wanted: string): boolean {
-  const left = new TextEncoder().encode(given);
-  const right = new TextEncoder().encode(wanted);
+  const left = secretEncoder.encode(given);
+  const right = secretEncoder.encode(wanted);
 
   if (left.length !== right.length) return false;
   let difference = 0;

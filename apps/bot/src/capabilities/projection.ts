@@ -14,11 +14,19 @@ export interface Answer<C extends Contract> {
   readonly json: C["output"]["Encoded"] | C["failure"]["Encoded"];
 }
 
-function wireParameters(contract: Contract & { readonly parameters?: object }) {
-  if (contract.parameters !== undefined) return contract.parameters;
-  const input = Schema.toType(contract.input);
+const WIRE_PARAMETERS_CACHE = new WeakMap<Contract, object>();
 
-  return contract.decodeOptions === undefined ? effectParameters(input) : strictParameters(input);
+function wireParameters(contract: Contract & { readonly parameters?: object }, cache: WeakMap<Contract, object> = WIRE_PARAMETERS_CACHE) {
+  if (contract.parameters !== undefined) return contract.parameters;
+  const known = cache.get(contract);
+
+  if (known !== undefined) return known;
+  const input = Schema.toType(contract.input);
+  const built = contract.decodeOptions === undefined ? effectParameters(input) : strictParameters(input);
+
+  cache.set(contract, built);
+
+  return built;
 }
 
 export function wireTool<S, F, R>(
@@ -39,17 +47,17 @@ export function wireTool<S, F, R>(
 
 export function projection<C extends Contract, R, E extends FailureOf<C> | Stop>(capability: Capability<C, R, E>) {
   const { contract } = capability;
-  const output = Schema.encodeSync(contract.output, strictFields);
-  const failure = Schema.encodeSync(contract.failure, strictFields);
+  const output = lazyValue(() => Schema.encodeSync(contract.output, strictFields));
+  const failure = lazyValue(() => Schema.encodeSync(contract.failure, strictFields));
 
   return <P>(input: Schema.Json | C["input"]["Encoded"], services: Context.Context<P>): Effect.Effect<Result.Result<Answer<C>, InvalidInput>, Stop, Exclude<R, P>> =>
     Effect.flatMap(Effect.result(runEffect(capability, input, services)), (result): Effect.Effect<Result.Result<Answer<C>, InvalidInput>, Stop> => {
-      if (Result.isSuccess(result)) return Effect.succeed(Result.succeed({ value: result.success, json: output(result.success) }));
+      if (Result.isSuccess(result)) return Effect.succeed(Result.succeed({ value: result.success, json: output()(result.success) }));
 
       if (result.failure instanceof InvalidInput) return Effect.succeed(Result.fail(result.failure));
 
       if (result.failure instanceof D1Failed || result.failure instanceof LeaseLost) return Effect.fail(result.failure);
 
-      return Effect.succeed(Result.succeed({ value: result.failure, json: failure(result.failure) }));
+      return Effect.succeed(Result.succeed({ value: result.failure, json: failure()(result.failure) }));
     });
 }

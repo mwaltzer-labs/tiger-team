@@ -4,7 +4,6 @@ import { test } from "node:test";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import { countD1 } from "../../../packages/core/test/data-test-adapter.ts";
-import { warcraftLogsOfficerTools, warcraftLogsSearchTools, warcraftLogsTools } from "../src/agent-warcraftlogs.ts";
 import { signCommandId, type CommandComponentInput, type CommandInput } from "../src/command-context.ts";
 import { d1Budget } from "../src/warcraftlogs-client.ts";
 import { handleWarcraftLogsCommand, prepareWarcraftLogsComponent, reportControlTag } from "../src/warcraftlogs-commands.ts";
@@ -16,7 +15,7 @@ import { bestEarlierPull, cacheGet, cachePut, readComparison, readPull, readSumm
 import { discoveredReport, searchReports } from "../src/warcraftlogs-search.ts";
 import { run, withTestStores, runFake, runPrepared, runWithStores, runPure } from "./run-effect.ts";
 import { trackAllStores } from "./store-runtime-tracker.ts";
-import { CODE, ENV_SECRETS, FIGHTS, FakeWcl, GUILD, MEMBER_ID, NO_CALLS, NOW, OFFICER_ID, OTHER_CODE, QUOTA, RAID, REPORT_END, REPORT_START, fixture, guildReports, livePull, testFight, reportBody, searchHit } from "./warcraftlogs-fixture.ts";
+import { CODE, ENV_SECRETS, FIGHTS, FakeWcl, GUILD, MEMBER_ID, NO_CALLS, NOW, OFFICER_ID, OTHER_CODE, QUOTA, RAID, REPORT_END, REPORT_START, fixture, guildReports, livePull, testFight, reportBody, searchHit, testWclOfficerTools, testWclSearchTools, testWclTools } from "./warcraftlogs-fixture.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 
 const FORM_SECRET = "synthetic-form-secret-at-least-32-chars";
@@ -134,7 +133,7 @@ test("rejected and disabled Warcraft Logs entry points keep the external calls b
   tracker.assertAllReleased();
   tracker.reset();
 
-  const tools = effectTools(env, warcraftLogsTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, channelId: "300", now: NOW }));
+  const tools = effectTools(env, testWclTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, channelId: "300", now: NOW }));
   const summaryTool = tools.find(item => item.definition.function.name === "raid_log_summary");
   assert.ok(summaryTool !== undefined);
   await runPure(summaryTool.run("{}", { id: "c1" }));
@@ -142,7 +141,7 @@ test("rejected and disabled Warcraft Logs entry points keep the external calls b
   tracker.assertAllReleased();
   tracker.reset();
 
-  const searchTools = effectTools(env, warcraftLogsSearchTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester: OFFICER_ID, requestId: "req-s", channelId: "300000000000000002", now: NOW }));
+  const searchTools = effectTools(env, testWclSearchTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester: OFFICER_ID, requestId: "req-s", channelId: "300000000000000002", now: NOW }));
   const searchTool = searchTools.find(item => item.definition.function.name === "wcl_search");
   const queryTool = searchTools.find(item => item.definition.function.name === "wcl_query");
   assert.ok(searchTool !== undefined && queryTool !== undefined);
@@ -153,7 +152,7 @@ test("rejected and disabled Warcraft Logs entry points keep the external calls b
   tracker.reset();
 
   const queryWcl = new FakeWcl().on("Query", () => ({ reportData: { report: { title: "X" } }, rateLimitData: QUOTA }));
-  const officerSearchTools = effectTools(env, warcraftLogsSearchTools(env, withDiscordGlobalLimit(queryWcl.fetch, createDiscordGlobalLimit()), { requester: OFFICER_ID, requestId: "req-q", channelId: "300000000000000002", now: NOW }));
+  const officerSearchTools = effectTools(env, testWclSearchTools(env, withDiscordGlobalLimit(queryWcl.fetch, createDiscordGlobalLimit()), { requester: OFFICER_ID, requestId: "req-q", channelId: "300000000000000002", now: NOW }));
   const officerQueryTool = officerSearchTools.find(item => item.definition.function.name === "wcl_query");
   assert.ok(officerQueryTool !== undefined);
   await runPure(officerQueryTool.run(JSON.stringify({ query: `query { reportData { report(code: "${CODE}") { title } } }` }), { id: "c3" }));
@@ -162,10 +161,10 @@ test("rejected and disabled Warcraft Logs entry points keep the external calls b
   tracker.reset();
 
   await withTestStores(env, async shared => {
-    const sharedTools = effectToolsIn(shared, warcraftLogsTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, channelId: "300", now: NOW }));
+    const sharedTools = effectToolsIn(shared, testWclTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, channelId: "300", now: NOW }));
     const sharedSummary = sharedTools.find(item => item.definition.function.name === "raid_log_summary");
     const sharedPull = sharedTools.find(item => item.definition.function.name === "raid_log_pull");
-    const sharedOfficer = effectToolsIn(shared, warcraftLogsOfficerTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester: OFFICER_ID, channelId: "300000000000000002", now: NOW }));
+    const sharedOfficer = effectToolsIn(shared, testWclOfficerTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester: OFFICER_ID, channelId: "300000000000000002", now: NOW }));
     const sharedLink = sharedOfficer.find(item => item.definition.function.name === "link_raid_log");
     assert.ok(sharedSummary !== undefined && sharedPull !== undefined && sharedLink !== undefined);
     await runPure(sharedSummary.run("{}", { id: "s1" }));
@@ -283,7 +282,7 @@ test("Warcraft Logs paths keep their results", async t => {
   t.after(() => { f6.database.close(); });
   await run(f6.db, saveLink(manual));
   const aWcl = new FakeWcl().standard(CODE);
-  const aTools = effectTools(f6.db, warcraftLogsTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(aWcl.fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, channelId: "300", now: NOW }));
+  const aTools = effectTools(f6.db, testWclTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(aWcl.fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, channelId: "300", now: NOW }));
   const aSummary = aTools.find(item => item.definition.function.name === "raid_log_summary");
   assert.ok(aSummary !== undefined);
   assert.match(await runPure(aSummary.run("{}", { id: "t1" })), /"status":"ok"/);

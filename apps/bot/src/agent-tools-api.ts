@@ -31,6 +31,10 @@ const NEEDS_INTAKE = new Set(["read_source", "look_at_image", "earlier_images"])
 
 const CHANNEL_READS = new Set(["read_channel_context", "earlier_images"]);
 
+import type { OutsideIntake } from "./outside-content.ts";
+
+const EMPTY_INTAKE: OutsideIntake = { replied: null, repliedHoldsOutside: false, links: [], files: [], images: [] };
+
 const resultEncoder = new TextEncoder();
 
 function isRefusalResult(raw: string): boolean {
@@ -138,28 +142,24 @@ function executeAgentTool(parsed: ParsedToolRequest, entered: number, env: Reque
       { plannerTrace },
       { toolLine },
       { openRunTransport },
-      { NO_INTAKE, readIntake },
       { CHECK_MAX_AGE_MS, READ_MAX_AGE_MS, runReadCache },
       { isRateLimit, rateLimitedResult, waitOutRateLimit },
       { AdminHttpError },
       { failureCode },
-      { readTurns, toolbox },
+      { resolveAgentTool },
       { PrivacyLedger },
-      { classifyChannelAudience, readChannelAudience, resolveChannelAudienceStrict },
       { findLeaseLost },
       { RunStore },
     ] = yield* tryD1("agent-tools-api.importRuntimeModules", () => Promise.all([
       import("./bot-history.ts"),
       import("./bot-progress.ts"),
       import("./bot-run-state.ts"),
-      import("./outside-content.ts"),
       import("./agent-run-reads.ts"),
       import("./agent-rate-limit.ts"),
       import("./discord-admin-http.ts"),
       import("./background-failures.ts"),
-      import("./agent-tools.ts"),
+      import("./agent-tool-dispatch.ts"),
       import("./privacy-ledger.ts"),
-      import("./channel-posts.ts"),
       import("./capabilities/lease.ts"),
       import("./stores/run-store.ts"),
     ]));
@@ -182,6 +182,8 @@ function executeAgentTool(parsed: ParsedToolRequest, entered: number, env: Reque
     let audience: ChannelAudience | undefined;
 
     if (needsAudience) {
+      const { classifyChannelAudience, readChannelAudience, resolveChannelAudienceStrict } = yield* tryD1("agent-tools-api.importChannelPosts", () => import("./channel-posts.ts"));
+
       if (strictChannelRead) {
         type StrictAudience =
           | { readonly ok: true; readonly audience: ChannelAudience }
@@ -266,7 +268,11 @@ function executeAgentTool(parsed: ParsedToolRequest, entered: number, env: Reque
     const ledger = new PrivacyLedger();
 
     if (name === "web_search" || name === "post_to_channel" || name === "profession_reminder" || name === "post_gif" || name === "create_poll") {
-      const { HISTORY_TURNS } = yield* tryD1("agent-tools-api.importHistory", () => import("./capabilities/history.ts"));
+      const [{ HISTORY_TURNS }, { readTurns }] = yield* tryD1("agent-tools-api.importHistory", () => Promise.all([
+        import("./capabilities/history.ts"),
+        import("./agent-turns.ts"),
+      ]));
+
       const turns = yield* readTurns(row, claims.run, HISTORY_TURNS);
       ledger.say([row.request_text, ...turns.map(turn => turn.request)].join("\n"));
       yield* ledger.load(claims.run);
@@ -275,15 +281,18 @@ function executeAgentTool(parsed: ParsedToolRequest, entered: number, env: Reque
     }
 
     type IntakeResult =
-      | { readonly ok: true; readonly intake: typeof NO_INTAKE }
+      | { readonly ok: true; readonly intake: OutsideIntake }
       | { readonly ok: false; readonly kind: "closed" | "fault" };
 
     const intakeRead: IntakeResult = scope === "none"
-      ? { ok: true, intake: NO_INTAKE }
-      : yield* waitOutRateLimit(readIntake(env, fenced, claims.run, claims.requester, claims.dm, {
-        skipStarter: name !== "look_at_image",
-        earlier: scope === "earlier",
-      })).pipe(
+      ? { ok: true, intake: EMPTY_INTAKE }
+      : yield* Effect.flatMap(
+        tryD1("agent-tools-api.importOutsideContent", () => import("./outside-content.ts")),
+        ({ readIntake }) => waitOutRateLimit(readIntake(env, fenced, claims.run, claims.requester, claims.dm, {
+          skipStarter: name !== "look_at_image",
+          earlier: scope === "earlier",
+        })),
+      ).pipe(
         Effect.map((found): IntakeResult => ({ ok: true, intake: found })),
         Effect.catchDefect((defect): Effect.Effect<IntakeResult> => findLeaseLost(defect) !== null
           ? Effect.succeed({ ok: false, kind: "closed" })
@@ -315,14 +324,12 @@ function executeAgentTool(parsed: ParsedToolRequest, entered: number, env: Reque
 
     let dynamicPrivacy: PrivacyClass | "channel" | undefined;
 
-    const tools = yield* toolbox(env, fenced, row, {
+    const tool = yield* resolveAgentTool(name, env, fenced, row, {
       holds, dm: claims.dm, audience, intake,
       ledger, question: row.request_text,
       runLease,
       onPrivacy: privacy => { dynamicPrivacy = privacy; },
     });
-
-    const tool = tools.find(item => item.definition.function.name === name);
 
     if (tool === undefined) return refuse(404, "This tool is not available for this request.");
     const line = toolLine(name, call.arguments, row.request_text);

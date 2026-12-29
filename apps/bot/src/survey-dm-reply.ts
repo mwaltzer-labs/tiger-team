@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { discordFetchWithRetry, type DiscordFetch, DISCORD_API } from "@tiger/core/discord";
-import type { AgentRequest } from "./agent-tools.ts";
+import type { AgentRequest } from "./agent-turns.ts";
 
 import { nonceFor } from "./nonce.ts";
 import { readJson } from "./channel-context.ts";

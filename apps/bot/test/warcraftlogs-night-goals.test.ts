@@ -4,14 +4,13 @@ import * as Match from "effect/Match";
 import * as Schema from "effect/Schema";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 import { TOOL_RESULT_BYTES } from "@tiger/core/pi-bot";
-import { warcraftLogsSearchTools } from "../src/agent-warcraftlogs.ts";
 import { pruneBotHistory } from "../src/bot-history.ts";
 import { NightReview } from "../src/capabilities/night-review.ts";
 import { runGoalChecks, setGoalMessages } from "../src/member-goals.ts";
 import { saveLink } from "../src/warcraftlogs-link.ts";
 import { effectTools } from "./bound-tools.ts";
 import { run as runEffect, runPure } from "./run-effect.ts";
-import { CODE, ENV_SECRETS, FakeWcl, GUILD, MEMBER_ID, NOW, OFFICER_ID, QUOTA, fixture, testFight, reportBody, type Json } from "./warcraftlogs-fixture.ts";
+import { CODE, ENV_SECRETS, FakeWcl, GUILD, MEMBER_ID, NOW, OFFICER_ID, QUOTA, fixture, testFight, reportBody, testWclSearchTools, type Json } from "./warcraftlogs-fixture.ts";
 
 const LATER = "LaTeRaId12345678";
 
@@ -231,7 +230,7 @@ async function setup(options: Options = {}) {
 
   const call = async (name: string, args: Record<string, Json>, requester = MEMBER_ID, now = NOW) => {
     const env = { DB: f.db, ...ENV_SECRETS };
-    const tools = effectTools(env, warcraftLogsSearchTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester, requestId: "run-1", channelId: "700000000000000009", now, requestText: "" }));
+    const tools = effectTools(env, testWclSearchTools(env, withDiscordGlobalLimit(wcl.fetch, createDiscordGlobalLimit()), { requester, requestId: "run-1", channelId: "700000000000000009", now, requestText: "" }));
     const tool = tools.find(item => item.definition.function.name === name);
 
     if (tool === undefined) throw new Error(`No ${name}`);

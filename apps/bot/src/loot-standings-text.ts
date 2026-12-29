@@ -116,8 +116,10 @@ export function ledgerMessages(ledger: Ledger, rows: readonly StandingRow[], pri
   return listPages((page, pages) => (page === 1 ? head : section(LEDGER_NAMES[ledger], [`Page ${page} of ${Math.max(pages, page)}`])), tableLines(ledger, rows));
 }
 
+const DAY_WORDS_FORMAT = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: GUILD_TIME_ZONE });
+
 export function dayWords(iso: string): string {
-  return new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: GUILD_TIME_ZONE }).format(new Date(iso)).replace(",", "");
+  return DAY_WORDS_FORMAT.format(new Date(iso)).replace(",", "");
 }
 
 function changeWords(award: SeasonAward): string {

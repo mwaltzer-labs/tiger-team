@@ -58,14 +58,22 @@ export interface SkillTraceRow {
 
 const REQUEST_OUTCOME_SQL = "coalesce(a.state, r.result_outcome, r.state) || ' ' || coalesce(a.result, r.result_reason, r.reason, '')";
 
+export interface KnowledgeSyncState {
+  readonly hasRows: boolean;
+  readonly releaseId: string | null;
+}
+
 export interface BotHistoryService {
   readonly saveMessage: (input: SaveBotMessageInput) => Effect.Effect<void, D1Failed>;
   readonly savePlannerTrace: (input: SavePlannerTraceInput) => Effect.Effect<void, D1Failed>;
-  readonly syncKnowledgeSections: (sections: readonly KnowledgeSectionRow[]) => Effect.Effect<void, D1Failed>;
+  readonly readKnowledgeSyncState: () => Effect.Effect<KnowledgeSyncState, D1Failed>;
+  readonly syncKnowledgeSections: (sections: readonly KnowledgeSectionRow[], releaseId?: string | undefined) => Effect.Effect<void, D1Failed>;
   readonly syncRequestSearch: (since: string) => Effect.Effect<void, D1Failed>;
   readonly pruneHistory: (cutoffs: PruneHistoryCutoffs) => Effect.Effect<void, D1Failed>;
   readonly listSkillTrace: (requestId: string) => Effect.Effect<readonly SkillTraceRow[], D1Failed>;
 }
+
+const KNOWLEDGE_SYNC_RELEASE_KEY = "knowledge_sync_release";
 
 export class BotHistoryStore extends Context.Service<BotHistoryStore, BotHistoryService>()("tiger/bot/BotHistoryStore") {
   static layer(db: D1Database): Layer.Layer<BotHistoryStore> {
@@ -87,14 +95,38 @@ export class BotHistoryStore extends Context.Service<BotHistoryStore, BotHistory
       )`)
           .bind(input.requestId, input.round, input.callId, input.tool, input.arguments, input.result, input.now).run())),
 
-      syncKnowledgeSections: sections => tryD1("bot-history.syncKnowledgeSections", async () => {
+      readKnowledgeSyncState: () => tryD1("bot-history.readKnowledgeSyncState", async () => {
+        const row = await db.prepare(`SELECT
+          EXISTS (SELECT 1 FROM knowledge_sections LIMIT 1) AS has_rows,
+          (SELECT value FROM settings WHERE key = ?) AS release_id`).bind(KNOWLEDGE_SYNC_RELEASE_KEY).first<{ readonly has_rows: number; readonly release_id: string | null }>();
+
+        return { hasRows: row?.has_rows === 1, releaseId: row?.release_id ?? null };
+      }),
+
+      syncKnowledgeSections: (sections, releaseId) => tryD1("bot-history.syncKnowledgeSections", async () => {
         if (!db.batch) return;
         const current = await db.prepare("SELECT title, url, text FROM knowledge_sections ORDER BY id").all<KnowledgeSectionRow>();
+        const unchanged = JSON.stringify(current.results) === JSON.stringify(sections);
+        const hasRelease = releaseId !== undefined && releaseId !== "";
 
-        if (JSON.stringify(current.results) === JSON.stringify(sections)) return;
+        const stamp = hasRelease
+          ? [db.prepare("INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, 'bot-history') ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by").bind(KNOWLEDGE_SYNC_RELEASE_KEY, releaseId, new Date().toISOString())]
+          : [];
+
+        if (unchanged) {
+          if (hasRelease) {
+            const stamped = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(KNOWLEDGE_SYNC_RELEASE_KEY).first<{ readonly value: string }>();
+
+            if (stamped?.value !== releaseId) await db.batch(stamp);
+          }
+
+          return;
+        }
+
         await db.batch([
           db.prepare("DELETE FROM knowledge_sections"),
           ...sections.map((section, id) => db.prepare("INSERT INTO knowledge_sections(id, title, url, text) VALUES (?, ?, ?, ?)").bind(id + 1, section.title, section.url, section.text)),
+          ...stamp,
         ]);
       }),
 
@@ -115,25 +147,35 @@ export class BotHistoryStore extends Context.Service<BotHistoryStore, BotHistory
       }),
 
       pruneHistory: cutoffs => tryD1("bot-history.pruneHistory", async () => {
-        await db.prepare("DELETE FROM member_memory WHERE last_used_at < ? OR member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)").bind(cutoffs.memberMemory).run();
-        await db.prepare("DELETE FROM bot_messages WHERE created_at < ?").bind(cutoffs.botMessages).run();
-        await db.prepare("DELETE FROM member_goals WHERE (state <> 'open' AND created_at < ?) OR member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)").bind(cutoffs.memberMemory).run();
-        await db.prepare("DELETE FROM member_goal_checks WHERE updated_at < ? OR member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)").bind(cutoffs.memberMemory).run();
-        await db.prepare("DELETE FROM member_goal_mutes WHERE member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)").run();
-        await db.prepare("DELETE FROM profession_tool_calls WHERE created_at < ?").bind(cutoffs.professionToolCalls).run();
-        await db.prepare("DELETE FROM character_spec_calls WHERE created_at < ?").bind(cutoffs.characterSpecCalls).run();
-        await db.prepare("DELETE FROM wcl_query_calls WHERE created_at < ?").bind(cutoffs.wclQueryCalls).run();
-        await db.prepare("DELETE FROM agent_channel_reads WHERE created_at < ?").bind(cutoffs.agentChannelReads).run();
-        await db.prepare("DELETE FROM planner_tool_traces WHERE created_at < ?").bind(cutoffs.plannerToolTraces).run();
-        await db.prepare("DELETE FROM planner_rounds WHERE created_at < ?").bind(cutoffs.plannerRounds).run();
-        await db.prepare("DELETE FROM server_snapshots WHERE slot < ?").bind(cutoffs.serverSnapshots).run();
-        await db.prepare("DELETE FROM web_search_requests WHERE created_at < ?").bind(cutoffs.webSearchRequests).run();
-        await preparePruneBotEffectsStatement(db, cutoffs.botEffects).run();
-        await db.prepare("DELETE FROM bot_loop_requests WHERE created_at < ?").bind(cutoffs.botLoopRequests).run();
-        await db.prepare("DELETE FROM addon_diagnostics WHERE last_seen < ?").bind(cutoffs.addonDiagnostics).run();
-        await db.prepare("DELETE FROM addon_diagnostic_samples WHERE created_at < ?").bind(cutoffs.addonDiagnosticSamples).run();
-        await db.prepare("DELETE FROM addon_reports WHERE created_at < ?").bind(cutoffs.addonReports).run();
-        await db.prepare("DELETE FROM addon_link_rates WHERE rowid IN (SELECT rowid FROM addon_link_rates WHERE expires_at <= ? LIMIT 3000)").bind(cutoffs.now).run();
+        const statements = [
+          db.prepare("DELETE FROM member_memory WHERE last_used_at < ? OR member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)").bind(cutoffs.memberMemory),
+          db.prepare("DELETE FROM bot_messages WHERE created_at < ?").bind(cutoffs.botMessages),
+          db.prepare("DELETE FROM member_goals WHERE (state <> 'open' AND created_at < ?) OR member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)").bind(cutoffs.memberMemory),
+          db.prepare("DELETE FROM member_goal_checks WHERE updated_at < ? OR member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)").bind(cutoffs.memberMemory),
+          db.prepare("DELETE FROM member_goal_mutes WHERE member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)"),
+          db.prepare("DELETE FROM profession_tool_calls WHERE created_at < ?").bind(cutoffs.professionToolCalls),
+          db.prepare("DELETE FROM character_spec_calls WHERE created_at < ?").bind(cutoffs.characterSpecCalls),
+          db.prepare("DELETE FROM wcl_query_calls WHERE created_at < ?").bind(cutoffs.wclQueryCalls),
+          db.prepare("DELETE FROM agent_channel_reads WHERE created_at < ?").bind(cutoffs.agentChannelReads),
+          db.prepare("DELETE FROM planner_tool_traces WHERE created_at < ?").bind(cutoffs.plannerToolTraces),
+          db.prepare("DELETE FROM planner_rounds WHERE created_at < ?").bind(cutoffs.plannerRounds),
+          db.prepare("DELETE FROM server_snapshots WHERE slot < ?").bind(cutoffs.serverSnapshots),
+          db.prepare("DELETE FROM web_search_requests WHERE created_at < ?").bind(cutoffs.webSearchRequests),
+          preparePruneBotEffectsStatement(db, cutoffs.botEffects),
+          db.prepare("DELETE FROM bot_loop_requests WHERE created_at < ?").bind(cutoffs.botLoopRequests),
+          db.prepare("DELETE FROM addon_diagnostics WHERE last_seen < ?").bind(cutoffs.addonDiagnostics),
+          db.prepare("DELETE FROM addon_diagnostic_samples WHERE created_at < ?").bind(cutoffs.addonDiagnosticSamples),
+          db.prepare("DELETE FROM addon_reports WHERE created_at < ?").bind(cutoffs.addonReports),
+          db.prepare("DELETE FROM addon_link_rates WHERE rowid IN (SELECT rowid FROM addon_link_rates WHERE expires_at <= ? LIMIT 3000)").bind(cutoffs.now),
+        ];
+
+        if (db.batch !== undefined) {
+          await db.batch(statements);
+
+          return;
+        }
+
+        for (const statement of statements) await statement.run();
       }),
 
       listSkillTrace: requestId => tryD1("bot-history.listSkillTrace", async () =>

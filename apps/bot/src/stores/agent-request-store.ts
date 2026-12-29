@@ -6,6 +6,7 @@ import { tryD1, type D1Failed } from "./d1.ts";
 import { DELIVERED_ANSWER, SHOWN_ANSWER } from "./stored-answer.ts";
 
 export interface ConversationTurnRow {
+  readonly id: string;
   readonly at: string;
   readonly request: string;
   readonly answer: string | null;
@@ -43,6 +44,7 @@ export interface MentionedMemberRow {
 }
 
 export interface RecentReplyRow {
+  readonly id: string;
   readonly requester: string | null;
   readonly text: string;
 }
@@ -95,7 +97,7 @@ export class AgentRequestStore extends Context.Service<AgentRequestStore, AgentR
   static layer(db: D1Database): Layer.Layer<AgentRequestStore> {
     return Layer.succeed(AgentRequestStore, AgentRequestStore.of({
       readTurns: (requesterId, channelId, before, since, limit) => tryD1("agent-request.readTurns", async () =>
-        (await db.prepare(`SELECT r.created_at AS at, r.request_text AS request, ${SHOWN_ANSWER} AS answer
+        (await db.prepare(`SELECT r.message_id AS id, r.created_at AS at, r.request_text AS request, ${SHOWN_ANSWER} AS answer
     FROM bot_requests r WHERE r.requester_id = ? AND r.channel_id = ? AND CAST(r.message_id AS INTEGER) < CAST(? AS INTEGER) AND r.created_at >= ? AND r.reply_id IS NOT NULL AND r.state != 'cancelled'
     ORDER BY CAST(r.message_id AS INTEGER) DESC LIMIT ?`).bind(requesterId, channelId, before, since, limit).all<ConversationTurnRow>()).results),
 

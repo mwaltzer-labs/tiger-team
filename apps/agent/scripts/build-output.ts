@@ -19,6 +19,7 @@ execFileSync(process.execPath, [
   wrangler,
   "deploy",
   "--dry-run",
+  "--minify",
   AGENT_CONFIG.main,
   "--name",
   AGENT_CONFIG.name,

@@ -33,14 +33,16 @@ function inputParameters(contract: Contract) {
   return contract.decodeOptions === undefined ? effectParameters(input) : strictParameters(input);
 }
 
-export function toolDefinition(contract: Contract & { readonly parameters?: object }, cache?: WeakMap<Contract, AiToolDefinition>): AiToolDefinition {
-  const known = cache?.get(contract);
+const DEFAULT_DEFINITION_CACHE = new WeakMap<Contract, AiToolDefinition>();
+
+export function toolDefinition(contract: Contract & { readonly parameters?: object }, cache: WeakMap<Contract, AiToolDefinition> = DEFAULT_DEFINITION_CACHE): AiToolDefinition {
+  const known = cache.get(contract);
 
   if (known !== undefined) return known;
   const { name, description, parameters = inputParameters(contract) } = contract;
   const definition: AiToolDefinition = { type: "function", function: { name, description, parameters } };
 
-  cache?.set(contract, definition);
+  cache.set(contract, definition);
 
   return definition;
 }

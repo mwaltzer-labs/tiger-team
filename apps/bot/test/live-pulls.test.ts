@@ -6,14 +6,13 @@ import { renderSkillData, SYSTEM_SKILLS_DIR } from "../scripts/build-skills.ts";
 import { parseSkill, SKILLS } from "../src/agent-skills.ts";
 import { POST_LIMIT, splitPost } from "../src/discord-format.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
-import { warcraftLogsOfficerTools } from "../src/agent-warcraftlogs.ts";
 import { LIVE_PULL_SETTING, LIVE_PULL_TIMEOUT_MS, cleanAnalysis, headerOf, liveNightSystem, livePullSystem, livePullsEnabled, postText, runLivePullWatcher, setLivePulls, threadNameOf } from "../src/live-pulls.ts";
 import { effectTools } from "./bound-tools.ts";
 import { run, runPure } from "./run-effect.ts";
 import { LIVE_NIGHT_TOOL_NAMES, LIVE_PULL_TOOL_NAMES } from "../src/capabilities/live-pull.ts";
 import { readFileSync } from "node:fs";
 import { SYSTEM_SKILL_FILES } from "../src/system-skills-data.ts";
-import { CODE, FIGHTS, MEMBER_ID, OFFICER_ID, testFight, reportBody, searchHit, QUOTA, guildReports } from "./warcraftlogs-fixture.ts";
+import { CODE, FIGHTS, MEMBER_ID, OFFICER_ID, testFight, reportBody, searchHit, QUOTA, guildReports, testWclOfficerTools } from "./warcraftlogs-fixture.ts";
 import { BOT, FORUM, LIVE_NOW, NIGHT_TICKS, OFFICERS, liveWcl, maintain, minutes, stack, visible, type PiScript } from "./live-pull-fixture.ts";
 
 const pullRows = Schema.Array(Schema.Struct({ fight: Schema.Finite, pull_number: Schema.Finite, boss: Schema.String, state: Schema.String, reason: Schema.NullOr(Schema.String), attempts: Schema.Finite }));
@@ -913,7 +912,7 @@ test("setLivePulls and live_pull_analysis report actual setting transitions, pre
   const sTool = stack();
 
   const callSetting = async (requester: string, args: Readonly<Record<string, boolean>>, now: string) => {
-    const tools = effectTools(sTool.f.db, warcraftLogsOfficerTools(sTool.env, withDiscordGlobalLimit(sTool.wcl.fetch, createDiscordGlobalLimit()), { requester, now }));
+    const tools = effectTools(sTool.f.db, testWclOfficerTools(sTool.env, withDiscordGlobalLimit(sTool.wcl.fetch, createDiscordGlobalLimit()), { requester, now }));
     const tool = tools.find(item => item.definition.function.name === "live_pull_analysis");
     assert.ok(tool !== undefined);
 

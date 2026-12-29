@@ -5,8 +5,7 @@ import { runInNewContext } from "node:vm";
 import * as Effect from "effect/Effect";
 import { StrategyStore } from "../src/stores/strategy-store.ts";
 import { SKILL_REFERENCES, SKILLS } from "../src/agent-skills.ts";
-import { warcraftLogsSearchTools } from "../src/agent-warcraftlogs.ts";
-import { CODE, ENV_SECRETS, FakeWcl, MEMBER_ID, NOW, QUOTA, fixture, type Json } from "./warcraftlogs-fixture.ts";
+import { CODE, ENV_SECRETS, FakeWcl, MEMBER_ID, NOW, QUOTA, fixture, testWclSearchTools, type Json } from "./warcraftlogs-fixture.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 import { run as runEffect, runPure } from "./run-effect.ts";
 
@@ -168,7 +167,7 @@ interface PullResult {
 async function runExample(castSpell: number | null, metadata: Metadata = "available") {
   const { database, db, fake, env, transport, wrong } = setup(metadata);
   await runEffect(db, Effect.flatMap(StrategyStore, store => store.saveSetup({ forum_id: forum }, "gm", NOW)));
-  const tools = effectTools(env, warcraftLogsSearchTools(env, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester: MEMBER_ID, channelId: post, requestId: "run", now: NOW }));
+  const tools = effectTools(env, testWclSearchTools(env, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), { requester: MEMBER_ID, channelId: post, requestId: "run", now: NOW }));
 
   let queryCalls = 0;
 

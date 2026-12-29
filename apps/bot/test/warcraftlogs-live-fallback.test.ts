@@ -4,12 +4,11 @@ import { test } from "node:test";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { looseStruct } from "@tiger/core/schema";
-import { warcraftLogsTools } from "../src/agent-warcraftlogs.ts";
 import { handleWarcraftLogsCommand, prepareWarcraftLogsComponent } from "../src/warcraftlogs-commands.ts";
 import { readSummary, wclRuntime } from "../src/warcraftlogs-reads.ts";
 import { run, runPrepared, runPure } from "./run-effect.ts";
 import type { CommandComponentInput, CommandInput } from "../src/command-context.ts";
-import { CODE, ENV_SECRETS, FakeWcl, livePull, MEMBER_ID, NOW, OTHER_CODE, fixture } from "./warcraftlogs-fixture.ts";
+import { CODE, ENV_SECRETS, FakeWcl, livePull, MEMBER_ID, NOW, OTHER_CODE, fixture, testWclTools } from "./warcraftlogs-fixture.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 
 type Fixture = ReturnType<typeof fixture>;
@@ -17,7 +16,7 @@ type Fixture = ReturnType<typeof fixture>;
 const answer = looseStruct({ status: Schema.optional(Schema.String), notes: Schema.optional(Schema.Array(Schema.String)), error: Schema.optional(Schema.String), raid: Schema.optional(Schema.Finite), totals: Schema.optional(looseStruct({ pulls: Schema.optional(Schema.Finite) })), fights: Schema.optional(Schema.Array(looseStruct({ fight: Schema.Finite }))), report: Schema.optional(looseStruct({ code: Schema.String, linkedBy: Schema.String })) });
 
 async function ask(f: Fixture, fake: FakeWcl, name: string, args: Readonly<Record<string, number | string>> = {}) {
-  const tool = (effectTools(f.db, warcraftLogsTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(fake.fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, now: NOW }))).find(item => item.definition.function.name === name);
+  const tool = (effectTools(f.db, testWclTools({ ...ENV_SECRETS }, withDiscordGlobalLimit(fake.fetch, createDiscordGlobalLimit()), { requester: MEMBER_ID, now: NOW }))).find(item => item.definition.function.name === name);
 
   if (tool === undefined) throw new Error(`No tool ${name}`);
 

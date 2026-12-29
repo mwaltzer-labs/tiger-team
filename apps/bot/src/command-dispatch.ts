@@ -64,6 +64,8 @@ export const commandEnvelopeSchema = Schema.Struct({
   }),
 });
 
+export const decodeCommandEnvelopeOption = Schema.decodeUnknownOption(commandEnvelopeSchema);
+
 const modalField = Schema.Struct({ type: Schema.Literal(4), custom_id: optionName, value: Schema.String.check(Schema.isMaxCodePoints(4_000)) });
 
 const modalSelect = Schema.Struct({ type: Schema.Literal(3), custom_id: optionName, values: Schema.Array(Schema.String.check(Schema.isMaxCodePoints(100))).check(Schema.isMaxLength(25)) });
@@ -94,6 +96,8 @@ export const commandComponentSchema = Schema.Struct({
     })).check(Schema.isMaxLength(10))),
   })),
 });
+
+export const decodeCommandComponentOption = Schema.decodeUnknownOption(commandComponentSchema);
 
 export type CommandComponentMessage = (typeof commandComponentSchema.Type)["message"];
 

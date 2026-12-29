@@ -12,7 +12,7 @@ import { InvalidLegendaryOrderError } from "./domain/legendary-positions.ts";
 import { currentSeason, ledgerStandings, prizedItemCount, seasonAwards } from "./domain/quartermaster.ts";
 import { awardGroups, ledgerMessages, legendaryMessages, MESSAGE_LIMIT } from "./loot-standings-text.ts";
 import { claimRun, readSetting } from "./maintenance-post.ts";
-import { BOT_VERSION } from "./release-notes.ts";
+import { BOT_VERSION } from "./bot-version.ts";
 import { D1Failed } from "./stores/d1.ts";
 import { LegendaryActionsStore } from "./stores/legendary-actions-store.ts";
 import { LegendaryPositionsStore } from "./stores/legendary-positions-store.ts";

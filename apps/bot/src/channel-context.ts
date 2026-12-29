@@ -280,6 +280,8 @@ function recentMessages<R>(env: DiscordAdminEnv, transport: DiscordFetch<R>, sav
   });
 }
 
+const MESSAGE_ENCODER = new TextEncoder();
+
 function pickMessages(env: DiscordAdminEnv, channelId: string, requestId: string, messages: readonly ContextMessage[], names: ReadonlyMap<string, string>, seen: Set<string>, budget: number, cap: number) {
   const selected: Source[] = [];
   let used = 0;
@@ -289,7 +291,7 @@ function pickMessages(env: DiscordAdminEnv, channelId: string, requestId: string
 
     if (seen.size >= 25) break;
     const entry = sourceOf(env, item, item.content.slice(0, EXCERPT_MAX), names);
-    const size = new TextEncoder().encode(JSON.stringify(entry)).length;
+    const size = MESSAGE_ENCODER.encode(JSON.stringify(entry)).length;
 
     if (budget - used < size) break;
     used += size;

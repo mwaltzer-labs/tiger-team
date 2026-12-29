@@ -44,6 +44,8 @@ function parseTimestamp(value: string): number | null {
   return Number.isSafeInteger(timestamp) ? timestamp : null;
 }
 
+const encoder = new TextEncoder();
+
 export async function verifyDiscordSignature(
   input: DiscordSignatureInput,
 ): Promise<boolean> {
@@ -72,7 +74,7 @@ export async function verifyDiscordSignature(
     return false;
   }
 
-  const message = new TextEncoder().encode(`${timestampHeader}${input.rawBody}`);
+  const message = encoder.encode(`${timestampHeader}${input.rawBody}`);
 
   try {
     const key = await crypto.subtle.importKey(

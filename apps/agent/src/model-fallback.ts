@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { BotRunLimitReached } from "./bot-run-limit.ts";
+import { decodeStripPayload, stripClaudeCacheMarkers } from "./prompt-cache.ts";
 
 type Json = Schema.Json;
 
@@ -91,7 +92,10 @@ const decodeMultipartMessage = Schema.decodeUnknownOption(Schema.StructWithRest(
 const isImagePart = Schema.is(Schema.Struct({ type: Schema.Literal("image_url") }));
 
 function fallbackInput(fallback: ModelFallback, body: string): FallbackInput {
-  const request = decodeChatRequest(JSON.parse(body));
+  const parsedBody: unknown = JSON.parse(body);
+  const strippable = decodeStripPayload(parsedBody);
+  const cleanedBody = Option.isSome(strippable) ? stripClaudeCacheMarkers(strippable.value) : parsedBody;
+  const request = decodeChatRequest(cleanedBody);
   const limit = FALLBACK_MAX_TOKENS.get(fallback.modelId) ?? 0;
 
   const messages = request.messages.map(message => {

@@ -24,13 +24,15 @@ export type RunClaims = typeof runClaims.Type;
 
 export const RUN_TOKEN_SECONDS = 15 * 60;
 
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
 function fromBase64UrlUtf8(text: string): string | null {
   const bytes = decodeBase64UrlStrict(text);
 
   if (bytes === null) return null;
 
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return utf8Decoder.decode(bytes);
   } catch {
     return null;
   }

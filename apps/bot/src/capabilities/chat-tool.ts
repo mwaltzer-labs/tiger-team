@@ -12,7 +12,14 @@ import { projection } from "./projection.ts";
 import { parseArguments, type Call } from "./tool-call.ts";
 import type { ReadOnlyTextTool } from "@tiger/core/text-model";
 
-export type Chat = { readonly arguments: "none" } | { readonly arguments: "optional" | "required" | "blank"; readonly invalid: string | Schema.JsonObject | ((input: Schema.Json) => string); readonly json?: "plain" };
+export type Chat =
+  | { readonly arguments: "none" }
+  | {
+    readonly arguments: "optional" | "required" | "blank";
+    readonly invalid: string | Schema.JsonObject | ((input: Schema.Json) => string);
+    readonly json?: "plain";
+    readonly normalize?: (input: Schema.Json) => Schema.Json;
+  };
 
 export interface ChatContract extends Contract {
   readonly parameters: object;
@@ -71,8 +78,9 @@ function chatCodec(chat: Chat) {
     parse: (raw: string): Schema.Json => {
       if (chat.arguments === "none" || (chat.arguments === "blank" && raw.trim() === "")) return {};
       const parsed = parseArguments(raw, chat.json);
+      const base = parsed === null && chat.arguments === "optional" ? {} : parsed;
 
-      return parsed === null && chat.arguments === "optional" ? {} : parsed;
+      return chat.normalize === undefined ? base : chat.normalize(base);
     },
     invalid: (error: InvalidInput, input: Schema.Json): string => {
       if (chat.arguments === "none") throw error;

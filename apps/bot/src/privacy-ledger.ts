@@ -33,16 +33,38 @@ const NAME_FIELDS = new Set(["name", "display_name", "username", "global_name", 
 
 const SHORT_COMMON = new Set(["the", "and", "for", "you", "are", "not", "but", "all", "can", "was", "one", "our", "out", "its", "has", "had", "his", "her", "who", "how", "why", "any", "too", "yes", "get", "got", "now", "off", "of", "to", "in", "on", "at", "is", "it", "or", "an", "as", "be", "by", "do", "he", "if", "me", "my", "no", "so", "up", "us", "we", "am"]);
 
+const WORD_RE = /[\p{L}\p{N}']+/gu;
+
+const DIGITS_RE = /^\d+$/u;
+
 function extractWords(text: string, min = 4): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []).filter(word => word.length >= min && !STOP.has(word) && !SHORT_COMMON.has(word));
+  const matched = text.toLowerCase().match(WORD_RE);
+
+  if (matched === null) return [];
+  const out: string[] = [];
+
+  for (const word of matched) {
+    if (word.length >= min && !STOP.has(word) && !SHORT_COMMON.has(word)) out.push(word);
+  }
+
+  return out;
+}
+
+function hashWordSlice(words: readonly string[], start: number): string {
+  let hash = 0x811c9dc5;
+
+  for (let i = 0; i < PHRASE_WORDS; i += 1) {
+    if (i > 0) hash = Math.imul(hash ^ 32, 0x01000193);
+    const word = words[start + i] ?? "";
+
+    for (const char of word) hash = Math.imul(hash ^ (char.codePointAt(0) ?? 0), 0x01000193);
+  }
+
+  return `${PHRASE_MARK}${(hash >>> 0).toString(36)}`;
 }
 
 function phraseKey(words: readonly string[]): string {
-  let hash = 0x811c9dc5;
-
-  for (const char of words.join(" ")) hash = Math.imul(hash ^ (char.codePointAt(0) ?? 0), 0x01000193);
-
-  return `${PHRASE_MARK}${(hash >>> 0).toString(36)}`;
+  return hashWordSlice(words, 0);
 }
 
 function phrases(words: readonly string[]): string[][] {
@@ -50,17 +72,29 @@ function phrases(words: readonly string[]): string[][] {
 }
 
 function addText(bucket: Set<string>, text: string): void {
-  const words = extractWords(text);
+  const matched = text.toLowerCase().match(WORD_RE);
 
-  for (const word of words) bucket.add(word);
+  if (matched === null) return;
+  const longWords: string[] = [];
 
-  for (const phrase of phrases(words)) bucket.add(phraseKey(phrase));
+  for (const word of matched) {
+    if (word.length < 2 || STOP.has(word) || SHORT_COMMON.has(word)) continue;
 
-  for (const word of extractWords(text, 2)) if (word.length < 4) bucket.add(`${SHORT_MARK}${word}`);
+    if (word.length < 4) {
+      bucket.add(`${SHORT_MARK}${word}`);
+    } else {
+      bucket.add(word);
+      longWords.push(word);
+    }
+  }
+
+  for (let index = 0; index <= longWords.length - PHRASE_WORDS; index += 1) {
+    bucket.add(hashWordSlice(longWords, index));
+  }
 }
 
 function addPerson(bucket: Set<string>, name: string): void {
-  for (const word of extractWords(name, 2)) if (!/^\d+$/u.test(word)) bucket.add(`${PERSON_MARK}${word}`);
+  for (const word of extractWords(name, 2)) if (!DIGITS_RE.test(word)) bucket.add(`${PERSON_MARK}${word}`);
 }
 
 const SPELL_WORDS: ReadonlySet<string> = new Set([...FOREVER_SPELLS].flatMap(spell => extractWords(spell)));
@@ -209,10 +243,11 @@ export class PrivacyLedger {
   }
 
   private matches(query: string, nameBuckets: readonly ReadonlySet<string>[], textBuckets: readonly ReadonlySet<string>[]): string[] {
+    const spells = SPELL_WORDS;
     const named = (key: string) => nameBuckets.some(bucket => bucket.has(key));
     const written = (key: string) => textBuckets.some(bucket => bucket.has(key));
-    const names = extractWords(query, 2).filter(word => (named(`${PERSON_MARK}${word}`) || (this.people.has(word) && (named(word) || named(`${SHORT_MARK}${word}`)))) && !SPELL_WORDS.has(word));
-    const copied = phrases(extractWords(query)).filter(phrase => written(phraseKey(phrase)) && !phrase.every(word => SPELL_WORDS.has(word))).flat();
+    const names = extractWords(query, 2).filter(word => (named(`${PERSON_MARK}${word}`) || (this.people.has(word) && (named(word) || named(`${SHORT_MARK}${word}`)))) && !spells.has(word));
+    const copied = phrases(extractWords(query)).filter(phrase => written(phraseKey(phrase)) && !phrase.every(word => spells.has(word))).flat();
 
     return [...new Set([...names, ...copied])].filter(word => !this.own.has(word));
   }

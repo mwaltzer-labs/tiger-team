@@ -9,7 +9,6 @@ import * as Schema from "effect/Schema";
 import type { D1Database } from "@tiger/core/d1-types";
 import { looseStruct } from "@tiger/core/schema";
 import { AGENT_TOOLS } from "../src/agent-tool-registry.ts";
-import { warcraftLogsSearchTools, warcraftLogsTools } from "../src/agent-warcraftlogs.ts";
 import { NO_RAID } from "../src/capabilities/raid-common.ts";
 import { WCL_API_ORIGIN } from "../src/warcraftlogs-service.ts";
 import { intakeGaps, linkedFor, linkedReports, readReportCompare, type CompareRequest } from "../src/warcraftlogs-compare.ts";
@@ -20,7 +19,7 @@ import { saveLink } from "../src/warcraftlogs-link.ts";
 import type { BotOperation } from "../src/operation-layer.ts";
 import { normalizeKicks, readFight, readPull, wclRuntime, type Read, type WclRuntime } from "../src/warcraftlogs-reads.ts";
 import { run as runEffect, runPure } from "./run-effect.ts";
-import { CODE, ENV_SECRETS, FakeWcl, livePull, LEFT_ID, MEMBER_ID, NOW, OFFICER_ID, QUOTA, addLeftMember, fixture, testFight, reportBody, type Json } from "./warcraftlogs-fixture.ts";
+import { CODE, ENV_SECRETS, FakeWcl, livePull, LEFT_ID, MEMBER_ID, NOW, OFFICER_ID, QUOTA, addLeftMember, fixture, testFight, reportBody, testWclSearchTools, testWclTools, type Json } from "./warcraftlogs-fixture.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 
 const THEM = "QrStUvWx55556666";
@@ -584,7 +583,7 @@ test("any current member compares only a report that the request links, and a no
   const { wcl, f, fetch } = await setup({ channels: { [THREAD]: { type: 11, parent_id: OFFICERS } } });
 
   const run = async (requester: string, requestText: string, args: Record<string, Json>) => {
-    const tools = effectTools(f.db, warcraftLogsSearchTools({ ...ENV_SECRETS, DISCORD_OFFICERS_CHANNEL_ID: OFFICERS, DISCORD_BOT_TOKEN: "bot-token-fixture" }, withDiscordGlobalLimit(fetch, createDiscordGlobalLimit()), { requester, requestId: "run-1", channelId: OFFICERS, now: NOW, requestText }));
+    const tools = effectTools(f.db, testWclSearchTools({ ...ENV_SECRETS, DISCORD_OFFICERS_CHANNEL_ID: OFFICERS, DISCORD_BOT_TOKEN: "bot-token-fixture" }, withDiscordGlobalLimit(fetch, createDiscordGlobalLimit()), { requester, requestId: "run-1", channelId: OFFICERS, now: NOW, requestText }));
 
     return runLogTool(tools, "compare_report", args);
   };
@@ -607,7 +606,7 @@ test("a member and an officer get both pulls of a compared report in a public ch
   const { wcl, f, fetch } = await setup();
 
   const run = async (requester: string, requestText: string) => {
-    const tools = effectTools(f.db, warcraftLogsSearchTools({ ...ENV_SECRETS, DISCORD_OFFICERS_CHANNEL_ID: OFFICERS, DISCORD_BOT_TOKEN: "bot-token-fixture" }, withDiscordGlobalLimit(fetch, createDiscordGlobalLimit()), { requester, requestId: `run-${requester}`, channelId: MEMBER_CHANNEL, now: NOW, requestText }));
+    const tools = effectTools(f.db, testWclSearchTools({ ...ENV_SECRETS, DISCORD_OFFICERS_CHANNEL_ID: OFFICERS, DISCORD_BOT_TOKEN: "bot-token-fixture" }, withDiscordGlobalLimit(fetch, createDiscordGlobalLimit()), { requester, requestId: `run-${requester}`, channelId: MEMBER_CHANNEL, now: NOW, requestText }));
 
     return runLogTool(tools, "compare_report", { theirs: THEM_URL, boss: "winterchill" });
   };
@@ -645,7 +644,7 @@ async function runLogTool(tools: readonly ReadOnlyTextTool[], name: string, args
 
 async function toolOf(world: Awaited<ReturnType<typeof setup>>, name: string, input: { readonly requester?: string; readonly channelId?: string; readonly requestText?: string }, args: Record<string, Json>) {
   const env = { DB: world.f.db, ...ENV_SECRETS, DISCORD_OFFICERS_CHANNEL_ID: OFFICERS, DISCORD_BOT_TOKEN: "bot-token-fixture" };
-  const tools = effectTools(env, warcraftLogsSearchTools(env, withDiscordGlobalLimit(world.fetch, createDiscordGlobalLimit()), { requester: input.requester ?? OFFICER_ID, requestId: "run-1", channelId: input.channelId ?? OFFICERS, now: NOW, requestText: input.requestText ?? "and the cooldowns?" }));
+  const tools = effectTools(env, testWclSearchTools(env, withDiscordGlobalLimit(world.fetch, createDiscordGlobalLimit()), { requester: input.requester ?? OFFICER_ID, requestId: "run-1", channelId: input.channelId ?? OFFICERS, now: NOW, requestText: input.requestText ?? "and the cooldowns?" }));
 
   return runLogTool(tools, name, args);
 }
@@ -891,7 +890,7 @@ test("without a raid, a held raid is not the latest log of a member, and an offi
   const env = { DB: f.db, ...ENV_SECRETS, DISCORD_OFFICERS_CHANNEL_ID: OFFICERS };
 
   const summary = async (requester: string, channelId: string | undefined) => {
-    const tools = effectTools(env, warcraftLogsTools(env, withDiscordGlobalLimit(fetch, createDiscordGlobalLimit()), { requester, channelId, now: NOW }));
+    const tools = effectTools(env, testWclTools(env, withDiscordGlobalLimit(fetch, createDiscordGlobalLimit()), { requester, channelId, now: NOW }));
 
     return runLogTool(tools, "raid_log_summary", {});
   };
@@ -900,7 +899,7 @@ test("without a raid, a held raid is not the latest log of a member, and an offi
   assert.equal((await summary(MEMBER_ID, MEMBER_CHANNEL))["raid"], 1, "a public channel does not show a held raid");
 
   const compared = async (requester: string, channelId: string) => {
-    const tools = effectTools(env, warcraftLogsSearchTools(env, withDiscordGlobalLimit(fetch, createDiscordGlobalLimit()), { requester, requestId: "run-held", channelId, now: NOW, requestText: `compare ${THEM_URL}` }));
+    const tools = effectTools(env, testWclSearchTools(env, withDiscordGlobalLimit(fetch, createDiscordGlobalLimit()), { requester, requestId: "run-held", channelId, now: NOW, requestText: `compare ${THEM_URL}` }));
 
     return (await runLogTool(tools, "compare_report", { theirs: THEM_URL, raid: 2 }, "call-2"))["error"];
   };
