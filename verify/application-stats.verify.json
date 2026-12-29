@@ -33,13 +33,7 @@
       "apps/bot/src/agent-skills-data.ts",
       "apps/bot/test/agent-tools-api.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.application-stats.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

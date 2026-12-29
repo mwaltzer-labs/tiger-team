@@ -25,7 +25,7 @@
       "apps/bot/src/survey-forum.ts",
       "apps/bot/test/survey-forum.test.ts"
     ],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "--project", "verify/tsconfig.survey-forum.json"],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

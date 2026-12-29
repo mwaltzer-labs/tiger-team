@@ -51,13 +51,7 @@
       "apps/bot/test/changelog.test.ts",
       "apps/bot/test/agent-tools-api.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.bot-roster-summary.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

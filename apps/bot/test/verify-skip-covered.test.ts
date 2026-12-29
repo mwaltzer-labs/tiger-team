@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 
 const RUNNER = new URL("../../../verify/run.sh", import.meta.url);
 
+const TEST_COUNTER = new URL("../../../tools/shared/run-counted-node-test.mjs", import.meta.url);
+
 const REPO = new URL("../../../", import.meta.url);
 
 const roots: string[] = [];
@@ -21,9 +23,11 @@ function repo(...checks: unknown[]) {
 
   roots.push(root);
   mkdirSync(join(root, "verify"));
+  mkdirSync(join(root, "tools", "shared"), { recursive: true });
   mkdirSync(join(root, "apps/bot/test"), { recursive: true });
   mkdirSync(join(root, "addon"));
   copyFileSync(RUNNER, join(root, "verify", "run.sh"));
+  copyFileSync(TEST_COUNTER, join(root, "tools", "shared", "run-counted-node-test.mjs"));
   writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "node --test apps/bot/test/*.test.ts" } }));
   writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ include: ["apps/bot/**/*.ts"] }));
   writeFileSync(join(root, "apps/bot/test/other.test.ts"), 'import { test } from "node:test";\ntest("other", () => {});\n');
@@ -693,4 +697,49 @@ test("python unittest discover checks under --skip-covered require explicit -p t
 
   assert.equal(filteredRun.status, 1);
   assert.match(filteredRun.stderr, /exit status 5/u);
+});
+
+test("anti-slop test globs and npm run typecheck:effect are skipped when covered and kept when narrowed or missing", () => {
+  const checks = [
+    ["npm", "run", "typecheck"],
+    ["npm", "run", "typecheck:effect"],
+    { argv: ["npm", "run", "typecheck:effect"], env: { EXTRA: "1" } },
+    ["npm", "run", "typecheck:effect", "--", "--extra"],
+    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "-p", "packages/core/tsconfig.build.json"],
+    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "--project", "verify/tsconfig.custom.json"],
+    ["node", "--test", "tools/oxlint/anti-slop/**/*.test.ts"],
+    ["node", "--test", "tools/oxlint/anti-slop/rules/max-ternary-depth.test.ts"],
+    ["node", "--test", "--test-name-pattern=never_matches", "tools/oxlint/anti-slop/rules/max-ternary-depth.test.ts"],
+    ["node", "--test", "tools/oxlint/anti-slop/rules/missing.test.ts"],
+    ["sh", "addon/test/gear-roundtrip.test.sh"],
+  ];
+
+  const root = repo(...checks);
+
+  mkdirSync(join(root, "tools/oxlint/anti-slop/rules"), { recursive: true });
+  writeFileSync(
+    join(root, "tools/oxlint/anti-slop/rules/max-ternary-depth.test.ts"),
+    'import { test } from "node:test";\ntest("depth", () => {});\n',
+  );
+  writeFileSync(
+    join(root, "verify/tsconfig.custom.json"),
+    JSON.stringify({ extends: "../tsconfig.json", include: ["../apps/bot/test/other.test.ts"] }),
+  );
+
+  const result = verify(root, "--dry-run", "--skip-covered");
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.lines, [
+    "Covered: npm run typecheck",
+    "Covered: npm run typecheck:effect",
+    "Covered: node node_modules/typescript-compiler/bin/tsc --noEmit -p packages/core/tsconfig.build.json",
+    "Covered: node --test tools/oxlint/anti-slop/**/*.test.ts",
+    "Covered: node --test tools/oxlint/anti-slop/rules/max-ternary-depth.test.ts",
+    "Covered: sh addon/test/gear-roundtrip.test.sh",
+    "Check: EXTRA=1 npm run typecheck:effect",
+    "Check: npm run typecheck:effect -- --extra",
+    "Check: node node_modules/typescript-compiler/bin/tsc --noEmit --project verify/tsconfig.custom.json",
+    "Check: node --test --test-name-pattern=never_matches tools/oxlint/anti-slop/rules/max-ternary-depth.test.ts",
+    "Check: node --test tools/oxlint/anti-slop/rules/missing.test.ts",
+  ]);
 });

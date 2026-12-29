@@ -28,13 +28,7 @@
       "apps/bot/src/raid-commands.ts",
       "apps/bot/test/bounty-board.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.bounty-board.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

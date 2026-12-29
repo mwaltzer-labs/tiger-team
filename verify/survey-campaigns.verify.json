@@ -37,13 +37,7 @@
       "apps/bot/src/capabilities/surveys.ts",
       "apps/bot/test/officer-draft-capabilities.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.survey-campaigns.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

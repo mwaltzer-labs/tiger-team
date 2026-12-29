@@ -27,5 +27,5 @@
       }
     ]
   },
-  "include": ["packages/**/*.ts", "apps/bot/**/*.ts", "apps/relay/**/*.ts", "scripts/check-docs*.ts", "scripts/garden-check*.ts", "scripts/install-hooks*.ts", "scripts/public-hygiene*.ts", "scripts/quick*.ts", "scripts/test-affected*.ts", "tools/capabilities/*.ts", "tools/architecture/*.ts", "tools/infra-contract/*.ts", "tools/conformance/src/*.ts"]
+  "include": ["packages/**/*.ts", "apps/bot/**/*.ts", "apps/relay/**/*.ts", "scripts/*.ts", "tools/capabilities/*.ts", "tools/architecture/*.ts", "tools/infra-contract/*.ts", "tools/conformance/src/*.ts", "tools/conformance/test/*.ts", "tools/lifecycle-models/*.ts", "spec/lifecycle/*.ts"]
 }

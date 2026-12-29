@@ -1,4 +1,0 @@
-{
-  "extends": "../tsconfig.json",
-  "include": ["../apps/bot/test/tear/*.ts", "../apps/bot/src/cloudflare-workflows.d.ts"]
-}

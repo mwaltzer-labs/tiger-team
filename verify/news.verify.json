@@ -46,13 +46,7 @@
       "apps/bot/test/effect/agent-forever-news.effect.test.ts",
       "apps/bot/test/patchbot-fixture.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.news.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

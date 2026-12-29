@@ -17,7 +17,7 @@
   ],
   "checks": [
     ["npm", "run", "lint", "--", "apps/bot/test/verify-runner.test.ts"],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "--project", "verify/tsconfig.verify-runner.json"],
+    ["npm", "run", "typecheck"],
     ["node", "--test", "apps/bot/test/verify-runner.test.ts"],
     ["python3", "-m", "unittest", "discover", "-s", ".github/scripts", "-p", "test_ci_shards.py"],
     ["bash", "verify/run.sh", "--dry-run"]

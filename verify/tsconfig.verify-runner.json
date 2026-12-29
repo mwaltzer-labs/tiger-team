@@ -1,6 +1,0 @@
-{
-  "extends": "../tsconfig.json",
-  "include": [
-    "../apps/bot/test/verify-runner.test.ts"
-  ]
-}

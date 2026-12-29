@@ -176,6 +176,12 @@ jobs:
         if: steps.node-modules.outputs.cache-hit != 'true'
         working-directory: tiger-team
         run: npm ci
+      - name: Restore Coherence without optional packages
+        id: coherence
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tiger-team/tools/coherence/node_modules
+          key: coherence-required-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('tiger-team/tools/coherence/package-lock.json') }}
       # Each command runs even when an earlier one failed, so one run lists
       # every failure.
       - name: Lint and test CI path selection
@@ -214,11 +220,13 @@ jobs:
           done | LC_ALL=C sort -u | diff -u .github/reviewed-install-scripts.txt -
       - name: Check npm registry signatures
         working-directory: tiger-team
+        env:
+          COHERENCE_CACHE_HIT: ${{ steps.coherence.outputs.cache-hit }}
         run: |
           fail=0
           run() { echo "+ $*"; "$@" || { echo "::error::Failed: $*"; fail=1; }; }
           run npm audit signatures
-          if npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund; then
+          if [ "$COHERENCE_CACHE_HIT" = true ] || npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund; then
             run npm audit signatures --prefix tools/coherence --omit=optional
           else
             echo "::error::Failed: npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund"
@@ -261,26 +269,34 @@ jobs:
         if: steps.node-modules.outputs.cache-hit != 'true'
         working-directory: tiger-team
         run: npm ci
-      # The five type checks are independent, so they run at the same time.
-      # Each prints its own output in a group, and one run lists every failure.
+      # Generate Worker types once before parallel checks, and run site tsc
+      # (which runs astro sync) before astro check so no two steps write the
+      # same generated files concurrently. effect-tsgo checks root tsconfig.json,
+      # apps/agent/tsconfig.json, and tools/oxlint/tiger/tsconfig.json for both
+      # TypeScript 7 and Effect diagnostics in one pass.
       - name: Type check
         working-directory: tiger-team
         run: |
           logs="$RUNNER_TEMP/typecheck"
           mkdir -p "$logs"
+          npm run types --workspace @tiger/agent
           start() {
             name=$1
             shift
             ( set +e; "$@" > "$logs/$name.log" 2>&1; echo "$?" > "$logs/$name.status" ) &
           }
-          start root npm run typecheck
           start effect npm run typecheck:effect
-          start site npm run typecheck --workspace @tiger/site
-          start astro npm run typecheck:astro --workspace @tiger/site
           start agent npm run typecheck --workspace @tiger/agent
+          (
+            set +e
+            npm run typecheck --workspace @tiger/site > "$logs/site.log" 2>&1
+            echo "$?" > "$logs/site.status"
+            npm run typecheck:astro --workspace @tiger/site > "$logs/astro.log" 2>&1
+            echo "$?" > "$logs/astro.status"
+          ) &
           wait || true
           fail=0
-          for name in root effect site astro agent; do
+          for name in effect site astro agent; do
             status=$(cat "$logs/$name.status" 2>/dev/null || echo 1)
             echo "::group::Type check $name (exit $status)"
             cat "$logs/$name.log"
@@ -507,7 +523,7 @@ jobs:
           run sh addon/test/ledger-roundtrip.test.sh
           run sh addon/test/gear-roundtrip.test.sh
           run sh addon/test/diagnostics-roundtrip.test.sh
-          run env QM_LEGENDARY_SERIALIZATION=1 node .github/scripts/run-filtered-node-test.mjs --test-name-pattern='Lua saves reach' apps/bot/test/core/legendary-data.test.ts apps/bot/test/core/legendary-rollover.test.ts
+          run env QM_LEGENDARY_SERIALIZATION=1 node tools/shared/run-counted-node-test.mjs --test-name-pattern='Lua saves reach' apps/bot/test/core/legendary-data.test.ts apps/bot/test/core/legendary-rollover.test.ts
           if [ "$COHERENCE_CACHE_HIT" != true ]; then
             run npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund
           fi
@@ -695,12 +711,20 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
         run: |
           families=()
-          index=0
+          all_families=()
           for spec in verify/*.verify.json; do
             spec=${spec#verify/}
-            if [ $((index % SHARDS)) = "$SHARD" ]; then families+=("${spec%.verify.json}"); fi
-            index=$((index + 1))
+            all_families+=("${spec%.verify.json}")
           done
+          weights_file=$(mktemp)
+          printf '%s\n' '{"events":85,"lint-fence":35,"infra-contract":30,"quartermaster-qa":25,"legendary-chains":20,"architecture":12,"quartermaster-performance":10,"addon-crafts":8,"guild-roster-review":6,"guild-work-orders":6,"ci-performance":6,"addon-diagnostics":5,"quartermaster-interface":5,"release-workspace":5,"conformance":4,"character-spec":3,"admin-failure-history":3,"bot-roster-summary":3,"relay-mentions":3}' > "$weights_file"
+          while IFS= read -r family; do
+            if [ -n "$family" ]; then families+=("$family"); fi
+          done < <(
+            python3 -I .github/scripts/ci_shards.py allocate --shards "$SHARDS" --weights "$weights_file" "${all_families[@]}" \
+              | python3 -c 'import json, os, sys; print("\n".join(json.load(sys.stdin)[int(os.environ["SHARD"])]))'
+          )
+          rm -f "$weights_file"
           status=0
           flags=(--jobs 2 --skip-covered)
           if [ "$ADDON_JOB" = true ]; then flags+=(--addon-job); fi

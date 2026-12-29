@@ -13,7 +13,7 @@
   ],
   "checks": [
     ["npm", "run", "lint", "--", "apps/bot/src/sentry-webhook.ts", "apps/bot/test/sentry-webhook.test.ts", "apps/bot/src/sentry-incident.ts", "apps/bot/src/alert-webhook.ts", "apps/bot/src/addon-report.ts", "apps/bot/src/discord-standby.ts", "apps/bot/test/sentry-incident.test.ts", "apps/bot/test/alert-webhook.test.ts", "apps/bot/test/addon-report.test.ts", "apps/bot/test/discord-standby.test.ts"],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "-p", "verify/tsconfig.sentry-incident.json"],
+    ["npm", "run", "typecheck"],
     ["node", "--test", "apps/bot/test/sentry-webhook.test.ts", "apps/bot/test/index.test.ts", "apps/bot/test/sentry-incident.test.ts", "apps/bot/test/alert-webhook.test.ts", "apps/bot/test/addon-report.test.ts", "apps/bot/test/addon-report-text.test.ts", "apps/bot/test/discord-standby.test.ts"]
   ]
 }

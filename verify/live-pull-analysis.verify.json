@@ -61,13 +61,7 @@
       "apps/bot/test/warcraftlogs-capabilities.test.ts",
       "apps/bot/test/effect/warcraftlogs-capabilities.effect.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.live-pull-analysis.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

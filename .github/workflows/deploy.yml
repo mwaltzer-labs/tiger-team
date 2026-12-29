@@ -134,8 +134,14 @@ jobs:
       # The runner image has zip; Lua 5.1 comes from the Ubuntu archive. Go is
       # the pinned toolchain of the CI check. Sign the Windows binaries after
       # the reproducible build and before the downloads manifest is written.
+      - name: Restore the lua5.1 package
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt
+          key: apt-lua5.1-ubuntu-2404-${{ runner.arch }}-${{ hashFiles('tiger-team/.github/scripts/install-apt.sh') }}
       - name: Install Lua for the addon build
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends lua5.1
+        working-directory: tiger-team
+        run: sh .github/scripts/install-apt.sh "$RUNNER_TEMP/apt" lua5.1
       - name: Install the pinned Go toolchain
         working-directory: tiger-team
         run: sh .github/scripts/install-go.sh
@@ -162,6 +168,9 @@ jobs:
             ''|/*) ;;
             *) export WINDOWS_SIGN_CA_FILE="$PWD/$WINDOWS_SIGN_CA_FILE" ;;
           esac
+          if [ "$signing_mode" = azure ] || [ "$signing_mode" = pfx ]; then
+            sudo apt-get update -q
+          fi
           if [ "$signing_mode" = azure ]; then
             jsign_deb="$RUNNER_TEMP/jsign_7.7_all.deb"
             curl -fsSL --retry 3 -o "$jsign_deb" https://github.com/ebourg/jsign/releases/download/7.7/jsign_7.7_all.deb

@@ -28,7 +28,7 @@
       "tools/conformance/src/verdict.ts",
       "tools/conformance/src/authority-matrix.ts"
     ],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "--project", "verify/tsconfig.conformance.json"],
+    ["npm", "run", "typecheck"],
     ["npm", "run", "check:specs"],
     ["node", "--test", "apps/bot/test/conformance.test.ts", "apps/bot/test/cartridge-removal.test.ts", "tools/conformance/test/vectors.test.ts", "apps/bot/test/authority-profile.test.ts"],
     ["python3", "-m", "unittest", "discover", "-s", ".github/scripts", "-p", "test_*.py"],

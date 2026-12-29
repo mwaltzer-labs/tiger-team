@@ -44,13 +44,7 @@
       "apps/bot/src/domain/raid-commands.ts",
       "apps/bot/src/domain/member-commands.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.signup-reminders.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

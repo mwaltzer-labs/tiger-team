@@ -7,6 +7,8 @@ import { after, test } from "node:test";
 
 const RUNNER = new URL("../../../verify/run.sh", import.meta.url);
 
+const TEST_COUNTER = new URL("../../../tools/shared/run-counted-node-test.mjs", import.meta.url);
+
 const REPO = new URL("../../../", import.meta.url);
 
 type SpecFile = readonly [family: string, text: string];
@@ -35,7 +37,9 @@ function repo(...files: SpecFile[]) {
   const root = mkdtempSync(join(tmpdir(), "verify-runner-"));
   roots.push(root);
   mkdirSync(join(root, "verify"));
+  mkdirSync(join(root, "tools", "shared"), { recursive: true });
   copyFileSync(RUNNER, join(root, "verify", "run.sh"));
+  copyFileSync(TEST_COUNTER, join(root, "tools", "shared", "run-counted-node-test.mjs"));
 
   for (const name of ["first", "second"]) {
     writeFileSync(
@@ -918,4 +922,26 @@ test("manifests reject duplicate JSON object keys while allowing sibling keys an
   const valid = run(repo(["clean", validRaw]), "--dry-run", "clean");
 
   assert.equal(valid.status, 0, valid.stderr);
+});
+
+test("shared counted node test runner passes on matching tests and fails on zero matches", () => {
+  const root = repo();
+  const counterScript = join(root, "tools", "shared", "run-counted-node-test.mjs");
+
+  const passRun = spawnSync(
+    process.execPath,
+    [counterScript, "--test-name-pattern=first", join(root, "first.check.mjs")],
+    { cwd: root, encoding: "utf8", env: cleanEnv({}) },
+  );
+
+  assert.equal(passRun.status, 0, passRun.stdout + passRun.stderr);
+
+  const zeroRun = spawnSync(
+    process.execPath,
+    [counterScript, "--test-name-pattern=never_matches_anything", join(root, "first.check.mjs")],
+    { cwd: root, encoding: "utf8", env: cleanEnv({}) },
+  );
+
+  assert.equal(zeroRun.status, 1, zeroRun.stdout + zeroRun.stderr);
+  assert.match(zeroRun.stderr, /matched zero passing tests/u);
 });

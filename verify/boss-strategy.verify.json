@@ -71,13 +71,7 @@
       "apps/bot/src/capabilities/warcraftlogs.ts",
       "apps/bot/test/officer-draft-capabilities.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.boss-strategy.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

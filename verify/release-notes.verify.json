@@ -15,7 +15,7 @@
   ],
   "checks": [
     ["npm", "run", "lint", "--", "apps/bot/src/release-notes.ts", "apps/bot/src/changelog.ts", "apps/bot/src/maintenance-post.ts", "apps/bot/src/discord-rest.ts", "apps/bot/src/channel-guide.ts", "apps/bot/src/loot-board.ts", "apps/bot/src/welcome-board.ts", "apps/bot/test/changelog.test.ts", "apps/bot/test/changelog-recovery.test.ts", "apps/bot/test/loot-transparency.test.ts", "apps/bot/test/maintenance-post.test.ts", "apps/bot/test/raid-tools-guide.test.ts", "apps/bot/test/professions-guide.test.ts", "apps/bot/test/welcome-board.test.ts"],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "--project", "verify/tsconfig.release-notes.json"],
+    ["npm", "run", "typecheck"],
     ["node", "--test", "apps/bot/test/changelog.test.ts", "apps/bot/test/changelog-recovery.test.ts", "apps/bot/test/loot-transparency.test.ts", "apps/bot/test/maintenance-post.test.ts", "apps/bot/test/raid-tools-guide.test.ts", "apps/bot/test/professions-guide.test.ts", "apps/bot/test/welcome-board.test.ts"]
   ]
 }

@@ -59,13 +59,7 @@
       "apps/bot/src/capabilities/command-types.ts",
       "apps/bot/src/capabilities/discord-id.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.bot-command-discovery.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

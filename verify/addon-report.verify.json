@@ -11,7 +11,7 @@
   ],
   "checks": [
     ["npm", "run", "lint", "--", "apps/bot/src/addon-report.ts", "apps/bot/src/alert-webhook.ts", "apps/bot/src/bot-requests.ts", "apps/bot/src/bot-history.ts", "apps/bot/src/discord-standby.ts", "apps/bot/test/addon-report.test.ts", "apps/bot/test/addon-report-text.test.ts", "apps/bot/test/bot-requests.test.ts", "apps/bot/test/discord-standby.test.ts", "apps/relay/src/main.ts", "apps/relay/test/gateway.test.ts", "packages/core/src/discord-gateway.ts"],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "-p", "verify/tsconfig.addon-report.json"],
+    ["npm", "run", "typecheck"],
     ["node", "--test", "apps/bot/test/addon-report.test.ts", "apps/bot/test/addon-report-text.test.ts", "apps/relay/test/gateway.test.ts", "apps/bot/test/discord-standby.test.ts", "apps/bot/test/bot-requests.test.ts", "apps/bot/test/alert-webhook.test.ts", "apps/bot/test/core/data.test.ts"]
   ]
 }

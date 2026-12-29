@@ -8,7 +8,7 @@
     "apps/bot/test/d-parity.ts, apps/bot/test/d0-parity-base.test.ts, and apps/bot/test/d7-parity-base.test.ts pin countD1 counts, ordered Discord calls, outcomes, and member and officer agentToolDefinitions hashes for parity paths P1 through P11 through real entry points.",
     "spec/lifecycle/ holds six bounded TLA-ts models (post-once, job, work-order, event-delivery, signup-obligation, admin-operation) that import the real lifecycle modules directly, stay below 100,000 distinct states, satisfy every exported rule with zero skipped exports, and map each action and state-count floor in spec/lifecycle/README.md. The job model tracks the row ID, models one bounded discard-and-recreate of a row, refuses every write of a consumer that holds another row ID, and checks that a worker that released its own claim can still settle a terminal failure (terminalSettles).",
     "tools/lifecycle-models/run.ts verifies that spec/lifecycle/*.tla.ts matches EXPECTED_MODELS, runs all six models with -noGenerateSpecTE, enforces exit 0, zero skipped exports, exported README rules, state-count floors, and a 120 s per-model limit, and checks that every mutation in tools/lifecycle-models/mutations.json exits 12 on its expectedInvariant with a nonempty counterexample trace inside a temporary directory without writing into the checkout. tools/lifecycle-models/run.test.ts checks that a failing model, a skipped export, a missing README rule export, a below-floor model, a mismatched or trace-less mutation exit 12, and a directory-vs-inventory mismatch all fail the runner.",
-    "Changes under packages/core/src/lifecycle/, spec/lifecycle/, tools/lifecycle-models/, verify/lifecycle-models.verify.json, verify/tsconfig.lifecycle-models.json, and the root and core package manifests and the lock file select the CI models job in .github/scripts/ci_scope.py, which runs bash verify/run.sh lifecycle-models. Other changes skip that job. The CI verify job skips this family in both cases. The nightly workflow runs it with every other family.",
+    "Changes under packages/core/src/lifecycle/, spec/lifecycle/, tools/lifecycle-models/, verify/lifecycle-models.verify.json, and the root and core package manifests and the lock file select the CI models job in .github/scripts/ci_scope.py, which runs bash verify/run.sh lifecycle-models. Other changes skip that job. The CI verify job skips this family in both cases. The nightly workflow runs it with every other family.",
     "docs/lifecycles.md records the lifecycle module shape, the TLA-ts model rules, the decision rule for when to use a state machine, and the list of lifecycles without a machine and each reason."
   ],
   "checks": [
@@ -35,7 +35,7 @@
       "apps/bot/test/d0-parity-base.test.ts",
       "apps/bot/test/d7-parity-base.test.ts"
     ],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "--project", "verify/tsconfig.lifecycle-models.json"],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

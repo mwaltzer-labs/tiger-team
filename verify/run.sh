@@ -3,7 +3,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Run from the project Nix shell: nix develop --command bash verify/run.sh [--dry-run] [--skip-covered] [--addon-job] [--jobs N] [--report PATH] [--shard LABEL] [--command-timeout SECONDS] [family ...]
 exec python3 - "$@" <<'PY'
-import base64
 import json
 import os
 import re
@@ -85,36 +84,8 @@ VITEST_RE = re.compile(r"(?:^|[\s'\"`(/;&|])vitest(?:\.[cm]?js)?(?=$|[\s'\"`;&|]
 # Node exits 0 and emits a file-level test:pass (no entryFile, name is the
 # relative or absolute file path) when a filtered node --test run matches zero
 # tests, so the text summary still shows "tests 1". Count only real test cases
-# through an inline reporter so verify/run.sh stays one self-contained file.
-TEST_COUNTER_SOURCE = """
-import { resolve } from "node:path";
-
-export default async function* (source) {
-  let passed = 0;
-  let skipped = 0;
-  let todo = 0;
-  let sawSummary = false;
-  for await (const event of source) {
-    if (event.type === "test:summary") {
-      sawSummary = true;
-      continue;
-    }
-    if (event.type !== "test:pass") continue;
-    const data = event.data;
-    if (data.details?.type !== "test") continue;
-    if (!data.entryFile && typeof data.file === "string" && resolve(data.name) === resolve(data.file)) continue;
-    if (data.todo !== undefined && data.todo !== false) todo += 1;
-    else if (data.skip !== undefined && data.skip !== false) skipped += 1;
-    else passed += 1;
-  }
-  yield JSON.stringify({ passed, skipped, todo, sawSummary });
-}
-""".strip()
-
-TEST_COUNTER_URL = (
-    "data:text/javascript;base64,"
-    + base64.b64encode(TEST_COUNTER_SOURCE.encode("utf-8")).decode("ascii")
-)
+# through the shared reporter module in tools/shared/run-counted-node-test.mjs.
+TEST_COUNTER_URL = (Path.cwd() / "tools" / "shared" / "run-counted-node-test.mjs").resolve().as_uri()
 
 
 @cache
@@ -460,12 +431,16 @@ CI_COMMANDS = frozenset({
     ("npm", "run", "test:effect"),
     ("npm", "run", "test:tear"),
     ("npm", "run", "typecheck"),
+    ("npm", "run", "typecheck:effect"),
     ("npm", "run", "typecheck", "--workspace", "@tiger/agent"),
     ("npm", "run", "typecheck", "--workspace", "@tiger/site"),
+    ("node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "-p", "packages/core/tsconfig.build.json"),
+    ("node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "--project", "packages/core/tsconfig.build.json"),
     ("sh", "tools/coherence/check.sh"),
     ("sh", "addon/test/crafts-roundtrip.test.sh"),
     ("sh", "addon/test/work-orders-roundtrip.test.sh"),
     ("sh", "addon/test/ledger-roundtrip.test.sh"),
+    ("sh", "addon/test/gear-roundtrip.test.sh"),
     ("sh", "addon/test/diagnostics-roundtrip.test.sh"),
 })
 ADDON_CHECK = ("sh", "addon/check.sh")
@@ -476,6 +451,7 @@ CI_EXTRA_TEST_GLOBS = (
     "apps/site/src/lib/*.test.ts",
     "scripts/*.test.ts",
     "tools/oxlint/tiger/*.test.ts",
+    "tools/oxlint/anti-slop/**/*.test.ts",
 )
 NODE_TEST_FILTER_FLAGS = frozenset({"--test-name-pattern", "--test-skip-pattern", "--test-only"})
 NODE_TEST_VALUE_FLAGS = frozenset({"--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination"})
@@ -518,12 +494,6 @@ def ci_vitest_globs():
     except OSError:
         return ()
     return tuple(re.findall(r'"([^"]+\.effect\.test\.ts)"', text))
-
-
-@cache
-def ci_root_tsconfig_globs():
-    include = (read_json(Path("tsconfig.json")) or {}).get("include", [])
-    return tuple(item for item in include if isinstance(item, str))
 
 
 @cache
@@ -597,18 +567,6 @@ def covered_npm_lint(argv):
         return True
     resolved = existing_files(targets)
     return bool(resolved) and not path_is_ignored_by_lint(resolved)
-
-
-def covered_tsc_project(argv):
-    if len(argv) != 5 or argv[:3] != ("node", "node_modules/typescript-compiler/bin/tsc", "--noEmit") or argv[3] not in ("--project", "-p"):
-        return False
-    if argv[4] == "packages/core/tsconfig.build.json":
-        return True
-    config = read_json(Path(argv[4]))
-    entries = (config or {}).get("include")
-    if not config or config.get("extends") != "../tsconfig.json" or not isinstance(entries, list) or not entries:
-        return False
-    return all(isinstance(item, str) and matches_any(under("verify", item), ci_root_tsconfig_globs()) for item in entries)
 
 
 def covered_legendary_save(argv, env):
@@ -728,8 +686,6 @@ def covered_by_ci(family, argv, env, cwd, addon_job):
         if covered_unittest_discover(argv):
             return True
         if covered_go_uploader(argv):
-            return True
-        if covered_tsc_project(argv):
             return True
     if covered_vitest(argv, cwd):
         return True

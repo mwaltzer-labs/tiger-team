@@ -25,13 +25,7 @@
       "apps/bot/test/discord-read-failures.test.ts",
       "apps/bot/test/effect/discord-read-capabilities.effect.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.admin-failure-history.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

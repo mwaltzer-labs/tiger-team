@@ -9,7 +9,7 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "typecheck": "astro sync && node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+    "typecheck": "astro sync && node ../../node_modules/typescript-compiler/bin/tsc --noEmit -p tsconfig.json",
     "test": "node --test src/lib/*.test.ts",
     "check": "npm run typecheck && npm run typecheck:astro && npm test && npm run build",
     "typecheck:astro": "astro check"

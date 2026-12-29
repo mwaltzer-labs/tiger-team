@@ -55,13 +55,7 @@
       "apps/bot/test/agent-skills.test.ts",
       "apps/bot/test/core/professions-data.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.profession-forum.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

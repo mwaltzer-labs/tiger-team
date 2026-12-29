@@ -22,7 +22,7 @@
   ],
   "checks": [
     ["npm", "run", "lint", "--", "apps/bot/src/capabilities", "apps/bot/cartridges/auction-house.infra.ts", "apps/bot/src/cartridges/auction-house", "apps/bot/src/ah-commands.ts", "apps/bot/src/auction-house.ts", "apps/bot/src/auction-snapshot.ts", "apps/bot/src/blizzard-ah-client.ts", "apps/bot/src/game-lookup.ts", "apps/bot/src/auction-money.ts", "apps/bot/src/report-data.ts", "apps/bot/test/capability-contract.test.ts", "apps/bot/test/effect/capability-contract.effect.test.ts", "apps/bot/test/capability-imports.test.ts", "apps/bot/test/ah-commands.test.ts", "apps/bot/test/auction-house-cartridge.test.ts", "apps/bot/test/blizzard-ah.test.ts", "apps/bot/scripts/build-craft-items.ts", "apps/bot/test/craft-profit.test.ts"],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "-p", "verify/tsconfig.auction-capabilities.json"],
+    ["npm", "run", "typecheck"],
     ["node", "--test", "apps/bot/test/capability-contract.test.ts", "apps/bot/test/craft-profit.test.ts", "apps/bot/test/capability-imports.test.ts", "apps/bot/test/ah-commands.test.ts", "apps/bot/test/auction-house-cartridge.test.ts", "apps/bot/test/blizzard-ah.test.ts", "apps/bot/test/lookup-reads.test.ts", "apps/bot/test/report-data.test.ts", "apps/bot/test/card-composer.test.ts", "apps/bot/test/discord-report.test.ts", "apps/bot/test/report-image.test.ts", "apps/bot/test/agent-tools-api.test.ts", "apps/bot/test/capability-tools.test.ts"],
     ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "tools/vitest.effect.config.ts", "apps/bot/test/effect/capability-contract.effect.test.ts"]
   ]

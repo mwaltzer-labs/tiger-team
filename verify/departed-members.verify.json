@@ -37,13 +37,7 @@
       "apps/bot/test/effect/agent-guild-facts.effect.test.ts",
       "apps/bot/test/discord-format.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.departed-members.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

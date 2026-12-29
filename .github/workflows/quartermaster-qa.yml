@@ -16,8 +16,13 @@ jobs:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
         with:
           persist-credentials: false
+      - name: Restore the lua5.1 package
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt
+          key: apt-lua5.1-ubuntu-2404-${{ runner.arch }}-${{ hashFiles('.github/scripts/install-apt.sh') }}
       - name: Install Lua 5.1
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends lua5.1
+        run: sh .github/scripts/install-apt.sh "$RUNNER_TEMP/apt" lua5.1
       # The history is a small file of numbers from earlier nights. A missing
       # or damaged file only removes the trend from the summary.
       - name: Restore the performance history
@@ -60,7 +65,11 @@ jobs:
   # (verify/run.sh --skip-covered). A failure here fails the nightly run.
   verify:
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     env:
       CI: "true"
     steps:
@@ -90,15 +99,28 @@ jobs:
         if: steps.nix-node-modules.outputs.cache-hit != 'true' || steps.nix-coherence-node-modules.outputs.cache-hit != 'true'
         working-directory: tiger-team
         run: nix develop --command npm run setup
-      - name: Run every verify family
+      - name: Run verify shard
         working-directory: tiger-team
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
         run: |
           families=()
+          all_families=()
           for spec in verify/*.verify.json; do
             spec=${spec#verify/}
-            families+=("${spec%.verify.json}")
+            all_families+=("${spec%.verify.json}")
           done
+          weights_file=$(mktemp)
+          printf '%s\n' '{"lifecycle-models":120,"lint-fence":95,"events":90,"legendary-chains":60,"addon-diagnostics":35,"quartermaster-qa":35,"member-chat-tools":35,"warcraftlogs":35,"agent-usage-eval":35,"chat-parity":30,"infra-contract":30,"tear":30,"coherence":30,"ci-performance":25,"discord-transport":25,"architecture":20,"guild-work-orders":20,"addon-crafts":20}' > "$weights_file"
+          while IFS= read -r family; do
+            if [ -n "$family" ]; then families+=("$family"); fi
+          done < <(
+            python3 -I .github/scripts/ci_shards.py allocate --shards "$SHARDS" --weights "$weights_file" "${all_families[@]}" \
+              | python3 -c 'import json, os, sys; print("\n".join(json.load(sys.stdin)[int(os.environ["SHARD"])]))'
+          )
+          rm -f "$weights_file"
           status=0
           nix develop --command bash verify/run.sh --jobs 2 "${families[@]}" || status=$?
-          echo "verify took ${SECONDS} s" >> "$GITHUB_STEP_SUMMARY"
+          echo "verify shard $((SHARD + 1))/$SHARDS took ${SECONDS} s" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"

@@ -13,8 +13,9 @@
     "setup": "npm ci && npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund",
     "lint": "node tools/oxlint/tiger/ratchet.ts",
     "check:resolved": "node tools/oxlint/tiger/resolved.ts",
-    "typecheck": "node node_modules/typescript-compiler/bin/tsc --noEmit",
+    "typecheck": "node node_modules/typescript-compiler/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tiger.tsbuildinfo",
     "typecheck:effect": "effect-tsgo tsrs --noEmit -p tsconfig.json && npm run types --workspace @tiger/agent && effect-tsgo tsrs --noEmit -p apps/agent/tsconfig.json && effect-tsgo tsrs --noEmit -p tools/oxlint/tiger/tsconfig.json",
+    "check:upgrade": "node scripts/check-upgrade.ts",
     "check:docs": "node scripts/check-docs.ts",
     "check:public-hygiene": "node scripts/public-hygiene.ts",
     "garden:check": "node scripts/garden-check.ts",
@@ -30,7 +31,7 @@
     "test:effect": "vitest run --config tools/vitest.effect.config.ts",
     "build": "node node_modules/typescript-compiler/bin/tsc -p packages/core/tsconfig.build.json",
     "build:site": "npm run build --prefix apps/site",
-    "check": "npm run lint && npm run typecheck && npm run typecheck:effect && npm run typecheck --workspace @tiger/site && npm run typecheck:astro --workspace @tiger/site && npm test && npm run test:effect && npm run test:tear && npm run check:specs && npm test --workspace @tiger/site && npm run build && npm run typecheck --workspace @tiger/agent && npm test --workspace @tiger/agent",
+    "check": "npm run types --workspace @tiger/agent && npm run lint && npm run typecheck:effect && npm run typecheck --workspace @tiger/site && npm run typecheck:astro --workspace @tiger/site && npm test && npm run test:effect && npm run test:tear && npm run check:specs && npm test --workspace @tiger/site && npm run build && npm test --workspace @tiger/agent",
     "e2e": "npm run e2e --workspace @tiger/bot"
   },
   "dependencies": {

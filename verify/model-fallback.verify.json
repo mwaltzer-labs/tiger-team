@@ -38,13 +38,7 @@
       "--workspace",
       "@tiger/agent"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.patchbot-sources.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "npm",
       "run",

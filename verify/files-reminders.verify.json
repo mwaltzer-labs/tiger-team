@@ -85,13 +85,7 @@
       "apps/bot/test/look-capabilities.test.ts",
       "apps/bot/test/effect/look-capabilities.effect.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.files-reminders.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

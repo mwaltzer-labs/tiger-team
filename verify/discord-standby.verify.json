@@ -41,13 +41,7 @@
       "apps/bot/test/changelog.test.ts",
       "apps/bot/alchemy.run.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.discord-standby.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

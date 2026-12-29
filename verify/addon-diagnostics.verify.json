@@ -19,7 +19,7 @@
     ["sh", "addon/test/diagnostics-roundtrip.test.sh"],
     ["lua", "addon/test/store.test.lua"],
     ["lua", "addon/test/raidtools.test.lua"],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "-p", "verify/tsconfig.addon-diagnostics.json"],
+    ["npm", "run", "typecheck"],
     ["lua", "addon/test/client.test.lua", "addon/TigerQuartermaster"],
     ["go", "-C", "tools/qm-uploader", "vet", "./internal/diagnostics", "./internal/api", "./internal/installer", "./internal/app"],
     ["go", "-C", "tools/qm-uploader", "test", "-run", "TestVersionChangesWithTheCode", "."],

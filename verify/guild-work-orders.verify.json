@@ -127,13 +127,7 @@
       "apps/bot/test/agent-discovery.test.ts",
       "apps/bot/test/effect/agent-discovery.effect.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.guild-work-orders.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

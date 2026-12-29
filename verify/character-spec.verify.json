@@ -52,13 +52,7 @@
       "apps/bot/test/agent-tools-api.test.ts",
       "apps/bot/test/core/data.test.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.character-spec.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

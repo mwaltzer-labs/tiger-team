@@ -1,8 +1,0 @@
-{
-  "extends": "../tsconfig.json",
-  "include": [
-    "../apps/bot/src/survey-forum.ts",
-    "../apps/bot/test/survey-forum.test.ts",
-    "../apps/bot/src/cloudflare-workflows.d.ts"
-  ]
-}

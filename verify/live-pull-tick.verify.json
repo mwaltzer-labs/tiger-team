@@ -17,7 +17,7 @@
   ],
   "checks": [
     ["npm", "run", "lint", "--", "apps/bot/alchemy.run.ts", "apps/bot/src/index.ts", "apps/bot/test/scheduled.test.ts", "apps/bot/test/live-tick-load.test.ts", "apps/bot/test/live-watch.test.ts", "apps/bot/test/live-pull-fixture.ts", "apps/bot/src/live-pulls.ts"],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "--project", "verify/tsconfig.live-pull-analysis.json"],
+    ["npm", "run", "typecheck"],
     ["node", "--test", "apps/bot/test/scheduled.test.ts", "apps/bot/test/live-tick-load.test.ts", "apps/bot/test/live-pulls.test.ts", "apps/bot/test/live-watch.test.ts"],
     ["node", "--test", "--test-name-pattern", "numbered migrations create the complete D1 schema and approved raid tables", "apps/bot/test/core/data.test.ts"]
   ]

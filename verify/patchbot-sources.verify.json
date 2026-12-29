@@ -29,13 +29,7 @@
       "apps/bot/test/fake-discord/api.ts",
       "apps/bot/test/stage.e2e.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.patchbot-sources.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",

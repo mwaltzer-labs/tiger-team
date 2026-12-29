@@ -346,13 +346,7 @@
       "apps/bot/src/capabilities/poll.ts",
       "apps/bot/src/capabilities/event-posts.ts"
     ],
-    [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "verify/tsconfig.events.json"
-    ],
+    ["npm", "run", "typecheck"],
     [
       "node",
       "--test",
