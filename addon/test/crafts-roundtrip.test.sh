@@ -209,6 +209,11 @@ const env = {
 const server = createServer(async (req, res) => {
   try {
     const path = new URL(req.url, "https://tigerteam.gg").pathname;
+    // Older servers do not expose the sync bundle yet; 404 falls back to the individual routes.
+    if (req.method === "GET" && path === "/api/addon/sync-bundle") {
+      res.writeHead(404, { "Content-Type": "application/json" }).end('{"error":"not_found"}');
+      return;
+    }
     // The member sync also asks for boss strategies, the guild calendar and the loot ledger. They are not part of this test,
     // and the sync ignores a failed fetch of each.
     if (req.method === "GET" && (path === "/api/addon/strategies" || path === "/api/addon/calendar" || path === "/api/addon/ledger")) {

@@ -279,10 +279,10 @@ func TestRenderMalformedUTF8MatchesJSONParity(t *testing.T) {
 func TestRenderCollidingInvalidUTF8MapKeysMatchesJSONParity(t *testing.T) {
 	now := time.Unix(1795651210, 0)
 	collidingMana := map[string]int{
-		"A\xfe":            11,
-		"A\xff":            22,
+		"A\xfe":             11,
+		"A\xff":             22,
 		"A\xf0\x9f\x98\x80": 33,
-		"B":                44,
+		"B":                 44,
 	}
 	pull := Pull{
 		Boss:       "Patchwerk",
