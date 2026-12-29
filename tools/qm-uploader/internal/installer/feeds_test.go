@@ -736,9 +736,19 @@ func TestFeedRejectsInvalidUTF8LedgerKeysAndConflictingDuplicateAwardsTotal(t *t
 			raw:   strings.Replace(releaseLedger, `"awards_total":0`, `"Awards_Total":"bad","awards_total":0`, 1),
 		},
 		{
+			name:  "negative awards_total shadowed by case-folded Awards_Total",
+			slice: "ledger",
+			raw:   strings.Replace(releaseLedger, `"awards_total":0`, `"awards_total":-1,"Awards_Total":0`, 1),
+		},
+		{
 			name:  "conflicting duplicate strategies schema",
 			slice: "strategies",
 			raw:   strings.Replace(strategyBody(strategyRevision, "Fire"), `"schema":1`, `"schema":"bad","schema":1`, 1),
+		},
+		{
+			name:  "invalid strategies shadowed by case-folded Strategies",
+			slice: "strategies",
+			raw:   strings.Replace(strategyBody(strategyRevision, "Fire"), `"strategies":[{`, `"strategies":[{"id":0}],"Strategies":[{`, 1),
 		},
 	}
 

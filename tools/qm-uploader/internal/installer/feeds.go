@@ -144,7 +144,8 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 				if err := ledgerdata.Validate(raw); err != nil {
 					return out, err
 				}
-			} else if err := ledgerdata.ValidateValue(value); err != nil {
+			}
+			if err := ledgerdata.ValidateValue(value); err != nil {
 				return out, err
 			}
 			value["generated_at"] = now.Unix()
@@ -153,7 +154,8 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 				if err := strategydata.Validate(raw); err != nil {
 					return out, err
 				}
-			} else if err := strategydata.ValidateValue(value); err != nil {
+			}
+			if err := strategydata.ValidateValue(value); err != nil {
 				return out, err
 			}
 			value["generated_at"] = now.Unix()
