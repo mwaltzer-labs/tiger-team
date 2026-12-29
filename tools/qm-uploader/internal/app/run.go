@@ -251,7 +251,7 @@ func (a *App) tick(ctx context.Context, rs *runState, refresh time.Duration) (re
 // syncLedger writes LedgerData.lua, the loot lists that every member may read, on a full pass. The lists are optional: a fault
 // goes to the log file once and never changes the state of the loot upload.
 func (a *App) syncLedger(ctx context.Context, rs *runState, c *api.Client, wowPath string, now time.Time) {
-	if wowPath == "" {
+	if wowPath == "" || a.memberLedger(wowPath) {
 		return
 	}
 

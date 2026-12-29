@@ -290,6 +290,7 @@ func (i *Installer) ensureSlots(clients []string) {
 	for _, client := range clients {
 		if _, err := os.Stat(filepath.Join(client, "Interface", "AddOns")); err == nil {
 			_ = update.EnsureSlots(client, slotSeed(client))
+			_ = update.EnsureSyncSlots(client, []byte(calendarPlaceholder))
 		}
 	}
 }
@@ -402,14 +403,13 @@ func (i *Installer) keepKey(key string, clients []string, withUploader bool) err
 	// The binding of the same key is not ended here, so it is not named.
 	withdrawal.Bound = ""
 	targets := appendUnique(slices.Clone(clients), i.knownClients(previous))
-	if err := i.clearOrderWithdrawals(targets, &state, withdrawal, true); err != nil {
-		return fmt.Errorf("could not withdraw the old work order inboxes: %w", err)
-	}
+	clearErr := i.clearOrderWithdrawals(targets, &state, withdrawal, true)
 	if previous.UpdateKey != "" && previous.UpdateKey != key {
 		// The calendar file and the courier slots hold signups and receipts of the old key.
-		if err := i.withdrawCalendar(targets, false); err != nil {
-			return fmt.Errorf("could not clear the old calendar data: %w", err)
-		}
+		clearErr = errors.Join(clearErr, i.withdrawCalendar(targets, true))
+	}
+	if clearErr != nil {
+		return fmt.Errorf("could not withdraw the old member files: %w", clearErr)
 	}
 	if err := i.Store.SaveInstaller(config.InstallerConfig{WithUploader: withUploader, UpdateKey: key, InstallName: i.InstallName, WoWPath: i.WoWPath}); err != nil {
 		return fmt.Errorf("could not save the update key: %w", err)

@@ -122,9 +122,14 @@ func (i *Installer) syncCalendar(ctx context.Context, c *api.Client, w *watcher,
 		// receipt waits for this read even when the clock went back.
 		state.RetryAt, state.SnapshotAt = time.Time{}, time.Time{}
 	}
+	fromBundle, feedErr := i.syncFeeds(ctx, c, w, orders, &state, now, full || settled)
+	if errors.Is(feedErr, errCalendarRevoked) {
+		return errors.Join(feedErr, i.dropCalendarSnapshot(&state))
+	}
+	sendErr = errors.Join(sendErr, feedErr)
 	retryDue := !state.RetryAt.IsZero() && !now.Before(state.RetryAt)
 	// A state with no written revision (a new binding, or a failed write) writes the file and the slots again.
-	if full || settled || retryDue || (len(state.Snapshot) != 0 && (changed || state.Revision == "")) {
+	if !fromBundle && (full || settled || retryDue || (len(state.Snapshot) != 0 && (changed || state.Revision == ""))) {
 		refreshed, refreshErr := i.refreshCalendar(ctx, c, w, &state, now, full || settled || retryDue)
 		changed = changed || refreshed
 		sendErr = errors.Join(sendErr, refreshErr)
@@ -140,7 +145,9 @@ func (i *Installer) syncCalendar(ctx context.Context, c *api.Client, w *watcher,
 
 // dropCalendarSnapshot forgets the snapshot after the server refused the key, so no later pass writes it again.
 func (i *Installer) dropCalendarSnapshot(state *config.CalendarState) error {
-	state.Snapshot, state.Revision, state.ReceiptsRevision, state.LastError = nil, "", "", "unauthorized"
+	cleared := config.NewCalendarState(state.KeyID)
+	cleared.Seq, cleared.LastError = state.Seq, "unauthorized"
+	*state = cleared
 	return i.Store.SaveCalendarState(*state)
 }
 
@@ -465,13 +472,13 @@ func (i *Installer) withdrawCalendar(clients []string, revoked bool) error {
 			old, _ := readCalendarData(filepath.Join(wow.AddonDir(client), calendarDataFile))
 			state.Seq = max(state.Seq, calendarFloor(client, old))
 		}
-		if revoked && (len(state.Snapshot) != 0 || state.Revision != "" || state.ReceiptsRevision != "") {
+		if revoked && (len(state.Snapshot) != 0 || state.Revision != "" || state.ReceiptsRevision != "" || len(state.Receipts) > 0 || len(state.Queued) > 0) {
 			err = i.dropCalendarSnapshot(&state)
 		} else if state.Seq > previous {
 			err = i.Store.SaveCalendarState(state)
 		}
 	}
-	return errors.Join(err, clearCalendarClients(clients))
+	return errors.Join(err, clearCalendarClients(clients), i.clearFeeds(clients))
 }
 
 // clearCalendarFiles replaces CalendarData.lua of each known client with comments only. The file holds the signups and

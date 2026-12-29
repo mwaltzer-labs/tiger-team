@@ -81,6 +81,8 @@ func TestUploaderUsesTheMemberKeyForOneClientAndWithdrawsOn401(t *testing.T) {
 		switch path := r.URL.Path; {
 		case path == "/api/addon/raider-latest", strings.HasPrefix(path, "/downloads/"):
 			updates.srv.Config.Handler.ServeHTTP(w, r)
+		case path == "/api/addon/sync-bundle":
+			http.NotFound(w, r)
 		case path == "/api/addon/strategies":
 			_, _ = w.Write([]byte(strategyBody(strategyRevision, "Kael")))
 		case strings.HasPrefix(path, "/api/addon/orders"), path == "/api/addon/calendar":

@@ -5,7 +5,7 @@ current, and sends the addon's loot records to the bot. You do not use CurseForg
 
 The WoW addon cannot use the network. It saves its records to a file when you log out or reload the UI. The uploader reads
 that file, sends the new records, and writes the answer (the characters, the ledgers, the prized list) back into the addon
-folder. The game reads the answer at the next login or reload.
+folder. The game reads the files at login or reload. A compatible addon can also load updates during play.
 
 Raiders do not use the uploader. They use the installer, `qm-installer` (see "Raider installer" below). The contract between
 the addon, the uploader and the bot is in [`addon/SYNC.md`](../../addon/SYNC.md). `qm-uploader --help` lists every command.
@@ -52,21 +52,82 @@ Then select one command.
   Use your own Discord account. The officer link alone cannot read your member data.
 
 Both commands stop the separate installer watcher and remove its login entry.
-The uploader checks the addon and writes the loot lists and combat recap once.
-The member key gives access to the calendar, six calendar slots, work orders,
-guild crafts, and boss strategies. Member sync also sends your eligible craft, talent, and gear scans.
-The officer token stays separate. Only the officer sync can send loot events.
+The uploader checks the addon and writes the combat recap. Member sync downloads guild data and your private reports.
+It sends eligible craft, talent, and gear scans. Only the officer link can send loot events and designated bank stock.
 
 Run `qm-uploader sync` for a manual refresh. Otherwise the uploader checks saved files every three seconds
-and refreshes all data about every 15 minutes. Restart WoW once after you add the calendar slots.
-After that, use `/reload` to save changes or load new data.
+and does a full refresh about every 15 minutes. It checks for changed feeds about once a minute.
+Restart WoW once after installation so the game can find the courier folders.
+Log out or use `/reload` to save outgoing changes.
 Work orders normally bind automatically. For manual pairing, use `qm-uploader orders bind INSTALL_ID`.
 Use `qm-uploader orders export-string` for the results.
 
 Run `qm-uploader status` to check both links. If the server refuses the member key, run
 `qm-uploader member link` again. To remove only the member link, run `qm-uploader member forget`.
-This revokes the member key and clears the private inbox and calendar files.
+This revokes the member key and clears private files, including the inbox and both sets of courier slots.
 If the server cannot confirm removal, the command keeps the link so you can try again.
+
+## Receive updates during play
+
+The installer and the uploader with a member link use `GET /api/addon/sync-bundle?seq=N`.
+The first request uses zero. Later requests use the last saved server sequence and send `If-None-Match` only for the same query.
+If a feed is unavailable, the companion keeps the last good copy.
+A 304 uses no slot unless a new command receipt needs delivery. An older server can still supply the separate feeds.
+
+The companion creates `TigerTeamSyncSlot1` through `TigerTeamSyncSlot12` before WoW starts.
+Each folder is a LoadOnDemand addon. A compatible reader can load each folder once per session.
+The companion uses empty slots first. Then it replaces the oldest update on disk.
+If WoW has loaded all twelve, reload the interface to read the persistent files.
+The six `TigerTeamCalSlot` folders still carry identical copies of the calendar for older readers.
+
+Each new slot sets `TigerQuartermasterSync` in `Data.lua`. The table has `schema = 1`,
+a local `seq`, the separate `server_seq`, `slices`, `binding_id`, and `receipts`.
+Apply only a higher local sequence. Keep each slice that is absent from an update.
+The local sequence can reach 9007199254740991. It never wraps.
+The companion saves the local sequence before it writes the files and advances the server cursor after all clients succeed.
+
+| Slice | Persistent file | Lua name or format |
+| --- | --- | --- |
+| calendar | `CalendarData.lua` | `TigerQuartermasterCalendar` |
+| orders | Bound account inbox | `payload` in the existing `QMWO1` format and `binding_epoch` |
+| strategies | `StrategyData.lua` | `TigerQuartermasterStrategies` |
+| ledger | `LedgerData.lua` | `TigerQuartermasterLedgerData` |
+| bounties | `BountyData.lua` | `TigerQuartermasterBountyData` |
+| market | `MarketData.lua` | `TigerQuartermasterMarketData` |
+| coach | `CoachData.lua` | `TigerQuartermasterCoachData` |
+| news | `NewsData.lua` | `TigerQuartermasterNewsData` |
+| lockouts | `LockoutData.lua` | `TigerQuartermasterLockoutData` |
+| guild_bank | `GuildBankData.lua` | `TigerQuartermasterGuildBankData` |
+
+The ledger includes personal attendance and loot incidents. A member key refusal (HTTP 401), a key change,
+or a confirmed `forget` clears the private files and snapshots. The companion keeps the public market and news files.
+It keeps sequence numbers and withdrawal markers to prevent old data from returning.
+
+## Send saved commands
+
+Use the current work order binding. In `TigerQuartermasterDB`, each command table has `v = 1`, `binding_id`,
+and a `queue` of up to 16 entries. Each entry needs an immutable `id` and an `op`.
+Use a different ID across all four tables. Use 1 to 80 letters, digits, underscores or hyphens.
+The companion sends the ID as `command_id` for member actions. It saves receipts on the PC.
+A slot maps each settled ID to `applied` or `refused` in `receipts`. Check the binding before using a receipt or order.
+
+| Table | Operation | Other fields |
+| --- | --- | --- |
+| `bounties` | `add_goal` | `goal` |
+| `bounties` | `clear_goal` | None |
+| `bounties` | `claim_spot` | `run_id`, `role` (`tank` or `healer`) |
+| `bounties` | `complete_run` | `run_id` |
+| `strategies` | `mark_boss_ready` | `raid_id`, `boss` |
+| `ledger` | `set_my_character_spec` | `character_id`, `version`, `spec`, optional `role` |
+| `guild_bank` | `stock` | `character`, `designated = true`, `reagents` with `item_id` and `count` |
+
+Submit a spec change before the lock. Use the version from the current profile.
+The linked uploader sends bank stock with the officer token only. The bank route replaces the designated snapshot.
+It accepts only the three stock fields. The command ID stays on the PC. Personal alt bags and reagent tables stay local.
+
+Save resistance sets with a new `scanned_at` time in the character's `gear.own` observation.
+The optional `resistance_sets` list has up to 12 unique names. Each entry has `name`, `fire`, `nature`, `frost`,
+and `shadow`. Use integers from 0 through 2000. An empty list clears the sets. Omit the field to keep them.
 
 ## Import a raid from another PC
 
@@ -163,7 +224,7 @@ withdrawal. Your private search keeps its scans. The officer archive can keep ol
   the watcher, and removes the key, state, shortcut and installer copy. It keeps the addon. If the server is unavailable, it
   changes nothing and keeps the key for another attempt.
 
-Both programs check file size and SHA-256 before they update. Addon updates keep `Data.lua` and `CraftsData.lua`.
+Both programs check file size and SHA-256 before they update. Addon updates keep the generated data files.
 
 ## Build (for developers)
 

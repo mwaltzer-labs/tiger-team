@@ -41,13 +41,15 @@ const (
 var errSaveChanged = errors.New("the saved addon file changed during sync")
 
 type watcher struct {
-	key         string
-	wowPath     string
-	clients     []string
-	files       []string
-	previous    map[string]config.FileSignature
-	badSaves    map[string]config.FileSignature
-	nextRefresh time.Time
+	nextFeed          time.Time
+	bundle, allowBank bool
+	key               string
+	wowPath           string
+	clients           []string
+	files             []string
+	previous          map[string]config.FileSignature
+	badSaves          map[string]config.FileSignature
+	nextRefresh       time.Time
 	// identitySeen is the save that the automatic binding last checked, and
 	// identityAnswers what the server last said about each character, owned or
 	// not. Both belong to the member key in identityKey. None is saved: a
@@ -83,6 +85,7 @@ type watcher struct {
 // that is not an account of the addon. err is set when the outbox could not be
 // read as a whole; the outbox then holds what came before the part that failed.
 type installRead struct {
+	feeds  []feedCommand
 	digest [sha256.Size]byte
 	outbox orders.Outbox
 	err    error

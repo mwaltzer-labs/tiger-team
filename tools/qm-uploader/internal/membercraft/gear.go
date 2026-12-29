@@ -33,9 +33,10 @@ type gearRow struct {
 
 // gearOperation is one row of the gear sync (addon/SYNC.md, "Gear sync"): the worn items of one character.
 type gearOperation struct {
-	Character string    `json:"character"`
-	At        int64     `json:"scanned_at"`
-	Rows      []gearRow `json:"rows"`
+	Character      string            `json:"character"`
+	At             int64             `json:"scanned_at"`
+	Rows           []gearRow         `json:"rows"`
+	ResistanceSets *[]map[string]any `json:"resistance_sets,omitempty"`
 }
 
 // readGear reads gear.own for confirmed guild members only: one row for each character. A row that breaks a rule is
@@ -65,6 +66,32 @@ func decodeGear(owner string, fields map[any]lua.Span) (gearOperation, bool) {
 		}
 		last = row.Slot
 		op.Rows = append(op.Rows, row)
+	}
+	if sets := fields["resistance_sets"]; !sets.IsNil() {
+		values := sets.Fields()
+		if !sets.IsTable() || len(values) > 12 {
+			return op, false
+		}
+		rows := make([]map[string]any, 0, len(values))
+		seen := map[string]bool{}
+		for idx := 1; idx <= len(values); idx++ {
+			set := values[lua.Number(strconv.Itoa(idx))].Fields()
+			name, _ := set["name"].String()
+			if name == "" || !validText(name, 48) || seen[name] {
+				return op, false
+			}
+			seen[name] = true
+			row := map[string]any{"name": name}
+			for _, school := range []string{"fire", "nature", "frost", "shadow"} {
+				value, ok := set[school].Integer()
+				if !ok || value < 0 || value > 2000 {
+					return op, false
+				}
+				row[school] = value
+			}
+			rows = append(rows, row)
+		}
+		op.ResistanceSets = &rows
 	}
 	return op, true
 }

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -189,5 +190,32 @@ func writeString(buf *bytes.Buffer, s string) error {
 
 	buf.WriteByte('"')
 
+	return nil
+}
+
+// CheckWowText checks strings that the server has already escaped for WoW.
+// A lone pipe can start a link, texture or colour. Never escape a pair again.
+func CheckWowText(v any) error {
+	switch x := v.(type) {
+	case string:
+		if strings.Contains(strings.ReplaceAll(x, "||", ""), "|") || strings.ContainsFunc(x, unicode.IsControl) {
+			return fmt.Errorf("lua: unsafe WoW text")
+		}
+	case []any:
+		for _, item := range x {
+			if err := CheckWowText(item); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for key, item := range x {
+			if err := CheckWowText(key); err != nil {
+				return err
+			}
+			if err := CheckWowText(item); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }

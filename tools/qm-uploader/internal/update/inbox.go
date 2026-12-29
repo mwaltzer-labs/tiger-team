@@ -523,7 +523,7 @@ func safeFolder(client, dir string, create bool) error {
 		path = filepath.Join(path, part)
 		info, err := os.Lstat(path)
 		switch {
-		case create && errors.Is(err, os.ErrNotExist) && (filepath.Base(path) == InboxName || strings.HasPrefix(filepath.Base(path), slotPrefix)):
+		case create && errors.Is(err, os.ErrNotExist) && (filepath.Base(path) == InboxName || strings.HasPrefix(filepath.Base(path), slotPrefix) || strings.HasPrefix(filepath.Base(path), syncPrefix)):
 			if err := os.Mkdir(path, 0o755); err != nil {
 				return err
 			}

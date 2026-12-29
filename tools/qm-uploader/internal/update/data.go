@@ -13,7 +13,7 @@ import (
 
 var ErrNoAddon = errors.New("the addon folder is missing")
 
-var dataFiles = []string{"Data.lua", "CraftsData.lua", "StrategyData.lua", "CalendarData.lua", "RecapData.lua", "LedgerData.lua"}
+var dataFiles = []string{"Data.lua", "CraftsData.lua", "StrategyData.lua", "CalendarData.lua", "RecapData.lua", "LedgerData.lua", "MarketData.lua", "LockoutData.lua", "CoachData.lua", "NewsData.lua", "BountyData.lua", "GuildBankData.lua"}
 
 // WriteAddonData recovers interrupted swaps and replaces a generated file under the client lock.
 func WriteAddonData(addonDir, name string, data []byte) (bool, error) {
@@ -40,6 +40,15 @@ func WriteAddonDataUnless(addonDir, name string, data []byte, skip func(old []by
 	defer release()
 
 	if inInterface {
+		if err := safeFolder(filepath.Dir(interfaceDir), addonsDir, false); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false, ErrNoAddon
+			}
+			return false, err
+		}
+		if err := safeFolder(filepath.Dir(interfaceDir), addonDir, false); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
 		names := UploaderSwap
 		if name != "Data.lua" {
 			names = InstallerSwap
@@ -53,6 +62,9 @@ func WriteAddonDataUnless(addonDir, name string, data []byte, skip func(old []by
 	}
 
 	target := filepath.Join(addonDir, name)
+	if err := checkFile(target); err != nil {
+		return false, err
+	}
 	if old, err := os.ReadFile(target); err == nil && (bytes.Equal(old, data) || (skip != nil && skip(old))) {
 		return false, nil
 	}

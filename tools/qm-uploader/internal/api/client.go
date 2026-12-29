@@ -74,7 +74,8 @@ type Client struct {
 	// Backoff is the wait before the next attempt. Default 2s, 4s, ...
 	Backoff func(attempt int) time.Duration
 
-	mu sync.Mutex
+	mu           sync.Mutex
+	unauthorized bool
 	// cache holds the ETag, and for most paths the body, of the last 200 of each GET path.
 	cache             map[string]cacheEntry
 	orderListsRetryAt time.Time
@@ -571,6 +572,12 @@ func (c *Client) onceConditional(ctx context.Context, method, path string, body 
 
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnauthorized {
+		c.mu.Lock()
+		c.unauthorized = true
+		c.cache = nil
+		c.mu.Unlock()
+	}
 	etag := resp.Header.Get("ETag")
 	if resp.StatusCode == http.StatusNotModified {
 		return resp.StatusCode, nil, etag, 0, nil
@@ -700,4 +707,11 @@ func (c *Client) getDocument(ctx context.Context, path, empty string) (json.RawM
 		return nil, errors.New(empty)
 	}
 	return reply, nil
+}
+
+// Unauthorized also covers optional requests whose errors do not stop a pass.
+func (c *Client) Unauthorized() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unauthorized
 }

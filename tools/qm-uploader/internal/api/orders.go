@@ -185,6 +185,17 @@ func (c *Client) ReadOrderLists(ctx context.Context, limit int, now time.Time) (
 		data = sent.body
 	}
 
+	lists, err := ParseOrderLists(data)
+	if err != nil {
+		return OrderLists{}, err
+	}
+	if status != http.StatusNotModified {
+		c.remember(fullPath, cacheEntry{etag: etag, body: data})
+	}
+	return lists, nil
+}
+
+func ParseOrderLists(data []byte) (OrderLists, error) {
 	var reply struct {
 		Available *[]orders.Order `json:"available"`
 		Mine      *[]orders.Order `json:"mine"`
@@ -200,9 +211,6 @@ func (c *Client) ReadOrderLists(ctx context.Context, limit int, now time.Time) (
 		if err := validateOrderList(list); err != nil {
 			return OrderLists{}, err
 		}
-	}
-	if status != http.StatusNotModified {
-		c.remember(fullPath, cacheEntry{etag: etag, body: data})
 	}
 	return OrderLists{Available: *reply.Available, Mine: *reply.Mine, Requested: *reply.Requested}, nil
 }

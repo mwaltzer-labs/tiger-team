@@ -217,13 +217,16 @@ func (i *Installer) Sync(ctx context.Context) error {
 	return i.SyncLocked(ctx)
 }
 
-func (i *Installer) SyncLocked(ctx context.Context) error {
+func (i *Installer) SyncLocked(ctx context.Context) (result error) {
 	saved, err := i.Store.LoadInstaller()
 	if err != nil {
 		return err
 	}
 	if saved.WithUploader {
 		i.WoWPath = saved.WoWPath
+	}
+	if err := i.clearPreviousKey(saved); err != nil {
+		return err
 	}
 	state := i.stateFor(saved.UpdateKey)
 	if err := ready(state, time.Now()); err != nil {
@@ -240,6 +243,8 @@ func (i *Installer) SyncLocked(ctx context.Context) error {
 	}
 	w := watcher{badSaves: map[string]config.FileSignature{}, diag: diagnostics.Reporter{Dir: i.Store.Dir, File: diagnostics.InstallerSentFile}}
 	w.discover(clients)
+	w.wowPath = saved.WoWPath
+	w.allowBank = saved.WithUploader
 	defer w.endPass()
 	w.sample()
 	for path, stamp := range w.previous {
@@ -255,6 +260,7 @@ func (i *Installer) SyncLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer i.checkMemberKey(c, &w, saved, &result)
 	state.Clients = clients
 	pruneState(&state, w.clients, w.files)
 	stable := w.sample()
@@ -269,14 +275,11 @@ func (i *Installer) SyncLocked(ctx context.Context) error {
 		_, clearErr := i.withdrawOrders(w.clients, time.Now())
 		return errors.Join(err, errors.New(relinkMessage(saved)), i.Store.SaveInstallerState(state), clearErr)
 	}
-	_ = w.syncStrategies(ctx, c, time.Now())
 	orderErr := i.syncMemberOrders(ctx, c, &w, saved.UpdateKey, stable, time.Now(), true)
-	if !saved.WithUploader {
-		w.refreshLedger(ctx, c, time.Now())
-	}
+	i.legacyFeeds(ctx, c, &w, saved, time.Now())
 	err = errors.Join(err, orderErr, i.Store.SaveInstallerState(state))
 	// Last: the reports are optional, so a slow server never holds the sync, the calendar or the saved state back.
-	if !saved.WithUploader {
+	if !saved.WithUploader && !c.Unauthorized() {
 		w.sendDiagnostics(ctx, c, stable, time.Now())
 	}
 	return err
@@ -419,11 +422,15 @@ func (i *Installer) watchStep(ctx context.Context, w *watcher, now time.Time) (b
 	return i.watchSaved(ctx, w, now, saved, true)
 }
 
-func (i *Installer) watchSaved(ctx context.Context, w *watcher, now time.Time, saved config.InstallerConfig, updateAddon bool) (bool, error) {
+func (i *Installer) watchSaved(ctx context.Context, w *watcher, now time.Time, saved config.InstallerConfig, updateAddon bool) (restart bool, result error) {
 	defer w.endPass()
+	w.allowBank = saved.WithUploader && !updateAddon
 	state := i.stateFor(saved.UpdateKey)
 	if w.key != state.KeyID || w.wowPath != saved.WoWPath {
-		w.nextRefresh = time.Time{}
+		if err := i.clearPreviousKey(saved); err != nil {
+			return false, err
+		}
+		w.nextRefresh, w.nextFeed, w.bundle = time.Time{}, time.Time{}, false
 		w.key, w.wowPath = state.KeyID, saved.WoWPath
 	}
 	// The clients and the account saves are found again on every pass. A copy of
@@ -471,6 +478,7 @@ func (i *Installer) watchSaved(ctx context.Context, w *watcher, now time.Time, s
 	if err != nil {
 		return false, err
 	}
+	defer i.checkMemberKey(c, w, saved, &result)
 	full := !now.Before(w.nextRefresh)
 	var installErr error
 	if full && !updateAddon {
@@ -518,6 +526,9 @@ func (i *Installer) watchSaved(ctx context.Context, w *watcher, now time.Time, s
 	var memberErr error
 	if !full {
 		memberErr = i.syncMemberOrders(ctx, c, w, saved.UpdateKey, stable, now, false)
+		if c.Unauthorized() {
+			return false, memberErr
+		}
 	}
 	changed, err := w.sync(ctx, c, &state, stable, now, full)
 	if state.Suspended {
@@ -525,9 +536,6 @@ func (i *Installer) watchSaved(ctx context.Context, w *watcher, now time.Time, s
 		i.Store.Notice(config.MemberNotice, relinkMessage(saved))
 		_, clearErr := i.withdrawOrders(w.clients, now)
 		return false, errors.Join(err, memberErr, i.Store.SaveInstallerState(state), clearErr)
-	}
-	if full {
-		_ = w.syncStrategies(ctx, c, now)
 	}
 	if installErr != nil && state.LastError == "" {
 		state.LastError = "addon_install_failed"
@@ -538,12 +546,10 @@ func (i *Installer) watchSaved(ctx context.Context, w *watcher, now time.Time, s
 	if full {
 		memberErr = i.syncMemberOrders(ctx, c, w, saved.UpdateKey, stable, now, true)
 		// Last: the loot lists are optional, so a slow reply never holds the calendar or the work orders back.
-		if !saved.WithUploader {
-			w.refreshLedger(ctx, c, now)
-		}
+		i.legacyFeeds(ctx, c, w, saved, now)
 	}
 	// Last: the reports are optional, so a slow server never holds the craft sync, the calendar or the saved state back.
-	if !saved.WithUploader {
+	if !saved.WithUploader && !c.Unauthorized() {
 		w.sendDiagnostics(ctx, c, stable, now)
 	}
 	return false, errors.Join(installErr, err, memberErr)
@@ -754,4 +760,44 @@ func timeLabel(t time.Time) string {
 		return "none"
 	}
 	return t.Local().Format(time.RFC3339)
+}
+
+func (i *Installer) checkMemberKey(c *api.Client, w *watcher, saved config.InstallerConfig, result *error) {
+	if !c.Unauthorized() {
+		return
+	}
+	w.installSeen, w.bound, w.client, w.clientKey = nil, nil, nil, ""
+	w.identityAnswers, w.identitySeen = nil, nil
+	c.HTTP.CloseIdleConnections()
+	i.Store.Notice(config.MemberNotice, relinkMessage(saved))
+	_, err := i.withdrawSelected(saved, time.Now())
+	*result = errors.Join(*result, err)
+}
+
+func (i *Installer) legacyFeeds(ctx context.Context, c *api.Client, w *watcher, saved config.InstallerConfig, now time.Time) {
+	if w.bundle || c.Unauthorized() {
+		return
+	}
+	state, err := i.Store.LoadOrdersState()
+	if err == nil && state.Suspended {
+		return
+	}
+	_ = w.syncStrategies(ctx, c, now)
+	if !saved.WithUploader && !c.Unauthorized() {
+		w.refreshLedger(ctx, c, now)
+	}
+}
+
+// Another companion can replace the saved key while this watcher is stopped.
+func (i *Installer) clearPreviousKey(saved config.InstallerConfig) error {
+	prior, err := i.Store.LoadFeeds()
+	if err != nil {
+		return err
+	}
+	if prior.KeyID == "" || prior.KeyID == keyID(saved.UpdateKey) {
+		return nil
+	}
+	clients := appendUnique(i.knownClients(saved), prior.Clients)
+	_, err = i.withdrawOrders(clients, time.Now())
+	return err
 }

@@ -249,7 +249,7 @@ func (a *App) syncFiles(ctx context.Context, c *api.Client, cfg config.Config, f
 // SyncLedger writes LedgerData.lua for a manual sync, as a full pass does. The lists are optional: the caller shows the
 // error and never lets it fail the sync.
 func (a *App) SyncLedger(ctx context.Context, c *api.Client, cfg config.Config) error {
-	if cfg.WoWPath == "" {
+	if cfg.WoWPath == "" || a.memberLedger(cfg.WoWPath) {
 		return nil
 	}
 
@@ -333,4 +333,16 @@ func orNone(s string) string {
 	}
 
 	return s
+}
+
+// An officer refresh must not replace a member passport with public standings.
+func (a *App) memberLedger(path string) bool {
+	if a.Store == nil {
+		return false
+	}
+	state, err := a.Store.LoadFeeds()
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(state.Clients, func(client string) bool { return samePath(path, client) })
 }
