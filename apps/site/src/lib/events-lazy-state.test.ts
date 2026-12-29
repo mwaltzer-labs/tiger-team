@@ -31,6 +31,18 @@ const fixtureRaid: Raid = {
   confirmed: false,
 };
 
+const fixtureRaid2: Raid = {
+  id: 2,
+  eventId: "21",
+  title: "Fixture raid 2",
+  startsAt: "2030-06-13T18:30:00Z",
+  size: 10,
+  optional: false,
+  crew: "onyx",
+  draft: false,
+  confirmed: false,
+};
+
 const fixtureRoster: Roster = {
   revision: "rev-1",
   needsProposal: true,
@@ -231,9 +243,9 @@ function startEventsHarness(t: test.TestContext, loaders: EventLoaders) {
 
       if (path === "events/21") return Response.json(event21);
 
-      if (path === "rosters") return Response.json({ raids: [fixtureRaid] });
+      if (path === "rosters") return Response.json({ raids: [fixtureRaid, fixtureRaid2] });
 
-      if (path === "rosters/1") return Response.json(fixtureRoster);
+      if (path === "rosters/1" || path === "rosters/2") return Response.json(fixtureRoster);
 
       throw new Error(`Unexpected path: ${path}`);
     },
@@ -431,4 +443,45 @@ test("lazy raid roster controller reads live media queries after a resize before
   assert.equal(views.get().board.compact, true);
   assert.equal(views.get().board.picker, false);
   assert.equal(views.get().board.narrow, true);
+});
+
+test("stale lazy editor from board does not open after switching raids", async t => {
+  const editorDeferred = Promise.withResolvers<typeof import("../scripts/events-editor.ts")>();
+  const harness = startEventsHarness(t, { editor: () => editorDeferred.promise });
+  await flush();
+
+  harness.emit(click("rosters-open"));
+  await flush();
+  assert.equal(harness.getModel().board.open, true);
+  assert.equal(harness.getModel().board.raid?.id, 1);
+
+  harness.emit(click("roster-create"));
+  harness.emit(eventAction.ChooseRaid({ id: 2 }));
+  await flush();
+
+  editorDeferred.resolve(await import("../scripts/events-editor.ts"));
+  await flush();
+
+  assert.equal(harness.getModel().editor, null);
+  assert.equal(harness.getModel().board.raid?.id, 2);
+});
+
+test("stale lazy editor from board does not open after opening the assistant", async t => {
+  const editorDeferred = Promise.withResolvers<typeof import("../scripts/events-editor.ts")>();
+  const harness = startEventsHarness(t, { editor: () => editorDeferred.promise });
+  await flush();
+
+  harness.emit(click("rosters-open"));
+  await flush();
+  assert.equal(harness.getModel().board.open, true);
+
+  harness.emit(click("roster-create"));
+  harness.emit(boardAction("open-assistant"));
+  await flush();
+
+  editorDeferred.resolve(await import("../scripts/events-editor.ts"));
+  await flush();
+
+  assert.equal(harness.getModel().editor, null);
+  assert.equal(harness.getModel().board.chat.open, true);
 });

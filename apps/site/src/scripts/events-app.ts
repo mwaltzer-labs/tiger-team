@@ -705,6 +705,8 @@ export function startEvents(
     revision: number,
     ticket: number,
     fromBoard: boolean,
+    boardRaidId: number | null,
+    boardChatOpen: boolean,
   ) {
     try {
       const loaded = await loadEditor();
@@ -720,7 +722,13 @@ export function startEvents(
         return;
       }
 
-      if (fromBoard !== get().board.open || (!fromBoard && get().selected !== null)) return;
+      const board = get().board;
+
+      if (fromBoard !== board.open) return;
+
+      if (fromBoard && ((board.raid?.id ?? null) !== boardRaidId || board.chat.open !== boardChatOpen || board.choices)) return;
+
+      if (!fromBoard && get().selected !== null) return;
       applyOpenEditor(loaded, null, kind);
     } catch (cause) {
       if (revision !== privateRevision || ticket !== editorRequest) return;
@@ -733,10 +741,10 @@ export function startEvents(
   }
 
   function openEditor(event: GuildEvent | null, kind = "dungeon") {
-    const { session } = get();
+    const { session, board } = get();
 
     if (!session || (event && (!eventCanManage(event, session) || event.status === "cancelled"))) return;
-    const fromBoard = get().board.open;
+    const fromBoard = board.open;
 
     if (!fromBoard) rosterRequest++;
     const ticket = ++editorRequest;
@@ -747,7 +755,7 @@ export function startEvents(
       return;
     }
 
-    void openEditorAsync(event, kind, privateRevision, ticket, fromBoard);
+    void openEditorAsync(event, kind, privateRevision, ticket, fromBoard, board.raid?.id ?? null, board.chat.open);
   }
 
   async function saveEvent(): Promise<void> {
@@ -1125,7 +1133,10 @@ export function startEvents(
           focus("date-" + next);
         },
       },
-      (forwarded) => rosters?.handle(forwarded),
+      (forwarded) => {
+        if (!Predicate.isTagged(forwarded, "Hint") && !Predicate.isTagged(forwarded, "PositionHint")) editorRequest++;
+        rosters?.handle(forwarded);
+      },
     );
   }
 
