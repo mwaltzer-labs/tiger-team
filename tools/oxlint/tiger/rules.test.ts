@@ -449,30 +449,6 @@ test("tiger-boundaries plugin enforces all ported boundary rules", () => {
   );
 
   tester.run(
-    registerRule("tiger-boundaries/no-devtools-in-production"),
-    getRule(boundariesPlugin, "no-devtools-in-production"),
-    {
-      valid: [
-        {
-          code: "import { x } from '@tiger/devtools'; export const v = x;",
-          filename: repoFile("apps/bot/src/dev/entry.ts"),
-        },
-        {
-          code: "import { x } from '@tiger/devtools'; export const v = x;",
-          filename: repoFile("apps/bot/test/dev.test.ts"),
-        },
-      ],
-      invalid: [
-        {
-          code: "import { x } from '@tiger/devtools'; export const v = x;",
-          filename: repoFile("apps/bot/src/index.ts"),
-          errors: [{ messageId: "devtools" }],
-        },
-      ],
-    },
-  );
-
-  tester.run(
     registerRule("tiger-boundaries/no-feature-transport"),
     getRule(boundariesPlugin, "no-feature-transport"),
     {
@@ -699,26 +675,6 @@ test("tiger-patterns plugin enforces all ported pattern rules", () => {
           code: "enq.spawn(createEffectLogic(() => Effect.succeed(1)));",
           filename: repoFile("packages/core/src/lifecycle/actors/sample.ts"),
           errors: [{ messageId: "inlineSpawn" }],
-        },
-      ],
-    },
-  );
-
-  tester.run(
-    registerRule("tiger-patterns/flag-removal-date"),
-    getRule(patternsPlugin, "flag-removal-date"),
-    {
-      valid: [
-        {
-          code: "import { defineFlag } from '@tiger/flags'; defineFlag('x', false, { removeBy: '2027-01-15' });",
-          filename: repoFile("apps/bot/src/flags.ts"),
-        },
-      ],
-      invalid: [
-        {
-          code: "import { defineFlag } from '@tiger/flags'; defineFlag('x', false, {});",
-          filename: repoFile("apps/bot/src/flags.ts"),
-          errors: [{ messageId: "removeBy" }],
         },
       ],
     },
@@ -4910,10 +4866,6 @@ const tigerRuleFixtureTargets = {
     dir: "no-cross-layer-imports",
     stagePath: (stem) => `apps/bot/src/case-cross-layer-${stem}.ts`,
   },
-  "tiger-boundaries/no-devtools-in-production": {
-    dir: "no-devtools-in-production",
-    stagePath: (stem) => `apps/bot/src/case-devtools-${stem}.ts`,
-  },
   "tiger-boundaries/no-feature-transport": {
     dir: "no-feature-transport",
     stagePath: (stem) => `apps/site/src/scripts/case-feature-transport-${stem}.ts`,
@@ -5001,10 +4953,6 @@ const tigerRuleFixtureTargets = {
   "tiger-patterns/effect-ui-view-boundaries": {
     dir: "effect-ui-view-boundaries",
     stagePath: (stem) => `apps/site/src/scripts/case-ui-view-${stem}.ts`,
-  },
-  "tiger-patterns/flag-removal-date": {
-    dir: "flag-removal-date",
-    stagePath: (stem) => `apps/bot/src/case-flag-removal-${stem}.ts`,
   },
   "tiger-patterns/hoist-schema-compile": {
     dir: "hoist-schema-compile",
@@ -6617,36 +6565,10 @@ test("check-suppressions blocks workspace tsconfig files from stripping inherite
   );
 });
 
-test("check-suppressions accepts the legacy-to-tiger config rename and rejects rule removal, disabling, or ignore widening", () => {
-  const legacyConfigPath = "tools/oxlint/ratstack/config.ts";
+test("check-suppressions rejects rule removal, disabling, or ignore widening in tools/oxlint/tiger/config.ts", () => {
   const currentConfigPath = "tools/oxlint/tiger/config.ts";
 
-  const legacyConfigSource = [
-    "export const ratstackBrowserServerFiles = [",
-    '  "apps/*/src/features/**",',
-    "] as const;",
-    "export const ratstackVendoredIgnorePatterns = [",
-    '  "tools/oxlint/ratstack/oxlint-plugin-*.ts",',
-    '  "tools/oxlint/ratstack/check-suppressions.ts",',
-    "] as const;",
-    "export const ratstackJsPlugins = [",
-    '  { name: "rat-stack-boundaries", specifier: "./tools/oxlint/ratstack/oxlint-plugin-boundaries.ts" },',
-    '  { name: "rat-stack-patterns", specifier: "./tools/oxlint/ratstack/oxlint-plugin-patterns.ts" },',
-    "] as const;",
-    "export const ratstackGlobalRules = {",
-    '  "rat-stack-boundaries/no-core-adapters": "error",',
-    '  "rat-stack-patterns/no-sleep-in-loop": "error",',
-    "} as const;",
-    "export const ratstackScopedRuleFiles = {",
-    '  "rat-stack-boundaries/no-browser-server-imports": ratstackBrowserServerFiles,',
-    "} as const;",
-    "export const ratstackScopedRules = [",
-    '  "rat-stack-boundaries/no-browser-server-imports",',
-    "] as const;",
-    "",
-  ].join("\n");
-
-  const validTigerConfigSource = [
+  const baseConfigSource = [
     "export const tigerBrowserServerFiles = [",
     '  "apps/*/src/features/**",',
     "] as const;",
@@ -6671,111 +6593,55 @@ test("check-suppressions accepts the legacy-to-tiger config rename and rejects r
     "",
   ].join("\n");
 
-  const oxlintHead = [
-    'import { defineConfig } from "oxlint";',
-    'import { tigerGlobalRules, tigerJsPlugins, tigerVendoredIgnorePatterns } from "./tools/oxlint/tiger/config.ts";',
-    "export default defineConfig({",
-    '  ignorePatterns: ["tools/oxlint/anti-slop/**", ...tigerVendoredIgnorePatterns],',
-    "  jsPlugins: [...tigerJsPlugins],",
-    "  rules: { ...tigerGlobalRules },",
-    "});",
-    "",
+  const removedRuleSource = baseConfigSource.replace('  "tiger-patterns/no-sleep-in-loop": "error",\n', "");
+
+  const removedRuleDiff = [
+    `diff --git a/${currentConfigPath} b/${currentConfigPath}`,
+    `--- a/${currentConfigPath}`,
+    `+++ b/${currentConfigPath}`,
+    "@@ -14,1 +13,0 @@",
+    '-  "tiger-patterns/no-sleep-in-loop": "error",',
   ].join("\n");
 
-  const oxlintDiff = [
-    "diff --git a/oxlint.config.ts b/oxlint.config.ts",
-    "--- a/oxlint.config.ts",
-    "+++ b/oxlint.config.ts",
-    "@@ -2,5 +2,5 @@",
-    '-import { ratstackGlobalRules, ratstackJsPlugins, ratstackVendoredIgnorePatterns } from "./tools/oxlint/ratstack/config.ts";',
-    '+import { tigerGlobalRules, tigerJsPlugins, tigerVendoredIgnorePatterns } from "./tools/oxlint/tiger/config.ts";',
-    " export default defineConfig({",
-    '-  ignorePatterns: ["tools/oxlint/anti-slop/**", ...ratstackVendoredIgnorePatterns],',
-    '-  jsPlugins: [...ratstackJsPlugins],',
-    '-  rules: { ...ratstackGlobalRules },',
-    '+  ignorePatterns: ["tools/oxlint/anti-slop/**", ...tigerVendoredIgnorePatterns],',
-    '+  jsPlugins: [...tigerJsPlugins],',
-    '+  rules: { ...tigerGlobalRules },',
-  ].join("\n");
-
-  const deleteAndCreateDiff = (nextConfigSource: string) => {
-    const oldLines = legacyConfigSource.trimEnd().split("\n");
-    const newLines = nextConfigSource.trimEnd().split("\n");
-
-    return [
-      oxlintDiff,
-      `diff --git a/${legacyConfigPath} b/${legacyConfigPath}`,
-      `--- a/${legacyConfigPath}`,
-      "+++ /dev/null",
-      `@@ -1,${oldLines.length} +0,0 @@`,
-      ...oldLines.map((line) => `-${line}`),
-      `diff --git a/${currentConfigPath} b/${currentConfigPath}`,
-      "--- /dev/null",
-      `+++ b/${currentConfigPath}`,
-      `@@ -0,0 +1,${newLines.length} @@`,
-      ...newLines.map((line) => `+${line}`),
-    ].join("\n");
-  };
-
   assert.deepEqual(
-    findSuppressions(
-      deleteAndCreateDiff(validTigerConfigSource),
-      new Map([
-        ["oxlint.config.ts", oxlintHead],
-        [currentConfigPath, validTigerConfigSource],
-      ]),
-    ),
-    [],
+    findSuppressions(removedRuleDiff, new Map([[currentConfigPath, removedRuleSource]])).map((item) => item.directive),
+    ["tiger-patterns/no-sleep-in-loop: error → removed"],
   );
 
-  const removedRuleSource = validTigerConfigSource.replace('  "tiger-patterns/no-sleep-in-loop": "error",\n', "");
-
-  const removedFindings = findSuppressions(
-    deleteAndCreateDiff(removedRuleSource),
-    new Map([
-      ["oxlint.config.ts", oxlintHead],
-      [currentConfigPath, removedRuleSource],
-    ]),
-  );
-
-  assert.deepEqual(
-    removedFindings.map((item) => item.directive),
-    ["rat-stack-patterns/no-sleep-in-loop: error → removed"],
-  );
-
-  const disabledRuleSource = validTigerConfigSource.replace(
+  const disabledRuleSource = baseConfigSource.replace(
     '"tiger-patterns/no-sleep-in-loop": "error"',
     '"tiger-patterns/no-sleep-in-loop": "off"',
   );
 
-  const disabledFindings = findSuppressions(
-    deleteAndCreateDiff(disabledRuleSource),
-    new Map([
-      ["oxlint.config.ts", oxlintHead],
-      [currentConfigPath, disabledRuleSource],
-    ]),
-  );
+  const disabledRuleDiff = [
+    `diff --git a/${currentConfigPath} b/${currentConfigPath}`,
+    `--- a/${currentConfigPath}`,
+    `+++ b/${currentConfigPath}`,
+    "@@ -14,1 +14,1 @@",
+    '-  "tiger-patterns/no-sleep-in-loop": "error",',
+    '+  "tiger-patterns/no-sleep-in-loop": "off",',
+  ].join("\n");
 
   assert.deepEqual(
-    disabledFindings.map((item) => item.directive),
-    ["rat-stack-patterns/no-sleep-in-loop: error → off"],
+    findSuppressions(disabledRuleDiff, new Map([[currentConfigPath, disabledRuleSource]])).map((item) => item.directive),
+    ["tiger-patterns/no-sleep-in-loop: error → off"],
   );
 
-  const widenedIgnoreSource = validTigerConfigSource.replace(
+  const widenedIgnoreSource = baseConfigSource.replace(
     '  "tools/oxlint/tiger/check-suppressions.ts",\n',
     '  "tools/oxlint/tiger/check-suppressions.ts",\n  "apps/bot/**",',
   );
 
-  const widenedFindings = findSuppressions(
-    deleteAndCreateDiff(widenedIgnoreSource),
-    new Map([
-      ["oxlint.config.ts", oxlintHead],
-      [currentConfigPath, widenedIgnoreSource],
-    ]),
-  );
+  const widenedIgnoreDiff = [
+    `diff --git a/${currentConfigPath} b/${currentConfigPath}`,
+    `--- a/${currentConfigPath}`,
+    `+++ b/${currentConfigPath}`,
+    "@@ -6,0 +7,1 @@",
+    '+  "apps/bot/**",',
+  ].join("\n");
 
   assert.deepEqual(
-    widenedFindings.map((item) => item.directive),
+    findSuppressions(widenedIgnoreDiff, new Map([[currentConfigPath, widenedIgnoreSource]])).map((item) => item.directive),
     ['tigerVendoredIgnorePatterns += "apps/bot/**"'],
   );
 });

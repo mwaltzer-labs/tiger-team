@@ -22,7 +22,7 @@
   ],
   "checks": [
     ["npm", "run", "lint", "--", "tools/architecture", "apps/bot/test/architecture-fence.test.ts", "apps/bot/test/effect/architecture-properties.effect.test.ts"],
-    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "--project", "tools/architecture/tsconfig.json"],
+    ["npm", "run", "typecheck"],
     ["node", "tools/architecture/check.ts"],
     ["node", "--test", "apps/bot/test/architecture-fence.test.ts"],
     ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "tools/vitest.effect.config.ts", "apps/bot/test/effect/architecture-properties.effect.test.ts"],

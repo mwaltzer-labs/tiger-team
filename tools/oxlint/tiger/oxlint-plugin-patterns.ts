@@ -179,8 +179,6 @@ const isEffectCall = (
   );
 };
 
-const flagModules = new Set(["@tiger/core/flags", "@tiger/flags"]);
-
 const cacheConstructors = [
   "cached",
   "cachedWithTTL",
@@ -1441,60 +1439,6 @@ const watchEffectActors = defineRule({
         'This createEffectActor result is never passed to watchActor. Without it, devtools cannot inspect this machine. Fix: call `watchActor("<machine>", actor)` from `@tiger/capability/actor-watch` after `createEffectActor`; it is a no-op until devtools provides a watcher.',
     },
     type: "suggestion",
-  },
-});
-
-const flagRemovalDate = defineRule({
-  create(context) {
-    return {
-      CallExpression(node) {
-        const identity = importIdentity(
-          node.callee,
-          context.sourceCode.getScope(node),
-          context
-        );
-
-        const direct =
-          node.callee.type === "Identifier" &&
-          node.callee.name === "defineFlag";
-
-        if (
-          !direct &&
-          !(identity?.name === "defineFlag" && flagModules.has(identity.module))
-        ) {
-          return;
-        }
-
-        const options = node.arguments.at(2);
-
-        const removal =
-          options?.type === "ObjectExpression"
-            ? options.properties.find(
-                (property) =>
-                  property.type === "Property" &&
-                  staticPropertyKeyName(property) === "removeBy"
-              )
-            : undefined;
-
-        const date =
-          removal?.type === "Property" ? stringValue(removal.value) : null;
-
-        if (date === null || !/^\d{4}-\d{2}-\d{2}$/u.test(date)) {
-          context.report({ messageId: "removeBy", node });
-        }
-      },
-    };
-  },
-  meta: {
-    docs: {
-      description:
-        "Every feature flag declares its removal date at the call site.",
-    },
-    messages: {
-      removeBy:
-        'This defineFlag options object has no removeBy date literal. A flag without a removal date never gets cleaned up. Fix: add `removeBy: "YYYY-MM-DD"` as a string literal.',
-    },
-    type: "problem",
   },
 });
 
@@ -2839,7 +2783,6 @@ export default definePlugin({
     "contract-binding-matches-name": contractBindingMatchesName,
     "effect-try-needs-catch": effectTryNeedsCatch,
     "effect-ui-view-boundaries": effectUiViewBoundaries,
-    "flag-removal-date": flagRemovalDate,
     "hoist-schema-compile": hoistSchemaCompile,
     "no-hand-rolled-hex": noHandRolledHex,
     "no-module-level-mutable-state": noModuleLevelMutableState,

@@ -1,5 +1,11 @@
 import ts from "typescript";
 import {
+  extractAstroScriptBlocks,
+  isJavaScriptScriptType,
+  scanSourceFileComments,
+  type AstroScriptBlock,
+} from "../shared/markup-scanner.ts";
+import {
   classifyLayer,
   classifyWorkspace,
   isProductionLayer,
@@ -61,704 +67,6 @@ export function hasSubstantiveReason(rawReason: string): boolean {
   return words.some(word => !PLACEHOLDER_REASONS.has(word));
 }
 
-interface ScriptBlock {
-  readonly code: string;
-  readonly start: number;
-  readonly browser: boolean;
-  readonly tsx?: boolean;
-}
-
-const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title"]);
-
-const RCDATA_EXPRESSION_TAGS = new Set(["textarea", "title"]);
-
-const NO_REGEX_AFTER = new Set<ts.SyntaxKind>([
-  ts.SyntaxKind.Identifier,
-  ts.SyntaxKind.NumericLiteral,
-  ts.SyntaxKind.BigIntLiteral,
-  ts.SyntaxKind.StringLiteral,
-  ts.SyntaxKind.NoSubstitutionTemplateLiteral,
-  ts.SyntaxKind.TemplateTail,
-  ts.SyntaxKind.RegularExpressionLiteral,
-  ts.SyntaxKind.ThisKeyword,
-  ts.SyntaxKind.SuperKeyword,
-  ts.SyntaxKind.TrueKeyword,
-  ts.SyntaxKind.FalseKeyword,
-  ts.SyntaxKind.NullKeyword,
-  ts.SyntaxKind.CloseParenToken,
-  ts.SyntaxKind.CloseBracketToken,
-  ts.SyntaxKind.CloseBraceToken,
-  ts.SyntaxKind.PlusPlusToken,
-  ts.SyntaxKind.MinusMinusToken,
-  ts.SyntaxKind.LessThanToken,
-]);
-
-const JS_SCRIPT_TYPES = new Set([
-  "",
-  "module",
-  "text/javascript",
-  "application/javascript",
-  "text/ecmascript",
-  "application/ecmascript",
-]);
-
-const TAG_NAME = /<([a-zA-Z][\w:.-]*)/uy;
-
-const ATTRIBUTE_NAME = /[^\s=>/{]+/uy;
-
-const UNQUOTED_VALUE = /[^\s>]+/uy;
-
-function isJavaScriptScriptType(typeAttr: string | null | undefined): boolean {
-  if (typeAttr === undefined || typeAttr === null) return true;
-
-  return JS_SCRIPT_TYPES.has(typeAttr.trim().toLowerCase());
-}
-
-function wrapExpressionBlock(raw: string): string {
-  const inner = raw.startsWith("{") && raw.endsWith("}") ? raw.slice(1, -1) : raw;
-  const stripped = inner.replace(/^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))*/u, "");
-
-  return stripped.startsWith("...") ? `({${inner}})` : `(${inner})`;
-}
-
-const CONTROL_FLOW_PAREN_KEYWORDS = new Set<ts.SyntaxKind>([
-  ts.SyntaxKind.IfKeyword,
-  ts.SyntaxKind.WhileKeyword,
-  ts.SyntaxKind.ForKeyword,
-  ts.SyntaxKind.WithKeyword,
-]);
-
-const OBJECT_LITERAL_BEFORE_BRACE = new Set<ts.SyntaxKind>([
-  ts.SyntaxKind.OpenParenToken,
-  ts.SyntaxKind.OpenBracketToken,
-  ts.SyntaxKind.CommaToken,
-  ts.SyntaxKind.QuestionToken,
-  ts.SyntaxKind.DotDotDotToken,
-  ts.SyntaxKind.TemplateHead,
-  ts.SyntaxKind.TemplateMiddle,
-  ts.SyntaxKind.ReturnKeyword,
-  ts.SyntaxKind.YieldKeyword,
-  ts.SyntaxKind.AwaitKeyword,
-  ts.SyntaxKind.ThrowKeyword,
-  ts.SyntaxKind.TypeOfKeyword,
-  ts.SyntaxKind.DeleteKeyword,
-  ts.SyntaxKind.InKeyword,
-  ts.SyntaxKind.InstanceOfKeyword,
-  ts.SyntaxKind.NewKeyword,
-  ts.SyntaxKind.OfKeyword,
-  ts.SyntaxKind.AsKeyword,
-  ts.SyntaxKind.SatisfiesKeyword,
-  ts.SyntaxKind.DefaultKeyword,
-  ts.SyntaxKind.EqualsToken,
-  ts.SyntaxKind.PlusEqualsToken,
-  ts.SyntaxKind.MinusEqualsToken,
-  ts.SyntaxKind.AsteriskEqualsToken,
-  ts.SyntaxKind.AsteriskAsteriskEqualsToken,
-  ts.SyntaxKind.SlashEqualsToken,
-  ts.SyntaxKind.PercentEqualsToken,
-  ts.SyntaxKind.LessThanLessThanEqualsToken,
-  ts.SyntaxKind.GreaterThanGreaterThanEqualsToken,
-  ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
-  ts.SyntaxKind.AmpersandEqualsToken,
-  ts.SyntaxKind.BarEqualsToken,
-  ts.SyntaxKind.CaretEqualsToken,
-  ts.SyntaxKind.BarBarEqualsToken,
-  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
-  ts.SyntaxKind.QuestionQuestionEqualsToken,
-  ts.SyntaxKind.PlusToken,
-  ts.SyntaxKind.MinusToken,
-  ts.SyntaxKind.AsteriskToken,
-  ts.SyntaxKind.AsteriskAsteriskToken,
-  ts.SyntaxKind.SlashToken,
-  ts.SyntaxKind.PercentToken,
-  ts.SyntaxKind.AmpersandToken,
-  ts.SyntaxKind.BarToken,
-  ts.SyntaxKind.CaretToken,
-  ts.SyntaxKind.TildeToken,
-  ts.SyntaxKind.ExclamationToken,
-  ts.SyntaxKind.BarBarToken,
-  ts.SyntaxKind.AmpersandAmpersandToken,
-  ts.SyntaxKind.QuestionQuestionToken,
-  ts.SyntaxKind.EqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsToken,
-  ts.SyntaxKind.EqualsEqualsEqualsToken,
-  ts.SyntaxKind.ExclamationEqualsEqualsToken,
-  ts.SyntaxKind.LessThanToken,
-  ts.SyntaxKind.LessThanEqualsToken,
-  ts.SyntaxKind.GreaterThanEqualsToken,
-  ts.SyntaxKind.LessThanLessThanToken,
-  ts.SyntaxKind.GreaterThanGreaterThanToken,
-  ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
-]);
-
-type BraceKind = "astro" | "block" | "expr-block" | "object" | "template";
-
-interface PendingHeader {
-  readonly kind: "block" | "expr-block";
-  readonly parenDepth: number;
-  readonly bracketDepth: number;
-  angleDepth: number;
-}
-
-interface BraceFrame {
-  readonly kind: BraceKind;
-  readonly parenBase: number;
-  readonly bracketBase: number;
-  ternaryDepth: number;
-  inReturnType: boolean;
-  returnTypeParenBase: number;
-  returnTypeBracketBase: number;
-  readonly pendingHeaders: PendingHeader[];
-}
-
-const RETURN_TYPE_LITERAL_BEFORE_BRACE = new Set<ts.SyntaxKind>([
-  ts.SyntaxKind.ColonToken,
-  ts.SyntaxKind.BarToken,
-  ts.SyntaxKind.AmpersandToken,
-  ts.SyntaxKind.LessThanToken,
-  ts.SyntaxKind.CommaToken,
-]);
-
-function isStatementBodyKind(kind: BraceKind): boolean {
-  return kind === "block" || kind === "expr-block";
-}
-
-function isExpressionPosition(
-  stack: readonly BraceFrame[],
-  parenDepth: number,
-  bracketDepth: number,
-  prevToken: ts.SyntaxKind,
-  prevPrevToken: ts.SyntaxKind,
-  prevColonWasTernary: boolean,
-  forClassOrFn: boolean,
-): boolean {
-  const top = stack.at(-1);
-
-  if (top === undefined) return false;
-
-  if (!isStatementBodyKind(top.kind)) return true;
-
-  if (parenDepth > top.parenBase || bracketDepth > top.bracketBase) return true;
-
-  if (
-    forClassOrFn
-    && prevToken === ts.SyntaxKind.DefaultKeyword
-    && prevPrevToken === ts.SyntaxKind.ExportKeyword
-  ) {
-    return false;
-  }
-
-  if (OBJECT_LITERAL_BEFORE_BRACE.has(prevToken)) return true;
-
-  if (prevToken === ts.SyntaxKind.VoidKeyword && prevPrevToken !== ts.SyntaxKind.ColonToken) {
-    return true;
-  }
-
-  if (prevToken === ts.SyntaxKind.ColonToken && prevColonWasTernary) return true;
-
-  return false;
-}
-
-function classifyOpenBrace(
-  stack: readonly BraceFrame[],
-  parenDepth: number,
-  bracketDepth: number,
-  prevToken: ts.SyntaxKind,
-  prevPrevToken: ts.SyntaxKind,
-  prevColonWasTernary: boolean,
-): BraceKind {
-  const top = stack.at(-1);
-
-  if (top === undefined) return "astro";
-
-  const atReturnTypeBase =
-    top.inReturnType
-    && parenDepth === top.returnTypeParenBase
-    && bracketDepth === top.returnTypeBracketBase;
-
-  if (atReturnTypeBase && RETURN_TYPE_LITERAL_BEFORE_BRACE.has(prevToken)) {
-    return "object";
-  }
-
-  const topHeader = top.pendingHeaders.at(-1);
-
-  if (
-    topHeader !== undefined
-    && parenDepth === topHeader.parenDepth
-    && bracketDepth === topHeader.bracketDepth
-    && topHeader.angleDepth === 0
-  ) {
-    top.pendingHeaders.pop();
-
-    if (atReturnTypeBase) top.inReturnType = false;
-
-    return topHeader.kind;
-  }
-
-  if (atReturnTypeBase) {
-    top.inReturnType = false;
-
-    return "block";
-  }
-
-  if (OBJECT_LITERAL_BEFORE_BRACE.has(prevToken)) return "object";
-
-  if (prevToken === ts.SyntaxKind.VoidKeyword && prevPrevToken !== ts.SyntaxKind.ColonToken) {
-    return "object";
-  }
-
-  if (prevToken === ts.SyntaxKind.OpenBraceToken && !isStatementBodyKind(top.kind)) return "object";
-
-  if (prevToken === ts.SyntaxKind.ColonToken && (!isStatementBodyKind(top.kind) || prevColonWasTernary)) {
-    return "object";
-  }
-
-  return "block";
-}
-
-function scanBalancedJs(
-  content: string,
-  open: number,
-  initialStack: readonly BraceKind[],
-  initialPrevToken: ts.SyntaxKind,
-  scanner: ts.Scanner,
-): number {
-  const stack: BraceFrame[] = initialStack.map(kind => ({
-    kind,
-    parenBase: 0,
-    bracketBase: 0,
-    ternaryDepth: 0,
-    inReturnType: false,
-    returnTypeParenBase: 0,
-    returnTypeBracketBase: 0,
-    pendingHeaders: [],
-  }));
-
-  const parenStack: boolean[] = [];
-  let bracketDepth = 0;
-  let prevToken = initialPrevToken;
-  let prevPrevToken = ts.SyntaxKind.Unknown;
-  let controlFlowParenPending = false;
-  let prevWasFor = false;
-  let prevClosedControlFlowParen = false;
-  let prevClosedBlockBrace = false;
-  let pendingQuestion = false;
-  let prevColonWasTernary = false;
-  let prevAsyncWasExprPos = false;
-
-  while (true) {
-    let token = scanner.scan();
-
-    if (token === ts.SyntaxKind.EndOfFileToken) return content.length;
-
-    const regexAllowedAfterPrev =
-      prevToken === ts.SyntaxKind.CloseParenToken
-        ? prevClosedControlFlowParen
-        : prevToken === ts.SyntaxKind.CloseBraceToken
-          ? prevClosedBlockBrace
-          : !NO_REGEX_AFTER.has(prevToken);
-
-    if (
-      (token === ts.SyntaxKind.SlashToken || token === ts.SyntaxKind.SlashEqualsToken)
-      && regexAllowedAfterPrev
-    ) {
-      token = scanner.reScanSlashToken();
-    }
-
-    const currentFrame = stack.at(-1);
-
-    if (pendingQuestion) {
-      if (
-        token !== ts.SyntaxKind.ColonToken
-        && token !== ts.SyntaxKind.CommaToken
-        && token !== ts.SyntaxKind.CloseParenToken
-        && token !== ts.SyntaxKind.SemicolonToken
-        && currentFrame !== undefined
-      ) {
-        currentFrame.ternaryDepth += 1;
-      }
-
-      pendingQuestion = false;
-    }
-
-    let colonWasTernary = false;
-
-    if (token === ts.SyntaxKind.QuestionToken) {
-      pendingQuestion = true;
-    } else if (token === ts.SyntaxKind.ColonToken && currentFrame !== undefined && currentFrame.ternaryDepth > 0) {
-      currentFrame.ternaryDepth -= 1;
-      colonWasTernary = true;
-    }
-
-    const isPropertyAccess =
-      prevToken === ts.SyntaxKind.DotToken || prevToken === ts.SyntaxKind.QuestionDotToken;
-
-    let asyncWasExprPos = false;
-
-    if (!isPropertyAccess && token === ts.SyntaxKind.AsyncKeyword) {
-      asyncWasExprPos = isExpressionPosition(
-        stack,
-        parenStack.length,
-        bracketDepth,
-        prevToken,
-        prevPrevToken,
-        prevColonWasTernary,
-        true,
-      );
-    } else if (
-      !isPropertyAccess
-      && (token === ts.SyntaxKind.ClassKeyword || token === ts.SyntaxKind.FunctionKeyword)
-      && currentFrame !== undefined
-    ) {
-      const isExpr =
-        token === ts.SyntaxKind.FunctionKeyword && prevToken === ts.SyntaxKind.AsyncKeyword
-          ? prevAsyncWasExprPos
-          : isExpressionPosition(
-              stack,
-              parenStack.length,
-              bracketDepth,
-              prevToken,
-              prevPrevToken,
-              prevColonWasTernary,
-              true,
-            );
-
-      currentFrame.pendingHeaders.push({
-        kind: isExpr ? "expr-block" : "block",
-        parenDepth: parenStack.length,
-        bracketDepth,
-        angleDepth: 0,
-      });
-    }
-
-    if (
-      token === ts.SyntaxKind.ColonToken
-      && !colonWasTernary
-      && prevToken === ts.SyntaxKind.CloseParenToken
-      && currentFrame !== undefined
-    ) {
-      currentFrame.inReturnType = true;
-      currentFrame.returnTypeParenBase = parenStack.length;
-      currentFrame.returnTypeBracketBase = bracketDepth;
-    }
-
-    const activeHeader = currentFrame?.pendingHeaders.at(-1);
-
-    if (
-      activeHeader !== undefined
-      && parenStack.length === activeHeader.parenDepth
-      && bracketDepth === activeHeader.bracketDepth
-    ) {
-      if (token === ts.SyntaxKind.LessThanToken) {
-        activeHeader.angleDepth += 1;
-      } else if (token === ts.SyntaxKind.GreaterThanToken && activeHeader.angleDepth > 0) {
-        activeHeader.angleDepth -= 1;
-      } else if (token === ts.SyntaxKind.GreaterThanGreaterThanToken && activeHeader.angleDepth > 0) {
-        activeHeader.angleDepth = Math.max(0, activeHeader.angleDepth - 2);
-      } else if (token === ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken && activeHeader.angleDepth > 0) {
-        activeHeader.angleDepth = Math.max(0, activeHeader.angleDepth - 3);
-      } else if (token === ts.SyntaxKind.SemicolonToken) {
-        currentFrame?.pendingHeaders.pop();
-      }
-    }
-
-    if (
-      currentFrame !== undefined
-      && currentFrame.inReturnType
-      && (token === ts.SyntaxKind.SemicolonToken || token === ts.SyntaxKind.EqualsToken)
-      && parenStack.length === currentFrame.returnTypeParenBase
-      && bracketDepth === currentFrame.returnTypeBracketBase
-    ) {
-      currentFrame.inReturnType = false;
-    }
-
-    let closedControlFlowParen = false;
-
-    if (token === ts.SyntaxKind.OpenParenToken) {
-      parenStack.push(controlFlowParenPending);
-      controlFlowParenPending = false;
-      prevWasFor = false;
-    } else if (token === ts.SyntaxKind.CloseParenToken) {
-      closedControlFlowParen = parenStack.pop() ?? false;
-      controlFlowParenPending = false;
-      prevWasFor = false;
-
-      if (currentFrame !== undefined && currentFrame.inReturnType && parenStack.length < currentFrame.returnTypeParenBase) {
-        currentFrame.inReturnType = false;
-      }
-    } else if (!isPropertyAccess && CONTROL_FLOW_PAREN_KEYWORDS.has(token)) {
-      controlFlowParenPending = true;
-      prevWasFor = token === ts.SyntaxKind.ForKeyword;
-    } else if (prevWasFor && token === ts.SyntaxKind.AwaitKeyword) {
-      controlFlowParenPending = true;
-      prevWasFor = false;
-    } else {
-      controlFlowParenPending = false;
-      prevWasFor = false;
-    }
-
-    if (token === ts.SyntaxKind.OpenBracketToken) {
-      bracketDepth += 1;
-    } else if (token === ts.SyntaxKind.CloseBracketToken) {
-      bracketDepth = Math.max(0, bracketDepth - 1);
-
-      if (currentFrame !== undefined && currentFrame.inReturnType && bracketDepth < currentFrame.returnTypeBracketBase) {
-        currentFrame.inReturnType = false;
-      }
-    }
-
-    let closedBlockBrace = false;
-
-    if (token === ts.SyntaxKind.OpenBraceToken) {
-      stack.push({
-        kind: classifyOpenBrace(
-          stack,
-          parenStack.length,
-          bracketDepth,
-          prevToken,
-          prevPrevToken,
-          prevColonWasTernary,
-        ),
-        parenBase: parenStack.length,
-        bracketBase: bracketDepth,
-        ternaryDepth: 0,
-        inReturnType: false,
-        returnTypeParenBase: parenStack.length,
-        returnTypeBracketBase: bracketDepth,
-        pendingHeaders: [],
-      });
-    } else if (token === ts.SyntaxKind.TemplateHead) {
-      stack.push({
-        kind: "template",
-        parenBase: parenStack.length,
-        bracketBase: bracketDepth,
-        ternaryDepth: 0,
-        inReturnType: false,
-        returnTypeParenBase: parenStack.length,
-        returnTypeBracketBase: bracketDepth,
-        pendingHeaders: [],
-      });
-    } else if (token === ts.SyntaxKind.CloseBraceToken) {
-      if (stack.at(-1)?.kind === "template") {
-        token = scanner.reScanTemplateToken(false);
-
-        if (token === ts.SyntaxKind.TemplateTail) {
-          stack.pop();
-
-          if (stack.length === 0) return open + scanner.getTextPos();
-        }
-      } else {
-        const popped = stack.pop();
-        closedBlockBrace = popped?.kind === "block";
-
-        if (stack.length === 0) return open + scanner.getTextPos();
-      }
-    }
-
-    prevPrevToken = prevToken;
-    prevToken = token;
-    prevClosedControlFlowParen = closedControlFlowParen;
-    prevClosedBlockBrace = closedBlockBrace;
-    prevColonWasTernary = colonWasTernary;
-    prevAsyncWasExprPos = asyncWasExprPos;
-  }
-}
-
-function skipBraces(content: string, open: number): number {
-  const scanner = ts.createScanner(
-    ts.ScriptTarget.Latest,
-    true,
-    ts.LanguageVariant.Standard,
-    content.slice(open),
-  );
-
-  return scanBalancedJs(content, open, [], ts.SyntaxKind.Unknown, scanner);
-}
-
-interface ScannedTemplateLiteral {
-  readonly end: number;
-  readonly staticValue: string | null;
-}
-
-function skipTemplateLiteral(
-  content: string,
-  open: number,
-): ScannedTemplateLiteral {
-  const scanner = ts.createScanner(
-    ts.ScriptTarget.Latest,
-    true,
-    ts.LanguageVariant.Standard,
-    content.slice(open),
-  );
-
-  const first = scanner.scan();
-
-  if (first === ts.SyntaxKind.NoSubstitutionTemplateLiteral) {
-    return { end: open + scanner.getTextPos(), staticValue: scanner.getTokenValue() };
-  }
-
-  if (first !== ts.SyntaxKind.TemplateHead) {
-    return { end: content.length, staticValue: null };
-  }
-
-  return {
-    end: scanBalancedJs(content, open, ["template"], first, scanner),
-    staticValue: null,
-  };
-}
-
-function extractRcdataExpressions(content: string, from: number, lowerTag: string, blocks: ScriptBlock[]): number {
-  const closePattern = new RegExp(`</${lowerTag}\\b[^>]*>`, "iu");
-  let cursor = from;
-
-  while (cursor < content.length) {
-    const closeMatch = closePattern.exec(content.slice(cursor));
-    const closeAt = closeMatch === null ? content.length : cursor + closeMatch.index;
-    const nextBrace = content.indexOf("{", cursor);
-
-    if (nextBrace !== -1 && nextBrace < closeAt) {
-      const end = skipBraces(content, nextBrace);
-      blocks.push({ code: wrapExpressionBlock(content.slice(nextBrace, end)), start: nextBrace, browser: false, tsx: true });
-      cursor = end;
-      continue;
-    }
-
-    return closeMatch === null ? content.length : closeAt + closeMatch[0].length;
-  }
-
-  return content.length;
-}
-
-function skipSpace(content: string, index: number): number {
-  let next = index;
-
-  while (/\s/u.test(content[next] ?? "")) next += 1;
-
-  return next;
-}
-
-function readTag(content: string, from: number, blocks: ScriptBlock[]) {
-  const attributes = new Map<string, string | null>();
-  let index = from;
-
-  while (index < content.length) {
-    if (content[index] === ">") return { attributes, end: index + 1, selfClosing: false };
-
-    if (content.startsWith("/>", index)) return { attributes, end: index + 2, selfClosing: true };
-
-    if (content[index] === "{") {
-      const end = skipBraces(content, index);
-      blocks.push({ code: wrapExpressionBlock(content.slice(index, end)), start: index, browser: false, tsx: true });
-      attributes.set("{...}", null);
-      index = end;
-      continue;
-    }
-
-    ATTRIBUTE_NAME.lastIndex = index;
-    const name = ATTRIBUTE_NAME.exec(content)?.[0];
-
-    if (name === undefined) {
-      index += 1;
-      continue;
-    }
-
-    index = skipSpace(content, ATTRIBUTE_NAME.lastIndex);
-
-    if (content[index] !== "=") {
-      attributes.set(name, null);
-      continue;
-    }
-
-    index = skipSpace(content, index + 1);
-    const quote = content[index] ?? "";
-
-    if (quote === "\"" || quote === "'") {
-      const close = content.indexOf(quote, index + 1);
-      const end = close === -1 ? content.length : close;
-      attributes.set(name, content.slice(index + 1, end));
-      index = end + 1;
-    } else if (quote === "`") {
-      const template = skipTemplateLiteral(content, index);
-      blocks.push({ code: `(${content.slice(index, template.end)})`, start: index, browser: false, tsx: true });
-      attributes.set(name, template.staticValue);
-      index = template.end;
-    } else if (quote === "{") {
-      const end = skipBraces(content, index);
-      blocks.push({ code: wrapExpressionBlock(content.slice(index, end)), start: index, browser: false, tsx: true });
-      attributes.set(name, null);
-      index = end;
-    } else {
-      UNQUOTED_VALUE.lastIndex = index;
-      attributes.set(name, UNQUOTED_VALUE.exec(content)?.[0] ?? null);
-      index = Math.max(UNQUOTED_VALUE.lastIndex, index + 1);
-    }
-  }
-
-  return { attributes, end: content.length, selfClosing: false };
-}
-
-function astroBlocks(content: string): ScriptBlock[] {
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(content);
-  const blocks: ScriptBlock[] = frontmatter === null ? [] : [{ code: frontmatter[1] ?? "", start: content.indexOf("\n") + 1, browser: false }];
-  let index = frontmatter === null ? 0 : frontmatter[0].length;
-
-  while (index < content.length) {
-    const nextTag = content.indexOf("<", index);
-    const nextBrace = content.indexOf("{", index);
-
-    if (nextTag === -1 && nextBrace === -1) break;
-
-    if (nextBrace !== -1 && (nextTag === -1 || nextBrace < nextTag)) {
-      const end = skipBraces(content, nextBrace);
-      blocks.push({ code: wrapExpressionBlock(content.slice(nextBrace, end)), start: nextBrace, browser: false, tsx: true });
-      index = end;
-      continue;
-    }
-
-    const open = nextTag;
-
-    if (content.startsWith("<!--", open)) {
-      const close = content.indexOf("-->", open + 4);
-      index = close === -1 ? content.length : close + 3;
-      continue;
-    }
-
-    TAG_NAME.lastIndex = open;
-    const name = TAG_NAME.exec(content)?.[1];
-
-    if (name === undefined) {
-      index = open + 1;
-      continue;
-    }
-
-    const tag = readTag(content, TAG_NAME.lastIndex, blocks);
-    const lowerName = name.toLowerCase();
-    const isJsScript = lowerName === "script" && isJavaScriptScriptType(tag.attributes.get("type"));
-    const src = tag.attributes.get("src");
-    index = tag.end;
-
-    if (isJsScript && src !== undefined && src !== null) blocks.push({ code: `import ${JSON.stringify(src)};`, start: open, browser: true });
-
-    if (tag.selfClosing || (!RAW_TEXT_TAGS.has(lowerName) && !tag.attributes.has("is:raw"))) continue;
-
-    if (RCDATA_EXPRESSION_TAGS.has(lowerName) && !tag.attributes.has("is:raw")) {
-      index = extractRcdataExpressions(content, index, lowerName, blocks);
-      continue;
-    }
-
-    const closePattern = new RegExp(`</${lowerName}\\b[^>]*>`, "iu");
-    const closeMatch = closePattern.exec(content.slice(index));
-    const bodyEnd = closeMatch === null ? content.length : index + closeMatch.index;
-    const body = content.slice(index, bodyEnd);
-
-    if (isJsScript && body.trim().length > 0) blocks.push({ code: body, start: index, browser: true });
-
-    index = closeMatch === null ? content.length : bodyEnd + closeMatch[0].length;
-  }
-
-  return blocks;
-}
-
 function unwrapComment(tokenText: string): string {
   if (tokenText.startsWith("//")) return tokenText.slice(2).trim();
 
@@ -775,56 +83,12 @@ function unwrapComment(tokenText: string): string {
 }
 
 function scanComments(sourceFile: ts.SourceFile, text: string, lineOffset: number): CommentRecord[] {
-  const seenPos = new Set<number>();
-  const records: Array<CommentRecord & { readonly pos: number }> = [];
-
-  const addRanges = (ranges: readonly ts.CommentRange[] | undefined): void => {
-    if (ranges === undefined) return;
-
-    for (const range of ranges) {
-      if (seenPos.has(range.pos)) continue;
-
-      seenPos.add(range.pos);
-      const startLine = sourceFile.getLineAndCharacterOfPosition(range.pos).line + 1 + lineOffset;
-      const endLine = sourceFile.getLineAndCharacterOfPosition(Math.max(range.pos, range.end - 1)).line + 1 + lineOffset;
-
-      records.push({
-        pos: range.pos,
-        line: startLine,
-        endLine,
-        body: unwrapComment(text.slice(range.pos, range.end)),
-      });
-    }
-  };
-
-  const walk = (node: ts.Node): void => {
-    addRanges(ts.getLeadingCommentRanges(text, node.pos));
-    addRanges(ts.getTrailingCommentRanges(text, node.end));
-
-    if (
-      ts.isJsxElement(node)
-      && ts.isIdentifier(node.openingElement.tagName)
-      && node.openingElement.tagName.text.toLowerCase() === "script"
-      && isJavaScriptScriptType(readJsxScriptAttributes(node.openingElement.attributes).type)
-    ) {
-      walk(node.openingElement);
-      walk(node.closingElement);
-
-      return;
-    }
-
-    for (const child of node.getChildren(sourceFile)) {
-      walk(child);
-    }
-  };
-
-  walk(sourceFile);
-  records.sort((left, right) => left.pos - right.pos);
-
-  return records.map(record => ({
-    line: record.line,
+  return scanSourceFileComments(sourceFile, text, lineOffset, (node) =>
+    isJavaScriptScriptType(readJsxScriptAttributes(node.openingElement.attributes).type) ? [] : undefined,
+  ).map(record => ({
+    line: record.startLine,
     endLine: record.endLine,
-    body: record.body,
+    body: unwrapComment(record.text),
   }));
 }
 
@@ -1524,11 +788,18 @@ function createRequireMatcher(sourceFile: ts.SourceFile): RequireMatcher {
   };
 }
 
-function analyzeBlock(path: string, block: ScriptBlock, lineOffset: number, isProduction: boolean, isTest: boolean) {
+function analyzeBlock(
+  path: string,
+  block: AstroScriptBlock,
+  lineOffset: number,
+  isProduction: boolean,
+  isTest: boolean,
+  runSyntaxChecks: boolean,
+) {
   const virtualFileName = path.endsWith(".astro") ? `${path}${block.tsx ? ".tsx" : ".ts"}` : path;
   const sourceFile = ts.createSourceFile(virtualFileName, block.code, ts.ScriptTarget.Latest, true);
-  const comments = scanComments(sourceFile, block.code, lineOffset);
-  const bypasses = extractBypassDirectives(comments);
+  const comments = runSyntaxChecks ? scanComments(sourceFile, block.code, lineOffset) : [];
+  const bypasses = runSyntaxChecks ? extractBypassDirectives(comments) : [];
   const { isRequireCallee, scopeOf } = createRequireMatcher(sourceFile);
   const imports: ImportReference[] = [];
   const typeEscapes: TypeEscape[] = [];
@@ -1577,6 +848,7 @@ function analyzeBlock(path: string, block: ScriptBlock, lineOffset: number, isPr
                 bodyLineOffset,
                 isProduction,
                 isTest,
+                runSyntaxChecks,
               );
 
               imports.push(...nested.imports);
@@ -1636,13 +908,13 @@ function analyzeBlock(path: string, block: ScriptBlock, lineOffset: number, isPr
       }
     }
 
-    if ((isProduction || isTest) && ts.isNonNullExpression(node)) {
+    if (runSyntaxChecks && (isProduction || isTest) && ts.isNonNullExpression(node)) {
       typeEscapes.push({
         kind: "non-null",
         line: lineOf(node),
         detail: `Non-null assertion \`${node.getText(sourceFile)}\` bypasses nullability checks.`,
       });
-    } else if (isProduction) {
+    } else if (runSyntaxChecks && isProduction) {
       if (node.kind === ts.SyntaxKind.AnyKeyword) {
         typeEscapes.push({
           kind: "any",
@@ -1687,14 +959,15 @@ function analyzeBlock(path: string, block: ScriptBlock, lineOffset: number, isPr
   return { imports, bypasses, typeEscapes, toolLiterals, objectSchemas, runtimeCalls };
 }
 
-export function analyzeSource(input: SourceInput): AnalyzedModule {
+function analyzeSourceWithMode(input: SourceInput, astroOnlySyntaxChecks: boolean): AnalyzedModule {
   const path = normalizeRepoPath(input.path);
   const layer = classifyLayer(path);
   const isProduction = isProductionLayer(layer);
-  const blocks = path.endsWith(".astro") ? astroBlocks(input.content) : [{ code: input.content, start: 0, browser: layer === "site-client" }];
+  const runSyntaxChecks = !(astroOnlySyntaxChecks && !path.endsWith(".astro"));
+  const blocks = path.endsWith(".astro") ? extractAstroScriptBlocks(input.content) : [{ code: input.content, start: 0, browser: layer === "site-client" }];
 
   const results = blocks.map(block => analyzeBlock(
-    path, block, input.content.slice(0, block.start).split("\n").length - 1, isProduction, layer === "test",
+    path, block, input.content.slice(0, block.start).split("\n").length - 1, isProduction, layer === "test", runSyntaxChecks,
   ));
 
   return {
@@ -1709,4 +982,12 @@ export function analyzeSource(input: SourceInput): AnalyzedModule {
     objectSchemas: results.flatMap(block => block.objectSchemas),
     runtimeCalls: results.flatMap(block => block.runtimeCalls),
   };
+}
+
+export function analyzeSource(input: SourceInput): AnalyzedModule {
+  return analyzeSourceWithMode(input, false);
+}
+
+export function analyzeRepoSource(input: SourceInput): AnalyzedModule {
+  return analyzeSourceWithMode(input, true);
 }

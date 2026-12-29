@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.json",
-  "include": [
-    "capabilities.ts",
-    "../../apps/bot/test/offline-imports.ts",
-    "../../apps/bot/test/capability-tools.test.ts",
-    "../../apps/bot/src/cloudflare-workflows.d.ts"
-  ]
-}

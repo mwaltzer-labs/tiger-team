@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -120,54 +120,43 @@ const defaultConfigNames = [
 
 const RuleSeveritySchema = Schema.Union([Schema.String, Schema.Number]);
 
-const LoadedRootConfigSchema = Schema.fromJsonString(
-  Schema.Struct({
-    rules: Schema.Record(Schema.String, RuleSeveritySchema),
-    overrides: Schema.Array(
+const isRuleSeverity = Schema.is(RuleSeveritySchema);
+
+const RuleEntrySchema = Schema.Union([
+  RuleSeveritySchema,
+  Schema.Array(Schema.Json),
+]);
+
+const LoadedRootConfigSchema = Schema.Struct({
+  rules: Schema.optionalKey(Schema.Record(Schema.String, RuleEntrySchema)),
+  overrides: Schema.optionalKey(
+    Schema.Array(
       Schema.Struct({
-        files: Schema.Array(Schema.String),
-        excludeFiles: Schema.Array(Schema.String),
-        rules: Schema.Record(Schema.String, RuleSeveritySchema),
+        files: Schema.optionalKey(Schema.Array(Schema.String)),
+        excludeFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+        rules: Schema.optionalKey(Schema.Record(Schema.String, RuleEntrySchema)),
       }),
     ),
-  }),
-);
+  ),
+});
+
+const LoadedRootConfigJsonSchema = Schema.fromJsonString(LoadedRootConfigSchema);
+
+const LoadedRootModuleSchema = Schema.Struct({
+  default: LoadedRootConfigSchema,
+});
 
 const decodeLoadedRootConfig = Schema.decodeUnknownOption(LoadedRootConfigSchema);
 
-const rootConfigLoaderScript = [
-  'import { readFileSync } from "node:fs";',
-  'import path from "node:path";',
-  'import { pathToFileURL } from "node:url";',
-  "const file = process.argv[1];",
-  'const raw = path.extname(file) === ".json" ? JSON.parse(readFileSync(file, "utf8")) : (await import(pathToFileURL(file).href)).default;',
-  'if (!raw || typeof raw !== "object") process.exit(3);',
-  "const norm = (rules) => {",
-  '  if (!rules || typeof rules !== "object") return {};',
-  "  const out = {};",
-  "  for (const [k, v] of Object.entries(rules)) {",
-  "    if (v === undefined) continue;",
-  "    out[k] = Array.isArray(v) ? v[0] : v;",
-  "  }",
-  "  return out;",
-  "};",
-  "if (raw.overrides !== undefined && !Array.isArray(raw.overrides)) process.exit(3);",
-  'const overrides = Array.isArray(raw.overrides) ? raw.overrides.map((entry) => (!entry || typeof entry !== "object" ? null : { files: entry.files ?? [], excludeFiles: entry.excludeFiles ?? [], rules: norm(entry.rules) })) : [];',
-  "process.stdout.write(JSON.stringify({ rules: norm(raw.rules), overrides }));",
-].join("\n");
+const decodeLoadedRootConfigJson = Schema.decodeUnknownOption(LoadedRootConfigJsonSchema);
+
+const decodeLoadedRootModule = Schema.decodeUnknownOption(LoadedRootModuleSchema);
+
+export type LoadedRootConfig = Schema.Schema.Type<typeof LoadedRootConfigSchema>;
 
 const defaultRepoRoot = path.resolve(import.meta.dirname, "../../..");
 
 const defaultBaselineRelative = "tools/oxlint/tiger/baseline.json";
-
-const legacyBaselineRelative = "tools/oxlint/ratstack/baseline.json";
-
-const legacyRulePrefixes: readonly (readonly [string, string])[] = [
-  ["rat-stack-boundaries/", "tiger-boundaries/"],
-  ["rat-stack-debt/", "tiger-debt/"],
-  ["rat-stack-local/", "tiger-local/"],
-  ["rat-stack-patterns/", "tiger-patterns/"],
-];
 
 const defaultOxlintBin = path.join(defaultRepoRoot, "node_modules/.bin/oxlint");
 
@@ -534,38 +523,14 @@ function isOutsideRoot(relativePath: string): boolean {
   );
 }
 
-function canonicalizeBaselineRule(rule: string): string {
-  for (const [legacy, current] of legacyRulePrefixes) {
-    if (rule.startsWith(legacy)) {
-      return `${current}${rule.slice(legacy.length)}`;
+function hasZeroBaselineDebt(baseline: BaselineMap): boolean {
+  for (const counts of baseline.values()) {
+    if (counts.size > 0) {
+      return false;
     }
   }
 
-  return rule;
-}
-
-function remapLegacyBaselineRules(baseline: BaselineMap): BaselineMap {
-  const remapped = new Map<string, ReadonlyMap<string, number>>();
-
-  for (const [rule, files] of baseline) {
-    const canonical = canonicalizeBaselineRule(rule);
-    const existing = remapped.get(canonical);
-
-    if (existing === undefined) {
-      remapped.set(canonical, files);
-      continue;
-    }
-
-    const merged = new Map<string, number>(existing);
-
-    for (const [file, count] of files) {
-      merged.set(file, (merged.get(file) ?? 0) + count);
-    }
-
-    remapped.set(canonical, merged);
-  }
-
-  return remapped;
+  return true;
 }
 
 function readBaselineAtCommit(
@@ -712,24 +677,8 @@ export function resolveBaseBaseline(
   }
 
   const mergeBaseSha = mergeBase.stdout.trim();
-  const primary = readBaselineAtCommit(realTopLevel, mergeBaseSha, targetRef, relativeBaseline);
 
-  if (primary.kind === "missing" && relativeBaseline === defaultBaselineRelative) {
-    const legacy = readBaselineAtCommit(realTopLevel, mergeBaseSha, targetRef, legacyBaselineRelative);
-
-    if (legacy.kind === "loaded") {
-      return {
-        ...legacy,
-        baseline: remapLegacyBaselineRules(legacy.baseline),
-      };
-    }
-
-    if (legacy.kind === "error") {
-      return legacy;
-    }
-  }
-
-  return primary;
+  return readBaselineAtCommit(realTopLevel, mergeBaseSha, targetRef, relativeBaseline);
 }
 
 interface ParsedCliArgs {
@@ -937,38 +886,31 @@ function resolveRootConfig(repoRoot: string, explicitConfig: string | undefined)
   return undefined;
 }
 
-function validateRootConfig(repoRoot: string, explicitConfig: string | undefined): string | undefined {
-  const configPath = resolveRootConfig(repoRoot, explicitConfig);
+let configImportNonce = 0;
 
-  if (configPath === undefined) {
-    const target = explicitConfig ?? repoRoot;
+let configLoadQueue: Promise<void> = Promise.resolve();
 
-    return `Root Oxlint config not found at ${target}.`;
+function extractRuleSeverity(entry: string | number | readonly Schema.Json[] | undefined): string | number | undefined {
+  if (entry === undefined) {
+    return undefined;
   }
 
-  const loaded = spawnSync(process.execPath, ["--input-type=module", "-e", rootConfigLoaderScript, configPath], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    env: { ...process.env, TIGER_RATCHET: "1" },
-  });
-
-  if (loaded.error !== undefined || loaded.status !== 0) {
-    const detail = loaded.error?.message ?? (loaded.stderr ?? "").trim();
-
-    return `Could not load root Oxlint config ${configPath}. ${detail}`.trim();
+  if (isRuleSeverity(entry)) {
+    return entry;
   }
 
-  const decoded = decodeLoadedRootConfig(loaded.stdout ?? "");
+  const first = entry[0];
 
-  if (Option.isNone(decoded)) {
-    return `Root Oxlint config ${configPath} has an unsupported rule configuration.`;
-  }
+  return first !== undefined && isRuleSeverity(first) ? first : undefined;
+}
 
-  const config = decoded.value;
+export function validateRootConfigObject(configPath: string, config: LoadedRootConfig): string | undefined {
+  const rules = config.rules ?? {};
+  const overrides = config.overrides ?? [];
   const problems: string[] = [];
 
   for (const rule of Object.keys(tigerGlobalRules)) {
-    const severity = config.rules[rule];
+    const severity = extractRuleSeverity(rules[rule]);
 
     if (severity === undefined || isRuleDisabled(severity) || !isRuleEnabled(severity)) {
       problems.push(`${rule} (${severity === undefined ? "missing" : String(severity)})`);
@@ -976,7 +918,7 @@ function validateRootConfig(repoRoot: string, explicitConfig: string | undefined
   }
 
   for (const rule of tigerScopedRules) {
-    const rootSeverity = config.rules[rule];
+    const rootSeverity = extractRuleSeverity(rules[rule]);
 
     if (rootSeverity !== undefined && isRuleDisabled(rootSeverity)) {
       problems.push(`${rule} (${String(rootSeverity)})`);
@@ -987,8 +929,8 @@ function validateRootConfig(repoRoot: string, explicitConfig: string | undefined
       continue;
     }
 
-    const enablingOverrides = config.overrides.filter((override) => {
-      const overrideSeverity = override.rules[rule];
+    const enablingOverrides = overrides.filter((override) => {
+      const overrideSeverity = extractRuleSeverity(override.rules?.[rule]);
 
       return overrideSeverity !== undefined && isRuleEnabled(overrideSeverity);
     });
@@ -1001,11 +943,14 @@ function validateRootConfig(repoRoot: string, explicitConfig: string | undefined
     const effectiveFiles: string[] = [];
 
     for (const override of enablingOverrides) {
-      if (override.excludeFiles.length > 0 || override.files.some((pattern) => pattern.startsWith("!"))) {
+      const files = override.files ?? [];
+      const excludeFiles = override.excludeFiles ?? [];
+
+      if (excludeFiles.length > 0 || files.some((pattern) => pattern.startsWith("!"))) {
         continue;
       }
 
-      for (const pattern of override.files) {
+      for (const pattern of files) {
         effectiveFiles.push(normalizeGlobPattern(pattern));
       }
     }
@@ -1021,15 +966,17 @@ function validateRootConfig(repoRoot: string, explicitConfig: string | undefined
     }
   }
 
-  for (let index = 0; index < config.overrides.length; index += 1) {
-    const override = config.overrides[index];
+  for (let index = 0; index < overrides.length; index += 1) {
+    const override = overrides[index];
 
-    if (override === undefined) {
+    if (override?.rules === undefined) {
       continue;
     }
 
-    for (const [rule, severity] of Object.entries(override.rules)) {
-      if (tigerRuleSet.has(rule) && !isRuleEnabled(severity)) {
+    for (const [rule, rawSeverity] of Object.entries(override.rules)) {
+      const severity = extractRuleSeverity(rawSeverity);
+
+      if (tigerRuleSet.has(rule) && (severity === undefined || !isRuleEnabled(severity))) {
         problems.push(`${rule} (override[${index}]=${String(severity)})`);
       }
     }
@@ -1040,6 +987,87 @@ function validateRootConfig(repoRoot: string, explicitConfig: string | undefined
   }
 
   return undefined;
+}
+
+async function loadRootConfigInProcess(
+  configPath: string,
+): Promise<{ readonly ok: true; readonly config: LoadedRootConfig } | { readonly ok: false; readonly message: string }> {
+  if (path.extname(configPath) === ".json") {
+    try {
+      const decoded = decodeLoadedRootConfigJson(readFileSync(configPath, "utf8"));
+
+      return Option.isSome(decoded)
+        ? { ok: true, config: decoded.value }
+        : { ok: false, message: `Root Oxlint config ${configPath} has an unsupported rule configuration.` };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+
+      return { ok: false, message: `Could not load root Oxlint config ${configPath}. ${detail}`.trim() };
+    }
+  }
+
+  const runImport = async (): Promise<
+    { readonly ok: true; readonly config: LoadedRootConfig } | { readonly ok: false; readonly message: string }
+  > => {
+    const previousRatchet = process.env.TIGER_RATCHET;
+    process.env.TIGER_RATCHET = "1";
+
+    try {
+      configImportNonce += 1;
+      const url = pathToFileURL(configPath);
+      url.searchParams.set("tiger_ratchet_load", String(configImportNonce));
+      const loaded = await import(url.href);
+      const decoded = decodeLoadedRootModule(loaded);
+
+      if (Option.isNone(decoded)) {
+        const direct = decodeLoadedRootConfig(loaded);
+
+        if (Option.isSome(direct)) {
+          return { ok: true, config: direct.value };
+        }
+
+        return { ok: false, message: `Root Oxlint config ${configPath} has an unsupported rule configuration.` };
+      }
+
+      return { ok: true, config: decoded.value.default };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+
+      return { ok: false, message: `Could not load root Oxlint config ${configPath}. ${detail}`.trim() };
+    } finally {
+      if (previousRatchet === undefined) {
+        delete process.env.TIGER_RATCHET;
+      } else {
+        process.env.TIGER_RATCHET = previousRatchet;
+      }
+    }
+  };
+
+  const resultPromise = configLoadQueue.then(runImport, runImport);
+  configLoadQueue = resultPromise.then(
+    () => undefined,
+    () => undefined,
+  );
+
+  return resultPromise;
+}
+
+async function validateRootConfig(repoRoot: string, explicitConfig: string | undefined): Promise<string | undefined> {
+  const configPath = resolveRootConfig(repoRoot, explicitConfig);
+
+  if (configPath === undefined) {
+    const target = explicitConfig ?? repoRoot;
+
+    return `Root Oxlint config not found at ${target}.`;
+  }
+
+  const loaded = await loadRootConfigInProcess(configPath);
+
+  if (!loaded.ok) {
+    return loaded.message;
+  }
+
+  return validateRootConfigObject(configPath, loaded.config);
 }
 
 function formatDiagnostic(diagnostic: RawDiagnostic): string {
@@ -1057,41 +1085,67 @@ type OxlintRunResult =
   | { readonly ok: true; readonly report: DecodedOxlintReport }
   | { readonly ok: false; readonly message: string };
 
-function runOxlintReport(oxlintBin: string, cwd: string, args: readonly string[]): OxlintRunResult {
-  const run = spawnSync(oxlintBin, [...args], {
-    cwd,
-    encoding: "utf8",
-    env: { ...process.env, TIGER_RATCHET: "1" },
-    maxBuffer: 256 * 1024 * 1024,
+function runOxlintReport(oxlintBin: string, cwd: string, args: readonly string[]): Promise<OxlintRunResult> {
+  return new Promise((resolve) => {
+    const child = spawn(oxlintBin, [...args], {
+      cwd,
+      env: { ...process.env, TIGER_RATCHET: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdoutChunks.push(chunk);
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrChunks.push(chunk);
+    });
+
+    child.on("error", (error) => {
+      resolve({
+        ok: false,
+        message: `Oxlint failed before the ratchet could run (status null). ${error.message}`.trim(),
+      });
+    });
+
+    child.on("close", (status) => {
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+      const report = decodeOxlintReport(stdout);
+
+      if ((status !== 0 && status !== 1) || Option.isNone(report)) {
+        const detail = [stderr, stdout]
+          .filter((part) => part.trim() !== "")
+          .join("\n")
+          .slice(0, 1000);
+
+        resolve({
+          ok: false,
+          message: `Oxlint failed before the ratchet could run (status ${String(status)}). ${detail}`.trim(),
+        });
+
+        return;
+      }
+
+      const diagnostics: RawDiagnostic[] = report.value.diagnostics.map((item) => {
+        const span = item.labels[0]?.span;
+
+        return {
+          code: item.code ?? undefined,
+          message: item.message,
+          severity: item.severity,
+          filename: normalizeRepoFile(cwd, item.filename),
+          line: span?.line ?? 1,
+          column: span?.column ?? 1,
+        };
+      });
+
+      resolve({ ok: true, report: { diagnostics, fileCount: report.value.number_of_files ?? 0 } });
+    });
   });
-
-  const report = decodeOxlintReport(run.stdout ?? "");
-
-  if (run.error !== undefined || (run.status !== 0 && run.status !== 1) || Option.isNone(report)) {
-    const detail =
-      run.error?.message ??
-      [run.stderr, run.stdout].filter((part) => (part ?? "").trim() !== "").join("\n").slice(0, 1000);
-
-    return {
-      ok: false,
-      message: `Oxlint failed before the ratchet could run (status ${String(run.status)}). ${detail}`.trim(),
-    };
-  }
-
-  const diagnostics: RawDiagnostic[] = report.value.diagnostics.map((item) => {
-    const span = item.labels[0]?.span;
-
-    return {
-      code: item.code ?? undefined,
-      message: item.message,
-      severity: item.severity,
-      filename: normalizeRepoFile(cwd, item.filename),
-      line: span?.line ?? 1,
-      column: span?.column ?? 1,
-    };
-  });
-
-  return { ok: true, report: { diagnostics, fileCount: report.value.number_of_files ?? 0 } };
 }
 
 function hasCandidateFileInTree(
@@ -1166,7 +1220,7 @@ type CountBaseRulesResult =
   | { readonly ok: true; readonly counts: BaselineMap }
   | { readonly ok: false; readonly message: string };
 
-function countIntroducedRulesAtCommit(input: CountBaseRulesInput): CountBaseRulesResult {
+async function countIntroducedRulesAtCommit(input: CountBaseRulesInput): Promise<CountBaseRulesResult> {
   const realRoot = realpathSync(input.repoRoot);
   const rootRelative = path.relative(input.repoTopLevel, realRoot);
 
@@ -1230,7 +1284,7 @@ function countIntroducedRulesAtCommit(input: CountBaseRulesInput): CountBaseRule
 
     const wrapperConfig = writeBaseWrapperConfig(baseRoot, headConfigPath);
 
-    const run = runOxlintReport(input.oxlintBin, baseRoot, [
+    const run = await runOxlintReport(input.oxlintBin, baseRoot, [
       "--format",
       "json",
       "--disable-nested-config",
@@ -1274,7 +1328,7 @@ export interface CliOutcome {
   readonly stderr: string;
 }
 
-export function runCli(argv: readonly string[], cwd: string): CliOutcome {
+export async function runCli(argv: readonly string[], cwd: string): Promise<CliOutcome> {
   if (argv.some(arg => passthroughFlags.has(arg))) {
     const result = spawnSync(resolveOxlintBin(defaultRepoRoot), [...argv], { cwd, stdio: "inherit" });
 
@@ -1312,8 +1366,11 @@ export function runCli(argv: readonly string[], cwd: string): CliOutcome {
     };
   }
 
+  const skipImplicitZeroDebtBase =
+    options.baseRef === undefined && hasZeroBaselineDebt(baseline);
+
   const baseLookup: BaseBaselineLookup =
-    options.mode === "record"
+    options.mode === "record" || skipImplicitZeroDebtBase
       ? { kind: "skipped" }
       : resolveBaseBaseline(options.root, options.baselinePath, options.baseRef);
 
@@ -1326,7 +1383,7 @@ export function runCli(argv: readonly string[], cwd: string): CliOutcome {
       ? `Ratchet note: no baseline at merge base ${baseLookup.mergeBase.slice(0, 12)} (${baseLookup.ref}); treating candidate baseline as first introduction.\n`
       : "";
 
-  const configError = validateRootConfig(options.root, options.configPath);
+  const configError = await validateRootConfig(options.root, options.configPath);
 
   if (configError !== undefined) {
     return { exitCode: 2, stdout: "", stderr: `${configError}\n` };
@@ -1357,7 +1414,7 @@ export function runCli(argv: readonly string[], cwd: string): CliOutcome {
     }
   }
 
-  const run = runOxlintReport(oxlintBin, options.root, oxlintArgs);
+  const run = await runOxlintReport(oxlintBin, options.root, oxlintArgs);
 
   if (!run.ok) {
     return {
@@ -1423,7 +1480,7 @@ export function runCli(argv: readonly string[], cwd: string): CliOutcome {
     let effectiveBase: BaselineMap = baseLookup.baseline;
 
     if (introducedRules.size > 0) {
-      const baseCounts = countIntroducedRulesAtCommit({
+      const baseCounts = await countIntroducedRulesAtCommit({
         repoTopLevel: baseLookup.repoTopLevel,
         repoRoot: options.root,
         mergeBase: baseLookup.mergeBase,
@@ -1514,7 +1571,7 @@ export function runCli(argv: readonly string[], cwd: string): CliOutcome {
 }
 
 if (import.meta.main) {
-  const outcome = runCli(process.argv.slice(2), process.cwd());
+  const outcome = await runCli(process.argv.slice(2), process.cwd());
 
   if (outcome.stdout.length > 0) {
     process.stdout.write(outcome.stdout);

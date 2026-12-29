@@ -1214,6 +1214,11 @@ describe("architecture CLI", () => {
       assert.ok(result.violations.some(v => v.rule === "site-client-server-boundary" && v.path.endsWith("client.js")));
       writeFileSync(join(site, "lib/report.mjs"), "export const title = 'Report';");
       assert.equal(runCli(root, []).exitCode, 0);
+
+      writeFileSync(join(site, "page.astro"), "---\n// @ts-ignore\nconst x: any = 1;\n---\n<div>{x}</div>");
+      const astroViolations = runArchitectureCheck(root).violations;
+      assert.ok(astroViolations.some(v => v.rule === "explicit-bypass-reason" && v.path.endsWith("page.astro")));
+      assert.ok(astroViolations.some(v => v.rule === "no-untracked-type-escape" && v.path.endsWith("page.astro")));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

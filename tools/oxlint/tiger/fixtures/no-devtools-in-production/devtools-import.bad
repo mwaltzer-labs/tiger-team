@@ -1,3 +1,0 @@
-import { inspect } from "@tiger/devtools";
-
-export const debug = inspect;

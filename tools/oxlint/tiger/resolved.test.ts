@@ -66,10 +66,8 @@ describe("resolved config snapshot", () => {
 
     assert.equal(exitCode, 0);
     assert.equal(stderr.output(), "");
-    assert.match(stdout.output(), /^Resolved config snapshot matches \(8 tsconfigs, \d+ oxlint rules, 1 go module\)\.\n$/u);
+    assert.match(stdout.output(), /^Resolved config snapshot matches \(6 tsconfigs, \d+ oxlint rules, 1 go module\)\.\n$/u);
     assert.notEqual(committed.tsconfigs["packages/core/tsconfig.build.json"], undefined);
-    assert.notEqual(committed.tsconfigs["tools/architecture/tsconfig.json"], undefined);
-    assert.notEqual(committed.tsconfigs["tools/capabilities/tsconfig.json"], undefined);
     assert.notEqual(committed.tsconfigs["tools/infra-contract/tsconfig.json"], undefined);
     assert.deepEqual(committed.go.ciChecksByJob["build"], [
       "go -C tools/qm-uploader test ./...",

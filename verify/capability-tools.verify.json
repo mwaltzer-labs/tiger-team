@@ -25,11 +25,9 @@
       "apps/bot/test/capability-tools.test.ts"
     ],
     [
-      "node",
-      "node_modules/typescript-compiler/bin/tsc",
-      "--noEmit",
-      "--project",
-      "tools/capabilities/tsconfig.json"
+      "npm",
+      "run",
+      "typecheck"
     ],
     [
       "node",

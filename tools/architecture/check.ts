@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { join, posix, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as Schema from "effect/Schema";
-import { analyzeSource } from "./analyzer.ts";
+import { analyzeRepoSource } from "./analyzer.ts";
 import {
   compareViolations,
   normalizeRepoPath,
@@ -725,7 +725,7 @@ function loadManifests(repoRoot: string) {
 }
 
 export function runArchitectureCheck(repoRoot: string) {
-  const modules = loadRepoSources(repoRoot).map(analyzeSource);
+  const modules = loadRepoSources(repoRoot).map(analyzeRepoSource);
   const manifests = loadManifests(repoRoot);
   const violations = [...manifests.violations, ...evaluateFence(modules, manifests)].sort(compareViolations);
 

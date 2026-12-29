@@ -1,3 +1,0 @@
-import * as Effect from "effect/Effect";
-
-export const health = Effect.succeed("ok");

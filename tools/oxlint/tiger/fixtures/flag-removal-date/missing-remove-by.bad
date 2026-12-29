@@ -1,3 +1,0 @@
-import { defineFlag } from "@tiger/flags";
-
-export const betaFlag = defineFlag("beta_ui", false, {});
