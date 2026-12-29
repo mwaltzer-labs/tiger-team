@@ -57,7 +57,8 @@ EXACT = {
     ".github/dependabot.yml": switches(check=True),
     ".github/reviewed-install-scripts.txt": switches(check=True),
     "oxlint.config.ts": switches(check=True),
-    "tsconfig.json": switches(check=True),
+    # apps/agent/tsconfig.json extends the root tsconfig and Wrangler emits Worker JS using its options.
+    "tsconfig.json": switches(check=True, e2e=True),
     "tools/vitest.effect.config.ts": switches(check=True),
     # The dev shell and the pinned toolchain. Node comes from flake.lock, so
     # a new lock can change every job.

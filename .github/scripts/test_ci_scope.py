@@ -205,10 +205,14 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(classify(["apps/bot/src/loot-guide-data.ts"]), result(check=True, addon=True, e2e=True))
         self.assertEqual(classify(["apps/bot/src/loot-guide-data.tsx"]), result(check=True, e2e=True))
 
+    def test_root_tsconfig_runs_worker_e2e(self):
+        self.assertEqual(classify(["tsconfig.json"]), result(check=True, e2e=True))
+        self.assertEqual(classify(["tsconfig.json", "README.md"]), result(check=True, e2e=True))
+        self.assertEqual(classify(["tsconfig.json"], push=True), FULL)
+
     def test_check_verify_and_tooling_paths_run_checks_without_bot_stage_addon_or_nix(self):
         for path in [
             "oxlint.config.ts",
-            "tsconfig.json",
             ".github/dependabot.yml",
             ".github/reviewed-install-scripts.txt",
             "scripts/check-docs.ts",
@@ -254,7 +258,7 @@ class ScopeTests(unittest.TestCase):
             path for path in tracked
             if path.startswith(check_only_prefixes)
             or (path.startswith("scripts/") and path != "scripts/build-loot-guide.ts")
-            or path in ("oxlint.config.ts", "tsconfig.json", ".github/dependabot.yml", ".github/reviewed-install-scripts.txt")
+            or path in ("oxlint.config.ts", ".github/dependabot.yml", ".github/reviewed-install-scripts.txt")
         ]
         self.assertGreater(len(check_only_files), 400)
         for path in check_only_files:

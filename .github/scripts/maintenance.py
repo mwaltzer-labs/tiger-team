@@ -83,6 +83,8 @@ class CheckResult:
     summary: str
     details: tuple[str, ...] = ()
     exit_code: int = 0
+    raw_output: str = ""
+    omitted_detail_lines: int = 0
 
 
 @dataclass(frozen=True)
@@ -141,6 +143,27 @@ def clean_inline(text: str, limit: int = MAX_LINE_LENGTH) -> str:
     return cleaned[: limit - 1] + "..."
 
 
+def summarize_failure_details(lines: Sequence[str], limit: int = MAX_DETAIL_LINES) -> tuple[tuple[str, ...], int]:
+    if len(lines) <= limit:
+        return tuple(lines), 0
+
+    fail_indices = [idx for idx, line in enumerate(lines) if line.startswith("[FAIL]")]
+    selected_indices: list[int] = list(fail_indices)
+    selected_set = set(selected_indices)
+    remaining_budget = max(0, limit - len(selected_indices))
+    for idx in range(len(lines)):
+        if remaining_budget <= 0:
+            break
+        if idx in selected_set:
+            continue
+        selected_indices.append(idx)
+        selected_set.add(idx)
+        remaining_budget -= 1
+    selected_indices.sort()
+    selected = tuple(lines[idx] for idx in selected_indices)
+    return selected, max(0, len(lines) - len(selected))
+
+
 def run_command_check(name: str, command: Sequence[str], cwd: Path) -> CheckResult:
     try:
         completed = subprocess.run(
@@ -157,24 +180,32 @@ def run_command_check(name: str, command: Sequence[str], cwd: Path) -> CheckResu
             summary=f"failed to run command ({exc})",
             details=(clean_inline(str(exc)),),
             exit_code=127,
+            raw_output=str(exc),
         )
 
+    raw_parts = [part for part in (completed.stdout, completed.stderr) if part]
+    raw_output = "\n".join(raw_parts)
     lines = [
         clean_inline(line)
-        for line in (completed.stdout + "\n" + completed.stderr).splitlines()
+        for line in raw_output.splitlines()
         if line.strip()
     ]
     ok = completed.returncode == 0
     if ok:
         summary = lines[-1] if lines else "passed"
+        details: tuple[str, ...] = tuple(lines[:MAX_DETAIL_LINES])
+        omitted = max(0, len(lines) - len(details))
     else:
         summary = f"exited with status {completed.returncode}"
+        details, omitted = summarize_failure_details(lines)
     return CheckResult(
         name=name,
         ok=ok,
         summary=summary,
-        details=tuple(lines[:MAX_DETAIL_LINES]),
+        details=details,
         exit_code=completed.returncode,
+        raw_output=raw_output,
+        omitted_detail_lines=omitted,
     )
 
 
@@ -446,6 +477,11 @@ def render_markdown(report: MaintenanceReport) -> str:
             if check.details:
                 for detail in check.details:
                     lines.append(f"- `{detail}`")
+                if check.omitted_detail_lines > 0:
+                    lines.append(
+                        f"- ... {check.omitted_detail_lines} additional diagnostic line(s) omitted; "
+                        "see full job log for complete output"
+                    )
             else:
                 lines.append(f"- {check.summary}")
 
@@ -514,6 +550,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         min_hotspot_hits=args.min_hotspot_hits,
         top_hotspots=args.top_hotspots,
     )
+    for check in (report.garden, report.cartridge_removal, report.go_vet):
+        if not check.ok and check.raw_output:
+            sys.stdout.write(f"=== {check.name} full output ===\n")
+            sys.stdout.write(check.raw_output)
+            if not check.raw_output.endswith("\n"):
+                sys.stdout.write("\n")
+            sys.stdout.write(f"=== end {check.name} full output ===\n\n")
+
     markdown = render_markdown(report)
     sys.stdout.write(markdown)
 

@@ -202,6 +202,42 @@ class ReportAndExitCodeTests(unittest.TestCase):
                 self.assertIn(f"## {failed_name} failure", summary)
                 self.assertIn(detail, summary)
 
+    def test_preserves_full_failure_log_and_every_failed_check_name_when_output_exceeds_summary_cap(self) -> None:
+        summary_file = self.root / "summary-long-failure.md"
+        long_lines = ["[FAIL] docs (12ms)"] + [f"  detail line {idx}" for idx in range(1, 29)] + [
+            "[FAIL] public-hygiene (8ms)",
+            "  leaked token",
+        ]
+        long_output = "\n".join(long_lines) + "\n"
+
+        real_run_command_check = maintenance.run_command_check
+
+        def long_failing_runner(name: str, command, cwd: Path) -> maintenance.CheckResult:
+            if name == "Garden checks":
+                return real_run_command_check(
+                    name,
+                    [sys.executable, "-c", f"import sys; sys.stdout.write({long_output!r}); sys.exit(1)"],
+                    cwd,
+                )
+            return maintenance.CheckResult(name=name, ok=True, summary="ok", exit_code=0)
+
+        captured_stdout = io.StringIO()
+        with mock.patch.object(maintenance, "run_command_check", side_effect=long_failing_runner):
+            with redirect_stdout(captured_stdout):
+                code = maintenance.main(["--repo-root", str(self.root), "--summary-file", str(summary_file)])
+
+        self.assertEqual(code, 1)
+        job_log = captured_stdout.getvalue()
+        self.assertIn("=== Garden checks full output ===", job_log)
+        self.assertIn("  detail line 28", job_log)
+        self.assertIn("[FAIL] public-hygiene (8ms)", job_log)
+        self.assertIn("  leaked token", job_log)
+
+        summary = summary_file.read_text(encoding="utf-8")
+        self.assertIn("[FAIL] docs (12ms)", summary)
+        self.assertIn("[FAIL] public-hygiene (8ms)", summary)
+        self.assertIn("additional diagnostic line(s) omitted", summary)
+
     def test_exit_one_when_baseline_has_debt(self) -> None:
         summary_file = self.root / "summary-baseline.md"
         write_file(
