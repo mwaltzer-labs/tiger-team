@@ -11,7 +11,7 @@ import { meetsWriterVersion } from "@tiger/core/legendary-report";
 import { LEDGERS, QUALIFYING_RAIDS, ZERO, type Ledger } from "@tiger/core/quartermaster";
 import { strictFields } from "@tiger/core/schema";
 import { classifyFailure } from "@tiger/core/error";
-import { AddonSyncStore, AddonSyncStoreError, ChainRaidConflict, type HeldInstallRow, type RaidlessHolderWrite, type RaidWindow, type SyncMemberRow } from "../stores/addon-sync-store.ts";
+import { AddonSyncStore, AddonSyncStoreError, ChainRaidConflict, type HeldInstallRow, type LatestRaidSettlementRow, type OfficerDeviceUploadRow, type RaidlessHolderWrite, type RaidWindow, type SyncMemberRow } from "../stores/addon-sync-store.ts";
 import type { AddonJson } from "../stores/addon-wire.ts";
 import type { CraftStore } from "../stores/craft-store.ts";
 import { D1Failed, tryD1Sync as tryDecode } from "../stores/d1.ts";
@@ -377,6 +377,33 @@ export type AssignHeldResult =
 export interface LinkRequestView {
   readonly installName: string;
   readonly state: "open" | "confirmed" | "expired";
+}
+
+export type OfficerDeviceUploadState =
+  | { readonly kind: "working" }
+  | { readonly kind: "stale"; readonly days: number }
+  | { readonly kind: "not_used_yet" }
+  | { readonly kind: "no_uploads_yet" };
+
+export interface OfficerDeviceUploadStatus {
+  readonly id: string;
+  readonly installName: string;
+  readonly linkedAt: string;
+  readonly lastSeenAt: string | null;
+  readonly lastUploadAt: string | null;
+  readonly state: OfficerDeviceUploadState;
+}
+
+export type OfficerLatestRaidStatus =
+  | { readonly kind: "settled"; readonly raidId: number; readonly title: string; readonly startsAt: string; readonly settledAt: string }
+  | { readonly kind: "collecting"; readonly raidId: number; readonly title: string; readonly startsAt: string; readonly lastUploadAt: string }
+  | { readonly kind: "in_progress"; readonly raidId: number; readonly title: string; readonly startsAt: string }
+  | { readonly kind: "missing"; readonly raidId: number; readonly title: string; readonly startsAt: string };
+
+export interface OfficerUploadStatus {
+  readonly devices: readonly OfficerDeviceUploadStatus[];
+  readonly latestRaid: OfficerLatestRaidStatus | null;
+  readonly heldCount: number;
 }
 
 export type InstallPoll = { readonly status: "pending" } | { readonly status: "expired" } | { readonly status: "ready"; readonly grant: string; readonly expires_in: number; readonly update_key: string };
@@ -1600,6 +1627,85 @@ export function importLegendaryRaid(input: {
     return { outcome: "imported" as const, ...result };
   });
 }
+
+const STALE_UPLOAD_DAYS = 7;
+
+function classifyDeviceUploadState(row: OfficerDeviceUploadRow, now: string): OfficerDeviceUploadState {
+  if (row.last_upload_at === null) {
+    return row.last_seen_at === null ? { kind: "not_used_yet" } : { kind: "no_uploads_yet" };
+  }
+
+  const nowMs = Date.parse(now);
+  const uploadMs = Date.parse(row.last_upload_at);
+
+  const elapsedDays = Number.isFinite(nowMs) && Number.isFinite(uploadMs)
+    ? Math.max(0, Math.floor((nowMs - uploadMs) / 86_400_000))
+    : 0;
+
+  return elapsedDays >= STALE_UPLOAD_DAYS ? { kind: "stale", days: elapsedDays } : { kind: "working" };
+}
+
+function classifyLatestRaidStatus(row: LatestRaidSettlementRow | null, now: string): OfficerLatestRaidStatus | null {
+  if (row === null) return null;
+
+  if (row.state === "settled") {
+    return {
+      kind: "settled",
+      raidId: row.id,
+      title: row.title,
+      startsAt: row.starts_at,
+      settledAt: row.settled_at ?? row.last_upload_at ?? row.ends_at,
+    };
+  }
+
+  if (row.state === "collecting") {
+    return {
+      kind: "collecting",
+      raidId: row.id,
+      title: row.title,
+      startsAt: row.starts_at,
+      lastUploadAt: row.last_upload_at ?? row.ends_at,
+    };
+  }
+
+  const endMs = Date.parse(row.ends_at);
+  const nowMs = Date.parse(now);
+
+  if (Number.isFinite(endMs) && Number.isFinite(nowMs) && endMs > nowMs) {
+    return {
+      kind: "in_progress",
+      raidId: row.id,
+      title: row.title,
+      startsAt: row.starts_at,
+    };
+  }
+
+  return {
+    kind: "missing",
+    raidId: row.id,
+    title: row.title,
+    startsAt: row.starts_at,
+  };
+}
+
+export const readOfficerUploadStatus = (
+  memberId: string,
+  now: string,
+): Effect.Effect<OfficerUploadStatus, D1Failed, AddonSyncStore> =>
+  withSyncStore(store => store.readOfficerUploadStatus(memberId, now)).pipe(
+    Effect.map(rows => ({
+      devices: rows.devices.map(row => ({
+        id: row.id,
+        installName: row.install_name,
+        linkedAt: row.created_at,
+        lastSeenAt: row.last_seen_at,
+        lastUploadAt: row.last_upload_at,
+        state: classifyDeviceUploadState(row, now),
+      })),
+      latestRaid: classifyLatestRaidStatus(rows.latestRaid, now),
+      heldCount: rows.heldCount,
+    })),
+  );
 
 export const heldEvents = (memberId: string, raidId: number | null = null): Effect.Effect<readonly HeldInstallRow[], D1Failed, AddonSyncStore> =>
   withSyncStore(store => store.readHeldEvents(memberId, raidId));

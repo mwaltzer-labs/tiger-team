@@ -278,6 +278,30 @@ export interface HeldInstallRow {
   readonly lastAt: number;
 }
 
+export interface OfficerDeviceUploadRow {
+  readonly id: string;
+  readonly install_name: string;
+  readonly created_at: string;
+  readonly last_seen_at: string | null;
+  readonly last_upload_at: string | null;
+}
+
+export interface LatestRaidSettlementRow {
+  readonly id: number;
+  readonly title: string;
+  readonly starts_at: string;
+  readonly ends_at: string;
+  readonly state: "collecting" | "settled" | null;
+  readonly last_upload_at: string | null;
+  readonly settled_at: string | null;
+}
+
+export interface OfficerUploadStatusRows {
+  readonly devices: readonly OfficerDeviceUploadRow[];
+  readonly latestRaid: LatestRaidSettlementRow | null;
+  readonly heldCount: number;
+}
+
 export interface HeldTargetEventRow {
   readonly event_id: string;
   readonly seq: number;
@@ -356,6 +380,7 @@ export class AddonSyncStore extends Context.Service<AddonSyncStore, {
   readonly insertUnverifiedStandInIncident: (raidId: number, incidentKey: string, evidence: string) => Effect.Effect<void, D1Failed>;
   readonly readBoundInstallPackages: (raidId: number, installId: string) => Effect.Effect<readonly BoundInstallPackageRow[], D1Failed>;
   readonly readHeldEvents: (memberId: string, raidId: number | null) => Effect.Effect<readonly HeldInstallRow[], D1Failed>;
+  readonly readOfficerUploadStatus: (memberId: string, now: string) => Effect.Effect<OfficerUploadStatusRows, D1Failed>;
   readonly isActiveOfficer: (actorId: string) => Effect.Effect<boolean, D1Failed>;
   readonly isOfficialActiveRaid: (raidId: number) => Effect.Effect<boolean, D1Failed>;
   readonly readHeldTargetEvents: (installId: string, every: 0 | 1, pickedJson: string, actorId: string, raidId: number) => Effect.Effect<readonly HeldTargetEventRow[], D1Failed>;
@@ -702,6 +727,39 @@ export class AddonSyncStore extends Context.Service<AddonSyncStore, {
         WHERE e.ambiguous = 1 AND ${HELD_OWNER_SQL} AND (? IS NULL OR ${raidWindowSql("e")})
         GROUP BY e.install_id, m.display_name ORDER BY MIN(e.at), e.install_id`)
           .bind(memberId, memberId, raidId, raidId, raidId).all<HeldInstallRow>()).results),
+      readOfficerUploadStatus: (memberId, now) => tryD1("addon-sync.readOfficerUploadStatus", async () => {
+        const [devicesResult, latestRaid, heldRow] = await Promise.all([
+          db.prepare(`SELECT d.id, d.install_name, d.created_at, d.last_seen_at, MAX(e.received_at) AS last_upload_at
+            FROM addon_devices d
+            LEFT JOIN addon_events e ON e.device_id = d.id
+            WHERE d.member_id = ? AND d.revoked_at IS NULL
+            GROUP BY d.id, d.install_name, d.created_at, d.last_seen_at
+            ORDER BY CASE WHEN MAX(e.received_at) IS NOT NULL THEN 0 WHEN d.last_seen_at IS NOT NULL THEN 1 ELSE 2 END ASC,
+              COALESCE(MAX(e.received_at), d.last_seen_at, d.created_at) DESC,
+              d.created_at DESC,
+              d.id ASC`)
+            .bind(memberId).all<OfficerDeviceUploadRow>(),
+          db.prepare(`SELECT r.id, CASE WHEN r.title <> '' THEN r.title ELSE r.instance END AS title,
+              r.starts_at, r.ends_at, s.state, s.last_upload_at, s.settled_at
+            FROM raids r
+            LEFT JOIN addon_raid_settlements s ON s.raid_id = r.id
+            WHERE r.is_optional = 0 AND r.status <> 'cancelled' AND unixepoch(r.starts_at) <= unixepoch(?)
+            ORDER BY unixepoch(r.starts_at) DESC, r.id DESC
+            LIMIT 1`)
+            .bind(now).first<LatestRaidSettlementRow>(),
+          db.prepare(`SELECT COUNT(*) AS count
+            FROM addon_events e
+            JOIN addon_devices d ON d.id = e.device_id AND d.revoked_at IS NULL
+            WHERE e.ambiguous = 1 AND d.member_id = ?`)
+            .bind(memberId).first<{ readonly count: number }>(),
+        ]);
+
+        return {
+          devices: devicesResult.results,
+          latestRaid,
+          heldCount: heldRow?.count ?? 0,
+        };
+      }),
       isActiveOfficer: actorId => tryD1("addon-sync.isActiveOfficer", async () =>
         await db.prepare("SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL AND rank IN ('gm', 'officer')").bind(actorId).first() !== null),
       isOfficialActiveRaid: raidId => tryD1("addon-sync.isOfficialActiveRaid", async () =>

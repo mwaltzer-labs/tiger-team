@@ -28,7 +28,7 @@ const PUBLIC_DOOR_HEADERS = {
   "Vary": "Cookie",
 } as const;
 
-function publicNavLinks(currentPath: "/addon" | "/events"): readonly SiteLink[] {
+export function publicNavLinks(currentPath: "/addon" | "/events" | null): readonly SiteLink[] {
   return [
     { href: "/raiding", label: "How we raid" },
     { href: "/team", label: "The team" },

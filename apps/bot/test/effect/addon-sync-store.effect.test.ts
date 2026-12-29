@@ -6,7 +6,7 @@ import { authenticateAddonUpdateKey } from "../../src/domain/addon-sync.ts";
 import { AddonSyncStore, AddonSyncStoreError, ChainRaidConflict } from "../../src/stores/addon-sync-store.ts";
 import { botStoresLayer } from "../../src/stores/layers.ts";
 import { run as runEffect } from "../run-effect.ts";
-import { ackedSeq, allowInstallForget, allowInstallPoll, allowInstallStart, allowLinkAttempt, allowLinkPoll, allowLinkStart, allowUpdateKeyUse, assignAmbiguousEvents, authenticateAddonDevice, authenticateGrant, confirmInstallRequest, confirmLinkRequest, countAddonAddress, countAddonMember, forgetUpdateKey, heldEvents, installOwner, issueLinkCode, latestInstall, mayInstallMember, maySyncMember, pollInstallRequest, pollLinkRequest, readAddonState, readInstallRequest, readLinkRequest, recordLinkDelivery, redeemLinkCode, revokeDevices, startInstallRequest, startLinkRequest, storeAddonEvents } from "../../src/domain/addon-sync.ts";
+import { ackedSeq, allowInstallForget, allowInstallPoll, allowInstallStart, allowLinkAttempt, allowLinkPoll, allowLinkStart, allowUpdateKeyUse, assignAmbiguousEvents, authenticateAddonDevice, authenticateGrant, confirmInstallRequest, confirmLinkRequest, countAddonAddress, countAddonMember, forgetUpdateKey, heldEvents, installOwner, issueLinkCode, latestInstall, mayInstallMember, maySyncMember, pollInstallRequest, pollLinkRequest, readAddonState, readInstallRequest, readLinkRequest, readOfficerUploadStatus, recordLinkDelivery, redeemLinkCode, revokeDevices, startInstallRequest, startLinkRequest, storeAddonEvents } from "../../src/domain/addon-sync.ts";
 import type { D1Database, D1PreparedStatement } from "@tiger/core/d1-types";
 import { D1Failed } from "../../src/stores/d1.ts";
 import { beforeFirstBatch, INSTALL_ONE, lootSeen, NAMES, roster, UPLOAD } from "../core/addon-fixture.ts";
@@ -658,5 +658,43 @@ layer(TestStoresLayer, { buildPerTest: true })("AddonSyncStore", suite => {
 
       assert.strictEqual(emptyCommitted.moved, 0);
       assert.deepStrictEqual(yield* emptyCommitted.closedAwards, []);
+    }));
+
+  suite.effect("readOfficerUploadStatus returns only own active devices, true last upload, own held count, and latest official raid settlement", () =>
+    Effect.gen(function* () {
+      const { fixture, counted } = yield* AddonTestContext;
+      const now = "2026-09-20T18:00:00.000Z";
+
+      fixture.database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at) VALUES ('other-officer', 'Other Officer', 'officer', '[]', ?)").run(UPLOAD);
+      fixture.database.prepare("INSERT INTO raids (id, starts_at, ends_at, instance, title, size, is_optional, status) VALUES (2, '2026-09-19T01:00:00Z', '2026-09-19T03:00:00Z', 'Karazhan', 'Karazhan Optional', 10, 1, 'done')").run();
+      fixture.database.prepare("INSERT INTO raids (id, starts_at, ends_at, instance, title, size, is_optional, status) VALUES (3, '2026-09-20T01:00:00Z', '2026-09-20T03:00:00Z', 'Sunwell', 'Cancelled Raid', 25, 0, 'cancelled')").run();
+      fixture.database.prepare("INSERT INTO addon_raid_settlements (raid_id, state, last_upload_at, settled_at, updated_at) VALUES (1, 'settled', '2026-09-18T21:15:00.000Z', '2026-09-18T21:30:00.000Z', '2026-09-18T21:30:00.000Z')").run();
+
+      fixture.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES ('dev-a', 'officer', 'ha', 'PC-A', '2026-09-01T12:00:00.000Z', '2026-09-20T17:00:00.000Z', NULL)").run();
+      fixture.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES ('dev-b', 'officer', 'hb', 'PC-SYNC', '2026-09-05T12:00:00.000Z', '2026-09-20T16:00:00.000Z', NULL)").run();
+      fixture.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES ('dev-c', 'officer', 'hc', 'PC-UNUSED', '2026-09-10T12:00:00.000Z', NULL, NULL)").run();
+      fixture.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES ('dev-rev', 'officer', 'hr', 'PC-REVOKED', '2026-09-01T12:00:00.000Z', NULL, '2026-09-15T12:00:00.000Z')").run();
+      fixture.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES ('dev-other', 'other-officer', 'ho', 'PC-OTHER', '2026-09-01T12:00:00.000Z', '2026-09-20T17:30:00.000Z', NULL)").run();
+
+      fixture.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES ('i-a:1', 'dev-a', 'i-a', 1, 'roster', 100, '{}', 1, 1, '2026-09-18T21:10:00.000Z', 0)").run();
+      fixture.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES ('i-a:2', 'dev-a', 'i-a', 2, 'award', 200, '{}', 1, NULL, '2026-09-18T21:15:00.000Z', 1)").run();
+      fixture.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES ('i-o:1', 'dev-other', 'i-o', 1, 'award', 200, '{}', 1, NULL, '2026-09-18T21:20:00.000Z', 1)").run();
+      fixture.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES ('i-r:1', 'dev-rev', 'i-r', 1, 'award', 200, '{}', 1, NULL, '2026-09-18T21:25:00.000Z', 1)").run();
+
+      const status = yield* Effect.promise(() => runEffect(counted, readOfficerUploadStatus("officer", now)));
+
+      assert.strictEqual(status.heldCount, 1);
+      assert.deepStrictEqual(status.devices.map(device => [device.installName, device.lastUploadAt, device.state]), [
+        ["PC-A", "2026-09-18T21:15:00.000Z", { kind: "working" }],
+        ["PC-SYNC", null, { kind: "no_uploads_yet" }],
+        ["PC-UNUSED", null, { kind: "not_used_yet" }],
+      ]);
+      assert.deepStrictEqual(status.latestRaid, {
+        kind: "settled",
+        raidId: 1,
+        title: "Synthetic test",
+        startsAt: "2026-09-18T17:00:00Z",
+        settledAt: "2026-09-18T21:30:00.000Z",
+      });
     }));
 });

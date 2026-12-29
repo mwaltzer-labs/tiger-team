@@ -2,18 +2,20 @@ import type { DiscordFetch } from "@tiger/core/discord";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import { ADDON_FEATURES } from "@tiger/core/addon-features";
+import { GUILD_TIME_ZONE } from "@tiger/core/raid-schedule";
 import { contentSecurityPolicy, renderPage } from "@tiger/ui";
 import { addonShotsHtml, shotDialogHtml, shotDialogScript } from "@tiger/ui/addon-shots";
 import { addonTabsScript } from "@tiger/ui/addon-tabs";
 import { escapeHtml } from "@tiger/ui/escape-html";
 import {
   allowUpdateKeyUse, authenticateAddonUpdateKey, authenticateGrant, confirmInstallRequest, confirmLinkRequest,
-  readInstallRequest, readLinkRequest,
+  readInstallRequest, readLinkRequest, readOfficerUploadStatus,
+  type OfficerDeviceUploadStatus, type OfficerLatestRaidStatus, type OfficerUploadStatus,
 } from "./domain/addon-sync.ts";
 import { applicationSignatures } from "./application-security.ts";
 import { addonVisitor, type Audience, type Visitor } from "./addon-visitor.ts";
 import { eventSessionCookie, eventSignInPath, type EventAccessEnv } from "./events-access.ts";
-import { createStaticPublicDoor } from "./public-door.ts";
+import { createStaticPublicDoor, publicNavLinks } from "./public-door.ts";
 import { bearer, refusal } from "./addon-http.ts";
 import { authenticated, replyWithEtag } from "./addon-api.ts";
 import { failureCode } from "./background-failures.ts";
@@ -22,16 +24,6 @@ import { HANDBOOK_HTML, HANDBOOK_PATH } from "./officer-handbook.ts";
 import { AddonSyncStore } from "./stores/addon-sync-store.ts";
 import { tryD1, type D1Failed } from "./stores/d1.ts";
 import { EventAccessStore } from "./stores/event-access-store.ts";
-
-type AddonWebStores = EventAccessStore | AddonSyncStore;
-
-export interface AddonWebEnv extends EventAccessEnv {
-  readonly ASSETS: { fetch(request: Request): Promise<Response> };
-}
-
-const tryWeb = <A>(operation: string, thunk: () => Promise<A>): Effect.Effect<A, D1Failed> =>
-  tryD1(`addon-web.${operation}`, thunk);
-
 import {
   downloadFor,
   PLATFORM_LABELS,
@@ -42,11 +34,24 @@ import {
   type Platform,
 } from "./addon-manifest.ts";
 
+type AddonWebStores = EventAccessStore | AddonSyncStore;
+
+export interface AddonWebEnv extends EventAccessEnv {
+  readonly ASSETS: { fetch(request: Request): Promise<Response> };
+}
+
+const tryWeb = <A>(operation: string, thunk: () => Promise<A>): Effect.Effect<A, D1Failed> =>
+  tryD1(`addon-web.${operation}`, thunk);
+
 type Builds = ManifestBuilds;
 
 const DOWNLOAD_PATH = /^\/downloads\/[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/u;
 
 const RAIDER_FILE = /^\/downloads\/(?:TigerQuartermaster-\d+\.\d+\.\d+\.zip|qm-installer-\d+\.\d+\.\d+-[a-z0-9]+-[a-z0-9]+(?:\.exe|\.zip)?)$/u;
+
+function isMobileUserAgent(userAgent: string): boolean {
+  return /android|iphone|ipad|mobile/iu.test(userAgent);
+}
 
 export function platformFor(userAgent: string): Platform | null {
   if (/android|iphone|ipad/iu.test(userAgent)) return null;
@@ -68,6 +73,80 @@ const ADDON_PAGE_HEADERS = {
   "X-Robots-Tag": "noindex, nofollow",
   "Vary": "Cookie",
 } as const;
+
+const GUILD_DAY_KEY = new Intl.DateTimeFormat("en-CA", {
+  timeZone: GUILD_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const GUILD_SHORT_DATE = new Intl.DateTimeFormat("en-US", {
+  timeZone: GUILD_TIME_ZONE,
+  month: "short",
+  day: "numeric",
+});
+
+const GUILD_WEEKDAY = new Intl.DateTimeFormat("en-US", {
+  timeZone: GUILD_TIME_ZONE,
+  weekday: "long",
+});
+
+const GUILD_TIME = new Intl.DateTimeFormat("en-US", {
+  timeZone: GUILD_TIME_ZONE,
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+function previousCalendarDate(isoDate: string): string {
+  const [year, month, day] = isoDate.split("-").map(Number);
+
+  return new Date(Date.UTC(year ?? 1970, (month ?? 1) - 1, (day ?? 1) - 1)).toISOString().slice(0, 10);
+}
+
+function parseInstant(iso: string): Date | null {
+  const ms = Date.parse(iso);
+
+  return Number.isFinite(ms) ? new Date(ms) : null;
+}
+
+function formatGuildShortDate(iso: string): string {
+  const date = parseInstant(iso);
+
+  return date === null ? iso : GUILD_SHORT_DATE.format(date);
+}
+
+function formatGuildTime(iso: string): string {
+  const date = parseInstant(iso);
+
+  return date === null ? iso : GUILD_TIME.format(date);
+}
+
+function formatGuildWeekday(iso: string): string {
+  const date = parseInstant(iso);
+
+  return date === null ? "Recent" : GUILD_WEEKDAY.format(date);
+}
+
+function formatGuildDateTime(iso: string, now: string): string {
+  const date = parseInstant(iso);
+  const nowDate = parseInstant(now);
+
+  if (date === null) return iso;
+
+  const time = GUILD_TIME.format(date);
+
+  if (nowDate !== null) {
+    const dayKey = GUILD_DAY_KEY.format(date);
+    const todayKey = GUILD_DAY_KEY.format(nowDate);
+
+    if (dayKey === todayKey) return `Today, ${time}`;
+
+    if (dayKey === previousCalendarDate(todayKey)) return `Yesterday, ${time}`;
+  }
+
+  return `${GUILD_WEEKDAY.format(date)}, ${GUILD_SHORT_DATE.format(date)}, ${time}`;
+}
 
 function lazyHtml(build: () => string): () => string {
   let cached: string | undefined;
@@ -96,20 +175,134 @@ function page(body: string, status = 200): Response {
 }
 
 function addonPage(id: string, title: string, bodyHtml: string, status = 200, lede?: string): Response {
+  const nav = publicNavLinks("/addon");
+
   const options = lede === undefined
-    ? { id, title, name: "Tiger Team", back: "Back to the site", bodyHtml }
-    : { id, title, lede, name: "Tiger Team", back: "Back to the site", wide: true, bodyHtml };
+    ? { id, title, name: "Tiger Team", back: "Back to the site", wide: true, nav, bodyHtml }
+    : { id, title, lede, name: "Tiger Team", back: "Back to the site", wide: true, nav, bodyHtml };
 
   return page(renderPage(options), status);
 }
 
 function deniedPage(audience: Audience): Response {
-  return addonPage("addon-denied", "Not allowed", audience === "officer" ? "<p>This page is for Tiger Team officers and the GM.</p>" : "<p>This page is for Tiger Team guild members.</p>", 403);
+  const message = audience === "officer"
+    ? "This page is for Tiger Team officers and the GM."
+    : "This page is for Tiger Team guild members.";
+
+  const actions = audience === "officer"
+    ? `<a class="addon-btn-secondary" href="/addon">Go to the addon page</a>`
+    : `<a class="addon-btn-primary" href="/apply">Apply to Tiger Team</a><a class="addon-btn-secondary" href="/">Back to the site</a>`;
+
+  return addonPage("addon-denied", "Not allowed", `<style>${ADDON_PORTAL_STYLES}</style><section class="addon-state-card" role="status"><p>${message}</p><div class="addon-actions">${actions}</div></section>`, 403);
 }
 
 function signInRedirect(returnTo: string): Response {
   return new Response(null, { status: 302, headers: { Location: eventSignInPath(returnTo), "Cache-Control": "no-store" } });
 }
+
+const ADDON_FEATURE_STYLES = `
+.addon-features{max-width:76rem}.addon-features>h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.05;margin-bottom:var(--space-5)}
+.addon-tabs:not([hidden]){display:flex;gap:var(--space-6);overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line);margin-bottom:var(--space-8)}
+.addon-tab{flex:0 0 auto;min-height:48px;padding:0 var(--space-1);background:none;border:0;border-bottom:3px solid transparent;color:var(--dim);font-family:var(--font-display);font-weight:700;font-size:var(--text-lead);white-space:nowrap;cursor:pointer}
+.addon-tab:hover{color:var(--text)}.addon-tab[aria-selected="true"]{color:var(--text);border-bottom-color:var(--accent)}.addon-tab:focus-visible{outline-offset:-3px}
+.addon-feature{display:grid;grid-template-columns:minmax(0,24rem) minmax(0,1fr);gap:var(--space-columns);align-items:start}.addon-feature:not(:has(.addon-shots)){grid-template-columns:minmax(0,1fr)}
+.addon-feature[hidden]{display:none}.addon-feature+.addon-feature{margin-top:var(--space-section)}.addon-feature h3{font-family:var(--font-display);font-weight:700;font-size:var(--text-lead);margin-bottom:var(--space-3)}
+.is-tabbed .addon-feature h3{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.is-tabbed .addon-feature+.addon-feature{margin-top:0}
+.addon-feature-note{color:var(--dim);font-size:var(--text-small);line-height:1.55;max-width:var(--measure)}
+@media(max-width:860px){.addon-feature{grid-template-columns:minmax(0,1fr);gap:var(--space-6)}}
+@media(max-width:560px){.addon-tabs:not([hidden]){gap:var(--space-5)}.addon-tab{font-size:var(--text-h3)}}
+`;
+
+const ADDON_PORTAL_STYLES = `
+#p-raider-addon .head,#p-addon .head,#p-addon-install .head,#p-addon-link .head,#p-addon-denied .head{padding:var(--space-6) 0 var(--space-5)}
+#p-raider-addon .head h1,#p-addon .head h1,#p-addon-install .head h1,#p-addon-link .head h1,#p-addon-denied .head h1{font-size:var(--text-statement);line-height:1.05;max-width:24ch;margin-bottom:var(--space-3)}
+#p-raider-addon .head h1:last-child,#p-addon .head h1:last-child,#p-addon-install .head h1:last-child,#p-addon-link .head h1:last-child,#p-addon-denied .head h1:last-child{margin-bottom:0}
+#p-raider-addon .lede,#p-addon .lede{font-size:var(--text-body);color:var(--stone-dim);max-width:var(--measure)}
+.addon-page{display:flex;flex-direction:column;gap:var(--space-10)}
+.addon-portal-wrap{max-width:76rem;display:flex;flex-direction:column;gap:var(--space-6)}
+.addon-hero-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:var(--space-6);align-items:stretch}
+.addon-card{border:1px solid var(--stone-edge);background:var(--stone-panel);padding:var(--space-6);display:grid;gap:var(--space-4);align-content:start}
+.addon-card-rail{background:var(--stone-rail)}
+.addon-card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:var(--space-2) var(--space-4)}
+.addon-card h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.1;letter-spacing:0}
+.addon-card .addon-copy,.addon-card .addon-get-note,.addon-card .addon-download-primary,.addon-card .addon-other-systems{margin:0}
+.addon-card .addon-version-tag{color:var(--stone-dim);font-size:var(--text-note);font-variant-numeric:tabular-nums}
+.addon-card .addon-get-note{color:var(--stone-dim);font-size:var(--text-note);line-height:1.5}
+.addon-card .addon-download-primary a,.addon-card .addon-download-primary button,.addon-btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);min-height:44px;padding:var(--space-3) var(--space-5);background:var(--accent);color:var(--bg);border:1px solid var(--accent);font-weight:600;font-size:var(--text-body);text-decoration:none;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease,transform 120ms var(--ease-out)}
+@media(hover:hover) and (pointer:fine){.addon-card .addon-download-primary a:hover,.addon-card .addon-download-primary button:hover,.addon-btn-primary:hover{background:var(--focus-ring);border-color:var(--focus-ring);color:var(--bg)}}
+.addon-btn-primary:active{transform:scale(0.97)}
+.addon-btn-secondary{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);min-height:44px;padding:var(--space-2) var(--space-4);background:var(--stone-control);color:var(--text);border:1px solid var(--line-link);font-weight:500;font-size:var(--text-small);text-decoration:none;transition:border-color 140ms ease}
+@media(hover:hover) and (pointer:fine){.addon-btn-secondary:hover{border-color:var(--text)}}
+.addon-help{color:var(--stone-dim);font-size:var(--text-note);line-height:1.5;max-width:var(--measure)}
+.addon-num-steps{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-3);counter-reset:addon-step}
+.addon-num-steps li{display:grid;grid-template-columns:2rem minmax(0,1fr);gap:var(--space-3);counter-increment:addon-step;align-items:start;line-height:1.5}
+.addon-num-steps li::before{content:counter(addon-step);font-family:var(--font-display);font-weight:700;font-size:var(--text-body);line-height:1.9rem;text-align:center;border:1px solid var(--stone-edge);background:var(--stone-control);color:var(--text)}
+.addon-details-stack{display:grid;gap:var(--space-2)}
+.addon-details{border:1px solid var(--stone-bevel);background:var(--stone-rail)}
+.addon-details summary{cursor:pointer;min-height:46px;padding:var(--space-3) var(--space-4);font-weight:600;font-size:var(--text-small);color:var(--text);line-height:1.4}
+.addon-details summary::marker{color:var(--accent)}
+.addon-details-body{padding:0 var(--space-4) var(--space-4);font-size:var(--text-small);color:var(--stone-dim);line-height:1.6;display:grid;gap:var(--space-2);overflow-wrap:anywhere}
+.addon-details-body p{margin:0}.addon-details-body strong,.addon-details-body a{color:var(--text)}
+.addon-details-body .addon-topic-list{margin:0;padding-left:var(--space-5);display:grid;gap:var(--space-2)}
+.addon-link-row{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);align-items:center}
+.addon-link-row a{display:inline-flex;align-items:center;min-height:44px;color:var(--text)}
+.addon-card code,.addon-details-body code,.addon-facts code,.addon-alert code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:var(--text-note);background:var(--stone-control);border:1px solid var(--stone-bevel);padding:0.05em 0.35em;color:var(--text);-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.officer-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-3)}
+.officer-tiles a{border:1px solid var(--stone-bevel);background:var(--stone-panel);padding:var(--space-4);text-decoration:none;display:grid;gap:var(--space-1);align-content:start;min-height:44px;transition:border-color 140ms ease}
+@media(hover:hover) and (pointer:fine){.officer-tiles a:hover{border-color:var(--accent)}}
+.officer-tiles strong{font-family:var(--font-display);font-weight:700;font-size:var(--text-lead);line-height:1.25;color:var(--text)}
+.officer-tiles span{color:var(--stone-dim);font-size:var(--text-note);line-height:1.45}
+.addon-status-box{display:flex;align-items:center;justify-content:space-between;gap:var(--space-4);padding:var(--space-3) var(--space-4);border:1px solid var(--stone-edge);background:var(--stone-rail)}
+.addon-status-box[data-attention="true"]{border-color:var(--focus-ring)}
+.addon-status-box strong{display:block;font-family:var(--font-display);font-weight:700;font-size:var(--text-lead);line-height:1.25;color:var(--text)}
+.addon-status-box span{display:block;font-size:var(--text-note);color:var(--stone-dim);margin-top:var(--space-1)}
+.addon-upload-table{width:100%;border-collapse:collapse;font-size:var(--text-small);font-variant-numeric:tabular-nums}
+.addon-upload-table caption{text-align:left;color:var(--stone-dim);font-size:var(--text-note);padding-bottom:var(--space-2)}
+.m .addon-upload-table thead th{text-align:left;font-weight:600;color:var(--stone-dim);font-size:var(--text-note);padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--stone-edge);background:none}
+.m .addon-upload-table td{padding:var(--space-3);border-bottom:1px solid var(--stone-bevel);color:var(--text);vertical-align:middle}
+.m .addon-upload-table td:first-child{font-weight:600;overflow-wrap:anywhere}
+.addon-tag{display:inline-block;font-size:var(--text-note);font-weight:600;line-height:1.3;padding:var(--space-1) var(--space-2);border:1px solid var(--stone-edge);color:var(--stone-dim);white-space:nowrap}
+.addon-tag-ok{background:var(--text);color:var(--bg);border-color:var(--text)}
+.addon-tag-attention{border-color:var(--focus-ring);color:var(--focus-ring)}
+.addon-confirm-wrap{max-width:46rem;display:grid;gap:var(--space-4)}
+.addon-pc-card{border:1px solid var(--stone-edge);background:var(--stone-control);padding:var(--space-4);display:flex;gap:var(--space-4);align-items:center}
+.addon-pc-card svg{width:2rem;height:2rem;flex:none;fill:none;stroke:var(--stone-dim);stroke-width:1.5}
+.addon-pc-card small{display:block;color:var(--stone-dim);font-size:var(--text-note)}
+.addon-pc-card strong{display:block;font-family:var(--font-display);font-weight:700;font-size:var(--text-figure);line-height:1.15;color:var(--text);overflow-wrap:anywhere}
+.addon-pc-card .addon-pc-url{font-size:var(--text-lead)}
+.addon-alert{display:flex;gap:var(--space-3);align-items:flex-start;border:1px solid var(--focus-ring);background:var(--stone-panel);padding:var(--space-3) var(--space-4);font-size:var(--text-small);line-height:1.5;color:var(--text);margin:0}
+.addon-alert::before{content:"!";font-family:var(--font-display);font-weight:700;font-size:var(--text-body);line-height:1.35rem;width:1.35rem;height:1.35rem;text-align:center;background:var(--focus-ring);color:var(--bg);flex:none}
+.m .addon-facts{display:grid;margin:0;border:1px solid var(--stone-bevel);background:var(--stone-rail)}
+.m .addon-facts div{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1);padding:var(--space-3) var(--space-4);border:0}
+.m .addon-facts div+div{border-top:1px solid var(--stone-bevel)}
+.m .addon-facts div:last-child{border-bottom:0}
+.m .addon-facts dt{font-weight:600;font-size:var(--text-small);color:var(--text)}
+.m .addon-facts dd{margin:0;color:var(--stone-dim);font-size:var(--text-small);line-height:1.5}
+.addon-confirm-wrap .addon-download-primary{margin:var(--space-1) 0 0}
+.addon-state-card{border:1px solid var(--stone-edge);background:var(--stone-panel);padding:var(--space-6);display:grid;gap:var(--space-3);justify-items:start;max-width:42rem}
+.addon-state-card h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.1;color:var(--text)}
+.addon-state-card p{color:var(--stone-dim);max-width:var(--measure-narrow);margin:0}
+.addon-actions{display:flex;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-1)}
+@media(max-width:860px){.addon-hero-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){
+  #p-raider-addon .head,#p-addon .head,#p-addon-install .head,#p-addon-link .head,#p-addon-denied .head{padding:var(--space-4) 0 var(--space-4)}
+  #p-raider-addon .head h1,#p-addon .head h1,#p-addon-install .head h1,#p-addon-link .head h1,#p-addon-denied .head h1{font-size:var(--text-h2)}
+  .addon-card{padding:var(--space-4)}
+  .officer-tiles{grid-template-columns:minmax(0,1fr)}
+  .addon-card .addon-download-primary a,.addon-card .addon-btn-primary,.addon-confirm-wrap .addon-download-primary button{width:100%}
+  .m .addon-upload-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  .m .addon-upload-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-1) var(--space-3);border:1px solid var(--stone-bevel);padding:var(--space-3);margin-bottom:var(--space-2);background:var(--stone-rail)}
+  .m .addon-upload-table td{border:0;padding:0}
+  .m .addon-upload-table td[data-label]{grid-column:1/-1;font-size:var(--text-note)}
+  .m .addon-upload-table td[data-label]::before{content:attr(data-label) " ";color:var(--stone-dim);font-weight:400}
+  .m .addon-upload-table td.addon-status-cell{grid-area:1/2;align-self:start}
+}
+@media(prefers-reduced-motion:reduce){.addon-btn-primary,.addon-btn-secondary,.officer-tiles a{transition:none}}
+`;
+
+const ADDON_PAGE_STYLES = `${ADDON_FEATURE_STYLES}${ADDON_PORTAL_STYLES}`;
+
+const COPY_LINK_SCRIPT = `document.addEventListener("click",e=>{const target=e.target;if(!(target instanceof Element))return;const btn=target.closest("[data-copy-url]");if(!btn)return;const url=btn.getAttribute("data-copy-url");if(!url||!navigator.clipboard||!navigator.clipboard.writeText)return;const prev=btn.textContent;navigator.clipboard.writeText(url).then(()=>{btn.textContent="Link copied";setTimeout(()=>{btn.textContent=prev;},2000);},()=>{});});`;
 
 const publicAddonDoor = createStaticPublicDoor(() => ({
   id: "raider-addon",
@@ -120,7 +313,7 @@ const publicAddonDoor = createStaticPublicDoor(() => ({
   memberNote: "The download is for current members. Discord tells us who you are. It does not share your messages.",
   imageBase: "/images/addon/raid-overview",
   imageAlt: "The raid overview in Tiger Quartermaster",
-  extraHtml: `<style>${ADDON_PAGE_STYLES}</style>${renderFeatures()}`,
+  extraHtml: `<style>${ADDON_FEATURE_STYLES}</style>${renderFeatures()}`,
 }));
 
 const officerHandbookPage = createStaticAddonPage(() => renderPage({
@@ -130,8 +323,15 @@ const officerHandbookPage = createStaticAddonPage(() => renderPage({
   name: "Tiger Team",
   back: "Back to the site",
   wide: true,
+  nav: publicNavLinks("/addon"),
   bodyHtml: HANDBOOK_HTML,
 }));
+
+const SHORT_PLATFORM_LABELS: Readonly<Record<Platform, string>> = {
+  "windows-amd64": "Windows",
+  "darwin-arm64": "Mac",
+  "linux-amd64": "Linux",
+};
 
 function buildLink(builds: Builds, platform: Platform, label: string): string {
   const asset = downloadFor(builds, platform);
@@ -139,15 +339,37 @@ function buildLink(builds: Builds, platform: Platform, label: string): string {
   return asset === undefined ? "" : `<a href="${escapeHtml(asset.path)}" download>${escapeHtml(label)}</a>`;
 }
 
+function otherPlatforms(builds: Builds, own: Platform | null): readonly Platform[] {
+  return PLATFORMS.filter(platform => platform !== own && downloadFor(builds, platform) !== undefined);
+}
+
+function otherSystemsSummary(others: readonly Platform[], includeManual: boolean): string {
+  const names = others.map(platform => SHORT_PLATFORM_LABELS[platform]);
+
+  if (includeManual) {
+    if (names.length === 0) return "Manual install";
+
+    if (names.length === 1) return `${names[0]} or a manual install`;
+
+    return `${names.join(", ")}, or a manual install`;
+  }
+
+  if (names.length === 0) return "Other systems";
+
+  if (names.length === 1) return names[0] ?? "Other systems";
+
+  return `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
+}
+
 function otherSystems(builds: Builds, own: Platform | null, heading: string): string {
-  const others = PLATFORMS.flatMap(platform => (platform === own || downloadFor(builds, platform) === undefined ? [] : [buildLink(builds, platform, PLATFORM_LABELS[platform])]));
+  const others = otherPlatforms(builds, own).map(platform => buildLink(builds, platform, PLATFORM_LABELS[platform]));
 
   return others.length === 0 ? "" : `<p>${heading}:</p><ul>${others.map(item => `<li>${item}</li>`).join("")}</ul>`;
 }
 
 const WINDOWS_INSTALL_NOTE = "<p>If Windows SmartScreen reports an unknown publisher or an invalid signature, close the warning. Contact a Tiger Team officer before you open the file.</p>";
 
-const PLATFORM_INSTALL_NOTE = "<p>On Linux, open the properties of the file first and allow it to run as a program.</p>";
+const LINUX_INSTALL_NOTE = "<p>On Linux, open the properties of the file first and allow it to run as a program.</p>";
 
 function macSteps(program: "installer" | "uploader"): string {
   const app = `<strong>Tiger Team ${program}</strong>`;
@@ -155,45 +377,151 @@ function macSteps(program: "installer" | "uploader"): string {
   return `<p class="addon-copy"><strong>The first time on a Mac</strong></p><ol class="addon-steps"><li>Quit WoW. Open your Downloads folder. If you see a ZIP file, double-click it. Then double-click ${app}.</li><li>macOS says that it cannot check the app. Click <strong>Done</strong>.</li><li>Open System Settings and go to <strong>Privacy &amp; Security</strong>. Scroll down to ${app} and click <strong>Open Anyway</strong>. Confirm in the next window. macOS can ask for your Mac password.</li><li>If macOS asks for access to a folder or a disk, click <strong>Allow</strong>. If the app cannot find WoW, pick your World of Warcraft folder.</li><li>Click the button on the page that opens in your browser. A window tells you when the ${program} is done.</li></ol>`;
 }
 
-const PRIZED_LINK = `<p>New drops and the prized list. <a href="/officers/prized">the prized list page</a>.</p>
-<p>New to the job? Read the <a href="${HANDBOOK_PATH}">loot officer handbook</a>.</p>`;
+const OFFICER_TILES_HTML = `<div class="officer-tiles">
+<a href="/officers/prized"><strong>Prized list</strong><span>Sort new drops after the raid.</span></a>
+<a href="${HANDBOOK_PATH}"><strong>Loot officer handbook</strong><span>New to the job? Start here.</span></a>
+<a href="/events?roster=1"><strong>Raid rosters</strong><span>Set groups for the next raid.</span></a>
+</div>`;
 
-function officerDownloadPage(manifest: Manifest | null, userAgent: string): Response {
-  if (manifest === null) return addonPage("addon", "Tiger Team uploader", `<p>The downloads are not published yet. Try again after the next release.</p>\n${PRIZED_LINK}`);
+function renderDeviceStatusBadge(device: OfficerDeviceUploadStatus): string {
+  return Match.value(device.state).pipe(
+    Match.discriminatorsExhaustive("kind")({
+      working: () => '<span class="addon-tag addon-tag-ok">Working</span>',
+      stale: ({ days }) => `<span class="addon-tag addon-tag-attention">No upload in ${days} day${days === 1 ? "" : "s"}</span>`,
+      not_used_yet: () => '<span class="addon-tag">Not used yet</span>',
+      no_uploads_yet: () => '<span class="addon-tag">No uploads yet</span>',
+    }),
+  );
+}
+
+function renderLatestRaidBanner(raid: OfficerLatestRaidStatus | null, primaryDeviceName: string): string {
+  if (raid === null) return "";
+
+  const weekday = formatGuildWeekday(raid.startsAt);
+
+  return Match.value(raid).pipe(
+    Match.discriminatorsExhaustive("kind")({
+      settled: current => `<div class="addon-status-box"><div><strong>${escapeHtml(weekday)}'s raid is uploaded</strong><span>${escapeHtml(current.title)}. Records booked at ${escapeHtml(formatGuildTime(current.settledAt))}.</span></div></div>`,
+      collecting: current => `<div class="addon-status-box"><div><strong>${escapeHtml(weekday)}'s raid is uploaded</strong><span>${escapeHtml(current.title)}. Last upload at ${escapeHtml(formatGuildTime(current.lastUploadAt))}. Waiting to book.</span></div></div>`,
+      in_progress: current => `<div class="addon-status-box"><div><strong>${escapeHtml(weekday)}'s raid is in progress</strong><span>${escapeHtml(current.title)}. Log out after the raid so the uploader can send records.</span></div></div>`,
+      missing: () => `<div class="addon-status-box" data-attention="true"><div><strong>${escapeHtml(weekday)}'s raid has no loot records from your PCs</strong><span>Open WoW once, log out, then open the uploader on ${escapeHtml(primaryDeviceName)}.</span></div></div>`,
+    }),
+  );
+}
+
+function renderOfficerUploadsSection(status: OfficerUploadStatus, now: string): string {
+  if (status.devices.length === 0) {
+    return `<section class="addon-card" id="officer-uploads" aria-labelledby="officer-uploads-h">
+<h2 id="officer-uploads-h">Your uploads</h2>
+<p class="addon-copy">No PC is linked to you. Download the uploader, open it, and click <strong>Link this PC</strong>.</p>
+<p class="addon-download-primary"><a href="#addon-download">Get the uploader</a></p>
+</section>`;
+  }
+
+  const primaryDevice = status.devices[0];
+  const raidBanner = primaryDevice === undefined ? "" : renderLatestRaidBanner(status.latestRaid, primaryDevice.installName);
+
+  const rows = status.devices.map(device => `<tr>
+<td>${escapeHtml(device.installName)}</td>
+<td data-label="Linked">${escapeHtml(formatGuildShortDate(device.linkedAt))}</td>
+<td data-label="Last upload">${escapeHtml(device.lastUploadAt === null ? "Never" : formatGuildDateTime(device.lastUploadAt, now))}</td>
+<td class="addon-status-cell">${renderDeviceStatusBadge(device)}</td>
+</tr>`).join("");
+
+  const heldNotice = status.heldCount > 0
+    ? `<div class="addon-alert" role="status"><span>${status.heldCount} loot record${status.heldCount === 1 ? " does" : "s do"} not match a raid. In Discord, use <code>/officer addon held</code> to choose one.</span></div>`
+    : "";
+
+  return `<section class="addon-card" id="officer-uploads" aria-labelledby="officer-uploads-h">
+<h2 id="officer-uploads-h">Your uploads</h2>
+${raidBanner}
+<table class="addon-upload-table">
+<caption>Times are guild time.</caption>
+<thead><tr><th scope="col">PC</th><th scope="col">Linked</th><th scope="col">Last upload</th><th scope="col">Status</th></tr></thead>
+<tbody>${rows}</tbody>
+</table>
+${heldNotice}
+<p class="addon-help">Lost a PC? In Discord, <code>/officer addon unlink</code> stops all your linked PCs at once.</p>
+</section>`;
+}
+
+function officerDownloadPage(manifest: Manifest | null, userAgent: string, uploadStatus: OfficerUploadStatus, now: string): Response {
+  const uploadsHtml = renderOfficerUploadsSection(uploadStatus, now);
+
+  if (manifest === null) {
+    return addonPage("addon", "Loot officer tools", `<style>${ADDON_PAGE_STYLES}</style><div class="addon-portal-wrap">
+${OFFICER_TILES_HTML}
+${uploadsHtml}
+<section class="addon-card" id="addon-download" aria-labelledby="addon-download-h">
+<h2 id="addon-download-h">Get the uploader</h2>
+<p class="addon-copy">The downloads are not published yet. Try again after the next release.</p>
+<p class="addon-get-note">See what the addon does on <a href="/addon">the addon page</a>.</p>
+</section>
+</div>`, 200, "Sort new drops, check your uploads, and keep the uploader current.");
+  }
 
   const hasDownload = PLATFORMS.some(platform => downloadFor(manifest.uploader, platform) !== undefined);
+  const versionsHtml = `<section class="addon-sec" aria-labelledby="addon-versions"><div class="addon-sec-head"><h2 id="addon-versions">Versions</h2></div><dl class="addon-meta"><div><dt>Uploader</dt><dd>${escapeHtml(manifest.uploader.version)}</dd></div><div><dt>Loot addon</dt><dd>${escapeHtml(manifest.addon.version)}</dd></div></dl></section>`;
 
   if (!hasDownload) {
-    return addonPage("addon", "Tiger Team uploader", `<style>${ADDON_PAGE_STYLES}</style><div class="addon-wrap">
-<section class="addon-sec addon-download-sec" aria-labelledby="addon-download">
-<div class="addon-sec-head"><h2 id="addon-download">Get the uploader</h2><span class="addon-version-tag">Uploader ${escapeHtml(manifest.uploader.version)}</span></div>
+    return addonPage("addon", "Loot officer tools", `<style>${ADDON_PAGE_STYLES}</style><div class="addon-portal-wrap">
+${OFFICER_TILES_HTML}
+${uploadsHtml}
+<section class="addon-card" id="addon-download" aria-labelledby="addon-download-h">
+<div class="addon-card-head"><h2 id="addon-download-h">Get the uploader</h2><span class="addon-version-tag">Uploader ${escapeHtml(manifest.uploader.version)} · Addon ${escapeHtml(manifest.addon.version)}</span></div>
 <p class="addon-copy">Uploader downloads are currently unavailable. Try again after the next release.</p>
 <p class="addon-get-note">See what the addon does on <a href="/addon">the addon page</a>.</p>
 </section>
-<section class="addon-sec" aria-labelledby="addon-versions"><div class="addon-sec-head"><h2 id="addon-versions">Versions</h2></div><dl class="addon-meta"><div><dt>Uploader</dt><dd>${escapeHtml(manifest.uploader.version)}</dd></div><div><dt>Loot addon</dt><dd>${escapeHtml(manifest.addon.version)}</dd></div></dl></section>
-<section class="addon-sec" aria-labelledby="addon-prized"><div class="addon-sec-head"><h2 id="addon-prized">Prized list and handbook</h2></div>${PRIZED_LINK}</section>
-</div>`, 200, "For officers. It installs the addon, keeps it current, and uploads loot records.");
+${versionsHtml}
+</div>`, 200, "Sort new drops, check your uploads, and keep the uploader current.");
   }
 
   const own = platformFor(userAgent);
-  const first = own === null ? "" : buildLink(manifest.uploader, own, "For your computer");
-  const mac = own === "darwin-arm64" && first !== "";
+  const mobile = isMobileUserAgent(userAgent);
+  const primaryAsset = own === null ? undefined : downloadFor(manifest.uploader, own);
+  const mac = own === "darwin-arm64" && primaryAsset !== undefined;
+  const linux = own === "linux-amd64" && primaryAsset !== undefined;
+  const primaryButton = own === null || primaryAsset === undefined ? "" : `<p class="addon-download-primary"><a href="${escapeHtml(primaryAsset.path)}" download>Download for ${escapeHtml(PLATFORM_LABELS[own])}</a></p>`;
+  const others = otherPlatforms(manifest.uploader, primaryAsset === undefined ? null : own);
+  const otherLinks = others.map(platform => buildLink(manifest.uploader, platform, PLATFORM_LABELS[platform])).join("");
+  const linuxInOthers = others.includes("linux-amd64");
+  const showWindowsWarning = manifest.uploader["windows-amd64"] !== undefined && (own === "windows-amd64" || own === null);
 
-  return addonPage("addon", "Tiger Team uploader", `<style>${ADDON_PAGE_STYLES}</style><div class="addon-wrap">
-<section class="addon-sec addon-download-sec" aria-labelledby="addon-download">
-<div class="addon-sec-head"><h2 id="addon-download">Get the uploader</h2><span class="addon-version-tag">Uploader ${escapeHtml(manifest.uploader.version)}</span></div>
-${first === "" ? "" : `<p class="addon-download-primary">${first}</p>`}
+  const otherDetails = primaryButton === ""
+    ? mobile
+      ? `<details class="addon-details"><summary>Download on this device anyway</summary><div class="addon-details-body"><div class="addon-link-row">${otherLinks}</div>${linuxInOthers ? LINUX_INSTALL_NOTE : ""}</div></details>`
+      : `<div class="addon-other-systems">${otherSystems(manifest.uploader, null, "Choose your system")}</div>${linuxInOthers ? `<div class="addon-help">${LINUX_INSTALL_NOTE}</div>` : ""}`
+    : others.length === 0
+      ? ""
+      : `<details class="addon-details"><summary>${escapeHtml(otherSystemsSummary(others, false))}</summary><div class="addon-details-body"><div class="addon-link-row">${otherLinks}</div>${linuxInOthers ? LINUX_INSTALL_NOTE : ""}</div></details>`;
+
+  const windowsDetails = showWindowsWarning
+    ? `<details class="addon-details"><summary>Windows shows a warning</summary><div class="addon-details-body">${WINDOWS_INSTALL_NOTE}</div></details>`
+    : "";
+
+  const disclosures = [otherDetails, windowsDetails].filter(Boolean).join("");
+
+  return addonPage("addon", "Loot officer tools", `<style>${ADDON_PAGE_STYLES}</style><div class="addon-portal-wrap">
+${OFFICER_TILES_HTML}
+${uploadsHtml}
+<div class="addon-hero-grid">
+<section class="addon-card" id="addon-download" aria-labelledby="addon-download-h">
+<div class="addon-card-head"><h2 id="addon-download-h">Get the uploader</h2><span class="addon-version-tag">Uploader ${escapeHtml(manifest.uploader.version)} · Addon ${escapeHtml(manifest.addon.version)}</span></div>
+<p class="addon-copy">${mobile ? "Open this page on your gaming PC to install the uploader and upload loot records." : "Installs the addon, keeps it current, and uploads loot records."}</p>
+${primaryButton}
+${linux ? `<div class="addon-help">${LINUX_INSTALL_NOTE}</div>` : ""}
+${disclosures === "" ? "" : `<div class="addon-details-stack">${disclosures}</div>`}
 <p class="addon-get-note">See what the addon does on <a href="/addon">the addon page</a>.</p>
-${otherSystems(manifest.uploader, first === "" ? null : own, first === "" ? "Choose your system" : "Other systems")}
-<div class="addon-note">${manifest.uploader["windows-amd64"] === undefined ? "" : WINDOWS_INSTALL_NOTE}${mac ? "" : PLATFORM_INSTALL_NOTE}</div>
 </section>
-<section class="addon-sec" aria-labelledby="addon-steps"><div class="addon-sec-head"><h2 id="addon-steps">Three steps</h2></div>
-<ol class="addon-steps"><li>Download the uploader.</li><li>Open it.</li><li>Click <strong>Link this PC</strong> in the page that opens in your browser.</li></ol>
+<section class="addon-card addon-card-rail" id="addon-steps" aria-labelledby="addon-steps-h">
+<h2 id="addon-steps-h">Three steps</h2>
+<ol class="addon-num-steps"><li><span>Download the uploader.</span></li><li><span>Open it.</span></li><li><span>Click <strong>Link this PC</strong> in the page that opens.</span></li></ol>
 ${mac ? macSteps("uploader") : ""}
-<p class="addon-copy">The uploader installs the loot addon and keeps it current. You do not need a code, a zip file, or an addon manager.</p></section>
-<section class="addon-sec" aria-labelledby="addon-versions"><div class="addon-sec-head"><h2 id="addon-versions">Versions</h2></div><dl class="addon-meta"><div><dt>Uploader</dt><dd>${escapeHtml(manifest.uploader.version)}</dd></div><div><dt>Loot addon</dt><dd>${escapeHtml(manifest.addon.version)}</dd></div></dl></section>
-<section class="addon-sec" aria-labelledby="addon-prized"><div class="addon-sec-head"><h2 id="addon-prized">Prized list and handbook</h2></div>${PRIZED_LINK}</section>
-</div>`, 200, "For officers. It installs the addon, keeps it current, and uploads loot records.");
+<p class="addon-help">The uploader installs the addon and keeps it current. You do not need a code, a zip file, or an addon manager.</p>
+</section>
+</div>
+${versionsHtml}
+</div>`, 200, "Sort new drops, check your uploads, and keep the uploader current.");
 }
 
 function renderGuideText(text: string): string {
@@ -225,43 +553,26 @@ function renderGuideTopicBody(text: string): string {
     return `<ul class="addon-topic-list">${items}</ul>`;
   }
 
-  return renderGuideText(text);
+  return `<p>${renderGuideText(text)}</p>`;
 }
 
-function renderAddonGuideSection(section: LootGuideSection, headingText?: string): string {
+function renderAddonGuideSection(section: LootGuideSection, headingText?: string, openFirst = false): string {
   const id = `addon-guide-${section.id}`;
   const heading = headingText ?? section.title;
 
-  const topics = section.topics.map(topic => `<div class="addon-topic">
-<dt>${escapeHtml(topic.heading)}</dt>
-<dd>${renderGuideTopicBody(topic.text)}</dd>
-</div>`).join("\n");
+  const topics = section.topics.map((topic, index) => `<details class="addon-details"${openFirst && index === 0 ? " open" : ""}>
+<summary>${escapeHtml(topic.heading)}</summary>
+<div class="addon-details-body">${renderGuideTopicBody(topic.text)}</div>
+</details>`).join("\n");
 
   return `<section class="addon-sec" aria-labelledby="${escapeHtml(id)}">
 <div class="addon-sec-head"><h2 id="${escapeHtml(id)}">${escapeHtml(heading)}</h2></div>
 <p class="addon-copy">${escapeHtml(section.summary)}</p>
-<dl class="addon-topics">
+<div class="addon-details-stack">
 ${topics}
-</dl>
+</div>
 </section>`;
 }
-
-const ADDON_PAGE_STYLES = `
-.addon-page{display:flex;flex-direction:column;gap:var(--space-band)}
-.addon-get-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3) var(--space-5);margin-bottom:var(--space-3)}
-.addon-get-head h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.05;margin-right:auto}
-.addon-get-note{color:var(--dim);font-size:var(--text-small);margin-bottom:var(--space-4)}
-.addon-features{max-width:76rem}.addon-features>h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.05;margin-bottom:var(--space-5)}
-.addon-tabs:not([hidden]){display:flex;gap:var(--space-6);overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line);margin-bottom:var(--space-8)}
-.addon-tab{flex:0 0 auto;min-height:48px;padding:0 var(--space-1);background:none;border:0;border-bottom:3px solid transparent;color:var(--dim);font-family:var(--font-display);font-weight:700;font-size:var(--text-lead);white-space:nowrap;cursor:pointer}
-.addon-tab:hover{color:var(--text)}.addon-tab[aria-selected="true"]{color:var(--text);border-bottom-color:var(--accent)}.addon-tab:focus-visible{outline-offset:-3px}
-.addon-feature{display:grid;grid-template-columns:minmax(0,24rem) minmax(0,1fr);gap:var(--space-columns);align-items:start}.addon-feature:not(:has(.addon-shots)){grid-template-columns:minmax(0,1fr)}
-.addon-feature[hidden]{display:none}.addon-feature+.addon-feature{margin-top:var(--space-section)}.addon-feature h3{font-family:var(--font-display);font-weight:700;font-size:var(--text-lead);margin-bottom:var(--space-3)}
-.is-tabbed .addon-feature h3{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.is-tabbed .addon-feature+.addon-feature{margin-top:0}
-.addon-feature-note{color:var(--dim);font-size:var(--text-small);line-height:1.55;max-width:var(--measure)}
-@media(max-width:860px){.addon-feature{grid-template-columns:minmax(0,1fr);gap:var(--space-6)}}
-@media(max-width:560px){.addon-tabs:not([hidden]){gap:var(--space-5)}.addon-tab{font-size:var(--text-h3)}.addon-get-head img{display:none}}
-`;
 
 function buildFeaturesHtml(): string {
   const tabs = ADDON_FEATURES.map((feature, index) => `<button type="button" role="tab" id="tab-${feature.id}" aria-controls="${feature.id}" aria-selected="${index === 0}" tabindex="${index === 0 ? "0" : "-1"}" class="addon-tab">${escapeHtml(feature.label)}</button>`).join("");
@@ -284,46 +595,101 @@ const raiderGuideHtml = lazyHtml(() => {
   const updatesSection = findLootGuideSection("updates");
 
   return [
-    privacySection === undefined ? "" : renderAddonGuideSection(privacySection),
-    updatesSection === undefined ? "" : renderAddonGuideSection(updatesSection, "How the addon stays updated"),
+    privacySection === undefined ? "" : renderAddonGuideSection(privacySection, undefined, true),
+    updatesSection === undefined ? "" : renderAddonGuideSection(updatesSection, "How the addon stays updated", false),
   ].filter(Boolean).join("\n");
 });
 
-function raiderDownloadPage(manifest: Manifest | null, userAgent: string): Response {
-  if (manifest === null) return addonPage("raider-addon", "Tiger Team addon", "<p>The loot addon is not published yet. Try again after the next release.</p>");
+function renderRaiderManualParagraph(addonZipPath: string): string {
+  return `<p>To install manually, or if Windows Defender blocks the installer, choose <a href="${escapeHtml(addonZipPath)}" download>Download the addon ZIP</a>. Extract <code>TigerQuartermaster</code> into the WoW Forever <code>Interface/AddOns</code> folder.</p>`;
+}
 
+function renderRaiderTopSection(manifest: Manifest, userAgent: string, siteOrigin: string): string {
   const installer = manifest.installer;
   const own = platformFor(userAgent);
-  const asset = own === null || installer === undefined ? undefined : downloadFor(installer, own);
+  const mobile = isMobileUserAgent(userAgent);
+  const addonUrl = new URL("/addon", siteOrigin).href;
+  const addonDisplayUrl = `${new URL("/addon", siteOrigin).host}/addon`;
+
+  if (installer === undefined) {
+    return `<section class="addon-card" id="raider-download" aria-labelledby="raider-download-h">
+<div class="addon-card-head"><h2 id="raider-download-h">Get the addon</h2><span class="addon-version-tag">Version ${escapeHtml(manifest.addon.version)}</span></div>
+<p class="addon-download-primary"><a href="${escapeHtml(manifest.addon.path)}" download>Download the addon ZIP</a></p>
+<p class="addon-copy">Extract <code>TigerQuartermaster</code> into the WoW Forever <code>Interface/AddOns</code> folder.</p>
+<p class="addon-get-note">Quartermaster is required for guild raids. See <a href="#addon-guide-privacy">what it collects</a>.</p>
+</section>`;
+  }
+
+  if (mobile) {
+    const allInstallerLinks = otherPlatforms(installer, null).map(platform => buildLink(installer, platform, PLATFORM_LABELS[platform])).join("");
+    const manualZipLink = `<a href="${escapeHtml(manifest.addon.path)}" download>Download the addon ZIP</a>`;
+
+    return `<section class="addon-card" id="raider-download" aria-labelledby="raider-download-h">
+<div class="addon-card-head"><h2 id="raider-download-h">Open this on your gaming PC</h2><span class="addon-version-tag">Version ${escapeHtml(manifest.addon.version)}</span></div>
+<p class="addon-help">The addon installs where you play. Sign in there with the same Discord account.</p>
+<div class="addon-pc-card"><strong class="addon-pc-url">${escapeHtml(addonDisplayUrl)}</strong></div>
+<div class="addon-actions"><button type="button" class="addon-btn-primary" data-copy-url="${escapeHtml(addonUrl)}">Copy the link</button></div>
+<p class="addon-get-note">Quartermaster is required for guild raids. See <a href="#addon-guide-privacy">what it collects</a>.</p>
+<details class="addon-details"><summary>Download on this device anyway</summary><div class="addon-details-body"><div class="addon-link-row">${allInstallerLinks}${manualZipLink}</div>${renderRaiderManualParagraph(manifest.addon.path)}</div></details>
+</section><script>${COPY_LINK_SCRIPT}</script>`;
+  }
+
+  const asset = own === null ? undefined : downloadFor(installer, own);
   const mac = own === "darwin-arm64" && asset !== undefined;
+  const linux = own === "linux-amd64" && asset !== undefined;
   const button = own === null || asset === undefined ? "" : `<p class="addon-download-primary"><a href="${escapeHtml(asset.path)}" download>Download for ${escapeHtml(PLATFORM_LABELS[own])}</a></p>`;
+  const others = otherPlatforms(installer, asset === undefined ? null : own);
+  const otherLinks = others.map(platform => buildLink(installer, platform, PLATFORM_LABELS[platform])).join("");
+  const linuxInOthers = others.includes("linux-amd64");
+  const showWindowsWarning = installer["windows-amd64"] !== undefined && (own === "windows-amd64" || own === null);
+
+  const manualDetailsBody = [
+    button !== "" && otherLinks !== "" ? `<div class="addon-link-row">${otherLinks}</div>` : "",
+    renderRaiderManualParagraph(manifest.addon.path),
+    button !== "" && linuxInOthers ? LINUX_INSTALL_NOTE : "",
+  ].filter(Boolean).join("");
+
+  const disclosures = [
+    `<details class="addon-details"><summary>${escapeHtml(otherSystemsSummary(button === "" ? [] : others, true))}</summary><div class="addon-details-body">${manualDetailsBody}</div></details>`,
+    showWindowsWarning ? `<details class="addon-details"><summary>Windows shows a warning</summary><div class="addon-details-body">${WINDOWS_INSTALL_NOTE}</div></details>` : "",
+  ].filter(Boolean).join("");
+
+  return `<div class="addon-hero-grid">
+<section class="addon-card" id="raider-download" aria-labelledby="raider-download-h">
+<div class="addon-card-head"><h2 id="raider-download-h">Get the addon</h2><span class="addon-version-tag">Version ${escapeHtml(manifest.addon.version)}</span></div>
+${button === "" ? `<div class="addon-other-systems">${otherSystems(installer, null, "Choose your system")}</div>` : button}
+${linux ? `<div class="addon-help">${LINUX_INSTALL_NOTE}</div>` : ""}
+<p class="addon-get-note">Quartermaster is required for guild raids. See <a href="#addon-guide-privacy">what it collects</a>.</p>
+<div class="addon-details-stack">${disclosures}</div>
+</section>
+<section class="addon-card addon-card-rail" id="raider-steps" aria-labelledby="raider-steps-h">
+<h2 id="raider-steps-h">Three steps</h2>
+<ol class="addon-num-steps">
+<li><span>Download the installer.</span></li>
+<li><span>Open it. It finds your WoW Forever folder.</span></li>
+<li><span>Click <strong>Install on this PC</strong> in the page that opens.</span></li>
+</ol>
+${mac ? `${macSteps("installer")}<p class="addon-help">` : `<p class="addon-help">You type nothing.`} The installer adds a shortcut, <strong>Update Tiger Team addon</strong>. Double-click it when the game says an update is ready. It needs no browser and no login.</p>
+<details class="addon-details"><summary>What the installer syncs</summary><div class="addon-details-body">${CRAFT_SYNC_INSTALL_COPY}</div></details>
+</section>
+</div>`;
+}
+
+function raiderDownloadPage(manifest: Manifest | null, userAgent: string, siteOrigin: string): Response {
+  if (manifest === null) {
+    return addonPage("raider-addon", "The Tiger Team addon", `<style>${ADDON_PORTAL_STYLES}</style><section class="addon-state-card" role="status"><p>The loot addon is not published yet. Try again after the next release.</p></section>`);
+  }
+
   const guideHtml = raiderGuideHtml();
 
   return addonPage(
     "raider-addon",
-    "Tiger Team addon",
-    `<style>${ADDON_PAGE_STYLES}</style><div class="addon-page"><div class="addon-wrap">
-<section class="addon-sec addon-download-sec" id="raider-download" aria-labelledby="raider-download-h">
-<div class="addon-get-head"><img src="/images/hero-crest-440.webp" alt="" width="72" height="72"><h2 id="raider-download-h">Get the addon</h2><span class="addon-version-tag">Version ${escapeHtml(manifest.addon.version)}</span></div>
-<p class="addon-copy">Open this page on the PC where you play. The installer finds your game folder and keeps the addon current.</p>
-${button}
-<p class="addon-get-note">Quartermaster is required for guild raids. See <a href="#addon-guide-privacy">what it collects</a>${installer === undefined ? "" : ` and <a href="#raider-steps">how to install</a>`}.</p>
-${installer === undefined ? "" : `<div class="addon-other-systems">${otherSystems(installer, asset === undefined ? null : own, button === "" ? "Choose your system" : "Other systems")}</div>`}
-<p class="addon-copy">To install manually, or if Windows Defender blocks the installer, choose <a href="${escapeHtml(manifest.addon.path)}" download>Download the addon ZIP</a>. Extract <code>TigerQuartermaster</code> into the WoW Forever <code>Interface/AddOns</code> folder.</p>
-</section></div>
+    "The Tiger Team addon",
+    `<style>${ADDON_PAGE_STYLES}</style><div class="addon-page"><div class="addon-portal-wrap">
+${renderRaiderTopSection(manifest, userAgent, siteOrigin)}
+</div>
 ${renderFeatures()}
 <div class="addon-wrap">
-${installer === undefined ? "" : `<section class="addon-sec" aria-labelledby="raider-steps">
-<div class="addon-sec-head"><h2 id="raider-steps">Install in three steps</h2></div>
-${CRAFT_SYNC_INSTALL_COPY}
-<ol class="addon-steps">
-<li>Download the installer.</li>
-<li>Open it. It finds your WoW Forever folder.</li>
-<li>Click <strong>Install on this PC</strong> in the page that opens in your browser.</li>
-</ol>
-${mac ? `${macSteps("installer")}<p class="addon-copy">` : `<p class="addon-copy">You type nothing.`} The installer adds a shortcut, <strong>Update Tiger Team addon</strong>. Double-click it when the game says that an update is available. It needs no browser and no login.</p>
-<div class="addon-note">${installer["windows-amd64"] === undefined ? "" : WINDOWS_INSTALL_NOTE}${mac ? "" : PLATFORM_INSTALL_NOTE}</div>
-</section>`}
 ${guideHtml}
 <section class="addon-sec" aria-labelledby="raider-version">
 <div class="addon-sec-head"><h2 id="raider-version">Version &amp; policy</h2></div>
@@ -334,7 +700,7 @@ ${guideHtml}
 </section>
 </div></div>`,
     200,
-    "The Tiger Team addon. Claim loot, find a crafter, and send work orders in the game.",
+    "Claim loot, find a crafter, and send work orders in the game.",
   );
 }
 
@@ -342,54 +708,80 @@ async function csrfValue(env: AddonWebEnv, purpose: "addon-link" | "addon-instal
   return applicationSignatures(env.FORM_SECRET).sign("csrf", `${purpose}:${requestId}:${session}`);
 }
 
-const REPORT_DISCLOSURE = `<p class="addon-copy">Error reports are on by default. After logout or reload, the program sends error details to Sentry through the guild's server. These include versions, code locations, recent game events, game state and repeat counts. Reports exclude names and chat. To stop reports, type <code>/qm diagnostics off</code> in game and reload.</p>`;
+const ERROR_REPORT_TEXT = "Error reports are on by default. After logout or reload, the program sends error details to Sentry through the guild's server. These include versions, code locations, recent game events, game state and repeat counts. Reports exclude names and chat. To stop reports, type <code>/qm diagnostics off</code> in game and reload.";
+
+const CRAFT_SYNC_WHAT_TEXT = "The installer starts when you log in to this computer. It reads this addon's saved file after WoW writes it. It sends eligible shared craft scans and withdrawals and downloads guild crafts to <code>CraftsData.lua</code>.";
+
+const CRAFT_SYNC_WHEN_TEXT = "Log out of WoW or reload its interface to save your scans and withdrawals. After the installer downloads guild crafts, log in to WoW or reload its interface to load the new <code>CraftsData.lua</code>.";
+
+const CRAFT_SYNC_INSTALL_COPY = `<p>${CRAFT_SYNC_WHAT_TEXT}</p>
+<p>${CRAFT_SYNC_WHEN_TEXT}</p>
+<p>${ERROR_REPORT_TEXT}</p>`;
+
+const PC_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v12H3zM9 20h6M12 16v4"/></svg>';
+
+function renderPcCard(installName: string): string {
+  return `<div class="addon-pc-card">${PC_ICON_SVG}<div><small>This computer is asking</small><strong>${escapeHtml(installName)}</strong></div></div>`;
+}
 
 function linkPage(env: AddonWebEnv, who: Visitor & { readonly kind: "allowed" }, requestId: string, now: string): Effect.Effect<Response, D1Failed, AddonSyncStore> {
   return Effect.gen(function* () {
     const view = yield* readLinkRequest(requestId, who.memberId, now);
 
-    if (view === null || view.state === "expired") return addonPage("addon-link", "Link this PC", "<p>This link request has expired. Open the uploader again to start a new one.</p>", 404);
+    if (view === null || view.state === "expired") {
+      return addonPage("addon-link", "Link this PC", `<style>${ADDON_PORTAL_STYLES}</style><section class="addon-state-card" role="status"><h2>This link request has expired</h2><p>Open the uploader again to start a new one. It takes one click.</p><div class="addon-actions"><a class="addon-btn-secondary" href="/officers/addon">Get the uploader</a></div></section>`, 404);
+    }
 
-    if (view.state === "confirmed") return addonPage("addon-link", "Link this PC", `<p>Approved. Look at the uploader window on <strong>${escapeHtml(view.installName)}</strong>. It shows if the install worked. You can close this tab.</p>`);
+    if (view.state === "confirmed") {
+      return addonPage("addon-link", "Link this PC", `<style>${ADDON_PORTAL_STYLES}</style><section class="addon-state-card" role="status"><h2>Approved. Look at the uploader window on <strong>${escapeHtml(view.installName)}</strong></h2><p>It shows if the install worked. You can close this tab.</p></section>`);
+    }
 
-    return addonPage("addon-link", "Link this PC", `<p>A computer asks to link to the Tiger Team loot addon.</p>
-<p>Computer name: <strong>${escapeHtml(view.installName)}</strong></p>
-${REPORT_DISCLOSURE}
+    return addonPage("addon-link", "Link this PC?", `<style>${ADDON_PORTAL_STYLES}</style><div class="addon-confirm-wrap">
+${renderPcCard(view.installName)}
+<p class="addon-alert">Click the button only when you just opened the uploader on this computer. If you did not, close this page.</p>
+<dl class="addon-facts">
+<div><dt>Error reports</dt><dd>${ERROR_REPORT_TEXT}</dd></div>
+</dl>
 <form class="addon-download-primary" method="post" action="/officers/addon/link/${requestId}">
 <input type="hidden" name="_csrf" value="${yield* tryWeb("csrfValue", () => csrfValue(env, "addon-link", requestId, who.session))}">
 <button type="submit">Link this PC</button>
 </form>
-<p>Click the button only when you just opened the uploader on this computer.</p>`);
+</div>`);
   });
 }
-
-const CRAFT_SYNC_INSTALL_COPY = `<p class="addon-copy">The installer starts when you log in to this computer. It reads this addon's saved file after WoW writes it. It sends eligible shared craft scans and withdrawals and downloads guild crafts to <code>CraftsData.lua</code>.</p>
-<p class="addon-copy">Log out of WoW or reload its interface to save your scans and withdrawals. After the installer downloads guild crafts, log in to WoW or reload its interface to load the new <code>CraftsData.lua</code>.</p>
-${REPORT_DISCLOSURE}`;
 
 function installPage(env: AddonWebEnv, who: Visitor & { readonly kind: "allowed" }, requestId: string, now: string): Effect.Effect<Response, D1Failed, AddonSyncStore> {
   return Effect.gen(function* () {
     const view = yield* readInstallRequest(requestId, who.memberId, now);
 
-    if (view === null || view.state === "expired") return addonPage("addon-install", "Install on this PC", "<p>This install request has expired. Open the installer again to start a new one.</p>", 404);
+    if (view === null || view.state === "expired") {
+      return addonPage("addon-install", "Install on this PC", `<style>${ADDON_PORTAL_STYLES}</style><section class="addon-state-card" role="status"><h2>This install request has expired</h2><p>Open the installer again to start a new one. It takes one click.</p><div class="addon-actions"><a class="addon-btn-secondary" href="/addon">Get the installer</a></div></section>`, 404);
+    }
 
-    if (view.state === "confirmed") return addonPage("addon-install", "Install on this PC", `<p>Approved. Look at the installer window on <strong>${escapeHtml(view.installName)}</strong>. It shows if the install worked. You can close this tab.</p>`);
+    if (view.state === "confirmed") {
+      return addonPage("addon-install", "Install on this PC", `<style>${ADDON_PORTAL_STYLES}</style><section class="addon-state-card" role="status"><h2>Approved. Look at the installer window on <strong>${escapeHtml(view.installName)}</strong></h2><p>It shows if the install worked. You can close this tab.</p></section>`);
+    }
 
-    return addonPage("addon-install", "Install on this PC", `<p>A computer asks to install the Tiger Team loot addon.</p>
-<p>Computer name: <strong>${escapeHtml(view.installName)}</strong></p>
-${CRAFT_SYNC_INSTALL_COPY}
+    return addonPage("addon-install", "Install on this PC?", `<style>${ADDON_PORTAL_STYLES}</style><div class="addon-confirm-wrap">
+${renderPcCard(view.installName)}
+<p class="addon-alert">Click the button only when you just opened the installer on this computer. If you did not, close this page.</p>
+<dl class="addon-facts">
+<div><dt>What it does on this PC</dt><dd>${CRAFT_SYNC_WHAT_TEXT}</dd></div>
+<div><dt>When it syncs</dt><dd>${CRAFT_SYNC_WHEN_TEXT}</dd></div>
+<div><dt>Error reports</dt><dd>${ERROR_REPORT_TEXT}</dd></div>
+</dl>
 <form class="addon-download-primary" method="post" action="/addon/install/${requestId}">
 <input type="hidden" name="_csrf" value="${yield* tryWeb("csrfValue", () => csrfValue(env, "addon-install", requestId, who.session))}">
 <button type="submit">Install on this PC</button>
 </form>
-<p>Click the button only when you just opened the installer on this computer.</p>`);
+</div>`);
   });
 }
 
 function confirmClick(request: Request, env: AddonWebEnv, who: Visitor & { readonly kind: "allowed" }, purpose: "addon-link" | "addon-install", requestId: string, now: string): Effect.Effect<Response, D1Failed, AddonSyncStore> {
   return Effect.gen(function* () {
     const title = purpose === "addon-link" ? "Link this PC" : "Install on this PC";
-    const reload = () => addonPage(purpose, title, "<p>Reload the page and try again.</p>", 403);
+    const reload = () => addonPage(purpose, title, `<style>${ADDON_PORTAL_STYLES}</style><section class="addon-state-card" role="status"><p>Reload the page and try again.</p></section>`, 403);
     const text = yield* tryWeb("requestText", () => request.text());
 
     if (request.headers.get("Origin") !== new URL(env.PUBLIC_SITE_ORIGIN).origin || text.length > 1_024) return reload();
@@ -578,7 +970,13 @@ export function handleAddonWebRequest(request: Request, env: AddonWebEnv, transp
       const manifest = yield* tryWeb("readManifest", () => readManifest(env, request.url));
       const userAgent = request.headers.get("User-Agent") ?? "";
 
-      return target.audience === "officer" ? officerDownloadPage(manifest, userAgent) : raiderDownloadPage(manifest, userAgent);
+      if (target.audience === "officer") {
+        const uploadStatus = yield* readOfficerUploadStatus(who.memberId, now);
+
+        return officerDownloadPage(manifest, userAgent, uploadStatus, now);
+      }
+
+      return raiderDownloadPage(manifest, userAgent, env.PUBLIC_SITE_ORIGIN);
     }
 
     const { purpose, requestId } = target.confirm;

@@ -201,8 +201,13 @@ test("the browser link: start, an officer's click, then one poll gets the token 
   const html = await view?.text();
 
   assert.equal(view?.status, 200);
+  assert.match(html ?? "", /<nav class="sitenav" aria-label="Tiger Team">/u);
   assert.match(html ?? "", /Fern&#39;s PC/u);
-  assert.match(html ?? "", /Error reports are on by default[\s\S]*\/qm diagnostics off[\s\S]*Link this PC<\/button>/u);
+  assert.match(
+    html ?? "",
+    /Fern&#39;s PC[\s\S]*Click the button only when you just opened the uploader on this computer[\s\S]*Error reports are on by default[\s\S]*\/qm diagnostics off[\s\S]*Link this PC<\/button>/u,
+    "PC name, security warning, and error-report disclosure all appear before the submit button",
+  );
 
   const done = await click(f, started.request_id, SESSION_OFFICER);
 
@@ -440,7 +445,7 @@ test("officer download page explains when a version-only uploader manifest has n
   assert.match(html, /<a href="\/officers\/prized">/u);
 });
 
-test("the officer page shows the three steps, the versions and the download of the visitor's system first; others get no page", async () => {
+test("the officer page shows Loot officer tools, navigation, tiles, three steps, versions, and OS-specific download; others get no page", async () => {
   const f = fixture();
   await f.session(OFFICER, SESSION_OFFICER);
   await f.session(MEMBER, SESSION_MEMBER);
@@ -449,8 +454,14 @@ test("the officer page shows the three steps, the versions and the download of t
   const html = await page?.text() ?? "";
 
   assert.equal(page?.status, 200);
+  assert.match(html, /<h1 id="t-addon">Loot officer tools<\/h1>/u);
+  assert.match(html, /<nav class="sitenav" aria-label="Tiger Team">[\s\S]*href="\/addon" aria-current="page">Addon<\/a>/u);
+  assert.doesNotMatch(html, /For your computer|the prized list page/u);
+  assert.match(html, /<a href="\/officers\/prized"><strong>Prized list<\/strong><span>Sort new drops after the raid\.<\/span><\/a>/u);
+  assert.match(html, /<a href="\/officers\/handbook"><strong>Loot officer handbook<\/strong><span>New to the job\? Start here\.<\/span><\/a>/u);
+  assert.match(html, /<a href="\/events\?roster=1"><strong>Raid rosters<\/strong><span>Set groups for the next raid\.<\/span><\/a>/u);
   assert.match(html, /Download the uploader\.[\s\S]*Open it\.[\s\S]*Link this PC/u);
-  assert.match(html, /<a href="\/downloads\/qm-uploader-0\.2\.0-windows-amd64\.exe" download>For your computer<\/a>/u);
+  assert.match(html, /<a href="\/downloads\/qm-uploader-0\.2\.0-windows-amd64\.exe" download>Download for Windows<\/a>/u);
   assert.match(html, /Windows SmartScreen reports an unknown publisher or an invalid signature, close the warning/u);
   assert.doesNotMatch(html, /Run anyway/u);
   assert.match(html, /<dd>0\.2\.0<\/dd><\/div><div><dt>Loot addon<\/dt><dd>0\.4\.0<\/dd>/u);
@@ -496,17 +507,37 @@ test("a member cannot download the uploader app", async () => {
   f.database.close();
 });
 
-test("a Windows browser and a Linux browser keep the old steps", async () => {
+test("a Windows browser and a Linux browser get OS-appropriate guidance and steps", async () => {
   const f = fixture();
   await f.session(OFFICER, SESSION_OFFICER);
 
-  for (const agent of ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36", "Mozilla/5.0 (X11; Linux x86_64)"]) {
-    const html = await (await f.web("/officers/addon", { headers: { Cookie: `tt_event_session=${SESSION_OFFICER}`, "User-Agent": agent } }))?.text() ?? "";
+  const windowsHtml = await (await f.web("/officers/addon", {
+    headers: {
+      Cookie: `tt_event_session=${SESSION_OFFICER}`,
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36",
+    },
+  }))?.text() ?? "";
 
-    assert.match(html, /<li>Open it\.<\/li>/u);
-    assert.match(html, /On Linux, open the properties of the file first/u);
-    assert.doesNotMatch(html, /<pre|chmod/u);
-  }
+  assert.match(windowsHtml, /<li><span>Open it\.<\/span><\/li>/u);
+  assert.match(windowsHtml, /<details class="addon-details"><summary>Mac or Linux<\/summary>[\s\S]*On Linux, open the properties of the file first[\s\S]*<\/details>/u);
+  const windowsWithoutDetails = windowsHtml.replace(/<details[\s\S]*?<\/details>/gu, "");
+
+  assert.doesNotMatch(windowsWithoutDetails, /On Linux, open the properties of the file first/u, "Windows officers do not see Linux-only advice outside the Mac or Linux disclosure");
+  assert.doesNotMatch(windowsHtml, /<pre|chmod/u);
+
+  const linuxHtml = await (await f.web("/officers/addon", {
+    headers: {
+      Cookie: `tt_event_session=${SESSION_OFFICER}`,
+      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64)",
+    },
+  }))?.text() ?? "";
+
+  assert.match(linuxHtml, /<li><span>Open it\.<\/span><\/li>/u);
+  assert.match(linuxHtml, /Download for Linux<\/a>/u);
+  const linuxWithoutDetails = linuxHtml.replace(/<details[\s\S]*?<\/details>/gu, "");
+
+  assert.match(linuxWithoutDetails, /On Linux, open the properties of the file first/u, "Linux officers see Linux file properties guidance directly");
+  assert.doesNotMatch(linuxHtml, /<pre|chmod/u);
 
   f.database.close();
 });
@@ -644,10 +675,18 @@ test("the raider install: start, a guild member's click, then one poll gets a do
 
   assert.equal(page?.headers.get("Referrer-Policy"), "same-origin", "a no-referrer page makes the browser send Origin: null on the click");
 
+  assert.match(pageHtml, /<nav class="sitenav" aria-label="Tiger Team">/u);
   assert.match(pageHtml, /Raider&#39;s PC|Raider's PC/u);
   assert.match(pageHtml, /<button type="submit">Install on this PC<\/button>/u);
-  const disclosure = pageHtml.slice(0, pageHtml.indexOf('<button type="submit">Install on this PC'));
+  const submitIndex = pageHtml.indexOf('<button type="submit">Install on this PC');
 
+  assert.ok(submitIndex > 0, "Install submit button is rendered");
+  const disclosure = pageHtml.slice(0, submitIndex);
+  const warningIndex = disclosure.indexOf("Click the button only when you just opened the installer on this computer");
+  const factsIndex = disclosure.indexOf('<dl class="addon-facts">');
+
+  assert.ok(warningIndex > 0, "security warning appears before the install button");
+  assert.ok(factsIndex > warningIndex, "security warning precedes the privacy facts and submit button");
   assert.match(disclosure, /starts when you log in to this computer/u);
   assert.match(disclosure, /reads this addon's saved file after WoW writes it/u);
   assert.match(disclosure, /sends eligible shared craft scans and withdrawals/u);
@@ -826,35 +865,49 @@ test("the /addon page shows one download button for the visitor's system; others
   const html = await page?.text() ?? "";
 
   assert.equal(page?.status, 200);
+  assert.match(html, /<nav class="sitenav" aria-label="Tiger Team">[\s\S]*href="\/addon" aria-current="page">Addon<\/a>/u, "signed-in /addon keeps the shared site menu");
+  assert.doesNotMatch(html, />Back to the site<\/a>/u, "signed-in /addon uses full site navigation instead of only Back to the site");
   assert.match(html, /<a href="\/downloads\/qm-installer-0\.2\.0-windows-amd64\.exe" download>Download for Windows<\/a>/u);
   assert.match(html, /Windows SmartScreen reports an unknown publisher or an invalid signature, close the warning/u);
   assert.doesNotMatch(html, /Run anyway/u);
   assert.match(html, /Windows Defender blocks the installer[^<]*<a href="\/downloads\/TigerQuartermaster-0\.4\.0\.zip" download>Download the addon ZIP<\/a>\. Extract <code>TigerQuartermaster<\/code> into the WoW Forever <code>Interface\/AddOns<\/code> folder/u);
   assert.equal(html.match(/>Download for /gu)?.length, 1, "one button");
   assert.match(html, /Install on this PC/u);
-  const disclosure = html.slice(0, html.indexOf("<li>Click <strong>Install on this PC"));
+  const stepsSection = /<section class="addon-card addon-card-rail" id="raider-steps"[\s\S]*?<\/section>/u.exec(html)?.[0] ?? "";
 
-  assert.match(disclosure, /starts when you log in to this computer/u);
-  assert.match(disclosure, /reads this addon's saved file after WoW writes it/u);
-  assert.match(disclosure, /sends eligible shared craft scans and withdrawals/u);
-  assert.match(disclosure, /Error reports are on by default[\s\S]*\/qm diagnostics off/u);
-  assert.match(disclosure, /downloads guild crafts/u);
-  assert.match(disclosure, /Log out of WoW or reload its interface to save/u);
-  assert.match(disclosure, /log in to WoW or reload its interface to load the new <code>CraftsData\.lua<\/code>/u);
+  assert.ok(stepsSection.length > 0, "steps card renders on /addon");
+  assert.match(stepsSection, /starts when you log in to this computer/u);
+  assert.match(stepsSection, /reads this addon's saved file after WoW writes it/u);
+  assert.match(stepsSection, /sends eligible shared craft scans and withdrawals/u);
+  assert.match(stepsSection, /Error reports are on by default[\s\S]*\/qm diagnostics off/u);
+  assert.match(stepsSection, /downloads guild crafts/u);
+  assert.match(stepsSection, /Log out of WoW or reload its interface to save/u);
+  assert.match(stepsSection, /log in to WoW or reload its interface to load the new <code>CraftsData\.lua<\/code>/u);
   assert.match(html, /30 seconds/u);
   assert.doesNotMatch(html, /qm-uploader/u, "no officer download");
   assert.equal(page?.headers.get("Cache-Control"), "private, no-store");
 
-  const consentIndex = html.indexOf("Consent and privacy");
+  const consentIndex = html.indexOf('id="addon-guide-privacy"');
   const updatesIndex = html.indexOf("How the addon stays updated");
   const downloadIndex = html.indexOf("Download for Windows");
+  const stepsIndex = html.indexOf('id="raider-steps"');
+  const featuresIndex = html.indexOf('id="addon-features-h"');
 
+  assert.ok(downloadIndex > 0, "download button renders on /addon");
+  assert.ok(stepsIndex > 0, "three steps card renders on /addon");
+  assert.ok(featuresIndex > 0, "feature tour renders on /addon");
   assert.ok(consentIndex > 0, "consent and privacy section is rendered on /addon");
   assert.ok(updatesIndex > 0, "update section is rendered on /addon");
-  assert.ok(consentIndex > downloadIndex, "consent and privacy appear after the download button");
+  assert.ok(stepsIndex > downloadIndex && stepsIndex < featuresIndex, "install steps appear beside download and above the feature tour");
+  assert.ok(consentIndex > featuresIndex, "consent and privacy appear after the feature tour");
   assert.ok(updatesIndex > consentIndex, "update details appear after consent");
-  assert.ok(html.indexOf("What it does") > downloadIndex);
-  assert.ok(html.indexOf("Install in three steps") < consentIndex);
+
+  const privacySection = /<section class="addon-sec" aria-labelledby="addon-guide-privacy">[\s\S]*?<\/section>/u.exec(html)?.[0] ?? "";
+
+  assert.ok(privacySection.length > 0, "privacy section renders with #addon-guide-privacy anchor");
+  assert.match(html, /href="#addon-guide-privacy"/u, "page links to #addon-guide-privacy");
+  assert.equal(privacySection.match(/<details class="addon-details"/gu)?.length, 6, "all six privacy topics render as native <details> sections");
+  assert.equal(privacySection.match(/<details class="addon-details" open>/gu)?.length, 1, "only the first privacy topic opens by default");
 
   for (const id of ["loot", "professions", "work-orders", "raid-tools", "events"]) assert.match(html, new RegExp(`<section class="addon-feature" id="${id}"`, "u"));
 
@@ -1214,4 +1267,157 @@ test("repeated signed-in addon views memoize manifest reads per ASSETS binding",
   } finally {
     f.database.close();
   }
+});
+
+test("Proposal 7: mobile /addon directs raiders to their gaming PC without dumping PC download buttons first", async t => {
+  const f = fixture({ macInstaller: true });
+
+  t.after(() => f.database.close());
+  await f.session(MEMBER, SESSION_MEMBER);
+  const phoneUa = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
+  const page = await f.web("/addon", { headers: { Cookie: `tt_event_session=${SESSION_MEMBER}`, "User-Agent": phoneUa } });
+  const html = await page?.text() ?? "";
+
+  assert.equal(page?.status, 200);
+  assert.match(html, /<nav class="sitenav" aria-label="Tiger Team">[\s\S]*href="\/addon" aria-current="page">Addon<\/a>/u);
+  assert.match(html, /Open this on your gaming PC/u);
+  assert.match(html, /Copy the link<\/button>/u);
+  assert.match(html, /<details class="addon-details"><summary>Download on this device anyway<\/summary>[\s\S]*Download the addon ZIP<\/a>/u);
+  const topWithoutDetails = html.slice(0, html.indexOf('id="addon-features-h"')).replace(/<details[\s\S]*?<\/details>/gu, "");
+
+  assert.doesNotMatch(topWithoutDetails, /\/downloads\//u, "mobile /addon keeps PC download links inside the disclosure");
+});
+
+test("Proposal 9: Loot officer tools shows read-only own-PC upload status, respects last_upload vs last_seen, and never leaks other officers' PCs or held records", async t => {
+  const f = fixture();
+
+  t.after(() => f.database.close());
+  await f.session(OFFICER, SESSION_OFFICER);
+  await f.session(OTHER_OFFICER, SESSION_OTHER_OFFICER);
+
+  const checkNow = "2026-06-10T18:00:00.000Z";
+
+  const emptyPage = await f.web("/officers/addon", { headers: { Cookie: `tt_event_session=${SESSION_OFFICER}` } }, checkNow);
+  const emptyHtml = await emptyPage?.text() ?? "";
+
+  assert.equal(emptyPage?.status, 200);
+  assert.match(emptyHtml, /<h2 id="officer-uploads-h">Your uploads<\/h2>/u);
+  assert.match(emptyHtml, /No PC is linked to you\./u);
+  assert.match(emptyHtml, /href="#addon-download">Get the uploader<\/a>/u);
+  assert.doesNotMatch(emptyHtml, /<form[^>]*unlink|<button[^>]*unlink|<button[^>]*revoke/iu, "no web unlink or revoke buttons");
+
+  f.database.prepare("INSERT INTO raids (id, starts_at, ends_at, instance, title, size, is_optional, status) VALUES (10, '2026-06-08T01:00:00.000Z', '2026-06-08T03:00:00.000Z', 'Hyjal Summit', 'Hyjal Summit, Amber', 25, 0, 'done')").run();
+  f.database.prepare("INSERT INTO addon_raid_settlements (raid_id, state, last_upload_at, settled_at, updated_at) VALUES (10, 'settled', '2026-06-08T03:45:00.000Z', '2026-06-08T03:52:00.000Z', '2026-06-08T03:52:00.000Z')").run();
+
+  f.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run("dev-fern-main", OFFICER, "h1", "FERN-DESKTOP", "2026-04-14T18:00:00.000Z", "2026-06-10T17:00:00.000Z", null);
+  f.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run("dev-fern-sync", OFFICER, "h2", "FERN-SYNC-ONLY", "2026-04-20T18:00:00.000Z", "2026-06-10T16:00:00.000Z", null);
+  f.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run("dev-fern-laptop", OFFICER, "h3", "FERN-LAPTOP", "2026-05-02T18:00:00.000Z", null, null);
+  f.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run("dev-fern-stale", OFFICER, "h4", "FERN-OLD", "2026-04-01T18:00:00.000Z", "2026-06-10T15:00:00.000Z", null);
+  f.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run("dev-fern-revoked", OFFICER, "h5", "FERN-REVOKED", "2026-03-01T18:00:00.000Z", "2026-05-01T15:00:00.000Z", "2026-05-15T12:00:00.000Z");
+  f.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run("dev-birch-main", OTHER_OFFICER, "h6", "BIRCH-SECRET-PC", "2026-04-10T18:00:00.000Z", "2026-06-10T17:30:00.000Z", null);
+
+  f.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES (?, ?, ?, ?, 'roster', ?, '{}', 1, ?, ?, ?)").run("inst-a:1", "dev-fern-main", "inst-a", 1, 1780884000, 10, "2026-06-10T03:14:00.000Z", 0);
+  f.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES (?, ?, ?, ?, 'roster', ?, '{}', 1, ?, ?, ?)").run("inst-old:1", "dev-fern-stale", "inst-old", 1, 1780365600, 10, "2026-06-02T15:21:00.000Z", 0);
+  f.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES (?, ?, ?, ?, 'award', ?, '{}', 1, NULL, ?, ?)").run("inst-a:2", "dev-fern-main", "inst-a", 2, 1780884100, "2026-06-10T03:14:00.000Z", 1);
+  f.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES (?, ?, ?, ?, 'award', ?, '{}', 1, NULL, ?, ?)").run("inst-a:3", "dev-fern-main", "inst-a", 3, 1780884200, "2026-06-10T03:14:00.000Z", 1);
+  f.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES (?, ?, ?, ?, 'award', ?, '{}', 1, NULL, ?, ?)").run("inst-b:1", "dev-birch-main", "inst-b", 1, 1780884300, "2026-06-10T03:20:00.000Z", 1);
+  f.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES (?, ?, ?, ?, 'award', ?, '{}', 1, NULL, ?, ?)").run("inst-b:2", "dev-birch-main", "inst-b", 2, 1780884400, "2026-06-10T03:20:00.000Z", 1);
+  f.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES (?, ?, ?, ?, 'award', ?, '{}', 1, NULL, ?, ?)").run("inst-b:3", "dev-birch-main", "inst-b", 3, 1780884500, "2026-06-10T03:20:00.000Z", 1);
+
+  const populated = await f.web("/officers/addon", { headers: { Cookie: `tt_event_session=${SESSION_OFFICER}` } }, checkNow);
+  const html = await populated?.text() ?? "";
+
+  assert.equal(populated?.status, 200);
+  assert.match(html, /Sunday's raid is uploaded/u);
+  assert.match(html, /Hyjal Summit, Amber\. Records booked at 10:52 PM\./u);
+  assert.match(html, /<td>FERN-DESKTOP<\/td>[\s\S]*?>Apr 14<\/td>[\s\S]*?>Yesterday, 10:14 PM<\/td>[\s\S]*?>Working<\/span>/u);
+  assert.match(html, /<td>FERN-SYNC-ONLY<\/td>[\s\S]*?>Apr 20<\/td>[\s\S]*?>Never<\/td>[\s\S]*?>No uploads yet<\/span>/u, "last_seen_at is not misused as last upload");
+  assert.match(html, /<td>FERN-LAPTOP<\/td>[\s\S]*?>May 2<\/td>[\s\S]*?>Never<\/td>[\s\S]*?>Not used yet<\/span>/u);
+  assert.match(html, /<td>FERN-OLD<\/td>[\s\S]*?>No upload in 8 days<\/span>/u);
+  assert.match(html, /2 loot records do not match a raid\. In Discord, use <code>\/officer addon held<\/code> to choose one\./u, "counts only own held records, never Officer B's");
+  assert.match(html, /<code>\/officer addon unlink<\/code>/u);
+  assert.doesNotMatch(html, /FERN-REVOKED|BIRCH-SECRET-PC/u, "never exposes revoked PCs or another officer's PC");
+  assert.doesNotMatch(html, /<form[^>]*unlink|<button[^>]*unlink|<button[^>]*revoke/iu, "remains strictly read-only");
+
+  f.database.prepare("DELETE FROM addon_raid_settlements WHERE raid_id = 10").run();
+  const missingPage = await f.web("/officers/addon", { headers: { Cookie: `tt_event_session=${SESSION_OFFICER}` } }, checkNow);
+  const missingHtml = await missingPage?.text() ?? "";
+
+  assert.equal(missingPage?.status, 200);
+  assert.match(missingHtml, /data-attention="true"[\s\S]*Sunday's raid has no loot records from your PCs[\s\S]*FERN-DESKTOP/u);
+  assert.doesNotMatch(missingHtml, /BIRCH-SECRET-PC/u);
+
+  f.database.prepare("UPDATE members SET rank = 'gm' WHERE id = ?").run(OFFICER);
+  const gmEnv = { ...f.env, DISCORD_GM_ROLE_ID: OFFICER_ROLE };
+
+  const gmResponse = await runEffect(gmEnv, handleAddonWebRequest(
+    new Request(`${ORIGIN}/officers/addon`, { headers: { Cookie: `tt_event_session=${SESSION_OFFICER}` } }),
+    gmEnv,
+    withDiscordGlobalLimit(f.transport, createDiscordGlobalLimit()),
+    checkNow,
+  ));
+
+  const gmHtml = await gmResponse?.text() ?? "";
+
+  assert.equal(gmResponse?.status, 200);
+  assert.doesNotMatch(gmHtml, /BIRCH-SECRET-PC/u, "even a GM sees only own PCs on Loot officer tools");
+  assert.match(gmHtml, /2 loot records do not match a raid/u, "even a GM sees only own held records on Loot officer tools");
+});
+
+test("Proposal 9 security: signed-out and non-officer requests to /officers/addon run zero device or upload queries and return zero private data", async t => {
+  const f = fixture();
+
+  t.after(() => f.database.close());
+  await f.session(MEMBER, SESSION_MEMBER);
+  await f.session(OFFICER, SESSION_OFFICER);
+  f.database.prepare("INSERT INTO raids (id, starts_at, ends_at, instance, title, size, is_optional, status) VALUES (11, '2026-11-01T01:00:00.000Z', '2026-11-01T03:00:00.000Z', 'Black Temple', 'Black Temple', 25, 0, 'done')").run();
+  f.database.prepare("INSERT INTO addon_raid_settlements (raid_id, state, last_upload_at, settled_at, updated_at) VALUES (11, 'settled', ?, ?, ?)").run(NOW, NOW, NOW);
+  f.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at) VALUES ('dev-priv', ?, 'h-priv', 'OFFICER-PRIVATE-PC', ?)").run(OFFICER, NOW);
+
+  const queries: string[] = [];
+
+  const env = {
+    ...f.env,
+    DB: {
+      prepare(query: string) {
+        queries.push(query);
+
+        return f.d1.prepare(query);
+      },
+      batch: f.d1.batch?.bind(f.d1),
+    },
+  };
+
+  const ask = (path: string, init: RequestInit = {}) => runEffect(
+    env,
+    handleAddonWebRequest(new Request(`${ORIGIN}${path}`, init), env, withDiscordGlobalLimit(f.transport, createDiscordGlobalLimit()), NOW),
+  );
+
+  const signedOut = await ask("/officers/addon");
+
+  assert.equal(signedOut?.status, 302);
+  assert.equal(signedOut?.headers.get("Location"), "/events/auth/login?next=%2Fofficers%2Faddon");
+  assert.equal(queries.length, 0, "signed-out /officers/addon performs zero D1 queries");
+
+  const member = await ask("/officers/addon", credential(SESSION_MEMBER));
+  const memberHtml = await member?.text() ?? "";
+
+  assert.equal(member?.status, 403);
+  assert.doesNotMatch(memberHtml, /OFFICER-PRIVATE-PC|Black Temple|0\.4\.0|0\.2\.0|\/downloads\//u, "non-officer receives zero device, raid, version, or download data");
+  assert.equal(
+    queries.some(query => query.includes("addon_devices") || query.includes("addon_raid_settlements") || query.includes("addon_events")),
+    false,
+    "non-officer request stops before reading device or upload tables",
+  );
+
+  const stale = await ask("/officers/addon", credential("f".repeat(32)));
+
+  assert.equal(stale?.status, 302);
+  assert.equal(stale?.headers.get("Location"), "/events/auth/login?next=%2Fofficers%2Faddon");
+
+  const signedOutAddon = await ask("/addon");
+  const signedOutAddonHtml = await signedOutAddon?.text() ?? "";
+
+  assert.equal(signedOutAddon?.status, 200);
+  assert.doesNotMatch(signedOutAddonHtml, /OFFICER-PRIVATE-PC|Black Temple|0\.4\.0|0\.2\.0|\/downloads\//u);
 });
