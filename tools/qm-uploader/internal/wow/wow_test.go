@@ -214,14 +214,15 @@ func TestLinuxGameLibraries(t *testing.T) {
 		".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/102/pfx",
 		".var/app/net.lutris.Lutris/data/lutris/prefixes/bnet",
 		"Games/Heroic/Prefixes/default/bnet",
+		".var/app/com.heroicgameslauncher.hgl/config/heroic/Prefixes/default/bnet",
 		".var/app/com.usebottles.bottles/data/bottles/bottles/bnet",
 	} {
 		mkdir(t, home, prefix, "drive_c", "Program Files", "World of Warcraft", "_classic_beta_", "Interface")
 	}
 	mkdir(t, media, "deck", "second", "World of Warcraft", "_classic_beta_", "Interface")
 	_, ok, all := Detect(Env{GOOS: "linux", Home: home, Volumes: media})
-	if ok || len(all) != 7 {
-		t.Fatalf("found %d clients, want seven choices", len(all))
+	if ok || len(all) != 8 {
+		t.Fatalf("found %d clients, want eight choices", len(all))
 	}
 }
 
@@ -246,5 +247,19 @@ func TestDesktopPickerWithoutATerminal(t *testing.T) {
 			t.Fatalf("%s picker: %q, %v", tool, path, err)
 		}
 		t.Setenv("WAYLAND_DISPLAY", "")
+	}
+}
+
+func TestDesktopPickerWithNullInput(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	previous := os.Stdin
+	defer func() { os.Stdin = previous }()
+	os.Stdin = null
+	if DesktopPicker() == nil {
+		t.Fatal("a prompt cannot read from the null device")
 	}
 }

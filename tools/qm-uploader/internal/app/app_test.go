@@ -438,6 +438,11 @@ func TestRunWithRevokedTokenRecordsHelpfulError(t *testing.T) {
 
 	cancel()
 	<-done
+	var status bytes.Buffer
+	r.app.Status(&status, true)
+	if !strings.Contains(status.String(), "qm-installer install") || !strings.Contains(string(notice), "qm-installer install") {
+		t.Fatal("a former officer has no recovery command")
+	}
 
 	if _, err := os.Stat(filepath.Join(r.client, "Interface", "AddOns", "TigerQuartermaster", "Data.lua")); err == nil {
 		t.Fatal("Data.lua must not be written with a revoked token")
@@ -876,6 +881,10 @@ func TestFailedUploaderRestartLeavesRecoveryInstructions(t *testing.T) {
 	if !strings.Contains(r.app.Store.LoadState().LastError, "qm-uploader install") {
 		t.Fatal("restart failure has no recovery steps")
 	}
+	notice, err := os.ReadFile(filepath.Join(r.app.Store.Dir, config.OfficerNotice))
+	if err != nil || !strings.Contains(string(notice), "qm-uploader install") {
+		t.Fatal("the restart notice has no command")
+	}
 }
 
 func TestUploaderKeepsTheLinkedMemberFolderUntilWithdrawal(t *testing.T) {
@@ -893,5 +902,16 @@ func TestUploaderKeepsTheLinkedMemberFolderUntilWithdrawal(t *testing.T) {
 	}
 	if cfg, err := r.app.Store.LoadConfig(); err != nil || cfg.WoWPath != r.client {
 		t.Fatal("officer folder changed")
+	}
+}
+
+func TestShutdownKeepsTheLastSyncStatus(t *testing.T) {
+	r := newRig(t, macSite(t))
+	r.app.RecordSyncFailure(fmt.Errorf("upload: %w", context.Canceled))
+	if r.app.Store.LoadState().LastError != "" {
+		t.Error("shutdown recorded a sync failure")
+	}
+	if _, err := os.Stat(filepath.Join(r.app.Store.Dir, config.OfficerNotice)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("shutdown wrote an officer notice")
 	}
 }

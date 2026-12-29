@@ -149,6 +149,9 @@ func TestARefusedKeyOnTheOrderRoutesClearsTheCalendarOnTheSamePass(t *testing.T)
 	w.nextRefresh = time.Time{}
 	_ = watch(i, w, now.Add(time.Hour))
 	requireCalendarFiles(t, clients[0], "Deadmines", false)
+	if len(calendarState(t, i).Snapshot) != 0 {
+		t.Fatal("the order refusal left a private calendar snapshot")
+	}
 }
 
 func TestClearingReportsASlotThatIsALinkAndACalendarFileThatCannotBeRead(t *testing.T) {
