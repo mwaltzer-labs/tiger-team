@@ -1,6 +1,7 @@
 package syncer
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -114,5 +115,70 @@ func TestBenchRejectsInvalidSpans(t *testing.T) {
 		if err != nil || len(out.bench) != 0 {
 			t.Fatalf("invalid span %v: %v", change, err)
 		}
+	}
+}
+
+func TestBenchFailureStillRefreshesOfficerState(t *testing.T) {
+	for _, status := range []int{404, 503} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/addon/bench":
+					rw.WriteHeader(status)
+				case "/api/addon/state":
+					io.WriteString(rw, `{"acked_seq":1,"state":{"schema":2,"bench_nights_30d":{"Alder":4}}}`)
+				default:
+					t.Error("unexpected request")
+				}
+			}))
+			defer server.Close()
+			c, _ := api.New(server.URL, "officer", "test")
+			s, path, addon := newSyncer(t, c)
+			if err := s.Store.SaveConfig(config.Config{Token: "officer"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, benchSave(benchRow), 0600); err != nil {
+				t.Fatal(err)
+			}
+			res, err := s.SyncFile(t.Context(), path)
+			var refusal *api.Error
+			if !errors.As(err, &refusal) || refusal.Status != status {
+				t.Fatalf("missing bench failure: %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(addon, "Data.lua"))
+			if err != nil || !res.Wrote || res.Acked != 1 || !strings.Contains(string(data), "Alder") {
+				t.Fatalf("missing officer refresh: %v, %v", res, err)
+			}
+		})
+	}
+}
+
+func TestBenchStateFailureKeepsLootAckAndGap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/addon/sync":
+			io.WriteString(rw, `{"acked_seq":1,"state":{"schema":2}}`)
+		case "/api/addon/bench":
+			io.WriteString(rw, `{"ok":true}`)
+		case "/api/addon/state":
+			rw.WriteHeader(404)
+		default:
+			t.Error("unexpected request")
+		}
+	}))
+	defer server.Close()
+	c, _ := api.New(server.URL, "officer", "test")
+	s, path, _ := newSyncer(t, c)
+	if err := s.Store.SaveConfig(config.Config{Token: "officer"}); err != nil {
+		t.Fatal(err)
+	}
+	save := strings.Replace(string(benchSave(benchRow)), strings.TrimSuffix(savedVariables(0), "}\n"), strings.TrimSuffix(savedVariables(0, 1, 3), "}\n"), 1)
+	if err := os.WriteFile(path, []byte(save), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.SyncFile(t.Context(), path)
+	var refusal *api.Error
+	if !errors.Is(err, ErrSequenceGap) || !errors.As(err, &refusal) || refusal.Status != 404 || res.Acked != 1 || s.Store.LoadState().Acked["q8f3k2abcdefghij"] != 1 {
+		t.Fatalf("lost ack, gap or state error: %v, %v", res, err)
 	}
 }

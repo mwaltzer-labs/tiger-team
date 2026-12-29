@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,7 +80,7 @@ func TestSyncSlotsRenderBundleAndResumeAfterRestart(t *testing.T) {
 				t.Error("unexpected initial cursor")
 			}
 			rw.Header().Set("ETag", `"first"`)
-			io.WriteString(rw, bundleBody())
+			io.WriteString(rw, strings.Replace(bundleBody(), `"viewer":`, `"ignored":true,"viewer":`, 1))
 		case 2:
 			if r.URL.RawQuery != "seq=7" || r.Header.Get("If-None-Match") != "" {
 				t.Error("reused a tag from another query")
@@ -102,6 +103,8 @@ func TestSyncSlotsRenderBundleAndResumeAfterRestart(t *testing.T) {
 	}))
 	defer server.Close()
 	cal := config.NewCalendarState(keyID(testKey))
+	cal.Queued[calInstall] = []string{calSignup}
+	cal.Receipts[calendar.Key(calInstall, calSignup)] = calendar.Receipt{Op: "signup", Outcome: "applied", At: now}
 	sync := func(at time.Time) error {
 		c, _ := api.New(server.URL, testKey, "test")
 		_, err := i.syncFeeds(t.Context(), c, w, &stateOrders, &cal, at, true)
@@ -119,6 +122,25 @@ func TestSyncSlotsRenderBundleAndResumeAfterRestart(t *testing.T) {
 		t.Fatal("missing bound work orders")
 	}
 	requireCalendarFiles(t, client, "Caverns", true)
+	saved, err := lua.Root([]byte(readCalendarFile(t, client)), calendar.Assignment)
+	live := root["slices"].Fields()["calendar"].Fields()
+	if !live["ignored"].IsNil() {
+		t.Error("unknown field in live calendar")
+	}
+	if err != nil || len(saved["receipts"].Fields()) != 1 || !reflect.DeepEqual(saved["receipts"].Table(), live["receipts"].Table()) {
+		t.Error("the live calendar lost the signup receipt")
+	}
+	for _, key := range []string{"seq", "generated_at"} {
+		got, _ := live[key].Integer()
+		want, _ := saved[key].Integer()
+		if got == 0 || got != want {
+			t.Errorf("calendar %s = %d, want %d", key, got, want)
+		}
+	}
+	revision, _ := live["receipts_revision"].String()
+	if revision == "" || revision != cal.ReceiptsRevision {
+		t.Error("wrong live receipt revision")
+	}
 	for file, field := range map[string]string{"LockoutData.lua": "Barrow||T", "MarketData.lua": "trend_pct", "CoachData.lua": "target", "NewsData.lua": "||c1234", "BountyData.lua": "Caverns", "GuildBankData.lua": "Banker", "LedgerData.lua": "my_loot_incidents", "StrategyData.lua": "marked_ready"} {
 		data := readFeed(t, filepath.Join(wow.AddonDir(client), file))
 		if _, err := lua.Parse([]byte(data)); err != nil || !strings.Contains(data, field) {
@@ -154,7 +176,7 @@ func feedSave(binding string) string {
 		return fmt.Sprintf(`,["%s"]={["v"]=1,["binding_id"]=%q,["queue"]={%s}}`, domain, binding, commands)
 	}
 	return strings.TrimSuffix(orderSave(calInstall, testBinding, true), "}") +
-		queue("bounties", `{["id"]="a",["op"]="add_goal",["goal"]="Cave"},{["id"]="b",["op"]="clear_goal"},{["id"]="c",["op"]="claim_spot",["run_id"]="run",["role"]="tank"},{["id"]="d",["op"]="complete_run",["run_id"]="run"}`) +
+		testRoster + queue("bounties", `{["id"]="a",["op"]="add_goal",["goal"]="Cave"},{["id"]="b",["op"]="clear_goal"},{["id"]="c",["op"]="claim_spot",["run_id"]="run",["role"]="tank"},{["id"]="d",["op"]="complete_run",["run_id"]="run"}`) +
 		queue("strategies", `{["id"]="e",["op"]="mark_boss_ready",["raid_id"]=13,["boss"]="Fire"}`) +
 		queue("ledger", `{["id"]="f",["op"]="set_my_character_spec",["character_id"]=4,["version"]="abc",["spec"]="Holy",["role"]="healer"}`) +
 		queue("guild_bank", `{["id"]="g",["op"]="stock",["designated"]=true,["character"]="Banker",["reagents"]={{["item_id"]=7,["count"]=3}},["extra"]="private"}`) +
@@ -245,6 +267,13 @@ func TestSyncSlotsRevokeAllPrivateFiles(t *testing.T) {
 			p := forgetPass(t, 0)
 			i, client := p.i, p.clients[0]
 			i.ensureSlots(p.clients)
+			recaps := []string{filepath.Join(wow.AddonDir(client), update.RecapDataFile)}
+			for n := 1; n <= update.RecapSlotCount; n++ {
+				recaps = append(recaps, filepath.Join(client, "Interface", "AddOns", update.RecapSlotName(n), "Data.lua"))
+			}
+			for _, path := range recaps {
+				writeTestFile(t, path, "private")
+			}
 			var paths []string
 			for _, name := range []string{"CalendarData.lua", "LedgerData.lua", "StrategyData.lua", "BountyData.lua", "LockoutData.lua", "CoachData.lua", "GuildBankData.lua"} {
 				paths = append(paths, filepath.Join(wow.AddonDir(client), name))
@@ -291,6 +320,11 @@ func TestSyncSlotsRevokeAllPrivateFiles(t *testing.T) {
 			for _, path := range paths {
 				if readFeed(t, path) != calendarPlaceholder {
 					t.Fatalf("data stayed in %s", path)
+				}
+			}
+			for _, path := range recaps {
+				if strings.Contains(readFeed(t, path), "private") {
+					t.Fatalf("recap stayed in %s", path)
 				}
 			}
 			f, err := i.Store.LoadFeeds()
@@ -393,7 +427,7 @@ func TestSyncSlotsRetryOnlyTheOriginalBoundCommand(t *testing.T) {
 	if err := send(now.Add(3 * time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 2 || state.Receipts["a"].Outcome != "refused" {
+	if calls.Load() != 1 || state.Receipts["a"].Outcome != "refused" || !state.Pending {
 		t.Fatal("lost refusal")
 	}
 }
@@ -461,5 +495,98 @@ func TestSyncSlotsResetWithUnavailableCalendar(t *testing.T) {
 	state, err := i.Store.LoadFeeds()
 	if err != nil || state.Cursor != 1 || !state.CalendarUnavailable || calls.Load() != 4 {
 		t.Fatalf("failed to reset the server cursor: %v", err)
+	}
+}
+
+func TestFeedRejectsUnsafeSliceText(t *testing.T) {
+	for _, test := range []struct{ field, value string }{
+		{"duties", `[{"boss":"|Hx|h"}]`}, {"duties", `[{"text":"|Tfoo"}]`},
+		{"duties", `[{"categories":["|cfff"]}]`}, {"duties", `[{"position":"|Kx"}]`},
+		{"duties", `[{"macro":"one\n|Hx|h"}]`}, {"duties", `[{"macro":"|\n|"}]`},
+		{"duties", `[{"macro":"one\rtwo"}]`}, {"duties", `[{"text":"bad\nline"}]`},
+		{"other", `{"nested":["|Hx|h"]}`}, {"other", `{"macro":"bad\nline"}`},
+		{"calendar", `"|Hx|h"`},
+	} {
+		name, raw := "strategies", strategyBody(strategyRevision, "Fire")
+		if test.field == "calendar" {
+			name, raw = "calendar", calSnapshot("Cave", "Ana")
+		}
+		raw = strings.TrimSuffix(raw, "}") + fmt.Sprintf(`,%q:%s}`, test.field, test.value)
+		b := api.Bundle{Slices: map[string]json.RawMessage{name: []byte(raw)}}
+		if _, err := renderBundle(&b, time.Now()); err == nil {
+			t.Errorf("accepted %s %s", test.field, test.value)
+		}
+	}
+}
+
+func TestFeedFullFileLimitsAndLocalLedgerTime(t *testing.T) {
+	now := time.Unix(1795651999, 0)
+	var b api.Bundle
+	if err := json.Unmarshal([]byte(bundleBody()), &b); err != nil {
+		t.Fatal(err)
+	}
+	out, err := renderBundle(&b, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := lua.Root(out.files["LedgerData.lua"], "TigerQuartermasterLedgerData")
+	if got, _ := ledger["generated_at"].Integer(); err != nil || got != now.Unix() {
+		t.Errorf("ledger time = %d, want %d (%v)", got, now.Unix(), err)
+	}
+	for _, test := range []struct {
+		name, raw, extra string
+		limit            int
+	}{
+		{"ledger", releaseLedger, `,"you_profile":{"character":"%s"}}`, 16 << 20},
+		{"strategies", strategyBody(strategyRevision, "Fire"), `,"duties":[{"macro":"%s"}]}`, 512 << 10},
+	} {
+		raw := strings.TrimSuffix(test.raw, "}") + fmt.Sprintf(test.extra, strings.Repeat("a", test.limit))
+		b.Slices = map[string]json.RawMessage{test.name: []byte(raw)}
+		if _, err := renderBundle(&b, now); err == nil {
+			t.Errorf("accepted oversized %s", test.name)
+		}
+	}
+}
+
+func TestFeedRetryCleanupAfterReadOnlyFolder(t *testing.T) {
+	for _, name := range []string{"LockoutData.lua", update.RecapDataFile, "CalendarData.lua"} {
+		t.Run(name, func(t *testing.T) {
+			p := forgetPass(t, 0)
+			i, client := p.i, p.clients[0]
+			path := filepath.Join(wow.AddonDir(client), name)
+			writeTestFile(t, path, "private")
+			old := config.FeedState{KeyID: keyID(testKey), Seq: 41, Clients: p.clients}
+			if err := i.Store.SaveFeeds(old); err != nil {
+				t.Fatal(err)
+			}
+			saved := config.InstallerConfig{UpdateKey: otherKey}
+			dir := filepath.Dir(path)
+			if err := os.Chmod(dir, 0555); err != nil {
+				t.Fatal(err)
+			}
+			if probe, err := os.CreateTemp(dir, "probe"); err == nil {
+				probe.Close()
+				os.Chmod(dir, 0755)
+				t.Skip("this user can write to a read-only folder")
+			}
+			err := i.clearPreviousKey(saved)
+			if e := os.Chmod(dir, 0755); e != nil {
+				t.Fatal(e)
+			}
+			if err == nil {
+				t.Fatal("cleanup succeeded in a read-only folder")
+			}
+			got, err := i.Store.LoadFeeds()
+			if err != nil || got.KeyID != old.KeyID || !reflect.DeepEqual(got.Clients, old.Clients) {
+				t.Error("cleanup lost the old key or clients")
+			}
+			if err := i.clearPreviousKey(saved); err != nil {
+				t.Fatal(err)
+			}
+			got, err = i.Store.LoadFeeds()
+			if err != nil || got.KeyID != "" || got.Seq < 41 || strings.Contains(readFeed(t, path), "private") {
+				t.Error("second pass left private data")
+			}
+		})
 	}
 }

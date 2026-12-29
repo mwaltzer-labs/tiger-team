@@ -14,15 +14,18 @@ import (
 	"time"
 
 	"tigerteam.gg/qm-uploader/internal/api"
+	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/lua"
 	"tigerteam.gg/qm-uploader/internal/update"
 	"tigerteam.gg/qm-uploader/internal/wow"
 )
 
+const testRoster = `,["guild_sync"]={["v"]=1,["guild"]="Tiger Team",["members"]={["alder-forever"]=true,["banker-forever"]=true}}`
+
 const lockoutRow = `{["character_name"]="Alder",["shared"]=true,["lockouts"]={{["instance_name"]="Cave",["lockout_id"]="a-1",["reset_at"]=1795654800,["max_players"]=10,["killed_bosses"]={"Bear"},["private"]="local"}},["survival"]="local"}`
 
 func lockoutSave(rows string) string {
-	return strings.TrimSuffix(orderSave(calInstall, testBinding, true), "}") + fmt.Sprintf(`,["lockouts"]={["v"]=1,["binding_id"]=%q,["queue"]={%s}}}`, testBinding, rows)
+	return strings.TrimSuffix(orderSave(calInstall, testBinding, true), "}") + testRoster + fmt.Sprintf(`,["lockouts"]={["v"]=1,["binding_id"]=%q,["queue"]={%s}}}`, testBinding, rows)
 }
 
 func TestLockoutMemberReceiptWithdrawalAndRevocation(t *testing.T) {
@@ -168,5 +171,176 @@ func TestForgetClearsLocalRecapSlots(t *testing.T) {
 		if strings.Contains(readFeed(t, filepath.Join(clients[0], "Interface", "AddOns", update.RecapSlotName(n), "Data.lua")), "private") {
 			t.Fatal("forget kept a local pull")
 		}
+	}
+}
+
+func runSavedFeeds(t *testing.T, i *Installer, clients []string, save string, now time.Time) error {
+	t.Helper()
+	writeTestFile(t, savedFile(clients[0], "owner"), save)
+	w := setupWatcher()
+	w.discover(clients)
+	w.allowBank, w.wowPath = true, clients[0]
+	w.sample()
+	stable := w.sample()
+	counts, ok := w.installCounts(stable)
+	if !ok {
+		t.Fatal("unstable save")
+	}
+	orders, err := i.ordersStateFor(testKey, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, w.bound, _ = w.readOutboxes(&orders, stable, counts)
+	if len(w.bound) != 1 {
+		t.Fatal("missing binding")
+	}
+	state, err := i.Store.LoadFeeds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.KeyID = keyID(testKey)
+	c, err := i.NewClient(testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.HTTP.CloseIdleConnections()
+	return i.sendFeedCommands(t.Context(), c, w, &orders, &state, now)
+}
+
+func TestFeedGuildRosterBeforeEachUpload(t *testing.T) {
+	i, clients, _, _, now := calendarPC(t)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(data), "realm") || strings.Contains(string(data), "Other") {
+			t.Error("sent private fields")
+		}
+		calls.Add(1)
+		io.WriteString(rw, `{"ok":true}`)
+	}))
+	defer server.Close()
+	i.NewClient = func(key string) (*api.Client, error) { return api.New(server.URL, key, "test") }
+	if err := i.Store.SaveConfig(config.Config{Token: "officer", WoWPath: clients[0]}); err != nil {
+		t.Fatal(err)
+	}
+	bank := feedSave(testBinding)
+	bank = bank[:strings.Index(bank, `,["bounties"]`)] + bank[strings.Index(bank, `,["guild_bank"]`):]
+	ambiguous := strings.Replace(testRoster, `["members"]={`, `["members"]={["alder-second"]=true,["banker-second"]=true,`, 1)
+	for _, save := range []string{lockoutSave(lockoutRow), bank} {
+		for n, bad := range []string{
+			strings.Replace(save, testRoster, "", 1),
+			strings.Replace(save, testRoster, strings.Replace(testRoster, "=1", "=0", 1), 1),
+			strings.Replace(save, testRoster, ambiguous, 1),
+			strings.Replace(save, `["queue"]={{`, `["queue"]={{["realm"]="Wrong",`, 1),
+			strings.Replace(save, `["queue"]={{`, `["queue"]={{["realm"]=false,`, 1),
+			strings.Replace(save, testRoster, `,["guild_sync"]={["v"]=1,["guild"]="Tiger Team",["members"]={["other-forever"]=true}}`, 1),
+		} {
+			if err := runSavedFeeds(t, i, clients, bad, now); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Swap(0) != 0 {
+				t.Errorf("sent an unconfirmed character in case %d", n)
+				if err := i.Store.SaveFeeds(config.FeedState{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	withdraw := strings.Replace(lockoutRow, "true", "false", 1)
+	if err := runSavedFeeds(t, i, clients, strings.Replace(lockoutSave(withdraw), testRoster, "", 1), now); err != nil || calls.Load() != 0 {
+		t.Fatal("sent a never-shared withdrawal")
+	}
+	other := strings.Replace(lockoutRow, "Alder", "Other", 1)
+	if err := runSavedFeeds(t, i, clients, lockoutSave(lockoutRow+","+other), now); err != nil || calls.Load() != 1 {
+		t.Fatal("wrong mixed-account uploads")
+	}
+	for _, save := range []string{bank, lockoutSave(strings.Replace(lockoutRow, "a-1", "a-2", 1))} {
+		save = strings.Replace(save, testRoster, ambiguous, 1)
+		save = strings.Replace(save, `["queue"]={{`, `["queue"]={{["realm"]="Forever",`, 1)
+		if err := runSavedFeeds(t, i, clients, save, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatal("did not accept exact realm matches")
+	}
+	departed := strings.Replace(lockoutSave(withdraw), testRoster, "", 1)
+	wrong := strings.Replace(departed, `["character_name"]`, `["realm"]="Wrong",["character_name"]`, 1)
+	if err := runSavedFeeds(t, i, clients, wrong, now); err != nil || calls.Load() != 3 {
+		t.Fatal("withdrew another realm")
+	}
+	if err := runSavedFeeds(t, i, clients, departed, now); err != nil || calls.Load() != 4 {
+		t.Fatal("failed to withdraw after departure")
+	}
+}
+
+func TestFeedLockoutRetryChecksRoster(t *testing.T) {
+	for _, status := range []int{403, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			i, clients, _, _, now := calendarPC(t)
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					rw.WriteHeader(status)
+					return
+				}
+				io.WriteString(rw, `{"ok":true}`)
+			}))
+			defer server.Close()
+			i.NewClient = func(key string) (*api.Client, error) { return api.New(server.URL, key, "test") }
+			save := lockoutSave(lockoutRow)
+			_ = runSavedFeeds(t, i, clients, save, now)
+			if err := runSavedFeeds(t, i, clients, save, now.Add(time.Second)); err != nil || calls.Load() != 1 {
+				t.Fatal("missing backoff")
+			}
+			later := now.Add(time.Hour)
+			if err := runSavedFeeds(t, i, clients, strings.Replace(save, "alder-forever", "other-forever", 1), later); err != nil || calls.Load() != 1 {
+				t.Error("retried after departure")
+			}
+			if err := runSavedFeeds(t, i, clients, save, later); err != nil || calls.Load() != 2 {
+				t.Error("did not retry after membership returned")
+			}
+		})
+	}
+}
+
+type bankTransport struct {
+	http.RoundTripper
+	closed bool
+}
+
+func (b *bankTransport) CloseIdleConnections() { b.closed = true }
+
+func TestFeedRouteFailureAndBankClient(t *testing.T) {
+	i, clients, _, _, now := calendarPC(t)
+	if err := i.Store.SaveConfig(config.Config{Token: "officer", WoWPath: clients[0]}); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "bounties") {
+			rw.WriteHeader(503)
+			return
+		}
+		calls.Add(1)
+		io.WriteString(rw, `{"ok":true}`)
+	}))
+	defer server.Close()
+	transport := &bankTransport{RoundTripper: http.DefaultTransport}
+	i.NewClient = func(key string) (*api.Client, error) {
+		c, err := api.New(server.URL, key, "test")
+		if key == "officer" {
+			c.HTTP.Transport = transport
+		}
+		return c, err
+	}
+	if err := runSavedFeeds(t, i, clients, feedSave(testBinding), now); err == nil || calls.Load() != 3 {
+		t.Error("bounty failure blocked another route or lost the error")
+	}
+	if err := runSavedFeeds(t, i, clients, feedSave(testBinding), now.Add(time.Second)); err != nil || calls.Load() != 3 {
+		t.Error("unexpected retry during backoff")
+	}
+	if !transport.closed {
+		t.Error("bank client stayed open")
 	}
 }

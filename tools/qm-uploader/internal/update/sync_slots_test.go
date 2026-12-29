@@ -109,3 +109,23 @@ func TestSyncSlotsRejectLinksAndKeepOldFiles(t *testing.T) {
 		t.Fatal("one bad path prevented cleanup")
 	}
 }
+
+func TestPublishSyncRecoversInterruptedSwap(t *testing.T) {
+	for _, swap := range []SwapNames{InstallerSwap, UploaderSwap} {
+		iface, addon := newInterface(t)
+		installed(t, iface, addon)
+		client := filepath.Dir(iface)
+		if err := EnsureSyncSlots(client, []byte("-- empty\n")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(addon, filepath.Join(iface, swap.Backup)); err != nil {
+			t.Fatal(err)
+		}
+		if err := PublishSync(client, map[string][]byte{"LedgerData.lua": []byte("new")}, nextSync); err != nil {
+			t.Fatal(err)
+		}
+		if read(t, filepath.Join(addon, "Data.lua")) != realData || read(t, filepath.Join(addon, "LedgerData.lua")) != "new" {
+			t.Fatal("missing data after recovery")
+		}
+	}
+}
