@@ -4000,6 +4000,13 @@ The installer records a receipt for every attempt before the request leaves, key
 - A change of member key or binding starts a clean state. `forget` deletes the state and replaces `CalendarData.lua`
   with a comment.
 
+### Member sync slots
+
+The companion writes a local `sync_seq` and a `next_slot` to each persistent data table in a sync bundle.
+At login, use the pair from the table with the highest `sync_seq`. The calendar keeps its own `seq`.
+Each `TigerQuartermasterSync` envelope has the same local sequence in `seq` and the same `next_slot`.
+Use `next_slot` (1 to 12) for the next refresh. WoW can load each slot only once per session.
+
 ### `CalendarData.lua`
 
 The watcher asks for the snapshot on each full pass (about every 15 minutes), at once after a command settled, and on

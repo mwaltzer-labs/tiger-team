@@ -540,7 +540,11 @@ func TestFeedFullFileLimitsAndLocalLedgerTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ledger, err := lua.Root(out.files["LedgerData.lua"], "TigerQuartermasterLedgerData")
+	files, err := out.loginFiles(1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := lua.Root(files["LedgerData.lua"], "TigerQuartermasterLedgerData")
 	if got, _ := ledger["generated_at"].Integer(); err != nil || got != now.Unix() {
 		t.Errorf("ledger time = %d, want %d (%v)", got, now.Unix(), err)
 	}
@@ -553,8 +557,10 @@ func TestFeedFullFileLimitsAndLocalLedgerTime(t *testing.T) {
 	} {
 		raw := strings.TrimSuffix(test.raw, "}") + fmt.Sprintf(test.extra, strings.Repeat("a", test.limit))
 		b.Slices = map[string]json.RawMessage{test.name: []byte(raw)}
-		if _, err := renderBundle(&b, now); err == nil {
-			t.Errorf("accepted oversized %s", test.name)
+		if out, err := renderBundle(&b, now); err == nil {
+			if _, err := out.loginFiles(1, 2); err == nil {
+				t.Errorf("accepted oversized %s", test.name)
+			}
 		}
 	}
 }
@@ -599,5 +605,100 @@ func TestFeedRetryCleanupAfterReadOnlyFolder(t *testing.T) {
 				t.Error("second pass left private data")
 			}
 		})
+	}
+}
+
+func TestSyncSlotsLoginFilesFollowPublication(t *testing.T) {
+	i, clients, _, w, now := calendarPC(t)
+	w.clients = clients
+	client := clients[0]
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		io.WriteString(rw, bundleBody())
+	}))
+	defer server.Close()
+	c, _ := api.New(server.URL, testKey, "test")
+	cal := config.NewCalendarState(keyID(testKey))
+	cal.Seq = now.UnixMilli() + 100
+	var last int64
+	for slot := 1; slot <= 4; slot++ {
+		if _, err := i.syncFeeds(t.Context(), c, w, nil, &cal, now, true); err != nil {
+			t.Fatal(err)
+		}
+		root, err := lua.Root([]byte(readFeed(t, syncSlotFile(client, slot))), "TigerQuartermasterSync")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seq, _ := root["seq"].Integer()
+		next, _ := root["next_slot"].Integer()
+		if seq <= last || next != int64(slot+1) {
+			t.Errorf("slot %d has seq %d and next slot %d", slot, seq, next)
+		}
+		last = seq
+		for file, global := range map[string]string{
+			"CalendarData.lua": calendar.Assignment, "LedgerData.lua": "TigerQuartermasterLedgerData",
+			"StrategyData.lua": "TigerQuartermasterStrategies", "NewsData.lua": "TigerQuartermasterNewsData",
+			"MarketData.lua": "TigerQuartermasterMarketData", "CoachData.lua": "TigerQuartermasterCoachData",
+			"LockoutData.lua": "TigerQuartermasterLockoutData", "BountyData.lua": "TigerQuartermasterBountyData",
+			"GuildBankData.lua": "TigerQuartermasterGuildBankData",
+		} {
+			saved, err := lua.Root([]byte(readFeed(t, filepath.Join(wow.AddonDir(client), file))), global)
+			got, _ := saved["sync_seq"].Integer()
+			target, _ := saved["next_slot"].Integer()
+			if err != nil || got != seq || target != next {
+				t.Errorf("%s has sync_seq %d and next_slot %d, want %d and %d (%v)", file, got, target, seq, next, err)
+			}
+			if file == calendarDataFile {
+				if n, _ := saved["seq"].Integer(); n != now.UnixMilli()+100+int64(slot) {
+					t.Errorf("calendar sequence changed to %d", n)
+				}
+			}
+		}
+	}
+}
+
+func TestFeedCleanupRetriesUndetectedClient(t *testing.T) {
+	i, clients, _, _, _ := calendarPC(t)
+	old := addClient(t, realTempDir(t))
+	path := filepath.Join(wow.AddonDir(old), "LockoutData.lua")
+	if err := os.Mkdir(path, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.Store.SaveFeeds(config.FeedState{KeyID: keyID(testKey), Clients: []string{old}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.clearFeeds(clients, true, nil); err == nil {
+		t.Fatal("cleanup skipped the old client")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, "private")
+	current := filepath.Join(wow.AddonDir(clients[0]), "CoachData.lua")
+	writeTestFile(t, current, "private")
+	if err := i.clearFeeds(nil, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{path, current} {
+		if readFeed(t, file) != calendarPlaceholder {
+			t.Errorf("retry skipped %s", file)
+		}
+	}
+}
+
+func TestFeedFolderChangeKeepsSelectedClient(t *testing.T) {
+	i, clients, _, _, _ := calendarPC(t)
+	old := addClient(t, realTempDir(t))
+	if err := i.Store.SaveFeeds(config.FeedState{KeyID: keyID(testKey), Clients: []string{old, clients[0]}}); err != nil {
+		t.Fatal(err)
+	}
+	current := filepath.Join(wow.AddonDir(clients[0]), "CoachData.lua")
+	previous := filepath.Join(wow.AddonDir(old), "CoachData.lua")
+	writeTestFile(t, current, "current")
+	writeTestFile(t, previous, "private")
+	if err := i.clearPreviousInboxes(config.InstallerConfig{}, clients); err != nil {
+		t.Fatal(err)
+	}
+	if readFeed(t, current) != "current" || readFeed(t, previous) != calendarPlaceholder {
+		t.Fatal("folder change did not clear only the previous client")
 	}
 }

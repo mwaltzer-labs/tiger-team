@@ -241,8 +241,13 @@ func (i *Installer) sendFeedCommands(ctx context.Context, c *api.Client, w *watc
 					if refusal.Status == 401 && sender == c {
 						return errors.Join(sendErr, errCalendarRevoked)
 					}
-					if cmd.path == lockoutPath && refusal.Status == 403 {
-						delay = 15 * time.Minute
+					if cmd.path == lockoutPath {
+						switch refusal.Status {
+						case 403:
+							delay = 15 * time.Minute
+						case 429, 503:
+							blocked[cmd.path] = true
+						}
 					}
 					delay = max(delay, refusal.RetryAfter)
 				}

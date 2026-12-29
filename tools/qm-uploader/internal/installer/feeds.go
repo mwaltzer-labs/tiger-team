@@ -28,22 +28,41 @@ import (
 var feedFiles = map[string]struct {
 	file, global string
 	lists        []string
+	maxFile      int
 }{
-	"calendar":   {"", "", []string{"events", "away"}},
-	"orders":     {"", "", []string{"available", "mine", "requested"}},
-	"ledger":     {ledgerdata.File, ledgerdata.Assignment, []string{"awards"}},
-	"strategies": {strategyDataFile, strategydata.Assignment, []string{"strategies", "nights", "my_nights"}},
-	"market":     {"MarketData.lua", "TigerQuartermasterMarketData", []string{"items", "disenchant"}},
-	"news":       {"NewsData.lua", "TigerQuartermasterNewsData", []string{"news"}},
-	"coach":      {"CoachData.lua", "TigerQuartermasterCoachData", []string{"member_goals", "trends"}},
-	"bounties":   {"BountyData.lua", "TigerQuartermasterBountyData", []string{"runs", "goals", "my_goals"}},
-	"lockouts":   {"LockoutData.lua", "TigerQuartermasterLockoutData", []string{"lockouts"}},
-	"guild_bank": {"GuildBankData.lua", "TigerQuartermasterGuildBankData", []string{"banks"}},
+	"calendar":   {calendarDataFile, calendar.Assignment, []string{"events", "away"}, calendar.MaxFile},
+	"orders":     {"", "", []string{"available", "mine", "requested"}, 0},
+	"ledger":     {ledgerdata.File, ledgerdata.Assignment, []string{"awards"}, ledgerdata.MaxFile},
+	"strategies": {strategyDataFile, strategydata.Assignment, []string{"strategies", "nights", "my_nights"}, strategydata.MaxFile},
+	"market":     {"MarketData.lua", "TigerQuartermasterMarketData", []string{"items", "disenchant"}, 0},
+	"news":       {"NewsData.lua", "TigerQuartermasterNewsData", []string{"news"}, 0},
+	"coach":      {"CoachData.lua", "TigerQuartermasterCoachData", []string{"member_goals", "trends"}, 0},
+	"bounties":   {"BountyData.lua", "TigerQuartermasterBountyData", []string{"runs", "goals", "my_goals"}, 0},
+	"lockouts":   {"LockoutData.lua", "TigerQuartermasterLockoutData", []string{"lockouts"}, 0},
+	"guild_bank": {"GuildBankData.lua", "TigerQuartermasterGuildBankData", []string{"banks"}, 0},
 }
 
-type feedExport struct {
-	files  map[string][]byte
-	slices map[string]any
+type feedExport map[string]map[string]any
+
+func (out feedExport) loginFiles(seq int64, nextSlot int) (map[string][]byte, error) {
+	files := make(map[string][]byte)
+	for name, slice := range out {
+		spec := feedFiles[name]
+		if spec.file == "" {
+			continue
+		}
+		value := maps.Clone(slice)
+		value["sync_seq"], value["next_slot"] = seq, nextSlot
+		data, err := lua.Marshal(spec.global, value)
+		if err != nil {
+			return nil, err
+		}
+		if spec.maxFile != 0 && len(data) > spec.maxFile {
+			return nil, fmt.Errorf("%s is too large", spec.file)
+		}
+		files[spec.file] = data
+	}
+	return files, nil
 }
 
 // Only a duty macro can have line breaks. Keep each break between pipe
@@ -67,7 +86,7 @@ func checkFeedText(name string, value map[string]any) error {
 }
 
 func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
-	out := feedExport{map[string][]byte{}, map[string]any{}}
+	out := feedExport{}
 	for name, raw := range b.Slices {
 		spec, known := feedFiles[name]
 		if !known {
@@ -92,7 +111,6 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 				return out, fmt.Errorf("invalid %s list in %s", field, name)
 			}
 		}
-		var limit int
 		switch name {
 		case "calendar":
 			// Only prepareFeedCalendar can add the calendar to a slot.
@@ -101,27 +119,14 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 			if _, _, err := ledgerdata.Render(raw, now); err != nil {
 				return out, err
 			}
-			limit = ledgerdata.MaxFile
+			value["generated_at"] = now.Unix()
 		case "strategies":
 			if _, err := strategydata.Render(raw, now); err != nil {
 				return out, err
 			}
-			limit = strategydata.MaxFile
-		}
-		if limit != 0 {
 			value["generated_at"] = now.Unix()
 		}
-		out.slices[name] = value
-		if spec.file != "" {
-			data, err := lua.Marshal(spec.global, value)
-			if err != nil {
-				return out, err
-			}
-			if limit != 0 && len(data) > limit {
-				return out, fmt.Errorf("%s is too large", spec.file)
-			}
-			out.files[spec.file] = data
-		}
+		out[name] = value
 	}
 	return out, nil
 }
@@ -177,11 +182,8 @@ func (i *Installer) prepareFeedCalendar(cal *config.CalendarState, clients []str
 	if err != nil {
 		return prepared, err
 	}
-	out.files[calendarDataFile], err = prepared.Marshal(seq)
-	if err != nil {
-		return prepared, err
-	}
-	out.slices["calendar"] = prepared.Table()
+	prepared.Table()["seq"] = seq
+	out["calendar"] = prepared.Table()
 	cal.Seq = seq
 	return prepared, i.Store.SaveCalendarState(*cal)
 }
@@ -264,7 +266,7 @@ func (i *Installer) syncFeeds(ctx context.Context, c *api.Client, w *watcher, or
 	var orderClient string
 	var document any
 	if raw, ok := b.Slices["orders"]; ok {
-		delete(out.slices, "orders")
+		delete(out, "orders")
 		orderClient, document, err = i.feedOrders(w, orders, raw, now)
 		if err != nil {
 			return hasCalendar, err
@@ -280,9 +282,9 @@ func (i *Installer) syncFeeds(ctx context.Context, c *api.Client, w *watcher, or
 			return true, err
 		}
 	}
-	for name := range out.files {
-		if !slices.Contains(state.Files, name) {
-			state.Files = append(state.Files, name)
+	for name := range out {
+		if file := feedFiles[name].file; file != "" && !slices.Contains(state.Files, file) {
+			state.Files = append(state.Files, file)
 		}
 	}
 	state.Cursor, state.ETag, state.Clients, state.Pending = b.Seq, b.ETag, w.clients, false
@@ -299,6 +301,10 @@ func (i *Installer) withFeedClients(clients []string) []string {
 func (i *Installer) clearFeeds(clients []string, revoked bool, err error) error {
 	prior, loadErr := i.Store.LoadFeeds()
 	err = errors.Join(err, loadErr)
+	// Folder changes already exclude clients that the watcher still uses.
+	if revoked {
+		clients = appendUnique(slices.Clone(clients), prior.Clients)
+	}
 	floor := prior.Seq
 	for _, client := range clients {
 		seq, clearErr := update.ClearFeeds(client, []byte(calendarPlaceholder))
@@ -314,7 +320,7 @@ func (i *Installer) clearFeeds(clients []string, revoked bool, err error) error 
 	clean := config.FeedState{Seq: floor}
 	if err != nil {
 		// Keep the cleanup targets until all private files have been cleared.
-		clean.KeyID, clean.Clients = prior.KeyID, prior.Clients
+		clean.KeyID, clean.Clients = prior.KeyID, clients
 	}
 	if prior.KeyID != "" || floor != prior.Seq || err != nil {
 		err = errors.Join(err, i.Store.SaveFeeds(clean))
@@ -323,7 +329,7 @@ func (i *Installer) clearFeeds(clients []string, revoked bool, err error) error 
 }
 
 func (i *Installer) publishFeeds(clients []string, out feedExport, state *config.FeedState, serverSeq int64, orderClient string, document any, now time.Time) error {
-	if len(out.slices) == 0 && document == nil && !state.Pending {
+	if len(out) == 0 && document == nil && !state.Pending {
 		return nil
 	}
 	receipts := map[string]any{}
@@ -332,29 +338,40 @@ func (i *Installer) publishFeeds(clients []string, out feedExport, state *config
 			receipts[id] = r.Outcome
 		}
 	}
+	live := make(map[string]any, len(out))
+	for name, slice := range out {
+		live[name] = slice
+	}
 	for _, client := range clients {
-		delete(out.slices, "orders")
+		delete(live, "orders")
 		if client == orderClient {
-			out.slices["orders"] = document
+			live["orders"] = document
 		}
-		if len(out.slices) == 0 && !state.Pending {
+		if len(live) == 0 && !state.Pending {
 			continue
 		}
 		if err := update.EnsureSyncSlots(client, []byte(calendarPlaceholder)); err != nil {
 			return err
 		}
-		err := update.PublishSync(client, out.files, func(floor int64) ([]byte, error) {
+		err := update.PublishSync(client, func(floor int64, nextSlot int) (update.SyncPublication, error) {
+			var pub update.SyncPublication
 			seq, err := calendar.NextSeq(max(state.Seq, floor), now)
 			if err != nil {
-				return nil, err
+				return pub, err
+			}
+			pub.Files, err = out.loginFiles(seq, nextSlot)
+			if err != nil {
+				return pub, err
+			}
+			pub.Envelope, err = lua.Marshal("TigerQuartermasterSync", map[string]any{
+				"schema": 1, "seq": seq, "server_seq": serverSeq, "next_slot": nextSlot,
+				"slices": live, "binding_id": state.BindingID, "receipts": receipts,
+			})
+			if err != nil {
+				return pub, err
 			}
 			state.Seq = seq
-			if err := i.Store.SaveFeeds(*state); err != nil {
-				return nil, err
-			}
-			return lua.Marshal("TigerQuartermasterSync", map[string]any{
-				"schema": 1, "seq": seq, "server_seq": serverSeq, "slices": out.slices, "binding_id": state.BindingID, "receipts": receipts,
-			})
+			return pub, i.Store.SaveFeeds(*state)
 		})
 		if err != nil {
 			return err

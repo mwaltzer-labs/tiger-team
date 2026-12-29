@@ -96,9 +96,14 @@ func recoverCourierAddon(client, folder string) error {
 	return nil
 }
 
+type SyncPublication struct {
+	Files    map[string][]byte
+	Envelope []byte
+}
+
 // PublishSync reserves the sequence under the client lock. The envelope is the
 // last rename so a client cannot see it before its persistent files are ready.
-func PublishSync(client string, files map[string][]byte, reserve func(int64) ([]byte, error)) error {
+func PublishSync(client string, reserve func(floor int64, nextSlot int) (SyncPublication, error)) error {
 	release, err := lockClient(filepath.Join(client, "Interface"))
 	if err != nil {
 		return err
@@ -108,28 +113,30 @@ func PublishSync(client string, files map[string][]byte, reserve func(int64) ([]
 	if err != nil {
 		return err
 	}
-	if len(slots) == 0 {
-		return errors.New("no sync slot is installed")
+	if len(slots) != SyncSlotCount {
+		return errors.New("missing sync slots")
 	}
 	folder := filepath.Join(client, "Interface", "AddOns", addonFolder)
 	if err := recoverCourierAddon(client, folder); err != nil {
 		return err
 	}
+	// The new sequence exceeds the floor, so the second oldest slot is next.
+	publication, err := reserve(floor, slots[1].number)
+	if err != nil {
+		return err
+	}
+	envelope := publication.Envelope
+	if len(envelope) > maxCourier || calendar.FileSeq(envelope) <= floor {
+		return errors.New("invalid sync envelope")
+	}
 	var writes []inboxFile
-	for name, data := range files {
+	for name, data := range publication.Files {
 		if !slices.Contains(dataFiles, name) || len(data) > maxCourier {
 			return errors.New("invalid sync file")
 		}
 		writes = append(writes, inboxFile{filepath.Join(folder, name), data, 0o644})
 	}
-	envelope, err := reserve(floor)
-	if err != nil {
-		return err
-	}
-	if len(envelope) > maxCourier || calendar.FileSeq(envelope) <= floor {
-		return errors.New("invalid sync envelope")
-	}
-	if data, ok := files["CalendarData.lua"]; ok {
+	if data, ok := publication.Files["CalendarData.lua"]; ok {
 		for _, slot := range slotFiles(client, data, true) {
 			if err := safeFolder(client, filepath.Dir(slot.path), true); err != nil {
 				return err

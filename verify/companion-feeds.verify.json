@@ -2,11 +2,12 @@
   "family": "companion-feeds",
   "scope": "Go companion uploads, private files and addon updates. Use the addon development shell.",
   "promises": [
-    "Lockout shares and bank stock require a complete saved guild roster. Match the realm or require a unique name. Check each retry. A departed character can withdraw only a share that this PC recorded.",
-    "A temporary ownership refusal delays the next lockout attempt. A failed route does not block other routes. A changed command with an open receipt gets a refusal. Bank clients close idle connections.",
+    "Lockout shares and bank stock require a complete saved guild roster. Ignore spaces in the realm. Match the realm or require a unique name. Check each retry. A departed character can withdraw only a share that this PC recorded.",
+    "A 403 delays only that character. A 429 or 503 stops lockout uploads for this pass. A failed route does not block other routes. A changed command with an open receipt gets a refusal. Bank clients close idle connections.",
     "Strategy and calendar text cannot contain WoW escapes. Only a duty macro can contain line breaks. The ledger has the local time. The complete ledger and strategy files stay within their size limits.",
+    "Each saved feed has the local sync sequence and next slot from its envelope. The next write uses the empty or oldest slot. The calendar keeps its own sequence.",
     "The live calendar uses the same checked fields, receipts, revision, generation time and sequence as the saved calendar.",
-    "A key change, a 401 or a confirmed forget clears private files and recap slots. A failed cleanup keeps the old key ID and client list for a retry. Publication recovers an interrupted addon update.",
+    "A key change, a 401 or a confirmed forget clears private files and recap slots. A failed cleanup keeps the old key ID and all client folders for a retry, including folders that detection missed. Publication recovers an interrupted addon update.",
     "A bench error does not prevent an officer state refresh. A failed refresh preserves the loot acknowledgement and reports any sequence gap."
   ],
   "checks": [

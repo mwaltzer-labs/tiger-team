@@ -180,7 +180,7 @@ func (i *Installer) clearPreviousInboxes(saved config.InstallerConfig, current [
 		return err
 	}
 	var left []string
-	for _, client := range i.knownClients(saved) {
+	for _, client := range i.withFeedClients(i.knownClients(saved)) {
 		if !slices.Contains(current, client) {
 			left = append(left, client)
 		}

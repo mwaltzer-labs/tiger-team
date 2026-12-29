@@ -24,12 +24,15 @@ func syncClient(t *testing.T) string {
 	return client
 }
 
-func nextSync(floor int64) ([]byte, error) {
-	n, err := calendar.NextSeq(floor, time.Unix(0, 0))
-	if err != nil {
-		return nil, err
+func nextSync(files map[string][]byte) func(int64, int) (SyncPublication, error) {
+	return func(floor int64, nextSlot int) (SyncPublication, error) {
+		n, err := calendar.NextSeq(floor, time.Unix(0, 0))
+		if err != nil {
+			return SyncPublication{}, err
+		}
+		data, err := lua.Marshal("TigerQuartermasterSync", map[string]any{"seq": n, "next_slot": nextSlot})
+		return SyncPublication{Files: files, Envelope: data}, err
 	}
-	return lua.Marshal("TigerQuartermasterSync", map[string]any{"seq": n})
 }
 
 func TestSyncSlotsRotateUnderConcurrentWriters(t *testing.T) {
@@ -37,7 +40,7 @@ func TestSyncSlotsRotateUnderConcurrentWriters(t *testing.T) {
 	dir := filepath.Join(client, "Interface", "AddOns")
 	results := make(chan error, 13)
 	for range 13 {
-		go func() { results <- PublishSync(client, nil, nextSync) }()
+		go func() { results <- PublishSync(client, nextSync(nil)) }()
 	}
 	for range 13 {
 		if err := <-results; err != nil {
@@ -63,7 +66,7 @@ func TestSyncSlotsRotateUnderConcurrentWriters(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, SyncSlotName(12), "Data.lua"), last, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := PublishSync(client, nil, nextSync); !errors.Is(err, calendar.ErrSeqExhausted) {
+	if err := PublishSync(client, nextSync(nil)); !errors.Is(err, calendar.ErrSeqExhausted) {
 		t.Fatalf("sequence wrapped: %v", err)
 	}
 }
@@ -83,7 +86,7 @@ func TestSyncSlotsRejectLinksAndKeepOldFiles(t *testing.T) {
 		t.Skip(err)
 	}
 	files := map[string][]byte{"CoachData.lua": []byte("new"), "BountyData.lua": []byte("new")}
-	if err := PublishSync(client, files, nextSync); !errors.Is(err, ErrUnsafeInbox) {
+	if err := PublishSync(client, nextSync(files)); !errors.Is(err, ErrUnsafeInbox) {
 		t.Fatal(err)
 	}
 	if old, _ := os.ReadFile(target); string(old) != "previous" {
@@ -96,7 +99,7 @@ func TestSyncSlotsRejectLinksAndKeepOldFiles(t *testing.T) {
 	if err := os.Symlink(outside, slot); err != nil {
 		t.Fatal(err)
 	}
-	if err := PublishSync(client, nil, nextSync); !errors.Is(err, ErrUnsafeInbox) {
+	if err := PublishSync(client, nextSync(nil)); !errors.Is(err, ErrUnsafeInbox) {
 		t.Fatal(err)
 	}
 	if _, err := ClearFeeds(client, []byte("-- clear")); !errors.Is(err, ErrUnsafeInbox) {
@@ -121,11 +124,39 @@ func TestPublishSyncRecoversInterruptedSwap(t *testing.T) {
 		if err := os.Rename(addon, filepath.Join(iface, swap.Backup)); err != nil {
 			t.Fatal(err)
 		}
-		if err := PublishSync(client, map[string][]byte{"LedgerData.lua": []byte("new")}, nextSync); err != nil {
+		if err := PublishSync(client, nextSync(map[string][]byte{"LedgerData.lua": []byte("new")})); err != nil {
 			t.Fatal(err)
 		}
 		if read(t, filepath.Join(addon, "Data.lua")) != realData || read(t, filepath.Join(addon, "LedgerData.lua")) != "new" {
 			t.Fatal("missing data after recovery")
 		}
+	}
+}
+
+func TestPublishSyncFollowsOldestSequence(t *testing.T) {
+	client := syncClient(t)
+	path := func(n int) string {
+		return filepath.Join(client, "Interface", "AddOns", SyncSlotName(n), "Data.lua")
+	}
+	for i, seq := range []int{3, 4, 5, 1, 6, 7, 8, 9, 2, 10, 11, 12} {
+		data, err := lua.Marshal("TigerQuartermasterSync", map[string]any{"seq": seq})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path(i+1), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, slot := range []int{4, 9} {
+		if err := PublishSync(client, nextSync(nil)); err != nil {
+			t.Fatal(err)
+		}
+		if calendar.FileSeq([]byte(read(t, path(slot)))) <= 12 {
+			t.Fatalf("did not replace slot %d", slot)
+		}
+	}
+	root, err := lua.Root([]byte(read(t, path(4))), "TigerQuartermasterSync")
+	if next, _ := root["next_slot"].Integer(); err != nil || next != 9 {
+		t.Fatalf("slot 4 points to %d, want 9 (%v)", next, err)
 	}
 }

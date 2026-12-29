@@ -159,7 +159,7 @@ func (m guildMembership) Character(name string, realm lua.Span) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		owner, _, member := m.ownerKey(name + "-" + fold(r))
+		owner, _, member := m.ownerKey(name + "-" + fold(strings.ReplaceAll(r, " ", "")))
 		return owner, member
 	}
 	match := ""

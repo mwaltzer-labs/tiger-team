@@ -82,7 +82,13 @@ The six `TigerTeamCalSlot` folders still carry identical copies of the calendar 
 The live `slices.calendar` table has the same `seq`, `generated_at`, `receipts_revision` and `receipts` as `CalendarData.lua`.
 
 Each new slot sets `TigerQuartermasterSync` in `Data.lua`. The table has `schema = 1`,
-a local `seq`, the separate `server_seq`, `slices`, `binding_id`, and `receipts`.
+a local `seq`, the separate `server_seq`, `next_slot`, `slices`, `binding_id`, and `receipts`.
+Each persistent data file in the update has the same local sequence in `sync_seq` and the same `next_slot`.
+The `seq` in `CalendarData.lua` still applies only to the calendar.
+
+At login, find the highest `sync_seq` in the saved files. Use `next_slot` from that file for the next refresh.
+The slot number is between 1 and 12. After each new update, use its `next_slot` for the next refresh.
+Do not load more slots to find an update. Loading an empty slot uses it for the rest of the session.
 Apply only a higher local sequence. Keep each slice that is absent from an update.
 The local sequence can reach 9007199254740991. It never wraps.
 The companion saves the local sequence before it writes the files and advances the server cursor after all clients succeed.
@@ -178,7 +184,7 @@ Personal alt bags and reagent tables stay local.
 
 For bank stock and lockout shares, save the optional `realm` beside the character name.
 The companion checks the name and realm against the last complete `guild_sync.members` list before each upload or retry.
-Without `realm`, exactly one guild character must have that name. If the list is missing or invalid, uploads pause.
+The companion ignores spaces in the realm name. Without `realm`, exactly one guild character must have that name. If the list is missing or invalid, uploads pause.
 The realm and roster stay on the PC.
 
 Save resistance sets with a new `scanned_at` time in the character's `gear.own` observation.
@@ -207,7 +213,8 @@ The companion sends only the last row for each character to `POST /api/addon/loc
 Use a positive integer or text for the ID and Unix seconds for the reset. Use at most 100 instances,
 100 players per instance and 100 boss names per instance. Keep each request within 32 KiB.
 The PC saves a digest for each character. A changed row replaces the old receipt.
-If the server returns HTTP 403, the companion waits at least 15 minutes before it tries again.
+After HTTP 403, the companion waits at least 15 minutes before it retries that character. Other characters can still upload.
+HTTP 429 or 503 stops lockout uploads for the rest of the pass.
 Set `shared = false` to withdraw a list. The companion sends withdrawals first with an empty list,
 even if a previous share is waiting for a retry. After a character leaves the guild, the companion can withdraw
 only a list that this PC recorded as shared for that character and binding. Deleting a row does not withdraw it.

@@ -147,7 +147,11 @@ func TestLockoutValidationAndOfficerIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	export, err := renderBundle(&bundle, now)
-	if err != nil || strings.Contains(string(export.files["LedgerData.lua"]), "bench_nights_30d") {
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := export.loginFiles(1, 2)
+	if err != nil || strings.Contains(string(files["LedgerData.lua"]), "bench_nights_30d") {
 		t.Fatal("officer counts in member data")
 	}
 }
@@ -347,5 +351,47 @@ func TestFeedRouteFailureAndBankClient(t *testing.T) {
 	}
 	if !transport.closed {
 		t.Error("bank client stayed open")
+	}
+}
+
+func TestLockoutSpacedRealm(t *testing.T) {
+	save := strings.Replace(lockoutSave(lockoutRow), "alder-forever", "alder-oldrealm", 1)
+	save = strings.Replace(save, `["character_name"]`, `["realm"]="Old Realm",["character_name"]`, 1)
+	root, err := lua.Root([]byte(save), saveVariable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := lockoutCommands(root)
+	if len(commands) != 1 || commands[0].shareOwner != keyID("alder-oldrealm") {
+		t.Fatal("the spaced realm did not match the roster")
+	}
+}
+
+func TestLockoutBusyRouteStopsThisPass(t *testing.T) {
+	for _, status := range []int{403, 429, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			i, clients, _, _, now := calendarPC(t)
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					rw.WriteHeader(status)
+					return
+				}
+				io.WriteString(rw, `{"ok":true}`)
+			}))
+			defer server.Close()
+			i.NewClient = func(key string) (*api.Client, error) { return api.New(server.URL, key, "test") }
+			save := lockoutSave(lockoutRow + "," + strings.Replace(lockoutRow, "Alder", "Banker", 1))
+			want := int32(1)
+			if status == 403 {
+				want = 2
+			}
+			if err := runSavedFeeds(t, i, clients, save, now); err == nil || calls.Load() != want {
+				t.Fatalf("got %d uploads, want %d after HTTP %d", calls.Load(), want, status)
+			}
+			if err := runSavedFeeds(t, i, clients, save, now.Add(time.Second)); err != nil || calls.Load() != 2 {
+				t.Fatal("the other character could not upload on the next pass")
+			}
+		})
 	}
 }
