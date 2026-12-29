@@ -231,6 +231,7 @@ class ReportGraderTests(unittest.TestCase):
         for rel in (".github/workflows/ci.yml", ".github/workflows/quartermaster-qa.yml"):
             text = (ROOT / rel).read_text(encoding="utf-8")
             self.assertNotIn("done < <(", text, f"{rel} must not mask allocator exit status via process substitution")
+            self.assertIn("shopt -s nullglob", text, f"{rel} must enable nullglob before verify/*.verify.json discovery")
             self.assertIn("alloc_json=$(python3 -I .github/scripts/ci_shards.py allocate", text)
             self.assertIn('if [ "${#families[@]}" -eq 0 ]; then', text)
 
@@ -238,8 +239,25 @@ class ReportGraderTests(unittest.TestCase):
             work = Path(tmp)
             (work / "verify").mkdir()
             (work / ".github" / "scripts").mkdir(parents=True)
-            (work / "verify" / "alpha.verify.json").write_text('{"family":"alpha","checks":[["true"]]}\n', encoding="utf-8")
             marker = work / "runner-invoked"
+
+            # Bad twin 0: empty verify/ directory must fail closed with nullglob instead of passing literal '*'.
+            discover_script = (
+                "set -euo pipefail\n"
+                "shopt -s nullglob\n"
+                "all_families=()\n"
+                "for spec in verify/*.verify.json; do\n"
+                '  spec=${spec#verify/}\n'
+                '  all_families+=("${spec%.verify.json}")\n'
+                "done\n"
+                'if [ "${#all_families[@]}" -eq 0 ]; then exit 1; fi\n'
+                f'touch "{marker}"\n'
+            )
+            empty_dir = subprocess.run(["bash", "-c", discover_script], cwd=work, capture_output=True, text=True)
+            self.assertNotEqual(empty_dir.returncode, 0)
+            self.assertFalse(marker.exists(), "verify runner must not run when verify/ has no specs")
+
+            (work / "verify" / "alpha.verify.json").write_text('{"family":"alpha","checks":[["true"]]}\n', encoding="utf-8")
 
             # Bad twin 1: allocator exits non-zero; shell must abort before calling verify/run.sh.
             (work / ".github" / "scripts" / "ci_shards.py").write_text("import sys; sys.exit(2)\n", encoding="utf-8")

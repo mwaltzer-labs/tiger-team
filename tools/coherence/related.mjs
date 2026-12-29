@@ -154,14 +154,16 @@ function buildImportIndex() {
 }
 
 function targets(plan) {
-  const checks = readJson(posix.join("verify", plan))?.checks;
+  const spec = readJson(posix.join("verify", plan));
+  const checks = spec?.checks;
+  const sources = Array.isArray(spec?.sources) ? spec.sources.map(String) : [];
 
-  if (!Array.isArray(checks)) return [];
+  if (!Array.isArray(checks)) return sources;
 
   const args = checks.flatMap(check => (Array.isArray(check) ? check.map(String) : []));
   const configs = args.flatMap(arg => (/^verify\/tsconfig\.[^/]+\.json$/u.test(arg) ? [readJson(arg)] : []));
 
-  return [...args, ...configs.flatMap(config => [...(config?.include ?? []), ...(config?.files ?? [])]).map(entry => posix.join("verify", entry))];
+  return [...sources, ...args, ...configs.flatMap(config => [...(config?.include ?? []), ...(config?.files ?? [])]).map(entry => posix.join("verify", entry))];
 }
 
 const pattern = target => new RegExp("^" + target.split("*").map(part => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&")).join("[^/]*") + "$", "u");

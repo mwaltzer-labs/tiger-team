@@ -1,6 +1,10 @@
 {
   "family": "auction-capabilities",
   "scope": "The typed capability contract (apps/bot/src/capabilities/contract.ts) and its first domain, the Forever auction house reads ah_price, craft_cost and craft_profit, with the reports that read their saved results. Focused offline checks with synthetic prices and a fake Wowhead. Full repository checks and the Worker build run in hosted CI.",
+  "sources": [
+    "apps/bot/src/capabilities/*.ts",
+    "apps/bot/src/cartridges/auction-house/*.ts"
+  ],
   "promises": [
     "Craft costs compare the price of the full output with the reagent cost only when a verified positive recipe yield is known. When yield is unknown, finishedQuantity, finished and savesByCrafting are null while reagent totals and completeness stay intact, and the card distinguishes unknown yield from a missing listing. A short auction listing cannot hide a vendor who can supply the whole order.",
     "The shared run and runEffect functions use the same input decoder and handler. Both preserve refusals, invalid input and the original error on a defect.",

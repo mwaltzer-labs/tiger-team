@@ -257,3 +257,18 @@ test("lifecycle and capability tool edits belong to a project and name their pla
   assert.match(realChecks(["tools/lifecycle-models/run.ts"]), /verify\/lifecycle-models\.verify\.json/u);
   assert.match(realChecks(["tools/capabilities/capabilities.ts"]), /verify\/capability-tools\.verify\.json/u);
 });
+
+test("verify spec sources globs match real files and preserve capability plan links", () => {
+  const cwd = join(realRepo, "verify");
+
+  for (const file of globSync("*.verify.json", { cwd })) {
+    const spec = JSON.parse(readFileSync(join(cwd, file), "utf8"));
+
+    for (const source of spec.sources ?? []) {
+      assert.ok(existsSync(join(realRepo, source)) || globSync(source, { cwd: realRepo }).length > 0, `${file} has no match for source ${source}`);
+    }
+  }
+
+  assert.match(realChecks(["apps/bot/src/capabilities/officer-dms.ts"]), /verify\/auction-capabilities\.verify\.json/u);
+  assert.match(realChecks(["apps/bot/src/capabilities/event-create.ts"]), /verify\/auction-capabilities\.verify\.json/u);
+});

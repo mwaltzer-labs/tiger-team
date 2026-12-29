@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
@@ -107,6 +108,14 @@ async function collectTsFiles(rootDir: string, prefix: string = ""): Promise<str
   return found.toSorted();
 }
 
+function resolveWorkerdPackageFile(wranglerPackageFile: string): string | null {
+  try {
+    return createRequire(wranglerPackageFile).resolve("workerd/package.json");
+  } catch {
+    return null;
+  }
+}
+
 export async function computeAgentTypesInputHash(options: AgentTypesOptions = {}): Promise<string | null> {
   const agentDir = options.agentDir ?? DEFAULT_AGENT_DIR;
   const repoRoot = options.repoRoot ?? DEFAULT_REPO_ROOT;
@@ -126,10 +135,12 @@ export async function computeAgentTypesInputHash(options: AgentTypesOptions = {}
     return null;
   }
 
-  const workerdVersion =
-    (await readPackageVersion(join(agentDir, "node_modules/workerd/package.json"))) ??
-    (await readPackageVersion(join(repoRoot, "node_modules/workerd/package.json"))) ??
-    "absent";
+  const workerdPackageFile = resolveWorkerdPackageFile(wranglerPackageFile);
+  const workerdVersion = workerdPackageFile === null ? null : await readPackageVersion(workerdPackageFile);
+
+  if (workerdVersion === null) {
+    return null;
+  }
 
   const hash = createHash("sha256");
 

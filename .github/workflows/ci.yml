@@ -712,6 +712,7 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
           families=()
           all_families=()
           for spec in verify/*.verify.json; do
