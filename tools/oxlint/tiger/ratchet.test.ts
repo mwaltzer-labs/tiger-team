@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -768,10 +768,13 @@ describe("ratchet", { concurrency: 6 }, () => {
       const headSha = runGitChecked(workDir, ["rev-parse", "HEAD"]);
       runGitChecked(workDir, ["update-ref", "refs/remotes/origin/main", headSha]);
       rmSync(npmArgsFile);
+      runGitChecked(workDir, ["commit", "--allow-empty", "-m", "later push"]);
       const unknownDeployment = await runStep(true, "");
-      assert.notEqual(unknownDeployment.status, 0, `expected non-zero exit without a deployed commit: stdout=${unknownDeployment.stdout}`);
-      assert.match(unknownDeployment.stdout, /Could not determine base ref/u);
-      assert.equal(existsSync(npmArgsFile), false);
+      assert.notEqual(unknownDeployment.status, 0, `expected a suppression from an earlier push to fail without a deployed commit: stdout=${unknownDeployment.stdout}`);
+      assert.match(unknownDeployment.stdout, /lint compares with the first commit/u);
+      assert.match(unknownDeployment.stdout, /apps\/bot\/src\/a\.ts/u);
+      assert.equal(readFileSync(npmArgsFile, "utf8").trim(), `run lint -- --base-ref ${baseSha}`);
+      runGitChecked(workDir, ["reset", "--hard", headSha]);
 
       const selfCompare = await spawnAsync(process.execPath, [path.join(tigerDir, "check-suppressions.ts")], {
         cwd: workDir,
@@ -808,6 +811,9 @@ describe("ratchet", { concurrency: 6 }, () => {
 
       const passed = await runStep();
       assert.equal(passed.status, 0, `expected exit 0 for vendored-only changes without baseline: stdout=${passed.stdout} stderr=${passed.stderr}`);
+
+      const firstDeployment = await runStep(true, "");
+      assert.equal(firstDeployment.status, 0, `expected a clean push to pass without a deployed commit: stdout=${firstDeployment.stdout} stderr=${firstDeployment.stderr}`);
 
       writeFileSync(antiSlopTest, 'import test from "node:test"; test("broken", () => { throw new Error("planted"); });\n');
       const brokenRuleTest = await runStep();
