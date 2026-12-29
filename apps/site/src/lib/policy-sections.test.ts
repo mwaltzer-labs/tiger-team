@@ -109,3 +109,19 @@ test("the policy button names its next action after manual section changes", asy
   assert.ok(first.open && last.open);
   assert.equal(button.textContent, "Close all sections");
 });
+
+test("collapsed policy and report details sections do not use content-visibility intrinsic-size placeholders", async () => {
+  const policyComponent = await readFile(new URL("../components/PolicyDocument.astro", import.meta.url), "utf8");
+  const reportCss = await readFile(new URL("../styles/data-report.css", import.meta.url), "utf8");
+
+  const policyRule = policyComponent.match(/\.qm-policy-section\s*\{[^}]*\}/u)?.[0] ?? "";
+  const canvasRule = reportCss.match(/\.canvas-section\s*\{[^}]*\}/u)?.[0] ?? "";
+
+  assert.ok(policyRule.length > 0, "PolicyDocument defines .qm-policy-section");
+  assert.doesNotMatch(policyRule, /content-visibility\s*:\s*auto/u);
+  assert.doesNotMatch(policyRule, /contain-intrinsic-size\s*:/u);
+
+  assert.ok(canvasRule.length > 0, "data-report.css defines .canvas-section");
+  assert.doesNotMatch(canvasRule, /content-visibility\s*:\s*auto/u);
+  assert.doesNotMatch(canvasRule, /contain-intrinsic-size\s*:/u);
+});

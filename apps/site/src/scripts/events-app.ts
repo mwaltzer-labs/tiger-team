@@ -66,7 +66,21 @@ function tabStorage(): AttemptStorage | undefined {
   }
 }
 
-export function startEvents(app: HTMLElement, transport: EventTransport, mount: typeof mountEvents = mountEvents): void {
+export interface EventLoaders {
+  readonly editor?: () => Promise<EditorModule>;
+  readonly rosters?: () => Promise<{ readonly raidRosters: typeof RaidRosters }>;
+  readonly rosterStream?: () => Promise<RosterStreamModule>;
+}
+
+export function startEvents(
+  app: HTMLElement,
+  transport: EventTransport,
+  mount: typeof mountEvents = mountEvents,
+  loaders: EventLoaders = {},
+): void {
+  const loadEditorModule = loaders.editor ?? (() => import("./events-editor.ts"));
+  const loadRostersModule = loaders.rosters ?? (() => import("./raid-rosters.ts"));
+  const loadRosterStreamModule = loaders.rosterStream ?? (() => import("../lib/roster-stream.ts"));
   const container = app.querySelector<HTMLElement>("[data-events-root]");
 
   if (!container) throw new Error("Missing Events root.");
@@ -124,6 +138,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
   }
 
   function clearDetail() {
+    editorRequest++;
     stopDetailRefresh();
     patch({ selected: null, cancelChoice: null, link: "", retryCancel: false, retryPublish: false });
   }
@@ -154,7 +169,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     if (!rosterStreamPromise) {
       rosterStreamPromise = (async () => {
         try {
-          const loaded = await import("../lib/roster-stream.ts");
+          const loaded = await loadRosterStreamModule();
           rosterStreamModule = loaded;
 
           return loaded;
@@ -174,7 +189,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     if (!editorPromise) {
       editorPromise = (async () => {
         try {
-          const loaded = await import("./events-editor.ts");
+          const loaded = await loadEditorModule();
           editorModule = loaded;
           lazyViews.editorView = loaded.editorView;
 
@@ -195,7 +210,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     if (!rostersPromise) {
       rostersPromise = (async () => {
         try {
-          const loaded = await import("./raid-rosters.ts");
+          const loaded = await loadRostersModule();
 
           if (lifecycleSignal.aborted) throw new DOMException("The event page closed.", "AbortError");
           const controller = loaded.raidRosters(views, request, () => openEditor(null, "raid"), lifecycleSignal);
@@ -215,6 +230,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
 
   async function openRosters(eventId?: string): Promise<void> {
     if (!get().session?.canManageRosters || get().board.open) return;
+    editorRequest++;
 
     if (rosters) {
       await rosters.open(eventId);
@@ -228,7 +244,14 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     try {
       const controller = await loadRosters();
 
-      if (revision !== privateRevision || ticket !== rosterRequest || !get().session?.canManageRosters) return;
+      if (
+        revision !== privateRevision ||
+        ticket !== rosterRequest ||
+        !get().session?.canManageRosters ||
+        get().editor !== null ||
+        get().selected !== null
+      )
+        return;
       await controller.open(eventId);
     } catch (cause) {
       if (revision !== privateRevision || ticket !== rosterRequest) return;
@@ -492,6 +515,8 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
   }
 
   function openEvent(event: GuildEvent) {
+    editorRequest++;
+    rosterRequest++;
     stopDetailRefresh();
     drawEvent(event);
     patch({ notice: blank, detailNotice: blank });
@@ -657,7 +682,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
   function applyOpenEditor(loaded: EditorModule, event: GuildEvent | null, kind: string) {
     const { session } = get();
 
-    if (!session || (event && !eventCanManage(event, session))) return;
+    if (!session || (event && (!eventCanManage(event, session) || event.status === "cancelled"))) return;
     stopDetailRefresh();
     const editor = loaded.newFields(event, kind);
     patch({
@@ -674,12 +699,29 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     focus("title");
   }
 
-  async function openEditorAsync(event: GuildEvent | null, kind: string, revision: number, ticket: number) {
+  async function openEditorAsync(
+    event: GuildEvent | null,
+    kind: string,
+    revision: number,
+    ticket: number,
+    fromBoard: boolean,
+  ) {
     try {
       const loaded = await loadEditor();
 
       if (revision !== privateRevision || ticket !== editorRequest) return;
-      applyOpenEditor(loaded, event, kind);
+
+      if (event !== null) {
+        const selected = get().selected;
+
+        if (!selected || selected.id !== event.id || selected.status === "cancelled") return;
+        applyOpenEditor(loaded, selected, kind);
+
+        return;
+      }
+
+      if (fromBoard !== get().board.open || (!fromBoard && get().selected !== null)) return;
+      applyOpenEditor(loaded, null, kind);
     } catch (cause) {
       if (revision !== privateRevision || ticket !== editorRequest) return;
       reportError(cause);
@@ -693,7 +735,11 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
   function openEditor(event: GuildEvent | null, kind = "dungeon") {
     const { session } = get();
 
-    if (!session || (event && !eventCanManage(event, session))) return;
+    if (!session || (event && (!eventCanManage(event, session) || event.status === "cancelled"))) return;
+    const fromBoard = get().board.open;
+
+    if (!fromBoard) rosterRequest++;
+    const ticket = ++editorRequest;
 
     if (editorModule) {
       applyOpenEditor(editorModule, event, kind);
@@ -701,7 +747,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
       return;
     }
 
-    void openEditorAsync(event, kind, privateRevision, ++editorRequest);
+    void openEditorAsync(event, kind, privateRevision, ticket, fromBoard);
   }
 
   async function saveEvent(): Promise<void> {
@@ -835,6 +881,8 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
   }
 
   function choosePeriod(next: EventPeriod) {
+    editorRequest++;
+    rosterRequest++;
     const previous = get().displayedPeriod;
     patch({ period: next });
     stopDetailRefresh();
@@ -912,6 +960,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     });
 
     cancellationAttempt.clear();
+    editorRequest++;
     patch({ cancelChoice: null });
     updateEvent(result);
     say(
@@ -1001,6 +1050,7 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
       patch({ cancelChoice: null, retryCancel: false });
       focus("cancel-event");
     } else if ((name === "cancel-series" || name === "cancel-event") && selected) {
+      editorRequest++;
       patch({ cancelChoice: { id: selected.id, version: selected.version, series: name === "cancel-series" } });
       focus("cancel-yes");
     } else if (name === "logout" && session)
@@ -1020,7 +1070,11 @@ export function startEvents(app: HTMLElement, transport: EventTransport, mount: 
     if (Predicate.isTagged(message, "Browse")) {
       patch({ browse: message.open });
 
-      if (!message.open) rosters?.closeAssistant();
+      if (!message.open) {
+        editorRequest++;
+        rosterRequest++;
+        rosters?.closeAssistant();
+      }
 
       return;
     }

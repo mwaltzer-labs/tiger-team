@@ -140,6 +140,8 @@ async function fixtures(page) {
         return route.fulfill({ json: run });
       case "/events/api/events/13":
         return route.fulfill({ json: group });
+      case "/loot-system/rules":
+        return route.fulfill({ path: fileURLToPath(new URL("loot-system/rules.html", dist)) });
       default:
         return route.fulfill({ path: fileURLToPath(new URL("." + url.pathname, dist)) });
     }
@@ -422,6 +424,129 @@ async function exercise(browser, width) {
   await page.close();
 }
 
+async function verifyRegressions(browser) {
+  {
+    const page = await browser.newPage({
+      viewport: { width: 1440, height: 900 }, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
+    });
+
+    page.setDefaultTimeout(5000);
+    await page.clock.setFixedTime(new Date("2030-06-10T12:00:00Z"));
+    const assistantGate = Promise.withResolvers();
+    const assistantSeen = Promise.withResolvers();
+    const sentMessages = [];
+
+    await fixtures(page);
+    await page.route("**/events/api/rosters/1/assistant", async route => {
+      sentMessages.push(route.request().postDataJSON().message);
+
+      return route.fulfill({ json: { reply: "Checked." } });
+    });
+    await page.route("**/_astro/roster-assistant.*.js", async route => {
+      assistantSeen.resolve();
+      await assistantGate.promise;
+
+      return route.fulfill({ path: fileURLToPath(new URL("." + new URL(route.request().url()).pathname, dist)) });
+    });
+    await page.goto(origin + "/events?state=officer&roster=1");
+    await page.locator('[data-group="1"] [data-player="1"]').waitFor();
+    const input = page.locator("[data-assistant-input]");
+
+    await input.fill("First message");
+    await assistantSeen.promise;
+    await page.locator("[data-assistant-send]").click();
+    await input.fill("New draft");
+    await input.press("Enter");
+    assistantGate.resolve();
+    await page.getByText("Checked.").waitFor();
+    assert.deepEqual(sentMessages, ["First message"], "Delayed assistant submit sends the captured first message once");
+    assert.equal(await input.inputValue(), "New draft", "Delayed assistant submit keeps the newly typed draft intact");
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({
+      viewport: { width: 1440, height: 900 }, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
+    });
+
+    page.setDefaultTimeout(5000);
+    await page.clock.setFixedTime(new Date("2030-06-10T12:00:00Z"));
+    const editorGate = Promise.withResolvers();
+    const editorSeen = Promise.withResolvers();
+
+    await fixtures(page);
+    await page.route("**/_astro/events-editor.*.js", async route => {
+      editorSeen.resolve();
+      await editorGate.promise;
+
+      return route.fulfill({ path: fileURLToPath(new URL("." + new URL(route.request().url()).pathname, dist)) });
+    });
+    await page.goto(origin + "/events?state=officer");
+    await page.locator('[data-agenda] [data-open-event="20"]').click();
+    await page.locator("[data-edit]").click();
+    await editorSeen.promise;
+    await page.locator("[data-close-detail]").click();
+    editorGate.resolve();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
+    assert.equal(await page.locator("[data-editor]").count(), 0, "Stale lazy editor does not open after closing the event");
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({
+      viewport: { width: 1440, height: 900 }, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
+    });
+
+    page.setDefaultTimeout(5000);
+    await page.clock.setFixedTime(new Date("2030-06-10T12:00:00Z"));
+    await fixtures(page);
+    await page.goto(origin + "/events?state=officer");
+    await page.locator(".events-row").first().waitFor();
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.locator("[data-rosters-open]").click();
+    await page.locator('[data-group="1"] [data-player="1"]').waitFor();
+    assert.equal(
+      await page.locator(".roster-picker-disclosure").evaluate(details => details.open),
+      false,
+      "Resizing to 390px before lazy roster opens keeps the picker closed",
+    );
+    await page.locator("[data-assistant-toggle]").click();
+    await page.locator("[data-assistant][open]").waitFor();
+    assert.equal(
+      await page.locator("[data-assistant]").evaluate(dialog => dialog.matches(":modal")),
+      true,
+      "Resizing to 390px before lazy roster opens keeps the assistant modal",
+    );
+    await page.close();
+  }
+
+  for (const width of [390, 1440]) {
+    const page = await browser.newPage({
+      viewport: { width, height: 900 }, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
+    });
+
+    page.setDefaultTimeout(5000);
+    await fixtures(page);
+    await page.goto(origin + "/loot-system/rules");
+    await page.evaluate(() => document.fonts.ready);
+    const before = await page.evaluate(() => document.documentElement.scrollHeight);
+
+    await page.evaluate(async () => {
+      for (let y = 0; y <= document.documentElement.scrollHeight + 900; y += 300) {
+        window.scrollTo(0, y);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }
+
+      window.scrollTo(0, 0);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    const after = await page.evaluate(() => document.documentElement.scrollHeight);
+
+    assert.equal(after, before, `PolicyDocument scroll height stays stable at ${width}px (${before} -> ${after})`);
+    await page.close();
+  }
+}
+
 const browser = await chromium.launch({
   executablePath,
   args: ["--disable-gpu", "--disable-skia-runtime-opts", "--disable-lcd-text", "--font-render-hinting=none", "--force-color-profile=srgb", "--disable-partial-raster"],
@@ -429,6 +554,7 @@ const browser = await chromium.launch({
 
 try {
   for (const width of [390, 1440]) await exercise(browser, width);
+  await verifyRegressions(browser);
 
   assert.deepEqual(failures, []);
 } finally {

@@ -301,12 +301,20 @@ export function rosterAssistant(
     }
   }
 
-  async function send(retry = false, shortcut?: string) {
+  interface SendOptions {
+    readonly retry?: boolean;
+    readonly text?: string;
+    readonly preserveInput?: boolean;
+    readonly allowBusy?: boolean;
+  }
+
+  async function send(options: SendOptions = {}) {
+    const { retry = false, preserveInput = false, allowBusy = false } = options;
     const current = board();
     const { input, entries, busy } = chat();
-    const text = shortcut ?? (retry ? entries.at(-1)?.question : input.trim());
+    const text = options.text ?? (retry ? entries.at(-1)?.question : input.trim());
 
-    if (!current || busy || !text || text.length > 1000) return;
+    if (!current || controller !== undefined || (!allowBusy && busy) || !text || text.length > 1000) return;
     const token = ++serial;
     const snapshot = rosterSnapshot(current);
     controller = new AbortController();
@@ -327,7 +335,7 @@ export function rosterAssistant(
       busy: true,
       retry: false,
       status: "Checking the roster…",
-      input: retry || shortcut ? input : "",
+      input: retry || preserveInput ? input : "",
       entries: [...previous, pending],
       latest: false,
       scroll: 1e7,
@@ -443,14 +451,14 @@ export function rosterAssistant(
         Change: ({ index }) => change(index),
         Prompt: ({ text }) => {
           if (chat().input.trim()) inputFocus();
-          else void send(false, text);
+          else void send({ text, preserveInput: true });
         },
         Board: ({ name }) => {
           if (name === "open-assistant") open();
           else if (name === "close-assistant") close();
           else if (name === "send") void send();
-          else if (name === "retry") void send(true);
-          else if (name === "optimize") void send(false, "Optimize groups");
+          else if (name === "retry") void send({ retry: true });
+          else if (name === "optimize") void send({ text: "Optimize groups", preserveInput: true });
           else if (name === "stop") {
             cancelReply();
             set({ status: "Stopped. The roster did not change." });
@@ -469,5 +477,11 @@ export function rosterAssistant(
     );
   }
 
-  return { reset, invalidate, handle, close };
+  return {
+    reset,
+    invalidate,
+    handle,
+    close,
+    submit: (text: string) => void send({ text, preserveInput: true, allowBusy: true }),
+  };
 }

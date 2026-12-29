@@ -490,8 +490,6 @@ tbody tr:hover,
   margin-top: var(--space-6);
   padding-top: var(--space-5);
   min-width: 0;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 320px;
 }
 .section-number,
 .checklist-note,
