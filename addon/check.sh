@@ -5,7 +5,11 @@ cd "$(dirname "$0")/.."
 # Each long suite runs beside the short source checks unless ADDON_CHECK_JOBS=1
 # requests sequential execution. The package check runs both ZIP clients in its
 # own temporary directory. The other suites only read the source checkout.
-jobs=${ADDON_CHECK_JOBS:-auto}
+if [ -z "${ADDON_CHECK_JOBS+x}" ]; then
+    jobs=auto
+else
+    jobs=$ADDON_CHECK_JOBS
+fi
 case "$jobs" in
     auto)
         parallel=true
@@ -15,8 +19,8 @@ case "$jobs" in
         parallel=false
         max_jobs=1
         ;;
-    ''|*[!0-9]*|0)
-        printf 'ADDON_CHECK_JOBS must be a positive integer or auto (got: %s)\n' "$jobs" >&2
+    ''|0*|*[!0-9]*)
+        printf 'ADDON_CHECK_JOBS must be a positive integer without leading zeros or auto (got: %s)\n' "$jobs" >&2
         exit 2
         ;;
     *)
@@ -66,7 +70,7 @@ running=0
 pending_suites=
 
 launch_suite() {
-    ( "$1"; exit "$failed" ) >"$logs/$1" 2>&1 &
+    ( "$1"; exit "$failed" ) </dev/null >"$logs/$1" 2>&1 &
     pids="$pids $!"
     running=$((running + 1))
 }
@@ -74,16 +78,71 @@ launch_suite() {
 reap_one() {
     set -- $pids
     first_pid=$1
+    wait "$first_pid" || failed=1
     shift
     pids="$*"
     running=$((running - 1))
-    wait "$first_pid" || failed=1
+}
+
+descendants_of() {
+    parent=$1
+    children=$(ps -e -o pid= -o ppid= 2>/dev/null | awk -v p="$parent" '$2 == p { print $1 }') || return 0
+    for child in $children; do
+        descendants_of "$child"
+        printf '%s\n' "$child"
+    done
+}
+
+signal_workers() {
+    sig=$1
+    for pid in $pids; do
+        if ! kill "-$sig" "-$pid" 2>/dev/null; then
+            for child in $(descendants_of "$pid"); do
+                kill "-$sig" "$child" 2>/dev/null || true
+            done
+            kill "-$sig" "$pid" 2>/dev/null || true
+        fi
+    done
+}
+
+cancel_workers() {
+    sig=$1
+    trap '' HUP INT TERM
+    signal_workers TERM
+    waited=0
+    while [ "$waited" -lt 20 ]; do
+        alive=false
+        for pid in $pids; do
+            if kill -0 "$pid" 2>/dev/null || kill -0 "-$pid" 2>/dev/null; then
+                alive=true
+                break
+            fi
+        done
+        if [ "$alive" = false ]; then break; fi
+        sleep 0.05
+        waited=$((waited + 1))
+    done
+    signal_workers KILL
+    for pid in $pids; do
+        wait "$pid" 2>/dev/null || true
+    done
+    rm -rf "$logs"
+    trap - EXIT HUP INT TERM
+    case "$sig" in
+        HUP) exit 129 ;;
+        INT) exit 130 ;;
+        TERM) exit 143 ;;
+        *) exit 1 ;;
+    esac
 }
 
 if [ "$parallel" = true ]; then
+    set -m 2>/dev/null || true
     logs=$(mktemp -d)
     trap 'rm -rf "$logs"' EXIT
-    trap 'kill $pids 2>/dev/null || true; exit 1' HUP INT TERM
+    trap 'cancel_workers HUP' HUP
+    trap 'cancel_workers INT' INT
+    trap 'cancel_workers TERM' TERM
     bg_slots=$((max_jobs - 1))
     for suite in $suites; do
         if [ "$running" -lt "$bg_slots" ]; then

@@ -172,23 +172,45 @@ done
     send hooks.json PreInvocation "" '{"conversationId":"trial","invocationNum":1}' 2>/dev/null | jq -es 'length == 1 and (.[0].injectSteps | tostring | contains("npm run setup"))' >/dev/null
     cd ..
     for kind in opencode pi; do
-        adapt "$kind" "$PWD" "$PWD/Example.spec.md" edit | grep -q "npm run setup"
+        out=$(adapt "$kind" "$PWD" "$PWD/Example.spec.md" edit)
+        printf '%s' "$out" | grep -Fq "Coherence cannot run in this checkout (the tool or Node is missing), so edit advice is off."
+        printf '%s' "$out" | grep -Fq "npm run setup"
     done
+    direct=$(node "$PWD/tools/coherence/advice.mjs" "$PWD/Example.spec.md")
+    printf '%s' "$direct" | grep -Fq "Coherence cannot run in this checkout (the tool or Node is missing), so edit advice is off."
+    printf '%s' "$direct" | grep -Fq "npm run setup"
 )
 rm -rf "$bare"
 
-# A hook that is missing or fails must not look like a check with no advice.
-for broken in missing failing; do
+# A missing dependency keeps the legacy message; a missing or failing hook reports a hook failure.
+for broken in missing-deps missing-hook failing-hook; do
     gone=$(mktemp -d)
     mkdir -p "$gone/tools/coherence"
     cp "$source/tools/coherence/advice.mjs" "$gone/tools/coherence/"
-    if [ "$broken" = failing ]; then
+    if [ "$broken" != missing-deps ]; then
         ln -s "$source/tools/coherence/node_modules" "$gone/tools/coherence/node_modules"
+    fi
+    if [ "$broken" = failing-hook ]; then
         printf 'export async function answerHook() { throw new Error("boom"); }\n' > "$gone/tools/coherence/hook.mjs"
     fi
-    node "$gone/tools/coherence/advice.mjs" "$gone/Example.spec.md" | grep -q "npm run setup"
+    out=$(node "$gone/tools/coherence/advice.mjs" "$gone/Example.spec.md")
+    if [ "$broken" = missing-deps ]; then
+        printf '%s' "$out" | grep -Fq "Coherence cannot run in this checkout (the tool or Node is missing), so edit advice is off."
+    else
+        printf '%s' "$out" | grep -Fq "Coherence advice is off: the hook is missing or failed."
+    fi
+    printf '%s' "$out" | grep -Fq "npm run setup"
     rm -rf "$gone"
 done
+
+# Scoped project runs reject unregistered directories and accept registered zero-rule projects.
+for bad_project in docs /tmp/nonproject; do
+    bad_rc=0
+    bad_err=$(sh "$source/tools/coherence/check.sh" --projects "$bad_project" 2>&1) || bad_rc=$?
+    test "$bad_rc" = 2
+    printf '%s' "$bad_err" | grep -Fq "Unknown Coherence project"
+done
+sh "$source/tools/coherence/check.sh" --projects spec >/dev/null
 
 lost=$(mktemp -d)
 for file in .agents/hooks.json .claude/settings.json .codex/hooks.json; do

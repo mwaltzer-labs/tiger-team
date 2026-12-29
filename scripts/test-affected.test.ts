@@ -273,26 +273,74 @@ test("zero changed files skips Python workflow tests and Coherence runs cleanly"
   });
 
   assert.equal(shouldRunWorkflowTests([]), false);
-  assert.deepEqual(coherencePlan(repo, [], COHERENCE_PROJECTS), { mode: "none", runHooksTest: false });
+  assert.deepEqual(coherencePlan(repo, [], COHERENCE_PROJECTS), { mode: "none", runHooksTest: false, runHelperTests: false });
   assert.equal(shouldRunWorkflowTests([], true), true);
-  assert.deepEqual(coherencePlan(repo, [], COHERENCE_PROJECTS, true), { mode: "full", runHooksTest: true });
+  assert.deepEqual(coherencePlan(repo, [], COHERENCE_PROJECTS, true), { mode: "full", runHooksTest: true, runHelperTests: true });
 });
 
-test("changing a .github workflow or script runs Python workflow tests while unrelated changes skip them", () => {
-  assert.equal(shouldRunWorkflowTests([".github/scripts/ci_scope.py"]), true);
-  assert.equal(shouldRunWorkflowTests([".github/workflows/ci.yml"]), true);
-  assert.equal(shouldRunWorkflowTests(["apps/bot/src/rank.ts"]), false);
-  assert.equal(shouldRunWorkflowTests(["docs/recovery.md"]), false);
-});
-
-test("changing tools/coherence or hook files runs hook checks and full Coherence where needed", () => {
+test("changing workflow inputs runs Python workflow tests while unrelated changes skip them", () => {
   const repo = repoWith({
-    "apps/relay/src/main.ts": "export const ok = true;\n",
+    "apps/bot/src/rank.ts": "export const rank = 1;\n",
+    "apps/bot/test/rank.test.ts": 'import { rank } from "../src/rank.ts";\n',
+    "apps/bot/test/doc-check.test.ts": 'readFileSync("docs/agent-tool-access.md", "utf8");\n',
   });
 
-  assert.deepEqual(coherencePlan(repo, ["tools/coherence/advice.mjs"], COHERENCE_PROJECTS), { mode: "full", runHooksTest: true });
-  assert.deepEqual(coherencePlan(repo, ["coherence.config.json"], COHERENCE_PROJECTS), { mode: "full", runHooksTest: true });
-  assert.deepEqual(coherencePlan(repo, ["package-lock.json"], COHERENCE_PROJECTS), { mode: "full", runHooksTest: true });
+  for (const workflowInput of [
+    ".github/scripts/ci_scope.py",
+    ".github/workflows/ci.yml",
+    "package.json",
+    "package-lock.json",
+    "addon/check.sh",
+    "addon/test/legendary-vectors-roundtrip.test.sh",
+    "verify/run.sh",
+    "verify/lifecycle-models.verify.json",
+    "docs/recovery.md",
+  ]) {
+    assert.equal(shouldRunWorkflowTests([workflowInput], false, repo), true, workflowInput);
+  }
+
+  assert.equal(shouldRunWorkflowTests(["apps/bot/test/doc-check.test.ts"], false, repo), true);
+  assert.equal(shouldRunWorkflowTests(["apps/bot/src/rank.ts"], false, repo), false);
+  assert.equal(shouldRunWorkflowTests(["apps/bot/test/rank.test.ts"], false, repo), false);
+  assert.equal(shouldRunWorkflowTests(["README.md"], false, repo), false);
+});
+
+test("changing tools/coherence, helper inputs, or hook files runs the required Coherence checks", () => {
+  const repo = repoWith({
+    "apps/relay/src/main.ts": "export const ok = true;\n",
+    "addon/coherence.config.json": '{"tests":[]}\n',
+    "verify/lifecycle-models.verify.json": '{"checks":[]}\n',
+  });
+
+  assert.deepEqual(coherencePlan(repo, ["tools/coherence/advice.mjs"], COHERENCE_PROJECTS), { mode: "full", runHooksTest: true, runHelperTests: true });
+  assert.deepEqual(coherencePlan(repo, ["coherence.config.json"], COHERENCE_PROJECTS), { mode: "full", runHooksTest: true, runHelperTests: true });
+  assert.deepEqual(coherencePlan(repo, ["package-lock.json"], COHERENCE_PROJECTS), { mode: "full", runHooksTest: true, runHelperTests: true });
+
+  assert.deepEqual(coherencePlan(repo, ["verify/lifecycle-models.verify.json"], COHERENCE_PROJECTS), {
+    mode: "none",
+    runHooksTest: false,
+    runHelperTests: true,
+  });
+
+  assert.deepEqual(coherencePlan(repo, ["verify/tsconfig.lifecycle-models.json"], COHERENCE_PROJECTS), {
+    mode: "none",
+    runHooksTest: false,
+    runHelperTests: true,
+  });
+
+  assert.deepEqual(coherencePlan(repo, ["addon/coherence.config.json"], COHERENCE_PROJECTS), {
+    mode: "projects",
+    projects: ["addon"],
+    runHooksTest: false,
+    runHelperTests: true,
+  });
+
+  assert.deepEqual(coherencePlan(repo, ["packages/core/package.json"], COHERENCE_PROJECTS), {
+    mode: "projects",
+    projects: ["packages/core"],
+    runHooksTest: false,
+    runHelperTests: true,
+  });
 
   for (const hookFile of [
     ".claude/settings.json",
@@ -302,13 +350,14 @@ test("changing tools/coherence or hook files runs hook checks and full Coherence
     ".agents/hooks.json",
     "scripts/install-hooks.ts",
   ]) {
-    assert.deepEqual(coherencePlan(repo, [hookFile], COHERENCE_PROJECTS), { mode: "none", runHooksTest: true });
+    assert.deepEqual(coherencePlan(repo, [hookFile], COHERENCE_PROJECTS), { mode: "none", runHooksTest: true, runHelperTests: false });
   }
 
   assert.deepEqual(coherencePlan(repo, [".claude/settings.json", "apps/relay/src/main.ts"], COHERENCE_PROJECTS), {
     mode: "projects",
     projects: ["apps/relay"],
     runHooksTest: true,
+    runHelperTests: false,
   });
 });
 
@@ -329,6 +378,7 @@ test("changing a tracked source file selects only its affected Coherence project
     mode: "projects",
     projects: ["apps/relay"],
     runHooksTest: false,
+    runHelperTests: false,
   });
 
   assert.deepEqual(affectedTests(repo, ["packages/core/src/raid-schedule.ts"]), ["apps/bot/test/schedule.test.ts"]);
@@ -336,16 +386,19 @@ test("changing a tracked source file selects only its affected Coherence project
     mode: "projects",
     projects: ["apps/bot", "packages/core"],
     runHooksTest: false,
+    runHelperTests: false,
   });
 
   assert.deepEqual(coherencePlan(repo, ["apps/bot/test/core/discord-post-once.test.ts"], COHERENCE_PROJECTS), {
     mode: "projects",
     projects: ["apps/bot", "packages/core"],
     runHooksTest: false,
+    runHelperTests: false,
   });
 
   assert.deepEqual(coherencePlan(repo, ["docs/recovery.md"], COHERENCE_PROJECTS), {
     mode: "none",
     runHooksTest: false,
+    runHelperTests: false,
   });
 });

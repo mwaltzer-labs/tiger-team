@@ -16,22 +16,66 @@ COHERENCE_LUA_CACHE=$(mktemp -d)
 export COHERENCE_LUA_CACHE
 trap 'rm -rf "$report" "$COHERENCE_LUA_CACHE"' EXIT
 
+if [ "${1:-}" = "--helpers" ]; then
+    shift
+    if [ "$#" -ne 0 ]; then
+        echo "usage: sh tools/coherence/check.sh [--helpers | --projects <project>...]" >&2
+        exit 2
+    fi
+    node --test tools/coherence/related.test.mjs tools/coherence/verdicts.test.mjs tools/coherence/perf.test.mjs tools/coherence/test-json.test.mjs
+    exit 0
+fi
+
 if [ "${1:-}" = "--projects" ]; then
     shift
     if [ "$#" -eq 0 ]; then
-        echo "usage: sh tools/coherence/check.sh [--projects <project>...]" >&2
+        echo "usage: sh tools/coherence/check.sh [--helpers | --projects <project>...]" >&2
         exit 2
     fi
+    validated_projects=$(node --input-type=module -e '
+import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+const repoRoot = process.cwd();
+const parsed = JSON.parse(readFileSync(path.join(repoRoot, "coherence.config.json"), "utf8"));
+const registered = new Set(
+  Array.isArray(parsed.projects)
+    ? parsed.projects.map(entry => path.posix.normalize(String(entry)).replace(/\/$/u, ""))
+    : [],
+);
+const resolved = [];
+const seen = new Set();
+for (const raw of process.argv.slice(1)) {
+  if (!raw) {
+    console.error("Unknown Coherence project: (empty)");
+    process.exit(2);
+  }
+  const rel = path.relative(repoRoot, path.resolve(repoRoot, raw)).split(path.sep).join("/");
+  const normalized = path.posix.normalize(rel).replace(/\/$/u, "");
+  const full = path.join(repoRoot, normalized);
+  if (!registered.has(normalized) || !existsSync(full) || !statSync(full).isDirectory()) {
+    console.error(`Unknown Coherence project: ${raw} (not registered in coherence.config.json)`);
+    process.exit(2);
+  }
+  if (!seen.has(normalized)) {
+    seen.add(normalized);
+    resolved.push(normalized);
+  }
+}
+process.stdout.write(`${resolved.join("\n")}\n`);
+' "$@")
+    set --
+    while IFS= read -r project; do
+        [ -n "$project" ] || continue
+        set -- "$@" "$project"
+    done <<EOF
+$validated_projects
+EOF
     abs_cli="$PWD/$cli"
     status=0
     projects_dir=$(mktemp -d)
     trap 'rm -rf "$report" "$COHERENCE_LUA_CACHE" "$projects_dir"' EXIT
     idx=0
     for project in "$@"; do
-        if [ ! -d "$project" ]; then
-            echo "Unknown Coherence project: $project" >&2
-            exit 2
-        fi
         (cd "$project" && node "$abs_cli" spec --check) || {
             rc=$?
             if [ "$status" = 0 ]; then status=$rc; fi
@@ -80,6 +124,11 @@ process.exitCode = found.length ? 1 : 0;
         exit "$status"
     fi
     exit 0
+fi
+
+if [ "$#" -ne 0 ]; then
+    echo "usage: sh tools/coherence/check.sh [--helpers | --projects <project>...]" >&2
+    exit 2
 fi
 
 node --test tools/coherence/related.test.mjs tools/coherence/verdicts.test.mjs tools/coherence/perf.test.mjs tools/coherence/test-json.test.mjs

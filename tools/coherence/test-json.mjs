@@ -3,115 +3,467 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
-function escapeRegExp(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+const TEST_MODULES = new Set(["node:test", "vitest", "@effect/vitest"]);
+
+const LEAF_TEST_NAMES = new Set(["test", "it"]);
+
+const GLOBAL_TEST_NAMES = new Set(["test", "it", "describe", "suite"]);
+
+const LEAF_TEST_MODIFIERS = new Set(["only", "skip", "todo", "effect", "live", "scoped", "scopedLive", "fails", "concurrent", "sequential"]);
+
+const PURE_GLOBALS = new Set([
+  "Object",
+  "Array",
+  "String",
+  "Number",
+  "Boolean",
+  "BigInt",
+  "Symbol",
+  "Math",
+  "Date",
+  "JSON",
+  "RegExp",
+  "Set",
+  "Map",
+  "WeakSet",
+  "WeakMap",
+  "URL",
+  "URLSearchParams",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "Buffer",
+  "Uint8Array",
+  "Int32Array",
+  "TextEncoder",
+  "TextDecoder",
+]);
+
+const PURE_PATH_EXPORTS = new Set(["posix", "join", "resolve", "dirname", "basename", "relative", "normalize", "extname"]);
+
+const PURE_URL_EXPORTS = new Set(["fileURLToPath", "pathToFileURL"]);
+
+function hasParseDiagnostics(sourceFile) {
+  return Array.isArray(sourceFile.parseDiagnostics) && sourceFile.parseDiagnostics.length > 0;
 }
 
-function splitAlternatives(filter) {
-  const parts = [];
-  let current = "";
-  let depth = 0;
-  let inClass = false;
+function collectBindingNames(name, target) {
+  if (ts.isIdentifier(name)) {
+    target.add(name.text);
 
-  for (let i = 0; i < filter.length; i += 1) {
-    const ch = filter[i];
-
-    if (ch === "\\" && i + 1 < filter.length) {
-      current += ch + filter[i + 1];
-      i += 1;
-      continue;
-    }
-
-    if (inClass) {
-      if (ch === "]") inClass = false;
-      current += ch;
-      continue;
-    }
-
-    if (ch === "[") {
-      inClass = true;
-      current += ch;
-      continue;
-    }
-
-    if (ch === "(") depth += 1;
-    else if (ch === ")" && depth > 0) depth -= 1;
-
-    if (ch === "|" && depth === 0) {
-      parts.push(current);
-      current = "";
-      continue;
-    }
-
-    current += ch;
+    return;
   }
 
-  parts.push(current);
-
-  return parts;
+  if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const element of name.elements) {
+      if (ts.isBindingElement(element)) collectBindingNames(element.name, target);
+    }
+  }
 }
 
-function unescapeLiteral(branch) {
-  return branch.replace(/\\(.)/gu, "$1");
+function isPureCallee(expr, pureImportedIds, shadowed) {
+  let root = expr;
+
+  while (ts.isPropertyAccessExpression(root)) root = root.expression;
+
+  if (!ts.isIdentifier(root)) return false;
+
+  if (pureImportedIds.has(root.text)) return true;
+
+  return PURE_GLOBALS.has(root.text) && !shadowed.has(root.text);
 }
 
-function readTemplatePattern(text, openTick) {
-  let chunk = "";
-  let regexSource = "";
-  let i = openTick + 1;
+function isPureClass(node, pureImportedIds, shadowed) {
+  if (ts.canHaveDecorators(node) && (ts.getDecorators(node)?.length ?? 0) > 0) return false;
 
-  while (i < text.length) {
-    const ch = text[i];
+  if (node.heritageClauses) {
+    for (const clause of node.heritageClauses) {
+      for (const type of clause.types) {
+        if (!isPureExpression(type.expression, pureImportedIds, shadowed)) return false;
+      }
+    }
+  }
 
-    if (ch === "\\" && i + 1 < text.length) {
-      chunk += text[i + 1];
-      i += 2;
+  for (const member of node.members) {
+    if (ts.isClassStaticBlockDeclaration(member)) return false;
+
+    const isStatic = ts.canHaveModifiers(member) && (ts.getModifiers(member)?.some(mod => mod.kind === ts.SyntaxKind.StaticKeyword) ?? false);
+
+    if (isStatic && ts.isPropertyDeclaration(member) && member.initializer) {
+      if (!isPureExpression(member.initializer, pureImportedIds, shadowed)) return false;
+    }
+  }
+
+  return true;
+}
+
+function isPureExpression(node, pureImportedIds, shadowed) {
+  if (!node) return true;
+
+  if (ts.isFunctionLike(node)) return true;
+
+  if (ts.isClassExpression(node)) return isPureClass(node, pureImportedIds, shadowed);
+
+  if (ts.isAwaitExpression(node) || ts.isTaggedTemplateExpression(node)) return false;
+
+  if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+    if (!isPureCallee(node.expression, pureImportedIds, shadowed)) return false;
+
+    for (const arg of node.arguments ?? []) {
+      if (!isPureExpression(arg, pureImportedIds, shadowed)) return false;
+    }
+
+    return true;
+  }
+
+  let pure = true;
+
+  ts.forEachChild(node, child => {
+    if (pure && !isPureExpression(child, pureImportedIds, shadowed)) pure = false;
+  });
+
+  return pure;
+}
+
+function isLeafTestCallee(callee, leafTestIds, testNamespaces) {
+  if (ts.isIdentifier(callee)) return leafTestIds.has(callee.text);
+
+  if (ts.isPropertyAccessExpression(callee)) {
+    const obj = callee.expression;
+    const prop = callee.name.text;
+
+    if (ts.isIdentifier(obj) && leafTestIds.has(obj.text) && LEAF_TEST_MODIFIERS.has(prop)) return true;
+
+    if (ts.isIdentifier(obj) && testNamespaces.has(obj.text) && LEAF_TEST_NAMES.has(prop)) return true;
+
+    if (
+      ts.isPropertyAccessExpression(obj)
+      && ts.isIdentifier(obj.expression)
+      && testNamespaces.has(obj.expression.text)
+      && LEAF_TEST_NAMES.has(obj.name.text)
+      && LEAF_TEST_MODIFIERS.has(prop)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function analyzeSource(text, fileName = "test.tsx") {
+  const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+
+  if (hasParseDiagnostics(sourceFile)) return { uncertain: true, titles: [], relativeImports: [] };
+
+  const leafTestIds = new Set(LEAF_TEST_NAMES);
+
+  const testNamespaces = new Set();
+
+  const pureImportedIds = new Set();
+
+  const shadowed = new Set();
+
+  const relativeImports = [];
+
+  for (const stmt of sourceFile.statements) {
+    if (ts.isImportDeclaration(stmt)) {
+      if (stmt.importClause?.isTypeOnly) continue;
+
+      if (!stmt.importClause) return { uncertain: true, titles: [], relativeImports: [] };
+
+      const spec = ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : "";
+
+      const clause = stmt.importClause;
+
+      let hasValueBinding = false;
+
+      if (TEST_MODULES.has(spec)) {
+        if (clause.name) {
+          leafTestIds.add(clause.name.text);
+          hasValueBinding = true;
+        }
+
+        if (clause.namedBindings) {
+          if (ts.isNamespaceImport(clause.namedBindings)) {
+            testNamespaces.add(clause.namedBindings.name.text);
+            hasValueBinding = true;
+          } else {
+            for (const element of clause.namedBindings.elements) {
+              if (element.isTypeOnly) continue;
+              hasValueBinding = true;
+              const imported = element.propertyName?.text ?? element.name.text;
+              const local = element.name.text;
+
+              if (LEAF_TEST_NAMES.has(imported)) {
+                leafTestIds.add(local);
+              } else {
+                leafTestIds.delete(local);
+                shadowed.add(local);
+              }
+            }
+          }
+        }
+
+        continue;
+      }
+
+      if (clause.name) {
+        hasValueBinding = true;
+        const local = clause.name.text;
+
+        leafTestIds.delete(local);
+        shadowed.add(local);
+
+        if (spec === "node:path") pureImportedIds.add(local);
+      }
+
+      if (clause.namedBindings) {
+        if (ts.isNamespaceImport(clause.namedBindings)) {
+          hasValueBinding = true;
+          const local = clause.namedBindings.name.text;
+
+          leafTestIds.delete(local);
+          shadowed.add(local);
+
+          if (spec === "effect/Schema" || spec === "node:path") pureImportedIds.add(local);
+        } else {
+          for (const element of clause.namedBindings.elements) {
+            if (element.isTypeOnly) continue;
+            hasValueBinding = true;
+            const imported = element.propertyName?.text ?? element.name.text;
+            const local = element.name.text;
+
+            leafTestIds.delete(local);
+            shadowed.add(local);
+
+            if ((spec === "effect" && imported === "Schema")
+              || (spec === "node:path" && PURE_PATH_EXPORTS.has(imported))
+              || (spec === "node:url" && PURE_URL_EXPORTS.has(imported))) {
+              pureImportedIds.add(local);
+            }
+          }
+        }
+      }
+
+      if (hasValueBinding && (spec.startsWith("./") || spec.startsWith("../"))) relativeImports.push(spec);
+
       continue;
     }
 
-    if (ch === "`") {
-      regexSource += escapeRegExp(chunk);
-
-      return { end: i, regex: new RegExp(regexSource, "u") };
+    if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) && stmt.name) {
+      leafTestIds.delete(stmt.name.text);
+      shadowed.add(stmt.name.text);
+      continue;
     }
 
-    if (ch === "$" && text[i + 1] === "{") {
-      regexSource += `${escapeRegExp(chunk)}.*`;
-      chunk = "";
-      i += 2;
-      let braces = 1;
-      let quote = "";
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        const names = new Set();
 
-      while (i < text.length && braces > 0) {
-        const inner = text[i];
+        collectBindingNames(decl.name, names);
 
-        if (inner === "\\" && i + 1 < text.length) {
-          i += 2;
-          continue;
+        for (const local of names) {
+          leafTestIds.delete(local);
+          shadowed.add(local);
         }
+      }
+    }
+  }
 
-        if (quote !== "") {
-          if (inner === quote) quote = "";
-          i += 1;
-          continue;
+  const titles = [];
+
+  for (const stmt of sourceFile.statements) {
+    if (
+      ts.isImportDeclaration(stmt)
+      || ts.isTypeAliasDeclaration(stmt)
+      || ts.isInterfaceDeclaration(stmt)
+      || ts.isEnumDeclaration(stmt)
+      || ts.isFunctionDeclaration(stmt)
+      || ts.isEmptyStatement(stmt)
+    ) {
+      continue;
+    }
+
+    if (ts.isExportDeclaration(stmt)) {
+      if (stmt.isTypeOnly || !stmt.moduleSpecifier) continue;
+
+      const spec = ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : "";
+
+      if (spec.startsWith("./") || spec.startsWith("../")) {
+        relativeImports.push(spec);
+        continue;
+      }
+
+      return { uncertain: true, titles: [], relativeImports: [] };
+    }
+
+    if (ts.isClassDeclaration(stmt)) {
+      if (!isPureClass(stmt, pureImportedIds, shadowed)) return { uncertain: true, titles: [], relativeImports: [] };
+
+      continue;
+    }
+
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (decl.initializer && !isPureExpression(decl.initializer, pureImportedIds, shadowed)) {
+          return { uncertain: true, titles: [], relativeImports: [] };
         }
-
-        if (inner === '"' || inner === "'") quote = inner;
-        else if (inner === "{") braces += 1;
-        else if (inner === "}") braces -= 1;
-
-        i += 1;
       }
 
       continue;
     }
 
-    chunk += ch;
-    i += 1;
+    if (ts.isThrowStatement(stmt)) {
+      if (!isPureExpression(stmt.expression, pureImportedIds, shadowed)) {
+        return { uncertain: true, titles: [], relativeImports: [] };
+      }
+
+      continue;
+    }
+
+    if (ts.isExpressionStatement(stmt) && ts.isCallExpression(stmt.expression) && isLeafTestCallee(stmt.expression.expression, leafTestIds, testNamespaces)) {
+      const args = stmt.expression.arguments;
+
+      if (args.length === 0) return { uncertain: true, titles: [], relativeImports: [] };
+
+      const first = args[0];
+
+      if (!(ts.isStringLiteral(first) || ts.isNoSubstitutionTemplateLiteral(first))) {
+        return { uncertain: true, titles: [], relativeImports: [] };
+      }
+
+      for (let i = 1; i < args.length; i += 1) {
+        if (!isPureExpression(args[i], pureImportedIds, shadowed)) {
+          return { uncertain: true, titles: [], relativeImports: [] };
+        }
+      }
+
+      titles.push(first.text);
+      continue;
+    }
+
+    return { uncertain: true, titles: [], relativeImports: [] };
+  }
+
+  return { uncertain: false, titles, relativeImports };
+}
+
+function resolveLocalModule(fromFile, specifier) {
+  const base = path.resolve(path.dirname(fromFile), specifier);
+
+  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.mjs`, `${base}.js`, path.join(base, "index.ts"), path.join(base, "index.mjs"), base.replace(/\.js$/u, ".ts")];
+
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
   }
 
   return undefined;
+}
+
+function moduleMayRegisterTests(filePath, cache, visiting) {
+  if (cache.has(filePath)) return cache.get(filePath);
+
+  if (visiting.has(filePath)) return false;
+
+  visiting.add(filePath);
+
+  let text;
+
+  try {
+    text = readFileSync(filePath, "utf8");
+  } catch {
+    visiting.delete(filePath);
+    cache.set(filePath, true);
+
+    return true;
+  }
+
+  const sourceFile = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+
+  if (hasParseDiagnostics(sourceFile)) {
+    visiting.delete(filePath);
+    cache.set(filePath, true);
+
+    return true;
+  }
+
+  const relativeImports = [];
+
+  let mayRegister = false;
+
+  for (const stmt of sourceFile.statements) {
+    if (ts.isImportDeclaration(stmt)) {
+      if (stmt.importClause?.isTypeOnly) continue;
+
+      const spec = ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : "";
+
+      if (TEST_MODULES.has(spec)) {
+        mayRegister = true;
+        break;
+      }
+
+      if (spec.startsWith("./") || spec.startsWith("../")) relativeImports.push(spec);
+      else if (!stmt.importClause) {
+        mayRegister = true;
+        break;
+      }
+    } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly && stmt.moduleSpecifier) {
+      const spec = ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : "";
+
+      if (spec.startsWith("./") || spec.startsWith("../")) relativeImports.push(spec);
+    }
+  }
+
+  if (!mayRegister) {
+    const inspect = node => {
+      if (mayRegister) return;
+
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+
+        if (callee.kind === ts.SyntaxKind.ImportKeyword) {
+          mayRegister = true;
+
+          return;
+        }
+
+        if (ts.isIdentifier(callee) && (callee.text === "require" || GLOBAL_TEST_NAMES.has(callee.text))) {
+          mayRegister = true;
+
+          return;
+        }
+
+        if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && GLOBAL_TEST_NAMES.has(callee.expression.text)) {
+          mayRegister = true;
+
+          return;
+        }
+      }
+
+      ts.forEachChild(node, inspect);
+    };
+
+    inspect(sourceFile);
+  }
+
+  if (!mayRegister) {
+    for (const spec of relativeImports) {
+      const target = resolveLocalModule(filePath, spec);
+
+      if (!target || moduleMayRegisterTests(target, cache, visiting)) {
+        mayRegister = true;
+        break;
+      }
+    }
+  }
+
+  visiting.delete(filePath);
+  cache.set(filePath, mayRegister);
+
+  return mayRegister;
 }
 
 export function fileMatchesFilter(text, filter) {
@@ -123,43 +475,43 @@ export function fileMatchesFilter(text, filter) {
     return true;
   }
 
-  if (direct.test(text)) return true;
+  const analysis = analyzeSource(text);
 
-  if (/\bdescribe(?:\.[a-z]+)?\s*\(/u.test(text)) return true;
+  if (analysis.uncertain) return true;
 
-  const plainBranches = splitAlternatives(filter).map(unescapeLiteral);
-
-  const registration = /\b(?:test|it)(?:\.[a-z]+)?\s*\(\s*/gu;
-
-  for (const match of text.matchAll(registration)) {
-    const argStart = match.index + match[0].length;
-    const first = text[argStart];
-
-    if (first === '"' || first === "'") continue;
-
-    if (first === "`") {
-      const template = readTemplatePattern(text, argStart);
-
-      if (!template) return true;
-
-      if (plainBranches.some(branch => template.regex.test(branch))) return true;
-
-      continue;
-    }
-
-    return true;
-  }
-
-  return false;
+  return analysis.titles.some(title => direct.test(title));
 }
 
 export function selectMatchingFiles(files, cwd, filter) {
+  let direct;
+
+  try {
+    direct = new RegExp(filter, "u");
+  } catch {
+    return [...files];
+  }
+
   const matched = [];
 
-  for (const file of files) {
-    const text = readFileSync(path.resolve(cwd, file), "utf8");
+  const importCache = new Map();
 
-    if (fileMatchesFilter(text, filter)) matched.push(file);
+  for (const file of files) {
+    const fullPath = path.resolve(cwd, file);
+    const text = readFileSync(fullPath, "utf8");
+    const analysis = analyzeSource(text, fullPath);
+
+    if (analysis.uncertain || analysis.titles.some(title => direct.test(title))) {
+      matched.push(file);
+      continue;
+    }
+
+    const helperRegisters = analysis.relativeImports.some(spec => {
+      const target = resolveLocalModule(fullPath, spec);
+
+      return !target || moduleMayRegisterTests(target, importCache, new Set());
+    });
+
+    if (helperRegisters) matched.push(file);
   }
 
   return matched;
