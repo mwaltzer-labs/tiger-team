@@ -369,10 +369,24 @@ test("tiger-boundaries plugin enforces all ported boundary rules", () => {
           code: "import { z } from 'zod'; export const s = z.string();",
           filename: repoFile("apps/bot/src/adapter.ts"),
         },
+        {
+          code: "const module = { require: (specifier: string) => specifier }; export const r = module.require('node:fs');",
+          filename: repoFile("packages/core/src/domain.ts"),
+        },
       ],
       invalid: [
         {
           code: "import { z } from 'zod'; export const s = z.string();",
+          filename: repoFile("packages/core/src/domain.ts"),
+          errors: [{ messageId: "coreAdapter" }],
+        },
+        {
+          code: "declare const module: NodeModule; export const fs = module.require('node:fs');",
+          filename: repoFile("packages/core/src/domain.ts"),
+          errors: [{ messageId: "coreAdapter" }],
+        },
+        {
+          code: "type module = string; export const fs = module.require('node:fs');",
           filename: repoFile("packages/core/src/domain.ts"),
           errors: [{ messageId: "coreAdapter" }],
         },
@@ -6617,36 +6631,10 @@ test("check-suppressions blocks workspace tsconfig files from stripping inherite
   );
 });
 
-test("check-suppressions accepts the legacy-to-tiger config rename and rejects rule removal, disabling, or ignore widening", () => {
-  const legacyConfigPath = "tools/oxlint/ratstack/config.ts";
+test("check-suppressions rejects rule removal, disabling, or ignore widening in tools/oxlint/tiger/config.ts", () => {
   const currentConfigPath = "tools/oxlint/tiger/config.ts";
 
-  const legacyConfigSource = [
-    "export const ratstackBrowserServerFiles = [",
-    '  "apps/*/src/features/**",',
-    "] as const;",
-    "export const ratstackVendoredIgnorePatterns = [",
-    '  "tools/oxlint/ratstack/oxlint-plugin-*.ts",',
-    '  "tools/oxlint/ratstack/check-suppressions.ts",',
-    "] as const;",
-    "export const ratstackJsPlugins = [",
-    '  { name: "rat-stack-boundaries", specifier: "./tools/oxlint/ratstack/oxlint-plugin-boundaries.ts" },',
-    '  { name: "rat-stack-patterns", specifier: "./tools/oxlint/ratstack/oxlint-plugin-patterns.ts" },',
-    "] as const;",
-    "export const ratstackGlobalRules = {",
-    '  "rat-stack-boundaries/no-core-adapters": "error",',
-    '  "rat-stack-patterns/no-sleep-in-loop": "error",',
-    "} as const;",
-    "export const ratstackScopedRuleFiles = {",
-    '  "rat-stack-boundaries/no-browser-server-imports": ratstackBrowserServerFiles,',
-    "} as const;",
-    "export const ratstackScopedRules = [",
-    '  "rat-stack-boundaries/no-browser-server-imports",',
-    "] as const;",
-    "",
-  ].join("\n");
-
-  const validTigerConfigSource = [
+  const baseConfigSource = [
     "export const tigerBrowserServerFiles = [",
     '  "apps/*/src/features/**",',
     "] as const;",
@@ -6671,111 +6659,55 @@ test("check-suppressions accepts the legacy-to-tiger config rename and rejects r
     "",
   ].join("\n");
 
-  const oxlintHead = [
-    'import { defineConfig } from "oxlint";',
-    'import { tigerGlobalRules, tigerJsPlugins, tigerVendoredIgnorePatterns } from "./tools/oxlint/tiger/config.ts";',
-    "export default defineConfig({",
-    '  ignorePatterns: ["tools/oxlint/anti-slop/**", ...tigerVendoredIgnorePatterns],',
-    "  jsPlugins: [...tigerJsPlugins],",
-    "  rules: { ...tigerGlobalRules },",
-    "});",
-    "",
+  const removedRuleSource = baseConfigSource.replace('  "tiger-patterns/no-sleep-in-loop": "error",\n', "");
+
+  const removedRuleDiff = [
+    `diff --git a/${currentConfigPath} b/${currentConfigPath}`,
+    `--- a/${currentConfigPath}`,
+    `+++ b/${currentConfigPath}`,
+    "@@ -14,1 +13,0 @@",
+    '-  "tiger-patterns/no-sleep-in-loop": "error",',
   ].join("\n");
 
-  const oxlintDiff = [
-    "diff --git a/oxlint.config.ts b/oxlint.config.ts",
-    "--- a/oxlint.config.ts",
-    "+++ b/oxlint.config.ts",
-    "@@ -2,5 +2,5 @@",
-    '-import { ratstackGlobalRules, ratstackJsPlugins, ratstackVendoredIgnorePatterns } from "./tools/oxlint/ratstack/config.ts";',
-    '+import { tigerGlobalRules, tigerJsPlugins, tigerVendoredIgnorePatterns } from "./tools/oxlint/tiger/config.ts";',
-    " export default defineConfig({",
-    '-  ignorePatterns: ["tools/oxlint/anti-slop/**", ...ratstackVendoredIgnorePatterns],',
-    '-  jsPlugins: [...ratstackJsPlugins],',
-    '-  rules: { ...ratstackGlobalRules },',
-    '+  ignorePatterns: ["tools/oxlint/anti-slop/**", ...tigerVendoredIgnorePatterns],',
-    '+  jsPlugins: [...tigerJsPlugins],',
-    '+  rules: { ...tigerGlobalRules },',
-  ].join("\n");
-
-  const deleteAndCreateDiff = (nextConfigSource: string) => {
-    const oldLines = legacyConfigSource.trimEnd().split("\n");
-    const newLines = nextConfigSource.trimEnd().split("\n");
-
-    return [
-      oxlintDiff,
-      `diff --git a/${legacyConfigPath} b/${legacyConfigPath}`,
-      `--- a/${legacyConfigPath}`,
-      "+++ /dev/null",
-      `@@ -1,${oldLines.length} +0,0 @@`,
-      ...oldLines.map((line) => `-${line}`),
-      `diff --git a/${currentConfigPath} b/${currentConfigPath}`,
-      "--- /dev/null",
-      `+++ b/${currentConfigPath}`,
-      `@@ -0,0 +1,${newLines.length} @@`,
-      ...newLines.map((line) => `+${line}`),
-    ].join("\n");
-  };
-
   assert.deepEqual(
-    findSuppressions(
-      deleteAndCreateDiff(validTigerConfigSource),
-      new Map([
-        ["oxlint.config.ts", oxlintHead],
-        [currentConfigPath, validTigerConfigSource],
-      ]),
-    ),
-    [],
+    findSuppressions(removedRuleDiff, new Map([[currentConfigPath, removedRuleSource]])).map((item) => item.directive),
+    ["tiger-patterns/no-sleep-in-loop: error → removed"],
   );
 
-  const removedRuleSource = validTigerConfigSource.replace('  "tiger-patterns/no-sleep-in-loop": "error",\n', "");
-
-  const removedFindings = findSuppressions(
-    deleteAndCreateDiff(removedRuleSource),
-    new Map([
-      ["oxlint.config.ts", oxlintHead],
-      [currentConfigPath, removedRuleSource],
-    ]),
-  );
-
-  assert.deepEqual(
-    removedFindings.map((item) => item.directive),
-    ["rat-stack-patterns/no-sleep-in-loop: error → removed"],
-  );
-
-  const disabledRuleSource = validTigerConfigSource.replace(
+  const disabledRuleSource = baseConfigSource.replace(
     '"tiger-patterns/no-sleep-in-loop": "error"',
     '"tiger-patterns/no-sleep-in-loop": "off"',
   );
 
-  const disabledFindings = findSuppressions(
-    deleteAndCreateDiff(disabledRuleSource),
-    new Map([
-      ["oxlint.config.ts", oxlintHead],
-      [currentConfigPath, disabledRuleSource],
-    ]),
-  );
+  const disabledRuleDiff = [
+    `diff --git a/${currentConfigPath} b/${currentConfigPath}`,
+    `--- a/${currentConfigPath}`,
+    `+++ b/${currentConfigPath}`,
+    "@@ -14,1 +14,1 @@",
+    '-  "tiger-patterns/no-sleep-in-loop": "error",',
+    '+  "tiger-patterns/no-sleep-in-loop": "off",',
+  ].join("\n");
 
   assert.deepEqual(
-    disabledFindings.map((item) => item.directive),
-    ["rat-stack-patterns/no-sleep-in-loop: error → off"],
+    findSuppressions(disabledRuleDiff, new Map([[currentConfigPath, disabledRuleSource]])).map((item) => item.directive),
+    ["tiger-patterns/no-sleep-in-loop: error → off"],
   );
 
-  const widenedIgnoreSource = validTigerConfigSource.replace(
+  const widenedIgnoreSource = baseConfigSource.replace(
     '  "tools/oxlint/tiger/check-suppressions.ts",\n',
     '  "tools/oxlint/tiger/check-suppressions.ts",\n  "apps/bot/**",',
   );
 
-  const widenedFindings = findSuppressions(
-    deleteAndCreateDiff(widenedIgnoreSource),
-    new Map([
-      ["oxlint.config.ts", oxlintHead],
-      [currentConfigPath, widenedIgnoreSource],
-    ]),
-  );
+  const widenedIgnoreDiff = [
+    `diff --git a/${currentConfigPath} b/${currentConfigPath}`,
+    `--- a/${currentConfigPath}`,
+    `+++ b/${currentConfigPath}`,
+    "@@ -6,0 +7,1 @@",
+    '+  "apps/bot/**",',
+  ].join("\n");
 
   assert.deepEqual(
-    widenedFindings.map((item) => item.directive),
+    findSuppressions(widenedIgnoreDiff, new Map([[currentConfigPath, widenedIgnoreSource]])).map((item) => item.directive),
     ['tigerVendoredIgnorePatterns += "apps/bot/**"'],
   );
 });

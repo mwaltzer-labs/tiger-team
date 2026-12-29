@@ -13,9 +13,16 @@ import type {
 } from "@oxlint/plugins";
 
 import {
-  createImportIdentityResolver,
+  createImportIdentityContext,
   isStableVariable,
 } from "./import-identity.ts";
+import {
+  findVariable,
+  importSpecifierName,
+  propertyName,
+  staticStringValue,
+  unwrapExpression,
+} from "./rule-helpers.ts";
 
 type RuleContext = Context;
 
@@ -25,8 +32,6 @@ type NodeOfType<Type extends ESTree.Node["type"]> = Extract<
 >;
 
 type PropertyNode = NodeOfType<"Property">;
-
-type StaticKeyValue = NodeOfType<"Literal">["value"] | null;
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 
@@ -104,41 +109,8 @@ const isBrowserZone = (filename: string) =>
   isFeature(filename) ||
   /^apps\/[^/]+\/src\/(?:dev\/)?client\/.+/u.test(filename);
 
-const unwrapExpression = (node: ESTree.Expression): ESTree.Expression => {
-  if (
-    node.type === "ParenthesizedExpression" ||
-    node.type === "TSAsExpression" ||
-    node.type === "TSNonNullExpression" ||
-    node.type === "TSSatisfiesExpression" ||
-    node.type === "TSInstantiationExpression" ||
-    node.type === "TSTypeAssertion"
-  ) {
-    return unwrapExpression(node.expression);
-  }
-
-  return node;
-};
-
-const isStringModule = (node: ESTree.Expression): string | null => {
-  const expression = unwrapExpression(node);
-
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- ESTree Literal also represents numbers and booleans, so module sources need a string boundary check.
-  if (expression.type === "Literal" && typeof expression.value === "string") {
-    return expression.value;
-  }
-
-  if (
-    expression.type === "TemplateLiteral" &&
-    expression.expressions.length === 0
-  ) {
-    const value =
-      expression.quasis[0]?.value.cooked ?? expression.quasis[0]?.value.raw;
-
-    return value ?? null;
-  }
-
-  return null;
-};
+const isStringModule = (node: ESTree.Expression): string | null =>
+  staticStringValue(node);
 
 const normalizeWorkspacePath = (
   filename: string,
@@ -275,50 +247,11 @@ const staticPropertyKeyName = (node: PropertyNode): string | undefined => {
     return node.key.name;
   }
 
-  let value: StaticKeyValue = null;
-
-  if (node.computed && node.key.type === "Literal") {
-    const { value: literalValue } = node.key;
-    value = literalValue;
-  }
-
-  if (
-    node.computed &&
-    node.key.type === "TemplateLiteral" &&
-    node.key.expressions.length === 0
-  ) {
-    const [firstQuasi] = node.key.quasis;
-    value = firstQuasi?.value.cooked ?? firstQuasi?.value.raw ?? null;
-  }
-
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- ESTree Literal also represents numbers and booleans, so object keys need a string check.
-  return typeof value === "string" ? value : undefined;
+  return staticStringValue(node.key) ?? undefined;
 };
 
-const staticPropertyName = (node: ESTree.MemberExpression) => {
-  if (!node.computed && node.property.type === "Identifier") {
-    return node.property.name;
-  }
-
-  let value: StaticKeyValue = null;
-
-  if (node.computed && node.property.type === "Literal") {
-    const { value: literalValue } = node.property;
-    value = literalValue;
-  }
-
-  if (
-    node.computed &&
-    node.property.type === "TemplateLiteral" &&
-    node.property.expressions.length === 0
-  ) {
-    const [firstQuasi] = node.property.quasis;
-    value = firstQuasi?.value.cooked ?? firstQuasi?.value.raw ?? null;
-  }
-
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- ESTree Literal also represents numbers, booleans, and regexes, so a computed key needs a string check.
-  return typeof value === "string" ? value : undefined;
-};
+const staticPropertyName = (node: ESTree.MemberExpression): string | undefined =>
+  propertyName(node) ?? undefined;
 
 const rootIdentifierNode = (
   node: ESTree.Expression
@@ -334,24 +267,13 @@ const rootIdentifierNode = (
 
 const importedName = (
   node: ESTree.ImportDeclaration["specifiers"][number]
-): string | null => {
-  if (node.type !== "ImportSpecifier") {
-    return null;
-  }
-
-  if (node.imported.type === "Identifier") {
-    return node.imported.name;
-  }
-
-  return node.imported.value;
-};
+): string | null =>
+  node.type === "ImportSpecifier" ? importSpecifierName(node.imported) : null;
 
 const variableOf = (name: string, scope: Scope | null): Variable | undefined =>
-  scope === null
-    ? undefined
-    : (scope.set.get(name) ?? variableOf(name, scope.upper));
+  findVariable(scope, name) ?? undefined;
 
-const importIdentity = createImportIdentityResolver({
+const { importIdentity, isRequireFunction } = createImportIdentityContext({
   unwrapExpression,
   readModuleString: isStringModule,
   readPropertyName: staticPropertyName,
@@ -512,90 +434,6 @@ const resolvesGlobalObject = (
       context,
       seen
     )
-  );
-};
-
-const isRequireFunction = (
-  expression: ESTree.Expression,
-  scope: Scope,
-  context: RuleContext,
-  seen = new Set<Definition["node"]>()
-): boolean => {
-  const isRequireBinding = (name: string, bindingScope: Scope): boolean => {
-    const variable = variableOf(name, bindingScope);
-
-    if (name === "require" && variable === undefined) {
-      return true;
-    }
-
-    const [definition] = variable?.defs ?? [];
-
-    if (
-      variable === undefined ||
-      definition === undefined ||
-      definition.type !== "Variable" ||
-      definition.node.type !== "VariableDeclarator" ||
-      definition.node.init === null ||
-      !isStableVariable(variable) ||
-      seen.has(definition.node)
-    ) {
-      return false;
-    }
-
-    seen.add(definition.node);
-
-    const declarationScope = context.sourceCode.getScope(definition.node);
-
-    if (definition.node.id.type === "ObjectPattern") {
-      const initializer = unwrapExpression(definition.node.init);
-
-      return (
-        initializer.type === "Identifier" &&
-        initializer.name === "module" &&
-        variableOf("module", declarationScope) === undefined &&
-        definition.node.id.properties.some(
-          (property) =>
-            property.type === "Property" &&
-            property.value.type === "Identifier" &&
-            property.value.name === name &&
-            staticPropertyKeyName(property) === "require"
-        )
-      );
-    }
-
-    if (definition.node.id.type !== "Identifier") {
-      return false;
-    }
-
-    return isRequireFunction(
-      definition.node.init,
-      declarationScope,
-      context,
-      seen
-    );
-  };
-
-  const value = unwrapExpression(expression);
-
-  if (value.type === "CallExpression") {
-    const identity = importIdentity(value.callee, scope, context);
-
-    return (
-      identity?.name === "createRequire" &&
-      (identity.module === "module" || identity.module === "node:module")
-    );
-  }
-
-  if (value.type === "Identifier") {
-    return isRequireBinding(value.name, scope);
-  }
-
-  return (
-    value.type === "MemberExpression" &&
-    staticPropertyName(value) === "require" &&
-    value.object.type === "Identifier" &&
-    value.object.name === "module" &&
-    !isDeclaredLocally(value.object.name, scope)
   );
 };
 

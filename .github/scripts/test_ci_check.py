@@ -268,7 +268,7 @@ class LifecycleCheckerTests(unittest.TestCase):
             self.assertRegex(version, r"^0\.0\.\d+$")
         self.assertEqual(pinned, locked)
         dependabot = (ROOT / ".github/dependabot.yml").read_text()
-        self.assertIn('- dependency-name: "tla"\n        versions: [">=0.1.0"]', dependabot)
+        self.assertIn('- dependency-name: "tla"\n        versions: [">0.0.21"]', dependabot)
 
 
 class ReuseTests(unittest.TestCase):

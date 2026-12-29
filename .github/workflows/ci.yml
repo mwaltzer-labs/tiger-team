@@ -69,8 +69,8 @@ jobs:
           persist-credentials: false
       # A push is compared with the last commit that reached production, not
       # with the push before it, so a failed push cannot hide its changes. With
-      # no known deployment the sha is empty, the full check runs, and lint fails
-      # because it has no base to compare with.
+      # no known deployment the sha is empty, the full check runs, and lint
+      # compares with the first commit, so it covers every change.
       - name: Find the last deployed commit
         if: github.event_name == 'push'
         id: deployed
@@ -187,17 +187,16 @@ jobs:
           fail=0
           run() { echo "+ $*"; "$@" || { echo "::error::Failed: $*"; fail=1; }; }
           base_ref="${PR_BASE_SHA:-$PUSH_BEFORE_SHA}"
+          if [ -z "$base_ref" ]; then
+            base_ref="$(git rev-list --max-parents=0 HEAD | tail -n 1)"
+            echo "::warning::No successful production deployment is known; lint compares with the first commit."
+          fi
           # A re-run that deploys again has HEAD as its deployed commit.
           if [ -z "$PR_BASE_SHA" ] && [ "$base_ref" = "$(git rev-parse HEAD)" ]; then
             base_ref="HEAD^"
           fi
-          if [ -n "$base_ref" ]; then
-            run npm run lint -- --base-ref "$base_ref"
-            run node tools/oxlint/tiger/check-suppressions.ts --base "$base_ref"
-          else
-            echo "::error::Could not determine base ref for lint ratchet: no pull request base and no successful production deployment."
-            fail=1
-          fi
+          run npm run lint -- --base-ref "$base_ref"
+          run node tools/oxlint/tiger/check-suppressions.ts --base "$base_ref"
           run node --test tools/oxlint/tiger/*.test.ts 'tools/oxlint/anti-slop/**/*.test.ts'
           run python3 -m unittest discover -s .github/scripts -p 'test_*.py'
           exit "$fail"
