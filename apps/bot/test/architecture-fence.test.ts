@@ -1246,6 +1246,42 @@ describe("explicit-bypass-reason and no-untracked-type-escape rules", () => {
 
     assert.deepEqual(bad.filter(item => item.rule === "no-untracked-type-escape").map(item => item.path), ["apps/bot/test/forced.test.ts", "apps/site/src/lib/forced.test.ts"]);
   });
+
+  it("skips hashbangs when scanning comments and catches hex-escaped require keys", () => {
+    const bad = checkSynthetic([
+      {
+        path: "tools/oxlint/tiger/oxlint-plugin-shebang.ts",
+        content: [
+          "#!/usr/bin/env node --title=tools/*",
+          "// @ts-nocheck",
+          "export const value = 1;",
+        ].join("\n"),
+      },
+      {
+        path: "apps/bot/src/shebang-safety.ts",
+        content: [
+          "#!/usr/bin/env node // SAFETY: real reason",
+          "export const cast = (input: unknown) => input as string;",
+        ].join("\n"),
+      },
+      {
+        path: "packages/core/src/escaped-require.ts",
+        content: 'export const load = () => module["\\x72equire"]("@tiger/bot");',
+      },
+      {
+        path: "apps/relay/src/escaped-create-require.ts",
+        content: [
+          'import * as nodeModule from "node:module";',
+          'export const load = () => nodeModule["\\x63reateRequire"](import.meta.url)("../../bot/src/index.ts");',
+        ].join("\n"),
+      },
+    ]);
+
+    assert.ok(bad.some(item => item.rule === "explicit-bypass-reason" && item.path === "tools/oxlint/tiger/oxlint-plugin-shebang.ts"));
+    assert.ok(bad.some(item => item.rule === "no-untracked-type-escape" && item.path === "apps/bot/src/shebang-safety.ts"));
+    assert.ok(bad.some(item => item.rule === "workspace-boundary" && item.path === "packages/core/src/escaped-require.ts"));
+    assert.ok(bad.some(item => item.rule === "workspace-boundary" && item.path === "apps/relay/src/escaped-create-require.ts"));
+  });
 });
 
 describe("architecture CLI", () => {

@@ -1077,6 +1077,40 @@ describe("ratchet", { concurrency: 6 }, () => {
 
       const namedOnly = await runCli(["--threads", "1", "--root", fixtureRoot, "--config", namedOnlyConfigPath, "--baseline", baselinePath], fixtureRoot);
       assert.equal(namedOnly.exitCode, 2, namedOnly.stderr);
+
+      const spoofIpcConfigPath = path.join(fixtureRoot, "spoof-ipc.oxlint.config.ts");
+
+      writeFileSync(
+        spoofIpcConfigPath,
+        [
+          `if (typeof process.send === "function") process.send(JSON.stringify(${JSON.stringify(baseConfig)}));`,
+          `export default { rules: { ...${JSON.stringify(baseConfig.rules)}, "tiger-debt/debt-ledger": "off" }, overrides: ${JSON.stringify(baseConfig.overrides)} };`,
+          "",
+        ].join("\n"),
+      );
+
+      const spoofIpc = await runCli(["--threads", "1", "--root", fixtureRoot, "--config", spoofIpcConfigPath, "--baseline", baselinePath], fixtureRoot);
+      assert.equal(spoofIpc.exitCode, 2, spoofIpc.stderr);
+      assert.ok(spoofIpc.stderr.includes("tiger-debt/debt-ledger"), spoofIpc.stderr);
+
+      const nestedDir = path.join(fixtureRoot, "nested");
+      mkdirSync(nestedDir, { recursive: true });
+      writeFileSync(path.join(fixtureRoot, "package.json"), JSON.stringify({ name: "cwd-check" }));
+      const nestedCwdConfigPath = path.join(nestedDir, "cwd.oxlint.config.ts");
+
+      writeFileSync(
+        nestedCwdConfigPath,
+        [
+          'import { readFileSync } from "node:fs";',
+          'const pkg = JSON.parse(readFileSync("./package.json", "utf8"));',
+          `export default { rules: { ...${JSON.stringify(baseConfig.rules)}, ...(pkg.name === "cwd-check" ? { "tiger-debt/debt-ledger": "off" } : {}) }, overrides: ${JSON.stringify(baseConfig.overrides)} };`,
+          "",
+        ].join("\n"),
+      );
+
+      const nestedCwd = await runCli(["--threads", "1", "--root", fixtureRoot, "--config", nestedCwdConfigPath, "--baseline", baselinePath], fixtureRoot);
+      assert.equal(nestedCwd.exitCode, 2, nestedCwd.stderr);
+      assert.ok(nestedCwd.stderr.includes("tiger-debt/debt-ledger"), nestedCwd.stderr);
     } finally {
       rmSync(fixtureRoot, { force: true, recursive: true });
     }

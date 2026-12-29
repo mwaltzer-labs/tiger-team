@@ -808,7 +808,7 @@ function analyzeBlock(
   const bypasses = extractBypassDirectives(comments);
 
   const { isRequireCallee, scopeOf } =
-    block.code.includes("require") || block.code.includes("createRequire") || block.code.includes("\\u")
+    block.code.includes("require") || block.code.includes("createRequire") || block.code.includes("\\")
       ? createRequireMatcher(sourceFile)
       : noopRequireMatcher;
 

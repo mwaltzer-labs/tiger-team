@@ -148,7 +148,14 @@ const isString = Schema.is(Schema.String);
 
 const rootConfigLoaderScript = [
   'import { pathToFileURL } from "node:url";',
+  'const send = typeof process.send === "function" ? process.send.bind(process) : null;',
+  'const disconnect = typeof process.disconnect === "function" ? process.disconnect.bind(process) : null;',
+  "delete process.send;",
+  "delete process.disconnect;",
   "const file = process.argv[1];",
+  "const nonce = process.argv[2];",
+  "process.argv.splice(2, 1);",
+  "if (!send || !nonce) process.exit(3);",
   "const mod = await import(pathToFileURL(file).href);",
   'if (!Object.prototype.hasOwnProperty.call(mod, "default")) process.exit(3);',
   "const raw = mod.default;",
@@ -178,11 +185,19 @@ const rootConfigLoaderScript = [
   '  ...(raw.rules !== undefined ? { rules: pickRules(raw.rules) } : {}),',
   '  ...(raw.overrides !== undefined ? { overrides: pickOverrides(raw.overrides) } : {}),',
   "};",
-  'if (typeof process.send !== "function") process.exit(3);',
-  "process.send(JSON.stringify(payload), () => {",
-  "  process.disconnect();",
+  "send(JSON.stringify({ nonce, payload }), () => {",
+  "  if (disconnect) disconnect();",
   "});",
 ].join("\n");
+
+const LoadedRootConfigEnvelopeSchema = Schema.fromJsonString(
+  Schema.Struct({
+    nonce: Schema.String,
+    payload: LoadedRootConfigSchema,
+  }),
+);
+
+const decodeLoadedRootConfigEnvelope = Schema.decodeUnknownOption(LoadedRootConfigEnvelopeSchema);
 
 export type LoadedRootConfig = Schema.Schema.Type<typeof LoadedRootConfigSchema>;
 
@@ -1019,6 +1034,7 @@ export function validateRootConfigObject(configPath: string, config: LoadedRootC
 
 async function loadRootConfigIsolated(
   configPath: string,
+  repoRoot: string,
 ): Promise<{ readonly ok: true; readonly config: LoadedRootConfig } | { readonly ok: false; readonly message: string }> {
   if (path.extname(configPath) === ".json") {
     try {
@@ -1035,8 +1051,10 @@ async function loadRootConfigIsolated(
   }
 
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ["--input-type=module", "-e", rootConfigLoaderScript, configPath], {
-      cwd: path.dirname(configPath),
+    const nonce = crypto.randomUUID();
+
+    const child = spawn(process.execPath, ["--input-type=module", "-e", rootConfigLoaderScript, configPath, nonce], {
+      cwd: repoRoot,
       env: { ...process.env, TIGER_RATCHET: "1" },
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
@@ -1044,6 +1062,7 @@ async function loadRootConfigIsolated(
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let payload: string | undefined;
+    let messageCount = 0;
 
     child.stdout?.on("data", (chunk: Buffer) => {
       stdoutChunks.push(chunk);
@@ -1054,8 +1073,12 @@ async function loadRootConfigIsolated(
     });
 
     child.on("message", (message) => {
-      if (payload === undefined && isString(message)) {
+      messageCount += 1;
+
+      if (messageCount === 1 && isString(message)) {
         payload = message;
+      } else {
+        payload = undefined;
       }
     });
 
@@ -1067,7 +1090,7 @@ async function loadRootConfigIsolated(
     });
 
     child.on("close", (status) => {
-      if (status !== 0 || payload === undefined) {
+      if (status !== 0 || messageCount !== 1 || payload === undefined) {
         const stderr = Buffer.concat(stderrChunks).toString("utf8");
         const stdout = Buffer.concat(stdoutChunks).toString("utf8");
 
@@ -1084,9 +1107,9 @@ async function loadRootConfigIsolated(
         return;
       }
 
-      const decoded = decodeLoadedRootConfigJson(payload);
+      const decoded = decodeLoadedRootConfigEnvelope(payload);
 
-      if (Option.isNone(decoded)) {
+      if (Option.isNone(decoded) || decoded.value.nonce !== nonce) {
         resolve({
           ok: false,
           message: `Root Oxlint config ${configPath} has an unsupported rule configuration.`,
@@ -1095,7 +1118,7 @@ async function loadRootConfigIsolated(
         return;
       }
 
-      resolve({ ok: true, config: decoded.value });
+      resolve({ ok: true, config: decoded.value.payload });
     });
   });
 }
@@ -1109,7 +1132,7 @@ async function validateRootConfig(repoRoot: string, explicitConfig: string | und
     return `Root Oxlint config not found at ${target}.`;
   }
 
-  const loaded = await loadRootConfigIsolated(configPath);
+  const loaded = await loadRootConfigIsolated(configPath, repoRoot);
 
   if (!loaded.ok) {
     return loaded.message;

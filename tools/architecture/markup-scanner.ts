@@ -957,7 +957,7 @@ export function scanSourceFileComments(
   walk(tree);
 
   let skipIndex = 0;
-  let pos = 0;
+  let pos = ts.getShebang(source)?.length ?? 0;
 
   while (pos < source.length) {
     const skipStart = skipStarts[skipIndex];
