@@ -124,7 +124,7 @@ func (t *Tail) Poll(path string, now time.Time) (int, error) {
 	}
 
 	// A pull is idle only when the whole log was read. Unread lines can still be part of it.
-	if atEnd {
+	if atEnd && t.offset == info.Size() {
 		t.parser.CloseIdle(now)
 	}
 

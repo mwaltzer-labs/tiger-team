@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"tigerteam.gg/qm-uploader/internal/calendar"
 	"tigerteam.gg/qm-uploader/internal/lua"
 	"tigerteam.gg/qm-uploader/internal/syncer"
 	"tigerteam.gg/qm-uploader/internal/wow"
@@ -47,6 +48,17 @@ func TestSyncRecapWritesAfterEachPull(t *testing.T) {
 		t.Fatal("a client with no log got a file")
 	}
 
+	slot := func(n int) []byte {
+		file := filepath.Join(filepath.Dir(addon), fmt.Sprintf("TigerTeamRecapSlot%d", n), "Data.lua")
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if calendar.FileSeq(slot(20)) != 0 {
+		t.Fatal("new slots must be empty")
+	}
 	if err := os.WriteFile(log, []byte(recapLog("First", 0, 0)), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +94,19 @@ func TestSyncRecapWritesAfterEachPull(t *testing.T) {
 
 	if err != nil || parsed["TigerQuartermasterRecapData"] == nil {
 		t.Fatalf("not valid Lua: %v\n%s", err, second)
+	}
+
+	for n, name := range []string{"First", "Second"} {
+		data := slot(n + 1)
+		root, err := lua.Root(data, "TigerQuartermasterRecapSlot")
+		pull := root["pull"].Fields()
+		boss, _ := pull["boss"].String()
+		if err != nil || boss != name || !pull["survival"].IsTable() || calendar.FileSeq(data) == 0 {
+			t.Fatalf("missing slot diagnosis for %s: %v", name, err)
+		}
+	}
+	if calendar.FileSeq(slot(2)) != calendar.FileSeq(second) || calendar.FileSeq(slot(3)) != 0 {
+		t.Fatal("wrong slot sequence")
 	}
 
 	// The newest pull is the first of the list.

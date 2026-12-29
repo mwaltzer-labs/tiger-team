@@ -291,6 +291,7 @@ func (i *Installer) ensureSlots(clients []string) {
 		if _, err := os.Stat(filepath.Join(client, "Interface", "AddOns")); err == nil {
 			_ = update.EnsureSlots(client, slotSeed(client))
 			_ = update.EnsureSyncSlots(client, []byte(calendarPlaceholder))
+			_ = update.EnsureRecapSlots(client)
 		}
 	}
 }
@@ -499,7 +500,11 @@ func (i *Installer) Forget(ctx context.Context) error {
 		// watcher that does not stop, or a startup entry that stays, cannot keep the
 		// export or the cache alive. The lock that the caller holds keeps the watcher
 		// from writing in the meantime.
-		ended, err = i.withdrawSelected(saved, time.Now())
+		clients := i.knownClients(saved)
+		ended, err = i.withdrawOrders(clients, time.Now())
+		for _, client := range clients {
+			err = errors.Join(err, update.ClearRecaps(client))
+		}
 	}
 	err = errors.Join(err, i.Stop(ctx))
 	if i.Store != nil {

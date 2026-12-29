@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"errors"
+	"os"
 	"slices"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 )
 
 // RecapDataFile is the file that the recap writes in the addon folder.
-const RecapDataFile = "RecapData.lua"
+const RecapDataFile = update.RecapDataFile
 
 // Recap follows the combat log of each client and writes RecapData.lua. The member installer and the
 // officer uploader both use it. The zero value is ready. It is not saved: a restart reads the end of the
@@ -45,8 +46,8 @@ func (r *Recap) makeTail() logTail {
 }
 
 // Sync reads what the game added to the combat log of each client and writes RecapData.lua when a pull
-// ended. The data is local: it needs no key and no network. A client with no log, or with no addon folder
-// yet, is left as it is. An error never stops the pass, because the recap is optional. The caller must
+// ended. The data stays on the PC. The companion prepares empty slots before the first pull.
+// A client with no log gets no recap. An error never stops the pass, because the recap is optional. The caller must
 // not let the error change the state of the loot upload.
 func (r *Recap) Sync(clients []string, now time.Time) error {
 	if r.clients == nil {
@@ -63,6 +64,15 @@ func (r *Recap) Sync(clients []string, now time.Time) error {
 		}
 
 		live[client] = true
+		if r.clients[client] == nil {
+			if err := update.EnsureRecapSlots(client); err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					failed = append(failed, err)
+				}
+				continue
+			}
+			r.clients[client] = &recapClient{tails: map[string]logTail{}}
+		}
 		paths := wow.CombatLogPaths(client)
 
 		if len(paths) == 0 {
@@ -70,11 +80,6 @@ func (r *Recap) Sync(clients []string, now time.Time) error {
 		}
 
 		rc := r.clients[client]
-
-		if rc == nil {
-			rc = &recapClient{tails: map[string]logTail{}}
-			r.clients[client] = rc
-		}
 
 		for path := range rc.tails {
 			if !slices.Contains(paths, path) {
@@ -112,11 +117,7 @@ func (r *Recap) Sync(clients []string, now time.Time) error {
 			continue
 		}
 
-		text, err := combatlog.RenderRecapData(combatlog.NewSummary(pulls, now))
-
-		if err == nil {
-			_, err = update.WriteAddonData(wow.AddonDir(client), RecapDataFile, text)
-		}
+		err := update.PublishRecaps(client, combatlog.NewSummary(pulls, now))
 
 		switch {
 		case err == nil:

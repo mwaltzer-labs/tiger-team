@@ -108,6 +108,7 @@ func (a *App) UpdateAddon(ctx context.Context, c *api.Client, cfg config.Config,
 		return false, err
 	}
 	if !update.NeedsAddon(wow.AddonDir(cfg.WoWPath), latest.Addon.Version) {
+		_ = update.EnsureRecapSlots(cfg.WoWPath)
 		return false, nil
 	}
 
@@ -122,6 +123,7 @@ func (a *App) UpdateAddon(ctx context.Context, c *api.Client, cfg config.Config,
 		return false, fmt.Errorf("addon install failed: %w", err)
 	}
 
+	_ = update.EnsureRecapSlots(cfg.WoWPath)
 	if changed {
 		a.Log.Printf("addon %s installed", latest.Addon.Version)
 	}

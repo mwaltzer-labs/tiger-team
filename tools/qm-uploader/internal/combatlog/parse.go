@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	// fallbackIdle is the quiet time that ends a pull when the log has no ENCOUNTER_START.
+	// fallbackIdle is the quiet time that ends a pull without ENCOUNTER_END.
 	fallbackIdle = 20 * time.Second
 	// fallbackMin is the shortest pull that the fallback keeps, and it also needs a player death.
 	fallbackMin = 30 * time.Second
@@ -33,6 +33,9 @@ const (
 	kindEncounterEnd
 	kindSwing
 	kindSpellDamage
+	kindPeriodic
+	kindSpellMissed
+	kindBroken
 	kindEnvironment
 	kindHeal
 	kindDied
@@ -45,7 +48,13 @@ const (
 
 func lookupKind(b []byte) kind {
 	switch string(b) {
-	case "SPELL_DAMAGE", "SPELL_PERIODIC_DAMAGE", "RANGE_DAMAGE":
+	case "SPELL_MISSED":
+		return kindSpellMissed
+	case "SPELL_AURA_BROKEN_SPELL":
+		return kindBroken
+	case "SPELL_PERIODIC_DAMAGE":
+		return kindPeriodic
+	case "SPELL_DAMAGE", "RANGE_DAMAGE":
 		return kindSpellDamage
 	case "SPELL_HEAL", "SPELL_PERIODIC_HEAL":
 		return kindHeal
@@ -185,8 +194,12 @@ func (p *Parser) Take() []Pull {
 	return out
 }
 
-// CloseIdle ends a pull of the fallback that had no event for a while before now.
+// CloseIdle ends a pull when the log stops before ENCOUNTER_END.
 func (p *Parser) CloseIdle(now time.Time) {
+	if p.current != nil && now.UnixMilli()-p.current.last >= fallbackIdle.Milliseconds() {
+		p.finished(p.current.finish(p.current.last, ResultUnknown))
+		p.current = nil
+	}
 	if p.segment != nil && now.UnixMilli()-p.segment.last >= fallbackIdle.Milliseconds() {
 		p.closeSegment()
 	}
@@ -344,14 +357,19 @@ func (p *Parser) event(k kind, f [][]byte, t int64) bool {
 	}
 
 	a := p.active(k, f, t)
+	if a != nil && !a.inferred {
+		a.last = max(a.last, t)
+	}
 
 	switch k {
 	case kindSwing:
-		return p.damage(a, f, 0, "Melee", t)
-	case kindSpellDamage:
-		return p.damage(a, f, 3, "", t)
+		return p.damage(a, f, 0, "Melee", t, false)
+	case kindSpellDamage, kindPeriodic:
+		return p.damage(a, f, 3, "", t, k == kindPeriodic)
+	case kindSpellMissed, kindBroken:
+		return p.control(a, k, f, t)
 	case kindEnvironment:
-		return p.damage(a, f, 1, "", t)
+		return p.damage(a, f, 1, "", t, false)
 	case kindHeal:
 		return p.heal(a, f, t)
 	case kindDied:
@@ -385,7 +403,7 @@ func (p *Parser) active(k kind, f [][]byte, t int64) *acc {
 		p.closeSegment()
 	}
 
-	if p.segment == nil && (k == kindSwing || k == kindSpellDamage) && len(f) >= 8 {
+	if p.segment == nil && (k == kindSwing || k == kindSpellDamage || k == kindPeriodic) && len(f) >= 8 {
 		if (isPlayer(f[0]) && isEnemy(f[4])) || (isEnemy(f[0]) && isPlayer(f[4])) {
 			p.segment = newAcc(t)
 			p.segment.inferred = true
@@ -463,7 +481,7 @@ func (p *Parser) encounterEnd(f [][]byte, t int64) bool {
 
 // damage reads SWING_DAMAGE, SPELL_DAMAGE and ENVIRONMENTAL_DAMAGE. prefix is the number of fields
 // of the prefix that follows the eight base fields.
-func (p *Parser) damage(a *acc, f [][]byte, prefix int, spell string, t int64) bool {
+func (p *Parser) damage(a *acc, f [][]byte, prefix int, spell string, t int64, periodic bool) bool {
 	if len(f) < 8+prefix {
 		return false
 	}
@@ -509,6 +527,9 @@ func (p *Parser) damage(a *acc, f [][]byte, prefix int, spell string, t int64) b
 		dstGUID := p.guid(dstGUIDBytes)
 		targetName := p.display(dstGUIDBytes, f[5])
 		a.damageTaken(dstGUID, targetName, source, spell, amount, over, t)
+		if periodic && amount > 0 && isEnemy(srcGUIDBytes) {
+			a.tick(dstGUID, p.guid(srcGUIDBytes), spell, t)
+		}
 		if prefix == 0 {
 			if isEnemy(srcGUIDBytes) {
 				a.checkParrySwing(p.guid(srcGUIDBytes), t)
@@ -535,6 +556,7 @@ func (p *Parser) damage(a *acc, f [][]byte, prefix int, spell string, t int64) b
 		a.last = max(a.last, t)
 	}
 
+	a.mana(f[8+prefix:len(f)-len(tail)], t)
 	return true
 }
 
@@ -570,6 +592,7 @@ func (p *Parser) heal(a *acc, f [][]byte, t int64) bool {
 	}
 
 	a.heal(healer, a.player(p.guid(f[4]), p.display(f[4], f[5])), spell, source, amount, over, t)
+	a.mana(f[11:len(f)-len(tail)], t)
 
 	return true
 }
@@ -589,6 +612,40 @@ func (p *Parser) died(a *acc, f [][]byte, t int64) bool {
 		a.last = max(a.last, t)
 	}
 
+	return true
+}
+
+func (p *Parser) control(a *acc, k kind, f [][]byte, t int64) bool {
+	if len(f) < 12 || (k == kindBroken && len(f) < 14) {
+		return false
+	}
+	if a == nil || !(isPlayer(f[0]) || isPet(f[0])) || !isEnemy(f[4]) {
+		return true
+	}
+	c := Cause{T: a.rel(t), Source: p.display(f[0], f[1]), Target: p.display(f[4], f[5]), Spell: p.nameBytes(unquoteBytes(f[9]))}
+	if k == kindSpellMissed {
+		if string(unquoteBytes(f[11])) != "RESIST" || len(a.resists) >= maxActions {
+			return true
+		}
+		switch c.Spell {
+		case "Growl", "Taunt", "Challenging Roar", "Challenging Shout", "Mocking Blow":
+			c.Kind = "taunt_resist"
+		case "Kick", "Pummel", "Shield Bash", "Counterspell", "Earth Shock", "Rebuke":
+			c.Kind = "interrupt_resist"
+		default:
+			return true
+		}
+		a.resists = append(a.resists, c)
+	} else {
+		switch c.Spell {
+		case "Polymorph", "Sap", "Freezing Trap", "Freezing Trap Effect", "Hibernate", "Shackle Undead", "Banish", "Fear", "Seduction":
+			c.Kind = "cc_break"
+			c.Extra = p.nameBytes(unquoteBytes(f[12]))
+			if len(a.breaks) < maxActions {
+				a.breaks = append(a.breaks, c)
+			}
+		}
+	}
 	return true
 }
 
@@ -632,6 +689,10 @@ func (p *Parser) cast(a *acc, f [][]byte, t int64) bool {
 		return true
 	}
 
+	if len(f) >= 27 && isPlayer(f[0]) && bytes.Equal(f[0], f[11]) {
+		a.player(p.guid(f[0]), p.display(f[0], f[1]))
+		a.mana(f[11:], t)
+	}
 	nameBytes := unquoteBytes(f[9])
 
 	if !isPlayer(f[0]) {

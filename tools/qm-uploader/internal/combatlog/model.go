@@ -42,11 +42,13 @@ const (
 	ResultUnknown = "unknown"
 )
 
-// Summary is the data of RecapData.lua. It is also the JSON for the bot upload.
+// Summary stays on this PC. Only the local Lua files use it.
 // Pulls are sorted with the newest first.
 type Summary struct {
 	Schema      int    `json:"schema"`
 	GeneratedAt int64  `json:"generated_at"`
+	Seq         int64  `json:"seq,omitempty"`
+	NextSlot    int    `json:"next_slot,omitempty"`
 	Pulls       []Pull `json:"pulls"`
 }
 
@@ -65,17 +67,39 @@ type Pull struct {
 	RaidDamage  int64 `json:"raid_damage"`
 	RaidHealing int64 `json:"raid_healing"`
 
-	Deaths     []Death       `json:"deaths"`  // in the order of death
-	Taken      []Ability     `json:"taken"`   // damage that players took, by ability
-	Players    []PlayerTaken `json:"players"` // damage that players took, by player
-	Interrupts Actions       `json:"interrupts"`
-	Dispels    Actions       `json:"dispels"` // SPELL_DISPEL and SPELL_STOLEN
-	Healing    []Healer      `json:"healing"`
-	Damage     []Dealer      `json:"damage"`
-	Cooldowns  []Cooldown    `json:"cooldowns"`
-	Sustain    []SustainUse  `json:"sustain,omitempty"`
-	TankSpikes []TankSpike   `json:"tank_spikes,omitempty"`
-	Parries    []ParryEvent  `json:"parries,omitempty"`
+	Deaths      []Death       `json:"deaths"`  // in the order of death
+	Taken       []Ability     `json:"taken"`   // damage that players took, by ability
+	Players     []PlayerTaken `json:"players"` // damage that players took, by player
+	Interrupts  Actions       `json:"interrupts"`
+	Dispels     Actions       `json:"dispels"` // SPELL_DISPEL and SPELL_STOLEN
+	Healing     []Healer      `json:"healing"`
+	Damage      []Dealer      `json:"damage"`
+	Cooldowns   []Cooldown    `json:"cooldowns"`
+	Sustain     []SustainUse  `json:"sustain,omitempty"`
+	TankSpikes  []TankSpike   `json:"tank_spikes,omitempty"`
+	CausalChain []Cause       `json:"causal_chain,omitempty"`
+	Survival    []Survival    `json:"survival,omitempty"`
+	Resists     []Cause       `json:"resists,omitempty"`
+	Breaks      []Cause       `json:"cc_breaks,omitempty"`
+	Parries     []ParryEvent  `json:"parries,omitempty"`
+}
+
+type Cause struct {
+	T          int64          `json:"t"`
+	Kind       string         `json:"kind"`
+	Source     string         `json:"source"`
+	Target     string         `json:"target"`
+	Spell      string         `json:"spell"`
+	Extra      string         `json:"extra,omitempty"`
+	Amount     int64          `json:"amount,omitempty"`
+	HealGapMS  int64          `json:"heal_gap_ms,omitempty"`
+	HealerMana map[string]int `json:"healer_mana_pct,omitempty"`
+}
+
+type Survival struct {
+	Name             string `json:"name"`
+	Trail            []Hit  `json:"trail"`
+	ExtraGroundTicks int    `json:"extra_ground_ticks"`
 }
 
 // Death is one death of a player.
@@ -90,7 +114,8 @@ type Death struct {
 	// Last5s is the damage that the player took in the 5 seconds before the death.
 	Last5s int64 `json:"last_5s"`
 	// HealGapMS is the longest gap in ms without a heal in the 5 seconds before the death.
-	HealGapMS int64 `json:"heal_gap_ms,omitempty"`
+	HealGapMS  int64          `json:"heal_gap_ms,omitempty"`
+	HealerMana map[string]int `json:"healer_mana_pct,omitempty"`
 	// Trail holds up to 3 events before the death, the oldest first. The last damage is the killing blow.
 	Trail []Event `json:"trail"`
 }

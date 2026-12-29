@@ -37,13 +37,14 @@ type InstallerConfig struct {
 
 // State is what the uploader learns while it runs. It holds no secret.
 type State struct {
-	Acked          map[string]int64 `json:"acked"`
-	LastSync       time.Time        `json:"last_sync,omitempty"`
-	LastSyncEvents int              `json:"last_sync_events"`
-	LastError      string           `json:"last_error,omitempty"`
-	LastErrorAt    time.Time        `json:"last_error_at,omitempty"`
-	LatestAddon    string           `json:"latest_addon,omitempty"`
-	LatestUploader string           `json:"latest_uploader,omitempty"`
+	BenchReceipts  map[string]map[string]FeedReceipt `json:"bench_receipts,omitempty"`
+	Acked          map[string]int64                  `json:"acked"`
+	LastSync       time.Time                         `json:"last_sync,omitempty"`
+	LastSyncEvents int                               `json:"last_sync_events"`
+	LastError      string                            `json:"last_error,omitempty"`
+	LastErrorAt    time.Time                         `json:"last_error_at,omitempty"`
+	LatestAddon    string                            `json:"latest_addon,omitempty"`
+	LatestUploader string                            `json:"latest_uploader,omitempty"`
 }
 
 // Dir is the config folder, such as ~/.config/TigerQuartermaster.

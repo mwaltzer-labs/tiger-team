@@ -97,7 +97,11 @@ func (s *Syncer) SyncFile(ctx context.Context, path string) (Result, error) {
 		acked = r.AckedSeq
 	}
 
-	if reply == nil {
+	benchChanged, benchErr := s.sendBench(ctx, ob)
+	if benchErr != nil && reply == nil {
+		return res, errors.Join(gapErr, benchErr)
+	}
+	if reply == nil || (benchChanged && benchErr == nil) {
 		s.ensureDataFileForConditional(source)
 		r, err := s.API.State(ctx, ob.InstallID, ob.AddonVersion)
 
@@ -116,7 +120,7 @@ func (s *Syncer) SyncFile(ctx context.Context, path string) (Result, error) {
 
 	if err := s.Store.UpdateState(func(st *config.State) { st.Acked[ob.InstallID] = reply.AckedSeq }); err != nil {
 		s.clearStateETags()
-		return res, errors.Join(gapErr, err)
+		return res, errors.Join(gapErr, benchErr, err)
 	}
 
 	res.Wrote, err = s.writeState(*reply, source)
@@ -124,7 +128,7 @@ func (s *Syncer) SyncFile(ctx context.Context, path string) (Result, error) {
 		s.clearStateETags()
 	}
 
-	return res, errors.Join(gapErr, err)
+	return res, errors.Join(gapErr, benchErr, err)
 }
 
 // RefreshState reads the state for this token and writes Data.lua. It is for a
@@ -207,7 +211,7 @@ func (s *Syncer) logArchive(err error) {
 
 func (s *Syncer) writeState(r api.SyncReply, source stateSource) (bool, error) {
 	s.logArchive(s.archive().Records(r.State, time.Now()))
-	text, err := RenderData(r.State, s.Store.LoadState().Acked)
+	text, err := renderOfficerData(r.State, s.Store.LoadState())
 
 	if err != nil {
 		return false, err

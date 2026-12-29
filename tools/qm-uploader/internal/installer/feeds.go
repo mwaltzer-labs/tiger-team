@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"tigerteam.gg/qm-uploader/internal/api"
@@ -60,6 +61,8 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 		if decoder.Decode(&value) != nil || value == nil {
 			return out, fmt.Errorf("invalid %s slice", name)
 		}
+		delete(value, "bench_nights_30d")
+		delete(value, "bench_receipts")
 		for _, field := range spec.lists {
 			if _, ok := value[field].([]any); !ok {
 				return out, fmt.Errorf("invalid %s list in %s", field, name)
@@ -277,7 +280,7 @@ func (i *Installer) publishFeeds(clients []string, out feedExport, state *config
 	}
 	receipts := map[string]any{}
 	for id, r := range state.Receipts {
-		if r.Outcome != "" {
+		if r.Outcome != "" && !strings.HasPrefix(id, "lockout:") {
 			receipts[id] = r.Outcome
 		}
 	}

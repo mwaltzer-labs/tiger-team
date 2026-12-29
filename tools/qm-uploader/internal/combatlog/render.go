@@ -74,7 +74,17 @@ func RenderRecapData(s Summary) ([]byte, error) {
 
 // render goes through JSON, so the Lua writer of the other data files writes every string and number.
 func render(s Summary) ([]byte, error) {
-	raw, err := json.Marshal(s)
+	return renderLua(Assignment, s)
+}
+
+const SlotAssignment = "TigerQuartermasterRecapSlot"
+
+func RenderSlot(pull Pull, seq int64, nextSlot int, now time.Time) ([]byte, error) {
+	return renderLua(SlotAssignment, map[string]any{"schema": Schema, "seq": seq, "next_slot": nextSlot, "generated_at": now.Unix(), "pull": pull})
+}
+
+func renderLua(assignment string, valueToWrite any) ([]byte, error) {
+	raw, err := json.Marshal(valueToWrite)
 
 	if err != nil {
 		return nil, err
@@ -89,5 +99,5 @@ func render(s Summary) ([]byte, error) {
 		return nil, err
 	}
 
-	return lua.Marshal(Assignment, value)
+	return lua.Marshal(assignment, value)
 }

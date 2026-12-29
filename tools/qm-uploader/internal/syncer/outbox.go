@@ -34,6 +34,7 @@ type Event struct {
 
 // Outbox is what the uploader needs from the addon's saved file.
 type Outbox struct {
+	bench        []benchSpan
 	InstallID    string
 	AddonVersion string
 	AckedSeq     int64 // acked_seq in the file: copied from Data.lua by the addon at load
@@ -144,7 +145,7 @@ func ParseOutbox(src []byte) (*Outbox, error) {
 		return nil, errors.New("TigerQuartermasterDB is missing")
 	}
 
-	out := &Outbox{}
+	out := &Outbox{bench: benchQueue(db)}
 
 	id, _ := db.Get("install_id")
 	out.InstallID, _ = id.(string)

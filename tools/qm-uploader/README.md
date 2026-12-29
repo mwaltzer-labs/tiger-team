@@ -53,7 +53,7 @@ Then select one command.
 
 Both commands stop the separate installer watcher and remove its login entry.
 The uploader checks the addon and writes the combat recap. Member sync downloads guild data and your private reports.
-It sends eligible craft, talent, and gear scans. Only the officer link can send loot events and designated bank stock.
+It sends eligible craft, talent, and gear scans. Only the officer link can send loot events, bench marks and designated bank stock.
 
 Run `qm-uploader sync` for a manual refresh. Otherwise the uploader checks saved files every three seconds
 and does a full refresh about every 15 minutes. It checks for changed feeds about once a minute.
@@ -64,7 +64,7 @@ Use `qm-uploader orders export-string` for the results.
 
 Run `qm-uploader status` to check both links. If the server refuses the member key, run
 `qm-uploader member link` again. To remove only the member link, run `qm-uploader member forget`.
-This revokes the member key and clears private files, including the inbox and both sets of courier slots.
+This revokes the member key and clears private files, including the inbox and all three sets of courier slots.
 If the server cannot confirm removal, the command keeps the link so you can try again.
 
 ## Receive updates during play
@@ -103,6 +103,52 @@ The ledger includes personal attendance and loot incidents. A member key refusal
 or a confirmed `forget` clears the private files and snapshots. The companion keeps the public market and news files.
 It keeps sequence numbers and withdrawal markers to prevent old data from returning.
 
+## Read a local pull during play
+
+The companion installs 20 add-ons named `TigerTeamRecapSlot1` through `TigerTeamRecapSlot20`.
+Start WoW after installation so it can find the folders. Each manifest has `## LoadOnDemand: 1`.
+The companion writes the pull to `TigerQuartermaster/RecapData.lua` and one slot when the encounter ends.
+After 20 seconds without more events, an open encounter ends with result `unknown`.
+The combat log, recap files and survival cards stay on this PC. Do not put them in a saved command or chat message.
+
+Each slot has a `Data.lua` file that sets one global. This example shows its format.
+
+```lua
+TigerQuartermasterRecapSlot = {
+    schema = 1, seq = 1795651210000, next_slot = 2, generated_at = 1795651210,
+    pull = {
+        boss = "Bear", started_at = 1795651200, duration_ms = 10000, result = "wipe",
+        causal_chain = {
+            { t = 9000, kind = "taunt_resist", source = "Alder", target = "Bear", spell = "Growl" },
+        },
+        survival = {
+            { name = "Alder", extra_ground_ticks = 1,
+              trail = { { t = 9400, source = "Bear", spell = "Fire", amount = 100 } } },
+        },
+    },
+}
+```
+
+The `pull` table has the same fields as one entry in `TigerQuartermasterRecapData.pulls`.
+Times in `t` are milliseconds from the start. The optional lists `resists` and `cc_breaks` give the control events.
+For a break, `spell` is the control effect and `extra` is the spell that broke it.
+The optional `causal_chain` gives up to three events in time order.
+It includes the first death and the closest events, or the first events if nobody died.
+The kinds are `death`, `taunt_resist`, `interrupt_resist`, `cc_break`, `missed_cast` and `fast_swing`.
+A death can include `healer_mana_pct`, a map from healer name to the last mana percentage in the preceding five seconds.
+The log must give the player's power type and mana values. A missing value is unknown.
+
+Show only the local player's `survival` row. Its `trail` has up to eight hits from the last five seconds
+before the player's last death or the end of the pull. The companion counts extra periodic hits from the same
+enemy and spell up to five seconds apart. This count can include damage over time from other sources.
+
+At login, read `seq` and `next_slot` from `TigerQuartermasterRecapData`. Start with 0 and slot 1 if they are absent.
+After each pull, load the slot with that number. Use the new `seq` and `next_slot` for the next pull.
+Clear the slot global before each call to `C_AddOns.LoadAddOn`. Ignore an empty slot or a `seq` at or below the last one read.
+The companion fills empty slots first, then replaces the oldest sequence. It cannot tell which slots WoW has loaded.
+WoW can load each slot once per session. After 20 loads, use `/reload` for the saved history.
+A live client must confirm that it reads a file that changed after startup.
+
 ## Send saved commands
 
 Use the current work order binding. In `TigerQuartermasterDB`, each command table has `v = 1`, `binding_id`,
@@ -128,6 +174,53 @@ It accepts only the three stock fields. The command ID stays on the PC. Personal
 Save resistance sets with a new `scanned_at` time in the character's `gear.own` observation.
 The optional `resistance_sets` list has up to 12 unique names. Each entry has `name`, `fire`, `nature`, `frost`,
 and `shadow`. Use integers from 0 through 2000. An empty list clears the sets. Omit the field to keep them.
+
+### Member lockouts
+
+Save one current row per character in the bound account. Use up to 16 rows.
+Use the current work order binding ID in place of the example.
+
+```lua
+TigerQuartermasterDB.lockouts = {
+    v = 1, binding_id = "current-binding",
+    queue = {
+        { character_name = "Alder", shared = true, lockouts = {
+            { instance_name = "Cave", lockout_id = "a-1", reset_at = 1795654800,
+              max_players = 10, killed_bosses = { "Bear" } },
+        } },
+        { character_name = "Birch", shared = false, lockouts = {} },
+    },
+}
+```
+
+The companion sends only the last row for each character to `POST /api/addon/lockouts` with the member key.
+Use a positive integer or text for the ID and Unix seconds for the reset. Use at most 100 instances,
+100 players per instance and 100 boss names per instance. Keep each request within 32 KiB.
+The PC saves a digest for each character. A changed row replaces the old receipt.
+Set `shared = false` to withdraw a list. The companion sends withdrawals first with an empty list,
+even if a previous share is waiting for a retry. Deleting a row does not withdraw it.
+A member key refusal (401) or a confirmed `forget` clears the receipts, `LockoutData.lua` and member slots.
+
+### Officer bench minutes
+
+Save up to 16 commands in the officer account. Each command needs its own permanent ID.
+
+```lua
+TigerQuartermasterDB.bench = {
+    v = 1, queue = {
+        { command_id = "bench_7", raid_id = 512, character_name = "Alder",
+          from_minute = 0, to_minute = 90 },
+    },
+}
+```
+
+Only the uploader sends these rows to `POST /api/addon/bench`. It uses the officer token.
+Omit `raid_id` only when one official raid is in progress. Use the full confirmed name.
+Use whole minutes from the scheduled start. Start at 0 or later and end after the start, by minute 600.
+Use a new ID to replace a span. Keep the original ID and fields for a retry.
+Read `TigerQuartermasterData.bench_receipts[install_id][command_id]` in the officer's `Data.lua`.
+Remove the command after `applied` or `refused`. The officer state also includes `bench_nights_30d`,
+a map from main character name to the number of nights on the bench.
 
 ## Import a raid from another PC
 

@@ -143,6 +143,9 @@ func feedBody(domain, id string, row map[any]lua.Span) (string, []byte) {
 }
 
 func (i *Installer) sendFeedCommands(ctx context.Context, c *api.Client, w *watcher, orders *config.OrdersState, state *config.FeedState, now time.Time) error {
+	if c == nil || c.Token == "" || c.Unauthorized() || keyID(c.Token) != state.KeyID {
+		return nil
+	}
 	if len(w.bound) == 0 || orders == nil || orders.Binding == nil || orders.OwnerPending || orders.Suspended || orders.KeyID != state.KeyID {
 		return nil
 	}
@@ -168,10 +171,16 @@ func (i *Installer) sendFeedCommands(ctx context.Context, c *api.Client, w *watc
 			}
 			digest := keyID(cmd.path + string(cmd.body))
 			receipt, known := state.Receipts[cmd.id]
+			if cmd.path == lockoutPath && receipt.Digest != digest {
+				receipt, known = config.FeedReceipt{}, false
+			}
 			if known && (receipt.Digest != digest || receipt.Outcome != "") {
 				continue
 			}
 			if now.Before(receipt.RetryAt) {
+				if cmd.path == lockoutPath {
+					continue
+				}
 				return nil
 			}
 			sender := c
@@ -214,7 +223,11 @@ func (i *Installer) sendFeedCommands(ctx context.Context, c *api.Client, w *watc
 				receipt.RetryAt = now.Add(delay)
 			} else {
 				receipt.Outcome = result
-				state.Pending = true
+				if cmd.path == lockoutPath {
+					w.nextFeed = time.Time{}
+				} else {
+					state.Pending = true
+				}
 			}
 			state.Receipts[cmd.id] = receipt
 			if saveErr := i.Store.SaveFeeds(*state); saveErr != nil {

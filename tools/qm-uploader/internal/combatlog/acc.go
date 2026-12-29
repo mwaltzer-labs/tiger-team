@@ -16,8 +16,10 @@ type acc struct {
 	size       int
 	inferred   bool
 	start      int64 // ms since the epoch
-	last       int64 // the time of the last damage or death
+	last       int64 // last activity in ms since the epoch
 
+	resists       []Cause
+	breaks        []Cause
 	players       map[string]*player
 	order         []*player
 	abilities     map[abilityKey]*ability
@@ -70,9 +72,14 @@ type player struct {
 	healed   int64
 	overheal int64
 
-	ring  [ringLength]ringEvent
-	count int // the number of events in the ring
-	next  int // the slot for the next event
+	periodic   map[abilityKey]int64
+	extraTicks int
+	deathTrail []Hit
+	manaAt     int64
+	manaPct    int
+	ring       [ringLength]ringEvent
+	count      int // the number of events in the ring
+	next       int // the slot for the next event
 }
 
 type delayStats struct {
@@ -252,6 +259,51 @@ func (a *acc) heal(healer, target *player, spell, source string, amount, over, t
 	}
 }
 
+func (a *acc) tick(guid, source, spell string, t int64) {
+	p := a.players[guid]
+	if p == nil {
+		return
+	}
+	if p.periodic == nil {
+		p.periodic = map[abilityKey]int64{}
+	}
+	key := abilityKey{source, spell}
+	last, ok := p.periodic[key]
+	if ok && t > last && t-last <= 5000 {
+		p.extraTicks++
+	}
+	if ok || len(p.periodic) < maxAbilities {
+		p.periodic[key] = t
+	}
+}
+
+// The last nine advanced fields are power type, current, maximum, cost and five position and level fields.
+func (a *acc) mana(block [][]byte, t int64) {
+	if len(block) < 16 || len(block) > 19 || !isPlayer(block[0]) {
+		return
+	}
+	p := a.players[string(block[0])]
+	if p == nil {
+		return
+	}
+	power := block[len(block)-9:]
+	current, ok := parseIntBytes(power[1])
+	maximum, valid := parseIntBytes(power[2])
+	if string(power[0]) == "0" && ok && valid && maximum > 0 && maximum <= 1<<53 && current >= 0 && current <= maximum {
+		p.manaAt, p.manaPct = t, int(current*100/maximum)
+	}
+}
+
+func (a *acc) damageTrail(events []ringEvent, t int64) []Hit {
+	hits := []Hit{}
+	for _, e := range events {
+		if !e.heal && e.t >= t-5000 && e.t <= t {
+			hits = append(hits, Hit{T: a.rel(e.t), Spell: e.spell, Source: e.source, Amount: e.amount})
+		}
+	}
+	return hits[max(0, len(hits)-8):]
+}
+
 func (a *acc) died(guid string, p *player, t int64) {
 	if len(a.deaths) >= maxDeaths {
 		return
@@ -312,6 +364,7 @@ func (a *acc) died(guid string, p *player, t int64) {
 		}
 	}
 
+	p.deathTrail = a.damageTrail(events, t)
 	if len(events) > trailLength {
 		events = events[len(events)-trailLength:]
 	}
@@ -326,6 +379,15 @@ func (a *acc) died(guid string, p *player, t int64) {
 		death.Trail = append(death.Trail, Event{T: a.rel(e.t), Kind: kind, Spell: e.spell, Source: e.source, Amount: e.amount, Over: max(e.over, 0)})
 	}
 
+	for _, h := range a.order {
+		if h.healed > 0 && h.manaAt != 0 && t >= h.manaAt && t-h.manaAt <= 5000 {
+			if death.HealerMana == nil {
+				death.HealerMana = map[string]int{}
+			}
+			death.HealerMana[h.name] = h.manaPct
+		}
+	}
+	p.periodic = nil
 	a.deaths = append(a.deaths, death)
 	p.count, p.next = 0, 0
 }
@@ -494,7 +556,7 @@ func (a *acc) finish(end int64, result string) Pull {
 		}
 
 		slices.SortStableFunc(events, func(x, y MissedCast) int {
-			return cmp.Compare(x.T, y.T)
+			return cmp.Or(cmp.Compare(x.T, y.T), cmp.Compare(x.Spell, y.Spell), cmp.Compare(x.Source, y.Source))
 		})
 		interrupts.MissedEvents = events[:min(len(events), maxActions)]
 	}
@@ -504,11 +566,12 @@ func (a *acc) finish(end int64, result string) Pull {
 		Result: result, Inferred: a.inferred,
 		StartedAt: a.start / 1000, DurationMS: duration,
 		RaidDamage: a.raidDamage, RaidHealing: a.raidHealing,
-		Deaths: a.deaths, Interrupts: interrupts, Dispels: a.dispel.result(),
+		Resists: a.resists, Breaks: a.breaks, Deaths: a.deaths, Interrupts: interrupts, Dispels: a.dispel.result(),
 		Taken: []Ability{}, Players: []PlayerTaken{}, Healing: []Healer{}, Damage: []Dealer{}, Cooldowns: a.cooldowns,
 		Sustain: a.sustain, TankSpikes: a.tankSpikes, Parries: a.parries,
 	}
 
+	pull.CausalChain = pull.causes()
 	if pull.Deaths == nil {
 		pull.Deaths = []Death{}
 	}
@@ -532,6 +595,11 @@ func (a *acc) finish(end int64, result string) Pull {
 	}
 
 	for _, p := range a.order {
+		trail := p.deathTrail
+		if trail == nil {
+			trail = a.damageTrail(p.recent(), end)
+		}
+		pull.Survival = append(pull.Survival, Survival{Name: p.name, Trail: trail, ExtraGroundTicks: p.extraTicks})
 		if p.taken > 0 {
 			pull.Players = append(pull.Players, PlayerTaken{Name: p.name, Taken: p.taken, Hits: append([]Hit{}, p.hits...)})
 		}
@@ -567,6 +635,37 @@ func (a *acc) finish(end int64, result string) Pull {
 
 	// The Me tab needs every player's totals. The accumulator limits the list to maxPlayers.
 	return pull
+}
+
+func (p Pull) causes() []Cause {
+	var events []Cause
+	for _, d := range p.Deaths {
+		events = append(events, Cause{
+			T: d.T, Kind: "death", Target: d.Name, Source: d.Source, Spell: d.Spell,
+			Amount: d.Amount, HealGapMS: d.HealGapMS, HealerMana: d.HealerMana,
+		})
+	}
+	events = append(events, p.Resists...)
+	events = append(events, p.Breaks...)
+	for _, m := range p.Interrupts.MissedEvents {
+		events = append(events, Cause{T: m.T, Kind: "missed_cast", Spell: m.Spell, Source: m.Source})
+	}
+	for _, v := range p.Parries {
+		if v.FastSwingMS > 0 {
+			events = append(events, Cause{T: v.T, Kind: "fast_swing", Source: v.Who, Target: v.Target, Spell: "Parry"})
+		}
+	}
+	// Keep the first death and the two events nearest to it. A kill can have no deaths.
+	if len(p.Deaths) > 0 {
+		distance := func(t int64) int64 {
+			d := t - p.Deaths[0].T
+			return max(d, -d)
+		}
+		slices.SortStableFunc(events, func(x, y Cause) int { return cmp.Compare(distance(x.T), distance(y.T)) })
+		events = events[:min(3, len(events))]
+	}
+	slices.SortStableFunc(events, func(x, y Cause) int { return cmp.Compare(x.T, y.T) })
+	return events[:min(3, len(events))]
 }
 
 // topEnemy is the enemy that took the most damage from the players.

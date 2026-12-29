@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/lua"
 	"tigerteam.gg/qm-uploader/internal/update"
 )
@@ -20,6 +21,10 @@ var ErrNoAddon = update.ErrNoAddon
 // one account never drops the events of another (addon/SYNC.md). A single
 // "acked_seq" of an older server is left out for the same reason.
 func RenderData(state json.RawMessage, synced map[string]int64) ([]byte, error) {
+	return renderOfficerData(state, config.State{Acked: synced})
+}
+
+func renderOfficerData(state json.RawMessage, local config.State) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(state))
 	dec.UseNumber()
 
@@ -37,7 +42,7 @@ func RenderData(state json.RawMessage, synced map[string]int64) ([]byte, error) 
 
 	acked := map[string]any{}
 
-	for install, seq := range synced {
+	for install, seq := range local.Acked {
 		acked[install] = json.Number(fmt.Sprint(seq))
 	}
 
@@ -48,6 +53,21 @@ func RenderData(state json.RawMessage, synced map[string]int64) ([]byte, error) 
 	}
 
 	obj["acked"] = acked
+	receipts := map[string]any{}
+	for install, commands := range local.BenchReceipts {
+		outcomes := map[string]any{}
+		for id, receipt := range commands {
+			if receipt.Outcome != "" {
+				outcomes[id] = receipt.Outcome
+			}
+		}
+		if len(outcomes) > 0 {
+			receipts[install] = outcomes
+		}
+	}
+	if len(receipts) > 0 {
+		obj["bench_receipts"] = receipts
+	}
 	delete(obj, "acked_seq")
 	delete(obj, "assignments")
 

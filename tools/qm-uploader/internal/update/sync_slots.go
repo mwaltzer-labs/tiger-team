@@ -2,6 +2,7 @@ package update
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -49,25 +50,33 @@ func readGenerated(path string) ([]byte, error) {
 	return data, err
 }
 
-// Empty slots come first. Once the ring is full, replace its oldest export.
-func syncSlot(client string) (string, int64, error) {
-	var next string
-	var floor, oldest int64
-	for _, file := range syncFiles(client, nil, false) {
+type courierSlot struct {
+	number int
+	path   string
+	seq    int64
+}
+
+// Use empty slots first. Replace the oldest export when the ring is full.
+func courierRing(client string, files []inboxFile, visit func([]byte)) ([]courierSlot, int64, error) {
+	var slots []courierSlot
+	var floor int64
+	for index, file := range files {
 		if err := safeFolder(client, filepath.Dir(file.path), false); err != nil {
-			return "", 0, err
+			return nil, 0, err
 		}
 		data, err := readGenerated(file.path)
 		if err != nil {
-			return "", 0, err
+			return nil, 0, err
 		}
 		seq := calendar.FileSeq(data)
-		if next == "" || seq < oldest {
-			next, oldest = file.path, seq
+		if seq > 0 && visit != nil {
+			visit(data)
 		}
+		slots = append(slots, courierSlot{index + 1, file.path, seq})
 		floor = max(floor, seq)
 	}
-	return next, floor, nil
+	slices.SortStableFunc(slots, func(a, b courierSlot) int { return cmp.Compare(a.seq, b.seq) })
+	return slots, floor, nil
 }
 
 // PublishSync reserves the sequence under the client lock. The envelope is the
@@ -78,11 +87,11 @@ func PublishSync(client string, files map[string][]byte, reserve func(int64) ([]
 		return err
 	}
 	defer release()
-	next, floor, err := syncSlot(client)
+	slots, floor, err := courierRing(client, syncFiles(client, nil, false), nil)
 	if err != nil {
 		return err
 	}
-	if next == "" {
+	if len(slots) == 0 {
 		return errors.New("no sync slot is installed")
 	}
 	folder := filepath.Join(client, "Interface", "AddOns", addonFolder)
@@ -111,7 +120,12 @@ func PublishSync(client string, files map[string][]byte, reserve func(int64) ([]
 			writes = append(writes, slot)
 		}
 	}
-	writes = append(writes, inboxFile{next, envelope, 0o644})
+	writes = append(writes, inboxFile{slots[0].path, envelope, 0o644})
+	return replaceBatch(client, writes)
+}
+
+func replaceBatch(client string, writes []inboxFile) error {
+	var err error
 	old := make([][]byte, len(writes))
 	for idx, file := range writes {
 		old[idx], err = readGenerated(file.path)
@@ -153,6 +167,10 @@ func replaceGenerated(client string, file inboxFile) error {
 // ClearFeeds also clears interrupted addon swaps. A later recovery must not
 // restore the previous member's files. Continue after an unsafe path.
 func ClearFeeds(client string, placeholder []byte) (int64, error) {
+	return clearGenerated(client, placeholder, syncFiles, []string{"LockoutData.lua", "CoachData.lua", "LedgerData.lua", "BountyData.lua", "GuildBankData.lua", "StrategyData.lua", "CalendarData.lua"})
+}
+
+func clearGenerated(client string, placeholder []byte, list func(string, []byte, bool) []inboxFile, names []string) (int64, error) {
 	base := filepath.Join(client, "Interface")
 	if _, err := os.Lstat(client); errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -183,11 +201,11 @@ func ClearFeeds(client string, placeholder []byte) (int64, error) {
 			failed = append(failed, replaceGenerated(client, file))
 		}
 	}
-	for _, file := range syncFiles(client, placeholder, false) {
+	for _, file := range list(client, placeholder, false) {
 		clear(file, true)
 	}
 	for _, folder := range []string{filepath.Join("AddOns", addonFolder), InstallerSwap.Backup, InstallerSwap.Staged, UploaderSwap.Backup, UploaderSwap.Staged} {
-		for _, name := range []string{"LockoutData.lua", "CoachData.lua", "LedgerData.lua", "BountyData.lua", "GuildBankData.lua", "StrategyData.lua", "CalendarData.lua"} {
+		for _, name := range names {
 			clear(inboxFile{filepath.Join(base, folder, name), placeholder, 0o644}, false)
 		}
 	}
