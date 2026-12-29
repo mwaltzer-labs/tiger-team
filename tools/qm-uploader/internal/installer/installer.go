@@ -407,7 +407,7 @@ func (i *Installer) keepKey(key string, clients []string, withUploader bool) err
 	}
 	if previous.UpdateKey != "" && previous.UpdateKey != key {
 		// The calendar file and the courier slots hold signups and receipts of the old key.
-		if err := i.withdrawCalendar(targets); err != nil {
+		if err := i.withdrawCalendar(targets, false); err != nil {
 			return fmt.Errorf("could not clear the old calendar data: %w", err)
 		}
 	}

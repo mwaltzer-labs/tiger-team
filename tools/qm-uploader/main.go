@@ -179,7 +179,11 @@ func realMain(args []string) int {
 		if len(args) != 2 {
 			break
 		}
-		return report(memberCommand(ctx, a, args[1]), "Member settings saved. Run qm-uploader status to check sync.")
+		message := "Member settings saved. Run qm-uploader status to check sync."
+		if args[1] == "forget" {
+			message = "Member sync removed."
+		}
+		return report(memberCommand(ctx, a, args[1]), message)
 	case "orders":
 		cfg, cfgErr := a.Store.LoadConfig()
 		saved, keyErr := a.Store.LoadInstaller()
@@ -302,13 +306,13 @@ func interactive(ctx context.Context, a *app.App, opt app.SetupOptions, pause bo
 
 func memberCommand(ctx context.Context, a *app.App, command string) error {
 	i := memberInstaller(a)
-	release, err := i.Lock(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
 	switch command {
 	case "forget":
+		release, err := i.Lock(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
 		saved, err := i.Store.LoadInstaller()
 		if errors.Is(err, config.ErrNoKey) || (err == nil && !saved.WithUploader) {
 			return nil
@@ -318,11 +322,7 @@ func memberCommand(ctx context.Context, a *app.App, command string) error {
 		}
 		return i.Forget(ctx)
 	case "link", "enable":
-		cfg, err := a.Store.LoadConfig()
-		if err != nil {
-			return err
-		}
-		return i.LinkUploader(ctx, cfg, command == "enable")
+		return i.LinkUploader(ctx, command == "enable")
 	}
 	return errors.New("use qm-uploader member link, enable or forget")
 }

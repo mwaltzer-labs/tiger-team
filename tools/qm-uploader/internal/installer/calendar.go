@@ -454,8 +454,8 @@ func readRetry(w *watcher, now time.Time, failures int, err error) time.Time {
 
 // Older installers stored the sequence only in the game files. Save it before
 // a key or folder change clears them. A state error must never prevent cleanup.
-func (i *Installer) withdrawCalendar(clients []string) error {
-	if len(clients) == 0 {
+func (i *Installer) withdrawCalendar(clients []string, revoked bool) error {
+	if len(clients) == 0 && !revoked {
 		return nil
 	}
 	state, err := i.Store.LoadCalendarState()
@@ -465,7 +465,9 @@ func (i *Installer) withdrawCalendar(clients []string) error {
 			old, _ := readCalendarData(filepath.Join(wow.AddonDir(client), calendarDataFile))
 			state.Seq = max(state.Seq, calendarFloor(client, old))
 		}
-		if state.Seq > previous {
+		if revoked && (len(state.Snapshot) != 0 || state.Revision != "" || state.ReceiptsRevision != "") {
+			err = i.dropCalendarSnapshot(&state)
+		} else if state.Seq > previous {
 			err = i.Store.SaveCalendarState(state)
 		}
 	}

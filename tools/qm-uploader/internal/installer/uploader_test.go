@@ -32,7 +32,7 @@ func TestUploaderMemberLinkUsesBrowserAndDoesNotInstallASecondProgram(t *testing
 	if err := i.Store.SaveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := i.LinkUploader(t.Context(), cfg, false); err != nil {
+	if err := i.LinkUploader(t.Context(), false); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := i.Store.LoadInstaller()
@@ -69,6 +69,9 @@ func TestUploaderUsesTheMemberKeyForOneClientAndWithdrawsOn401(t *testing.T) {
 		return httputil.NewSingleHostReverseProxy(target)
 	}
 	scans, orders := proxy(s.url), proxy(p.s.url)
+	updates := newSite(t)
+	updates.version = "0.9.0"
+	updates.zip = addonZip(t, updates.version)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+testKey {
 			t.Error("incorrect member credential")
@@ -76,6 +79,8 @@ func TestUploaderUsesTheMemberKeyForOneClientAndWithdrawsOn401(t *testing.T) {
 			return
 		}
 		switch path := r.URL.Path; {
+		case path == "/api/addon/raider-latest", strings.HasPrefix(path, "/downloads/"):
+			updates.srv.Config.Handler.ServeHTTP(w, r)
 		case path == "/api/addon/strategies":
 			_, _ = w.Write([]byte(strategyBody(strategyRevision, "Kael")))
 		case strings.HasPrefix(path, "/api/addon/orders"), path == "/api/addon/calendar":
@@ -90,20 +95,20 @@ func TestUploaderUsesTheMemberKeyForOneClientAndWithdrawsOn401(t *testing.T) {
 	t.Cleanup(server.Close)
 	i.NewClient = func(key string) (*api.Client, error) { return api.New(server.URL, key, "test") }
 	pass := i.UploaderPass()
-	if err := pass(t.Context(), client, p.now); err != nil || len(s.sent()) != 0 {
+	if err := pass(t.Context(), client, p.now, false); err != nil || len(s.sent()) != 0 {
 		t.Fatal("used a standalone key without consent")
 	}
 	if err := i.Store.SaveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := i.LinkUploader(t.Context(), cfg, true); err != nil {
+	if err := i.LinkUploader(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}
-	if err := pass(t.Context(), t.TempDir(), p.now); err == nil || len(s.sent()) != 0 {
+	if err := pass(t.Context(), t.TempDir(), p.now, false); err == nil || len(s.sent()) != 0 {
 		t.Fatal("used a key for a different folder")
 	}
 	for n := range 3 {
-		if err := pass(t.Context(), client, p.now.Add(time.Duration(n)*sampleEvery)); err != nil {
+		if err := pass(t.Context(), client, p.now.Add(time.Duration(n)*sampleEvery), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,11 +122,17 @@ func TestUploaderUsesTheMemberKeyForOneClientAndWithdrawsOn401(t *testing.T) {
 		}
 	}
 	p.requirePayload("member link")
+	if updates.downloads.Load() != 0 {
+		t.Fatal("member sync duplicated the officer update")
+	}
+	if err := pass(t.Context(), client, p.now.Add(time.Minute), true); err != nil || updates.downloads.Load() != 1 {
+		t.Fatalf("active member missed the update after an officer refusal: %v", err)
+	}
 	if calendar, err := i.Store.LoadCalendarState(); err != nil || len(calendar.Snapshot) == 0 {
 		t.Fatal("no calendar snapshot before the refusal")
 	}
 	s.edit(func(s *craftServer) { s.status = 401 })
-	if err := pass(t.Context(), client, p.now.Add(time.Hour)); !api.IsRevoked(err) {
+	if err := pass(t.Context(), client, p.now.Add(time.Hour), false); !api.IsRevoked(err) {
 		t.Fatalf("401: %v", err)
 	}
 	requireCalendarFiles(t, client, "Deadmines", false)
@@ -159,6 +170,7 @@ func TestWatcherReportsRestartFailure(t *testing.T) {
 
 func TestMemberUpdatesAddonAfterOfficerRefusal(t *testing.T) {
 	s := newSite(t)
+	s.installerVersion = "0.9.0"
 	p := newPC(t, s)
 	i := p.installer
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -212,7 +224,7 @@ func TestEnableRefreshesMemberNotice(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.store.Notice(config.MemberNotice, "Run qm-installer install.")
-			if err := i.LinkUploader(t.Context(), cfg, true); err != nil {
+			if err := i.LinkUploader(t.Context(), true); err != nil {
 				t.Fatal(err)
 			}
 			msg, err := os.ReadFile(filepath.Join(p.store.Dir, config.MemberNotice))
@@ -274,7 +286,7 @@ func TestMemberGrantCannotMoveToAnotherClient(t *testing.T) {
 		}
 		return nil
 	}
-	if err := i.LinkUploader(t.Context(), cfg, false); err == nil {
+	if err := i.LinkUploader(t.Context(), false); err == nil {
 		t.Fatal("link ignored a folder change during grant")
 	}
 	if saved, err := p.store.LoadInstaller(); err != nil || saved.WithUploader || saved.WoWPath != p.client {

@@ -416,10 +416,10 @@ func (i *Installer) watchStep(ctx context.Context, w *watcher, now time.Time) (b
 	if saved.WithUploader {
 		return false, errUploaderOwnsSync
 	}
-	return i.watchSaved(ctx, w, now, saved)
+	return i.watchSaved(ctx, w, now, saved, true)
 }
 
-func (i *Installer) watchSaved(ctx context.Context, w *watcher, now time.Time, saved config.InstallerConfig) (bool, error) {
+func (i *Installer) watchSaved(ctx context.Context, w *watcher, now time.Time, saved config.InstallerConfig, updateAddon bool) (bool, error) {
 	defer w.endPass()
 	state := i.stateFor(saved.UpdateKey)
 	if w.key != state.KeyID || w.wowPath != saved.WoWPath {
@@ -473,11 +473,11 @@ func (i *Installer) watchSaved(ctx context.Context, w *watcher, now time.Time, s
 	}
 	full := !now.Before(w.nextRefresh)
 	var installErr error
-	if full && saved.WithUploader {
+	if full && !updateAddon {
 		i.ensureSlots(w.clients)
 		w.nextRefresh = refreshTime(now)
 	}
-	if full && !saved.WithUploader {
+	if full && updateAddon {
 		started := time.Now()
 		outcome, err := i.apply(ctx, c, w.clients)
 		received := now.Add(time.Since(started))
@@ -590,7 +590,7 @@ func (i *Installer) syncMemberOrders(ctx context.Context, c *api.Client, w *watc
 				i.memberRefused()
 			}
 			// The calendar holds signups and receipts of the member, so it goes at once.
-			err = errors.Join(err, i.withdrawCalendar(w.clients))
+			err = errors.Join(err, i.withdrawCalendar(w.clients, true))
 		}
 	}
 	if changed || err != nil {

@@ -17,12 +17,13 @@ import (
 const maxBackoff = 10 * time.Minute
 
 type runState struct {
-	prev      map[string]fileSig // signature at the last poll
-	synced    map[string]fileSig // signature at the last good sync
-	nextFull  time.Time          // when the next full refresh is due
-	retryAt   time.Time
-	failures  int
-	updateErr error
+	prev           map[string]fileSig // signature at the last poll
+	synced         map[string]fileSig // signature at the last good sync
+	nextFull       time.Time          // when the next full refresh is due
+	retryAt        time.Time
+	failures       int
+	updateErr      error
+	officerRefused bool
 
 	recap     syncer.Recap // follows the combat log; its errors go to the log file only
 	recapErr  string       // the last error that the log file got, so one fault is not logged on each tick
@@ -128,7 +129,7 @@ func (a *App) tick(ctx context.Context, rs *runState, refresh time.Duration) (re
 
 		if a.MemberPass != nil && result != ErrRestart && ctx.Err() == nil {
 			var memberErr error
-			if err := a.MemberPass(ctx, cfg.WoWPath, a.now()); err != nil {
+			if err := a.MemberPass(ctx, cfg.WoWPath, a.now(), rs.officerRefused); err != nil {
 				memberErr = errors.New("run qm-uploader status for details")
 			}
 			a.logSyncError(&rs.memberErr, "member sync", memberErr)
@@ -184,7 +185,8 @@ func (a *App) tick(ctx context.Context, rs *runState, refresh time.Duration) (re
 		if restart {
 			return ErrRestart
 		}
-		if api.IsRevoked(updateErr) {
+		rs.officerRefused = api.IsRevoked(updateErr)
+		if rs.officerRefused {
 			rs.nextFull = now.Add(refresh)
 			rs.retryAt = rs.nextFull
 			return nil
@@ -209,6 +211,7 @@ func (a *App) tick(ctx context.Context, rs *runState, refresh time.Duration) (re
 
 	switch {
 	case err == nil:
+		rs.officerRefused = false
 		a.MarkSynced(sent, rs.updateErr)
 
 		rs.failures = 0
@@ -217,6 +220,7 @@ func (a *App) tick(ctx context.Context, rs *runState, refresh time.Duration) (re
 			rs.nextFull = now.Add(refresh)
 		}
 	case api.IsPermanent(err):
+		rs.officerRefused = api.IsRevoked(err)
 		a.RecordSyncFailure(err)
 		rs.nextFull = now.Add(refresh)
 		rs.retryAt = rs.nextFull

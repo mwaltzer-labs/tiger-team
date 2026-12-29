@@ -844,7 +844,7 @@ func TestMemberPassSharesTheInstallerLockAndSavesDoNotDelayRefresh(t *testing.T)
 	rs := &runState{synced: map[string]fileSig{}}
 	now := time.Now()
 	checks := 0
-	r.app.MemberPass = func(ctx context.Context, path string, _ time.Time) error {
+	r.app.MemberPass = func(ctx context.Context, path string, _ time.Time, _ bool) error {
 		checks++
 		if path != r.client {
 			t.Fatal("wrong WoW folder")

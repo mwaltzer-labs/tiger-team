@@ -17,11 +17,26 @@ import (
 
 // errNotBound means that the work order import has no binding for this member
 // key. The member binds one account save first.
-var errNotBound = errors.New("the work order import is not bound. Run: qm-installer orders bind INSTALL_ID")
+var errNotBound = errors.New("the work order import is not bound")
 
 // errOrdersRevoked means that the server refused the member key. The import has
 // ended: it binds nothing and exports nothing until a new key replaces the key.
-var errOrdersRevoked = errors.New("the server refused the key, so the work order import has ended. Run: qm-installer install")
+var errOrdersRevoked = errors.New("the server refused the key, so the work order import has ended")
+
+func ordersRefused(saved config.InstallerConfig) error {
+	if saved.WithUploader {
+		return fmt.Errorf("%w. Run qm-uploader member link", errOrdersRevoked)
+	}
+	return fmt.Errorf("%w. Run qm-installer install", errOrdersRevoked)
+}
+
+func bindHelp(saved config.InstallerConfig, cause error) error {
+	program := "qm-installer"
+	if saved.WithUploader {
+		program = "qm-uploader"
+	}
+	return fmt.Errorf("%w. Run %s orders bind INSTALL_ID", cause, program)
+}
 
 // BindOrders binds the work order import to the one account save that holds
 // installID, and prints the pairing text and nothing else. A repeat for the
@@ -52,7 +67,7 @@ func (i *Installer) BindOrders(ctx context.Context, installID string) error {
 		return err
 	}
 	if i.stateFor(saved.UpdateKey).Suspended {
-		return errOrdersRevoked
+		return ordersRefused(saved)
 	}
 	account, err := i.boundAccount(ctx, saved, installID)
 	if err != nil {
@@ -64,7 +79,7 @@ func (i *Installer) BindOrders(ctx context.Context, installID string) error {
 		return err
 	}
 	if state.Suspended {
-		return errOrdersRevoked
+		return ordersRefused(saved)
 	}
 	binding := state.Binding
 	switch {
@@ -119,14 +134,14 @@ func (i *Installer) ExportOrders() error {
 	// A key that the server refused ends the import: the document of the last
 	// snapshot is not printed any more.
 	if state.Suspended || i.stateFor(saved.UpdateKey).Suspended {
-		return errOrdersRevoked
+		return ordersRefused(saved)
 	}
 	binding := state.Binding
 	if binding == nil || binding.KeyID != keyID(saved.UpdateKey) {
-		return errNotBound
+		return bindHelp(saved, errNotBound)
 	}
 	if !orders.ValidInstallID(binding.InstallID) || !wireBindingID.MatchString(binding.BindingID) {
-		return errors.New("the saved work order binding is not valid. Run: qm-installer orders bind INSTALL_ID")
+		return bindHelp(saved, errors.New("the saved work order binding is not valid"))
 	}
 	fmt.Fprint(i.Out, resultsDocument(state, binding))
 	return nil

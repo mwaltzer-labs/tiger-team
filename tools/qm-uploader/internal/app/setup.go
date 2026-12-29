@@ -492,7 +492,8 @@ func (a *App) Relaunch(exe string) error {
 		err = a.waitForUploader()
 	}
 	if err != nil {
-		a.RecordSyncFailure(errors.New("The uploader did not restart after the update. Run qm-uploader install."))
+		const notice = "The uploader did not restart after the update. Run qm-uploader install."
+		a.recordFailure(errors.New(notice), notice)
 	}
 	return err
 }

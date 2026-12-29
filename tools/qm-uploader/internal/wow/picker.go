@@ -16,9 +16,7 @@ func DesktopPicker() func() (string, error) {
 	if runtime.GOOS == "darwin" {
 		return ChooseMacFolder
 	}
-	info, err := os.Stdin.Stat()
-	null, _ := os.Stat(os.DevNull)
-	if err == nil && info.Mode()&os.ModeCharDevice != 0 && !os.SameFile(info, null) {
+	if terminalInput() {
 		return nil
 	}
 	return func() (string, error) { return chooseDesktop(runtime.GOOS) }

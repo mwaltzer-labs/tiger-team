@@ -104,7 +104,7 @@ func (i *Installer) withdrawOrders(clients []string, now time.Time) (config.Orde
 	}
 	clearErr := i.clearOrderWithdrawals(clients, &state, withdrawalOf(&state), err == nil)
 	// CalendarData.lua holds signups and receipts of the member, so it goes with the orders.
-	return state, errors.Join(err, clearErr, i.withdrawCalendar(clients))
+	return state, errors.Join(err, clearErr, i.withdrawCalendar(clients, true))
 }
 
 // clearOrderWithdrawals retries a wildcard withdrawal if cleanup finds a
@@ -185,7 +185,7 @@ func (i *Installer) clearPreviousInboxes(saved config.InstallerConfig, current [
 		}
 	}
 	// CalendarData.lua and the courier slots of the abandoned folder hold signups and receipts too.
-	return errors.Join(clearInboxes(left, "", "", withdrawalOf(&state)), i.withdrawCalendar(left))
+	return errors.Join(clearInboxes(left, "", "", withdrawalOf(&state)), i.withdrawCalendar(left, false))
 }
 
 // keepEpochFloor is the last step of forget. The private state goes, and only

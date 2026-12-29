@@ -35,7 +35,7 @@ type App struct {
 	Now     func() time.Time
 
 	// MemberPass runs with the installer lock held. It has its own credential.
-	MemberPass func(context.Context, string, time.Time) error
+	MemberPass func(ctx context.Context, path string, now time.Time, officerRefused bool) error
 
 	// NewClient makes the API client. Tests replace it.
 	NewClient func(cfg config.Config) (*api.Client, error)
@@ -77,16 +77,18 @@ func (a *App) NewClientFor(cfg config.Config) (*api.Client, error) {
 }
 
 func (a *App) RecordSyncFailure(err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return
 	}
-
 	if api.IsRevoked(err) {
-		err = errors.New(relinkHelp)
-		a.Store.Notice(config.OfficerNotice, relinkHelp)
-	} else {
-		a.Store.Notice(config.OfficerNotice, "Officer sync failed. Run qm-uploader status for details.")
+		a.recordFailure(errors.New(relinkHelp), relinkHelp)
+		return
 	}
+	a.recordFailure(err, "Officer sync failed. Run qm-uploader status for details.")
+}
+
+func (a *App) recordFailure(err error, notice string) {
+	a.Store.Notice(config.OfficerNotice, notice)
 	a.Log.Printf("error: %v", err)
 
 	_ = a.Store.UpdateState(func(s *config.State) {
@@ -274,7 +276,7 @@ func (a *App) MarkSynced(sent int, updateErr error) {
 	a.Log.Printf("sync ok: %d events sent", sent)
 }
 
-const relinkHelp = "This PC is not allowed to sync any more. Link it again: run qm-uploader link, and click Link this PC in the page that opens. (Without a browser, get a code with /officer addon link and run qm-uploader link CODE.)"
+const relinkHelp = "Officer sync stopped. Run qm-uploader link and click Link this PC. Without a browser, get a code with /officer addon link and run qm-uploader link CODE. If you are no longer an officer, run qm-installer install."
 
 // Status writes the status report. It never prints the token.
 func (a *App) Status(out interface{ Write([]byte) (int, error) }, running bool) {

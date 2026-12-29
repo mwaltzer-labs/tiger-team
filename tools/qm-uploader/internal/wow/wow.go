@@ -112,6 +112,7 @@ func DefaultRoots(env Env) []string {
 			".local/share/lutris/prefixes/*", ".var/app/net.lutris.Lutris/data/lutris/prefixes/*",
 			".local/share/bottles/bottles/*", ".var/app/com.usebottles.bottles/data/bottles/bottles/*",
 			".var/app/com.heroicgameslauncher.hgl/config/heroic/Prefixes/*",
+			".var/app/com.heroicgameslauncher.hgl/config/heroic/Prefixes/*/*",
 		} {
 			prefix(filepath.Join(env.Home, base))
 		}
