@@ -4,7 +4,7 @@ import {
   isJavaScriptScriptType,
   scanSourceFileComments,
   type AstroScriptBlock,
-} from "../shared/markup-scanner.ts";
+} from "./markup-scanner.ts";
 import {
   classifyLayer,
   classifyWorkspace,
@@ -788,19 +788,30 @@ function createRequireMatcher(sourceFile: ts.SourceFile): RequireMatcher {
   };
 }
 
+const noopRequireScope: LexicalScope = { parent: null, kind: "function", bindings: new Map() };
+
+const noopRequireMatcher: RequireMatcher = {
+  isRequireCallee: () => false,
+  scopeOf: () => noopRequireScope,
+};
+
 function analyzeBlock(
   path: string,
   block: AstroScriptBlock,
   lineOffset: number,
   isProduction: boolean,
   isTest: boolean,
-  runSyntaxChecks: boolean,
 ) {
   const virtualFileName = path.endsWith(".astro") ? `${path}${block.tsx ? ".tsx" : ".ts"}` : path;
   const sourceFile = ts.createSourceFile(virtualFileName, block.code, ts.ScriptTarget.Latest, true);
-  const comments = runSyntaxChecks ? scanComments(sourceFile, block.code, lineOffset) : [];
-  const bypasses = runSyntaxChecks ? extractBypassDirectives(comments) : [];
-  const { isRequireCallee, scopeOf } = createRequireMatcher(sourceFile);
+  const comments = scanComments(sourceFile, block.code, lineOffset);
+  const bypasses = extractBypassDirectives(comments);
+
+  const { isRequireCallee, scopeOf } =
+    block.code.includes("require") || block.code.includes("createRequire") || block.code.includes("\\u")
+      ? createRequireMatcher(sourceFile)
+      : noopRequireMatcher;
+
   const imports: ImportReference[] = [];
   const typeEscapes: TypeEscape[] = [];
   const toolLiterals: number[] = [];
@@ -848,7 +859,6 @@ function analyzeBlock(
                 bodyLineOffset,
                 isProduction,
                 isTest,
-                runSyntaxChecks,
               );
 
               imports.push(...nested.imports);
@@ -908,13 +918,13 @@ function analyzeBlock(
       }
     }
 
-    if (runSyntaxChecks && (isProduction || isTest) && ts.isNonNullExpression(node)) {
+    if ((isProduction || isTest) && ts.isNonNullExpression(node)) {
       typeEscapes.push({
         kind: "non-null",
         line: lineOf(node),
         detail: `Non-null assertion \`${node.getText(sourceFile)}\` bypasses nullability checks.`,
       });
-    } else if (runSyntaxChecks && isProduction) {
+    } else if (isProduction) {
       if (node.kind === ts.SyntaxKind.AnyKeyword) {
         typeEscapes.push({
           kind: "any",
@@ -959,15 +969,14 @@ function analyzeBlock(
   return { imports, bypasses, typeEscapes, toolLiterals, objectSchemas, runtimeCalls };
 }
 
-function analyzeSourceWithMode(input: SourceInput, astroOnlySyntaxChecks: boolean): AnalyzedModule {
+export function analyzeSource(input: SourceInput): AnalyzedModule {
   const path = normalizeRepoPath(input.path);
   const layer = classifyLayer(path);
   const isProduction = isProductionLayer(layer);
-  const runSyntaxChecks = !(astroOnlySyntaxChecks && !path.endsWith(".astro"));
   const blocks = path.endsWith(".astro") ? extractAstroScriptBlocks(input.content) : [{ code: input.content, start: 0, browser: layer === "site-client" }];
 
   const results = blocks.map(block => analyzeBlock(
-    path, block, input.content.slice(0, block.start).split("\n").length - 1, isProduction, layer === "test", runSyntaxChecks,
+    path, block, input.content.slice(0, block.start).split("\n").length - 1, isProduction, layer === "test",
   ));
 
   return {
@@ -984,10 +993,4 @@ function analyzeSourceWithMode(input: SourceInput, astroOnlySyntaxChecks: boolea
   };
 }
 
-export function analyzeSource(input: SourceInput): AnalyzedModule {
-  return analyzeSourceWithMode(input, false);
-}
-
-export function analyzeRepoSource(input: SourceInput): AnalyzedModule {
-  return analyzeSourceWithMode(input, true);
-}
+export const analyzeRepoSource = analyzeSource;

@@ -1,6 +1,6 @@
 import type { Context, Definition, ESTree, Scope, Variable } from "@oxlint/plugins";
 
-import { findVariable, importSpecifierName } from "./rule-helpers.ts";
+import { importSpecifierName } from "./rule-helpers.ts";
 
 export interface ImportIdentity {
   readonly module: string;
@@ -40,6 +40,76 @@ export interface ImportIdentityContext {
 export const isStableVariable = (variable: Variable): boolean =>
   variable.references.every((reference) => !reference.isWrite() || reference.init);
 
+const isAmbientModuleAncestor = (node: ESTree.Node): boolean => {
+  for (
+    let current: ESTree.Node | null | undefined = node.parent;
+    current !== null && current !== undefined;
+    current = current.parent
+  ) {
+    if (
+      current.type === "TSModuleDeclaration" &&
+      (current.declare === true || current.global === true)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+export const isTypeOnlyDefinition = (definition: Definition): boolean => {
+  if (
+    definition.node.type === "TSInterfaceDeclaration" ||
+    definition.node.type === "TSTypeAliasDeclaration" ||
+    definition.node.type === "TSTypeParameter" ||
+    definition.node.type === "TSDeclareFunction"
+  ) {
+    return true;
+  }
+
+  if (definition.type === "ImportBinding") {
+    const { parent } = definition.node;
+
+    if (
+      parent?.type === "ImportDeclaration" &&
+      (parent.importKind === "type" ||
+        (definition.node.type === "ImportSpecifier" &&
+          definition.node.importKind === "type"))
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    definition.node.type === "VariableDeclarator" &&
+    definition.node.parent?.type === "VariableDeclaration" &&
+    definition.node.parent.declare === true
+  ) {
+    return true;
+  }
+
+  if ("declare" in definition.node && definition.node.declare === true) {
+    return true;
+  }
+
+  return isAmbientModuleAncestor(definition.node);
+};
+
+const valueDefinitions = (variable: Variable): readonly Definition[] =>
+  variable.defs.filter((definition) => !isTypeOnlyDefinition(definition));
+
+const findValueVariable = (scope: Scope | null, name: string): Variable | null => {
+  for (let current = scope; current !== null; current = current.upper) {
+    const variable = current.set.get(name);
+
+    if (variable !== undefined && valueDefinitions(variable).length > 0) {
+      return variable;
+    }
+  }
+
+  return null;
+};
+
 export const createImportIdentityContext = (
   options: ImportIdentityOptions,
 ): ImportIdentityContext => {
@@ -72,13 +142,13 @@ export const createImportIdentityContext = (
     visited = new Set<Definition["node"]>(),
   ): boolean => {
     const requireBinding = (name: string, bindingScope: Scope | null): boolean => {
-      const variable = findVariable(bindingScope, name);
+      const variable = findValueVariable(bindingScope, name);
 
       if (variable === null) {
         return name === "require";
       }
 
-      const [definition] = variable.defs;
+      const [definition] = valueDefinitions(variable);
 
       if (
         definition?.type !== "Variable" ||
@@ -100,7 +170,7 @@ export const createImportIdentityContext = (
         return (
           initializer.type === "Identifier" &&
           initializer.name === "module" &&
-          findVariable(declarationScope, "module") === null &&
+          findValueVariable(declarationScope, "module") === null &&
           definition.node.id.properties.some(
             (property) =>
               property.type === "Property" &&
@@ -129,7 +199,7 @@ export const createImportIdentityContext = (
         options.readPropertyName(target) === "require" &&
         target.object.type === "Identifier" &&
         target.object.name === "module" &&
-        findVariable(candidateScope, "module") === null
+        findValueVariable(candidateScope, "module") === null
       );
     }
 
@@ -219,7 +289,7 @@ export const createImportIdentityContext = (
       name: string,
       variable: Variable,
     ): ImportIdentity | null => {
-      const [definition] = variable.defs;
+      const [definition] = valueDefinitions(variable);
 
       if (definition === undefined || seen.has(definition.node)) {
         return null;
@@ -261,7 +331,7 @@ export const createImportIdentityContext = (
     const value = options.unwrapExpression(expression);
 
     if (value.type === "Identifier") {
-      const variable = findVariable(scope, value.name);
+      const variable = findValueVariable(scope, value.name);
 
       return variable === null ? null : importIdentityForVariable(value.name, variable);
     }

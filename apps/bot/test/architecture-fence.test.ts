@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Option } from "effect";
 import { parseBaselineText } from "../../../tools/oxlint/tiger/config.ts";
-import { analyzeSource } from "../../../tools/architecture/analyzer.ts";
+import { analyzeRepoSource, analyzeSource } from "../../../tools/architecture/analyzer.ts";
 import { runArchitectureCheck, runCli } from "../../../tools/architecture/check.ts";
 import { FENCE_RULE_IDS, type FenceRuleId, type FenceViolation, type SourceInput } from "../../../tools/architecture/model.ts";
 import { evaluateFence } from "../../../tools/architecture/rules.ts";
@@ -27,6 +27,56 @@ it("checks capability code for type escapes and runtime imports", () => {
   const violations = checkSynthetic([{ path: "packages/capability/src/unsafe.ts", content: 'import { readFile } from "node:fs";\nexport const value: any = readFile!;' }]);
 
   assert.deepEqual(violations.map(item => item.rule).sort(), ["no-untracked-type-escape", "no-untracked-type-escape", "workspace-boundary"]);
+});
+
+it("analyzeRepoSource enforces SAFETY substantive reasons, Oxlint-ignored files, and JSX script bodies", () => {
+  const placeholderSafety = evaluateFence([
+    analyzeRepoSource({
+      path: "apps/bot/src/placeholder-safety.ts",
+      content: "// SAFETY: TODO\nexport const value = (1 as unknown) as string;\n",
+    }),
+  ]);
+
+  assert.ok(
+    placeholderSafety.some(item => item.rule === "no-untracked-type-escape"),
+    `Expected placeholder SAFETY comment to fail, got: ${JSON.stringify(placeholderSafety)}`,
+  );
+
+  const singlePlaceholderSafety = evaluateFence([
+    analyzeRepoSource({
+      path: "apps/bot/src/single-placeholder-safety.ts",
+      content: "// SAFETY: TODO\nexport const value = 1 as number;\n",
+    }),
+  ]);
+
+  assert.ok(
+    singlePlaceholderSafety.some(item => item.rule === "no-untracked-type-escape" && item.message.includes("SAFETY:")),
+    `Expected single assertion with // SAFETY: TODO to fail, got: ${JSON.stringify(singlePlaceholderSafety)}`,
+  );
+
+  const oxlintIgnored = evaluateFence([
+    analyzeRepoSource({
+      path: "tools/oxlint/tiger/oxlint-plugin-p.ts",
+      content: "// @ts-ignore\nexport const ignored = 1;\n",
+    }),
+  ]);
+
+  assert.ok(
+    oxlintIgnored.some(item => item.rule === "explicit-bypass-reason"),
+    `Expected @ts-ignore in Oxlint-ignored file to fail, got: ${JSON.stringify(oxlintIgnored)}`,
+  );
+
+  const jsxScript = evaluateFence([
+    analyzeRepoSource({
+      path: "apps/site/src/components/InlineScript.tsx",
+      content: "export const InlineScript = () => <script>const x: any = 1; const y = value!;</script>;\n",
+    }),
+  ]);
+
+  const jsxTypeEscapes = jsxScript.filter(item => item.rule === "no-untracked-type-escape");
+  assert.equal(jsxTypeEscapes.length, 2, `Expected both any and non-null in JSX <script> to fail, got: ${JSON.stringify(jsxScript)}`);
+  assert.ok(jsxTypeEscapes.some(item => item.message.includes("any")));
+  assert.ok(jsxTypeEscapes.some(item => item.message.includes("Non-null")));
 });
 
 it("rejects every architecture violation in the repository", () => {

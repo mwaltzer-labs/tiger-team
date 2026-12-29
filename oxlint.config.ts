@@ -22,6 +22,7 @@ export default defineConfig({
   jsPlugins: [
     { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },
     { name: "anti-slop-effect", specifier: "./tools/oxlint/anti-slop/effect/index.ts" },
+    { name: "shadcn", specifier: "@shadcn/lint" },
     { name: "xstate-effect", specifier: "@xstate/effect/oxlint" },
     ...tigerJsPlugins,
   ],
@@ -29,6 +30,12 @@ export default defineConfig({
   rules: {
     "no-self-compare": "error",
     "oxc/no-accumulating-spread": "error",
+    "shadcn/no-raw-colors": "error",
+    "shadcn/no-arbitrary-values": "error",
+    "shadcn/no-inline-styles": "error",
+    "shadcn/no-unknown-classes": "error",
+    "shadcn/require-static-classes": "error",
+    "shadcn/no-restyle": "error",
     "typescript/ban-ts-comment": "error",
     "typescript/no-explicit-any": "error",
     "typescript/no-non-null-assertion": "error",

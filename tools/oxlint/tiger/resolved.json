@@ -240,6 +240,10 @@
         "specifier": "./tools/oxlint/tiger/oxlint-plugin-no-comments.ts"
       },
       {
+        "name": "shadcn",
+        "specifier": "@shadcn/lint"
+      },
+      {
         "name": "tiger-boundaries",
         "specifier": "./tools/oxlint/tiger/oxlint-plugin-boundaries.ts"
       },
@@ -334,9 +338,16 @@
       "no-comments/no-comments": "error",
       "no-self-compare": "error",
       "oxc/no-accumulating-spread": "error",
+      "shadcn/no-arbitrary-values": "error",
+      "shadcn/no-inline-styles": "error",
+      "shadcn/no-raw-colors": "error",
+      "shadcn/no-restyle": "error",
+      "shadcn/no-unknown-classes": "error",
+      "shadcn/require-static-classes": "error",
       "tiger-boundaries/no-browser-globals-on-server": "error",
       "tiger-boundaries/no-core-adapters": "error",
       "tiger-boundaries/no-cross-layer-imports": "error",
+      "tiger-boundaries/no-devtools-in-production": "error",
       "tiger-boundaries/no-hand-rolled-surface": "error",
       "tiger-d1/no-d1-outside-store": "error",
       "tiger-debt/debt-ledger": "error",
@@ -357,6 +368,7 @@
       "tiger-patterns/contract-binding-matches-name": "error",
       "tiger-patterns/effect-try-needs-catch": "error",
       "tiger-patterns/effect-ui-view-boundaries": "error",
+      "tiger-patterns/flag-removal-date": "error",
       "tiger-patterns/hoist-schema-compile": "error",
       "tiger-patterns/no-hand-rolled-hex": "error",
       "tiger-patterns/no-module-level-mutable-state": "error",

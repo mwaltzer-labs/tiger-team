@@ -8,7 +8,7 @@ import {
   scanTsComments,
   withoutComments,
   type SourceComment,
-} from "../../shared/markup-scanner.ts";
+} from "../../architecture/markup-scanner.ts";
 import { isTigerVendoredFile } from "./config.ts";
 
 export type SuppressionKind = "added" | "broadened";

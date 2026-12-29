@@ -31,14 +31,13 @@ Copied on 2026-12-17 from the pinned upstream snapshot:
   - Restricted scoped workspace lookup in `normalizeWorkspacePath` to `@tiger/*` and recognized reserved Rat Stack workspace names (`cli`, `infra`, `web` under `apps/`; `auth`, `capability`, `devtools` under `packages/`) in addition to directories present on disk.
   - Removed the upstream-only `packages/events/basin` check and the site cartridge seam checks (`code-mode`, `crash`, `events`, `flags`, `workshop`) from `no-cross-layer-imports`. Kept `packageApp`, `capabilityDomain`, and `infraOwner`.
   - Removed `no-code-snippets-in-runtime` because Tiger Team does not use `packages/code-snippets`, `packages/og`, `shiki`, `@shikijs/*`, `satori`, or `@resvg/resvg-js`.
-  - Removed `no-devtools-in-production` because Tiger Team has no `packages/devtools`, `packages/auth/devtools`, `apps/cli`, or `apps/*/src/dev` directories.
   - Updated `@rat-stack/*` and adapter examples in diagnostic messages to `@tiger/*` and Tiger Team paths.
 - `oxlint-plugin-patterns.ts`:
   - Set `repoRoot` to `../../..`.
   - Removed the imports of absent upstream files `source-regex-policy.ts` and `landmines/finding.ts`. Inlined the `<what>. <why>. Fix: <step>.` `budgetMessage` helper for `hoist-schema-compile`.
   - Removed `audited-content-regex` because it depends on the absent `source-regex-policy.ts` policy file and upstream `.svx` pipeline.
   - Removed `learn-snippet-idiom` because it matches only the absent `.brain/data/learn-cards/` directory.
-  - Removed `flag-removal-date` because Tiger Team does not use `@tiger/flags`, `@tiger/core/flags`, or `defineFlag`.
+  - Updated `flagModules` to `@tiger/core/flags` and `@tiger/flags`.
   - Updated `isCapabilityWatcherModule` and its message from `@rat-stack/capability` to `@tiger/capability`.
   - Adapted `contract-binding-matches-name` to match `defineContract` from `@tiger/capability` or `apps/bot/src/capabilities/contract.ts`, accepting either a leading string literal or an object literal with a static `name` property.
   - Updated `effect-ui-view-boundaries` to match Tiger Team's `apps/site/src/(?:client|features|scripts)/` view directories in addition to `apps/web/src/(?:client|features)/`.
@@ -53,8 +52,6 @@ Copied on 2026-12-17 from the pinned upstream snapshot:
 - `rat-stack-patterns/audited-content-regex`: omitted; depends on absent `source-regex-policy.ts`.
 - `rat-stack-patterns/learn-snippet-idiom`: omitted; targets absent `.brain/data/learn-cards/`.
 - `rat-stack-boundaries/no-code-snippets-in-runtime`: omitted; targets absent `code-snippets`, `og`, `shiki`, `satori`, and `@resvg/resvg-js`.
-- `rat-stack-boundaries/no-devtools-in-production`: omitted; targets absent `packages/devtools`, `packages/auth/devtools`, `apps/cli`, and `apps/*/src/dev`.
-- `rat-stack-patterns/flag-removal-date`: omitted; targets absent `@tiger/flags`, `@tiger/core/flags`, and `defineFlag`.
 - `ultracite/oxlint/core` and `landmines/*`: not part of this vendored set. [The anti-slop record](../anti-slop/UPSTREAM.md) owns the `anti-slop/*` and `anti-slop-effect/*` rules.
 
 ## Updates and rollback

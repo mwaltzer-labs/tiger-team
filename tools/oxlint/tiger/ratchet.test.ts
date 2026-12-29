@@ -391,8 +391,9 @@ describe("ratchet", { concurrency: 6 }, () => {
       writeFileSync(legacy, "// first\nexport const a = 1;\n\n// second\nexport const b = 2;\n\n// third\nexport const c = 3;\n");
       writeFileSync(clean, "// new comment\nexport const ok = true;\n");
 
-      const [rose, directNewViolation] = await Promise.all([
+      const [rose, scopedRegression, directNewViolation] = await Promise.all([
         runCli(["--update", ...baseArgs], fixtureRoot),
+        runCli([...baseArgs, legacy], fixtureRoot),
         spawnAsync(oxlintBin, ["--threads", "1", "--config", configPath, "--deny-warnings", clean], { cwd: fixtureRoot }),
       ]);
 
@@ -400,9 +401,16 @@ describe("ratchet", { concurrency: 6 }, () => {
       assert.match(rose.stderr, /apps\/bot\/src\/legacy\.ts: 2 -> 3/);
       assert.match(rose.stderr, /apps\/bot\/src\/clean\.ts: 0 -> 1/);
       assert.equal(readFileSync(baselinePath, "utf8"), initialBaseline);
+      assert.equal(scopedRegression.exitCode, 1);
+      assert.match(scopedRegression.stderr, /apps\/bot\/src\/legacy\.ts: 2 -> 3/);
       assert.equal(directNewViolation.status, 1);
 
       writeFileSync(legacy, "// first\nexport const a = 1;\n");
+      const mixedUpdate = await runCli(["--update", ...baseArgs], fixtureRoot);
+      assert.equal(mixedUpdate.exitCode, 1);
+      assert.match(mixedUpdate.stderr, /apps\/bot\/src\/clean\.ts: 0 -> 1/);
+      assert.equal(readFileSync(baselinePath, "utf8"), initialBaseline);
+
       writeFileSync(clean, "export const ok = true;\n");
 
       const [stale, scopedClean] = await Promise.all([
@@ -418,6 +426,11 @@ describe("ratchet", { concurrency: 6 }, () => {
       const lowered = await runCli(["--update", ...baseArgs], fixtureRoot);
       assert.equal(lowered.exitCode, 0, lowered.stderr);
       assert.match(readFileSync(baselinePath, "utf8"), /"apps\/bot\/src\/legacy\.ts": 1/);
+
+      writeFileSync(legacy, "export const a = 1;\n");
+      const loweredToZero = await runCli(["--update", ...baseArgs, legacy], fixtureRoot);
+      assert.equal(loweredToZero.exitCode, 0, loweredToZero.stderr);
+      assert.doesNotMatch(readFileSync(baselinePath, "utf8"), /legacy\.ts/);
 
       writeFileSync(clean, "export const xs = [1].filter((n) => n > 0).map((n) => n);\n");
       const unratcheted = await runCli(baseArgs, fixtureRoot);
@@ -1029,6 +1042,41 @@ describe("ratchet", { concurrency: 6 }, () => {
       const droppedScope = await runCli(baseArgs, fixtureRoot);
       assert.equal(droppedScope.exitCode, 2, droppedScope.stderr);
       assert.ok(droppedScope.stderr.includes(featureRule));
+
+      const earlyExitConfigPath = path.join(fixtureRoot, "early-exit.oxlint.config.ts");
+      writeFileSync(earlyExitConfigPath, "process.exit(0);\nexport default { rules: {} };\n");
+      const earlyExit = await runCli(["--threads", "1", "--root", fixtureRoot, "--config", earlyExitConfigPath, "--baseline", baselinePath], fixtureRoot);
+      assert.equal(earlyExit.exitCode, 2, earlyExit.stderr);
+
+      const shadowedDefaultConfigPath = path.join(fixtureRoot, "shadowed-default.oxlint.config.ts");
+
+      writeFileSync(
+        shadowedDefaultConfigPath,
+        [
+          `export const rules = ${JSON.stringify(baseConfig.rules)};`,
+          `export const overrides = ${JSON.stringify(baseConfig.overrides)};`,
+          `export default { rules: { ...rules, "tiger-debt/debt-ledger": "off" }, overrides };`,
+          "",
+        ].join("\n"),
+      );
+
+      const shadowedDefault = await runCli(["--threads", "1", "--root", fixtureRoot, "--config", shadowedDefaultConfigPath, "--baseline", baselinePath], fixtureRoot);
+      assert.equal(shadowedDefault.exitCode, 2, shadowedDefault.stderr);
+      assert.ok(shadowedDefault.stderr.includes("tiger-debt/debt-ledger"), shadowedDefault.stderr);
+
+      const namedOnlyConfigPath = path.join(fixtureRoot, "named-only.oxlint.config.ts");
+
+      writeFileSync(
+        namedOnlyConfigPath,
+        [
+          `export const rules = ${JSON.stringify(baseConfig.rules)};`,
+          `export const overrides = ${JSON.stringify(baseConfig.overrides)};`,
+          "",
+        ].join("\n"),
+      );
+
+      const namedOnly = await runCli(["--threads", "1", "--root", fixtureRoot, "--config", namedOnlyConfigPath, "--baseline", baselinePath], fixtureRoot);
+      assert.equal(namedOnly.exitCode, 2, namedOnly.stderr);
     } finally {
       rmSync(fixtureRoot, { force: true, recursive: true });
     }

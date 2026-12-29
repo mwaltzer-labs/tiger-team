@@ -369,10 +369,24 @@ test("tiger-boundaries plugin enforces all ported boundary rules", () => {
           code: "import { z } from 'zod'; export const s = z.string();",
           filename: repoFile("apps/bot/src/adapter.ts"),
         },
+        {
+          code: "const module = { require: (specifier: string) => specifier }; export const r = module.require('node:fs');",
+          filename: repoFile("packages/core/src/domain.ts"),
+        },
       ],
       invalid: [
         {
           code: "import { z } from 'zod'; export const s = z.string();",
+          filename: repoFile("packages/core/src/domain.ts"),
+          errors: [{ messageId: "coreAdapter" }],
+        },
+        {
+          code: "declare const module: NodeModule; export const fs = module.require('node:fs');",
+          filename: repoFile("packages/core/src/domain.ts"),
+          errors: [{ messageId: "coreAdapter" }],
+        },
+        {
+          code: "type module = string; export const fs = module.require('node:fs');",
           filename: repoFile("packages/core/src/domain.ts"),
           errors: [{ messageId: "coreAdapter" }],
         },
@@ -444,6 +458,30 @@ test("tiger-boundaries plugin enforces all ported boundary rules", () => {
           filename: repoFile(file),
           errors: [{ messageId: "stackImport" }],
         })),
+      ],
+    },
+  );
+
+  tester.run(
+    registerRule("tiger-boundaries/no-devtools-in-production"),
+    getRule(boundariesPlugin, "no-devtools-in-production"),
+    {
+      valid: [
+        {
+          code: "import { x } from '@tiger/devtools'; export const v = x;",
+          filename: repoFile("apps/bot/src/dev/entry.ts"),
+        },
+        {
+          code: "import { x } from '@tiger/devtools'; export const v = x;",
+          filename: repoFile("apps/bot/test/dev.test.ts"),
+        },
+      ],
+      invalid: [
+        {
+          code: "import { x } from '@tiger/devtools'; export const v = x;",
+          filename: repoFile("apps/bot/src/index.ts"),
+          errors: [{ messageId: "devtools" }],
+        },
       ],
     },
   );
@@ -675,6 +713,26 @@ test("tiger-patterns plugin enforces all ported pattern rules", () => {
           code: "enq.spawn(createEffectLogic(() => Effect.succeed(1)));",
           filename: repoFile("packages/core/src/lifecycle/actors/sample.ts"),
           errors: [{ messageId: "inlineSpawn" }],
+        },
+      ],
+    },
+  );
+
+  tester.run(
+    registerRule("tiger-patterns/flag-removal-date"),
+    getRule(patternsPlugin, "flag-removal-date"),
+    {
+      valid: [
+        {
+          code: "import { defineFlag } from '@tiger/flags'; defineFlag('x', false, { removeBy: '2027-01-15' });",
+          filename: repoFile("apps/bot/src/flags.ts"),
+        },
+      ],
+      invalid: [
+        {
+          code: "import { defineFlag } from '@tiger/flags'; defineFlag('x', false, {});",
+          filename: repoFile("apps/bot/src/flags.ts"),
+          errors: [{ messageId: "removeBy" }],
         },
       ],
     },
@@ -4866,6 +4924,10 @@ const tigerRuleFixtureTargets = {
     dir: "no-cross-layer-imports",
     stagePath: (stem) => `apps/bot/src/case-cross-layer-${stem}.ts`,
   },
+  "tiger-boundaries/no-devtools-in-production": {
+    dir: "no-devtools-in-production",
+    stagePath: (stem) => `apps/bot/src/case-devtools-${stem}.ts`,
+  },
   "tiger-boundaries/no-feature-transport": {
     dir: "no-feature-transport",
     stagePath: (stem) => `apps/site/src/scripts/case-feature-transport-${stem}.ts`,
@@ -4953,6 +5015,10 @@ const tigerRuleFixtureTargets = {
   "tiger-patterns/effect-ui-view-boundaries": {
     dir: "effect-ui-view-boundaries",
     stagePath: (stem) => `apps/site/src/scripts/case-ui-view-${stem}.ts`,
+  },
+  "tiger-patterns/flag-removal-date": {
+    dir: "flag-removal-date",
+    stagePath: (stem) => `apps/bot/src/case-flag-removal-${stem}.ts`,
   },
   "tiger-patterns/hoist-schema-compile": {
     dir: "hoist-schema-compile",

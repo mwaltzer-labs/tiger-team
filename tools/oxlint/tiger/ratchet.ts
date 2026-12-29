@@ -142,15 +142,47 @@ const LoadedRootConfigSchema = Schema.Struct({
 
 const LoadedRootConfigJsonSchema = Schema.fromJsonString(LoadedRootConfigSchema);
 
-const LoadedRootModuleSchema = Schema.Struct({
-  default: LoadedRootConfigSchema,
-});
-
-const decodeLoadedRootConfig = Schema.decodeUnknownOption(LoadedRootConfigSchema);
-
 const decodeLoadedRootConfigJson = Schema.decodeUnknownOption(LoadedRootConfigJsonSchema);
 
-const decodeLoadedRootModule = Schema.decodeUnknownOption(LoadedRootModuleSchema);
+const isString = Schema.is(Schema.String);
+
+const rootConfigLoaderScript = [
+  'import { pathToFileURL } from "node:url";',
+  "const file = process.argv[1];",
+  "const mod = await import(pathToFileURL(file).href);",
+  'if (!Object.prototype.hasOwnProperty.call(mod, "default")) process.exit(3);',
+  "const raw = mod.default;",
+  'if (!raw || typeof raw !== "object" || Array.isArray(raw)) process.exit(3);',
+  "const pickRules = (rules) => {",
+  '  if (!rules || typeof rules !== "object" || Array.isArray(rules)) return rules;',
+  "  const out = {};",
+  "  for (const [k, v] of Object.entries(rules)) {",
+  "    if (v === undefined) continue;",
+  "    out[k] = Array.isArray(v) ? [v[0]] : v;",
+  "  }",
+  "  return out;",
+  "};",
+  "const pickOverrides = (overrides) => {",
+  "  if (overrides === undefined) return undefined;",
+  "  if (!Array.isArray(overrides)) return overrides;",
+  "  return overrides.map((entry) => {",
+  '    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;',
+  "    return {",
+  '      ...(entry.files !== undefined ? { files: entry.files } : {}),',
+  '      ...(entry.excludeFiles !== undefined ? { excludeFiles: entry.excludeFiles } : {}),',
+  '      ...(entry.rules !== undefined ? { rules: pickRules(entry.rules) } : {}),',
+  "    };",
+  "  });",
+  "};",
+  "const payload = {",
+  '  ...(raw.rules !== undefined ? { rules: pickRules(raw.rules) } : {}),',
+  '  ...(raw.overrides !== undefined ? { overrides: pickOverrides(raw.overrides) } : {}),',
+  "};",
+  'if (typeof process.send !== "function") process.exit(3);',
+  "process.send(JSON.stringify(payload), () => {",
+  "  process.disconnect();",
+  "});",
+].join("\n");
 
 export type LoadedRootConfig = Schema.Schema.Type<typeof LoadedRootConfigSchema>;
 
@@ -886,10 +918,6 @@ function resolveRootConfig(repoRoot: string, explicitConfig: string | undefined)
   return undefined;
 }
 
-let configImportNonce = 0;
-
-let configLoadQueue: Promise<void> = Promise.resolve();
-
 function extractRuleSeverity(entry: string | number | readonly Schema.Json[] | undefined): string | number | undefined {
   if (entry === undefined) {
     return undefined;
@@ -989,7 +1017,7 @@ export function validateRootConfigObject(configPath: string, config: LoadedRootC
   return undefined;
 }
 
-async function loadRootConfigInProcess(
+async function loadRootConfigIsolated(
   configPath: string,
 ): Promise<{ readonly ok: true; readonly config: LoadedRootConfig } | { readonly ok: false; readonly message: string }> {
   if (path.extname(configPath) === ".json") {
@@ -1006,50 +1034,70 @@ async function loadRootConfigInProcess(
     }
   }
 
-  const runImport = async (): Promise<
-    { readonly ok: true; readonly config: LoadedRootConfig } | { readonly ok: false; readonly message: string }
-  > => {
-    const previousRatchet = process.env.TIGER_RATCHET;
-    process.env.TIGER_RATCHET = "1";
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", rootConfigLoaderScript, configPath], {
+      cwd: path.dirname(configPath),
+      env: { ...process.env, TIGER_RATCHET: "1" },
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+    });
 
-    try {
-      configImportNonce += 1;
-      const url = pathToFileURL(configPath);
-      url.searchParams.set("tiger_ratchet_load", String(configImportNonce));
-      const loaded = await import(url.href);
-      const decoded = decodeLoadedRootModule(loaded);
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let payload: string | undefined;
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdoutChunks.push(chunk);
+    });
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrChunks.push(chunk);
+    });
+
+    child.on("message", (message) => {
+      if (payload === undefined && isString(message)) {
+        payload = message;
+      }
+    });
+
+    child.on("error", (error) => {
+      resolve({
+        ok: false,
+        message: `Could not load root Oxlint config ${configPath}. ${error.message}`.trim(),
+      });
+    });
+
+    child.on("close", (status) => {
+      if (status !== 0 || payload === undefined) {
+        const stderr = Buffer.concat(stderrChunks).toString("utf8");
+        const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+
+        const detail = [stderr, stdout]
+          .filter((part) => part.trim() !== "")
+          .join("\n")
+          .slice(0, 1000);
+
+        resolve({
+          ok: false,
+          message: `Could not load root Oxlint config ${configPath} (status ${String(status)}). ${detail}`.trim(),
+        });
+
+        return;
+      }
+
+      const decoded = decodeLoadedRootConfigJson(payload);
 
       if (Option.isNone(decoded)) {
-        const direct = decodeLoadedRootConfig(loaded);
+        resolve({
+          ok: false,
+          message: `Root Oxlint config ${configPath} has an unsupported rule configuration.`,
+        });
 
-        if (Option.isSome(direct)) {
-          return { ok: true, config: direct.value };
-        }
-
-        return { ok: false, message: `Root Oxlint config ${configPath} has an unsupported rule configuration.` };
+        return;
       }
 
-      return { ok: true, config: decoded.value.default };
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-
-      return { ok: false, message: `Could not load root Oxlint config ${configPath}. ${detail}`.trim() };
-    } finally {
-      if (previousRatchet === undefined) {
-        delete process.env.TIGER_RATCHET;
-      } else {
-        process.env.TIGER_RATCHET = previousRatchet;
-      }
-    }
-  };
-
-  const resultPromise = configLoadQueue.then(runImport, runImport);
-  configLoadQueue = resultPromise.then(
-    () => undefined,
-    () => undefined,
-  );
-
-  return resultPromise;
+      resolve({ ok: true, config: decoded.value });
+    });
+  });
 }
 
 async function validateRootConfig(repoRoot: string, explicitConfig: string | undefined): Promise<string | undefined> {
@@ -1061,7 +1109,7 @@ async function validateRootConfig(repoRoot: string, explicitConfig: string | und
     return `Root Oxlint config not found at ${target}.`;
   }
 
-  const loaded = await loadRootConfigInProcess(configPath);
+  const loaded = await loadRootConfigIsolated(configPath);
 
   if (!loaded.ok) {
     return loaded.message;
@@ -1096,11 +1144,11 @@ function runOxlintReport(oxlintBin: string, cwd: string, args: readonly string[]
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
-    child.stdout.on("data", (chunk: Buffer) => {
+    child.stdout?.on("data", (chunk: Buffer) => {
       stdoutChunks.push(chunk);
     });
 
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stderr?.on("data", (chunk: Buffer) => {
       stderrChunks.push(chunk);
     });
 

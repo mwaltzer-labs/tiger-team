@@ -907,32 +907,24 @@ export function scanSourceFileComments(
   lineOffset = 0,
   onJsxScriptElement?: (node: ts.JsxElement) => readonly SourceComment[] | undefined,
 ): readonly SourceComment[] {
-  const seenPos = new Set<number>();
+  if (!source.includes("//") && !source.includes("/*")) return [];
+
+  const skipStarts: number[] = [];
+  const skipEnds: number[] = [];
   const comments: Array<SourceComment & { readonly pos: number }> = [];
 
-  const addRanges = (ranges: readonly ts.CommentRange[] | undefined): void => {
-    if (ranges === undefined) return;
-
-    for (const range of ranges) {
-      if (seenPos.has(range.pos)) continue;
-
-      seenPos.add(range.pos);
-      const startLine = tree.getLineAndCharacterOfPosition(range.pos).line + 1 + lineOffset;
-      const endLine = tree.getLineAndCharacterOfPosition(Math.max(range.pos, range.end - 1)).line + 1 + lineOffset;
-
-      comments.push({
-        pos: range.pos,
-        kind: range.kind === ts.SyntaxKind.SingleLineCommentTrivia ? "line" : "block",
-        text: source.slice(range.pos, range.end),
-        startLine,
-        endLine,
-      });
-    }
-  };
-
   const walk = (node: ts.Node): void => {
-    addRanges(ts.getLeadingCommentRanges(source, node.pos));
-    addRanges(ts.getTrailingCommentRanges(source, node.end));
+    if (
+      ts.isStringLiteral(node)
+      || ts.isTemplateLiteralToken(node)
+      || ts.isRegularExpressionLiteral(node)
+      || ts.isJsxText(node)
+    ) {
+      skipStarts.push(node.getStart(tree));
+      skipEnds.push(node.end);
+
+      return;
+    }
 
     if (
       ts.isJsxElement(node)
@@ -944,9 +936,13 @@ export function scanSourceFileComments(
 
       if (handled !== undefined) {
         walk(node.openingElement);
+        const bodyStart = node.openingElement.end;
+        const bodyEnd = node.closingElement.getStart(tree);
+        skipStarts.push(bodyStart);
+        skipEnds.push(bodyEnd);
 
         for (const nested of handled) {
-          comments.push({ ...nested, pos: node.openingElement.end });
+          comments.push({ ...nested, pos: bodyStart });
         }
 
         walk(node.closingElement);
@@ -955,12 +951,84 @@ export function scanSourceFileComments(
       }
     }
 
-    for (const child of node.getChildren(tree)) {
-      walk(child);
-    }
+    ts.forEachChild(node, walk);
   };
 
   walk(tree);
+
+  let skipIndex = 0;
+  let pos = 0;
+
+  while (pos < source.length) {
+    const skipStart = skipStarts[skipIndex];
+
+    if (skipStart !== undefined && pos >= skipStart) {
+      const skipEnd = skipEnds[skipIndex] ?? pos;
+      skipIndex += 1;
+
+      if (skipEnd > pos) {
+        pos = skipEnd;
+      }
+
+      continue;
+    }
+
+    const ch = source.charCodeAt(pos);
+
+    if (ch === 47) {
+      const next = source.charCodeAt(pos + 1);
+
+      if (next === 47) {
+        const start = pos;
+        pos += 2;
+
+        while (pos < source.length) {
+          const lineChar = source.charCodeAt(pos);
+
+          if (lineChar === 10 || lineChar === 13 || lineChar === 0x2028 || lineChar === 0x2029) {
+            break;
+          }
+
+          pos += 1;
+        }
+
+        const startLine = tree.getLineAndCharacterOfPosition(start).line + 1 + lineOffset;
+
+        comments.push({
+          pos: start,
+          kind: "line",
+          text: source.slice(start, pos),
+          startLine,
+          endLine: startLine,
+        });
+
+        continue;
+      }
+
+      if (next === 42) {
+        const start = pos;
+        const closeIndex = source.indexOf("*/", pos + 2);
+        const end = closeIndex === -1 ? source.length : closeIndex + 2;
+        const startLine = tree.getLineAndCharacterOfPosition(start).line + 1 + lineOffset;
+        const endLine = tree.getLineAndCharacterOfPosition(Math.max(start, end - 1)).line + 1 + lineOffset;
+
+        comments.push({
+          pos: start,
+          kind: "block",
+          text: source.slice(start, end),
+          startLine,
+          endLine,
+        });
+
+        pos = end;
+
+        continue;
+      }
+    }
+
+    pos += 1;
+  }
+
   comments.sort((left, right) => left.pos - right.pos);
 
   return comments.map(({ kind, text, startLine, endLine }) => ({ kind, text, startLine, endLine }));

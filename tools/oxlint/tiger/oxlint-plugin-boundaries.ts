@@ -1040,6 +1040,68 @@ const noBrowserGlobalsOnServer = defineRule({
   },
 });
 
+const isDevtoolsModule = (target: string) =>
+  isWithin(target, "packages/devtools") ||
+  /^packages\/auth\/(?:(?:src|dist)\/)?devtools(?:\/|\.|$)/u.test(target);
+
+const devFolderOf = (target: string) =>
+  /^(?<folder>apps\/[^/]+\/src\/dev)(?:\/|$)/u.exec(target)?.groups?.folder;
+
+const isTestSource = (filename: string) =>
+  /^(?:apps|packages)\/[^/]+\/test(?:\/|$)/u.test(filename);
+
+const mayUseDevtools = (filename: string) =>
+  isWithin(filename, "packages/devtools") ||
+  isWithin(filename, "apps/cli") ||
+  isTestSource(filename) ||
+  devFolderOf(filename) !== undefined;
+
+const noDevtoolsInProduction = defineRule({
+  create(context) {
+    const filename = workspacePath(context.filename);
+
+    const check = (node: ESTree.Node, source: ESTree.Expression) => {
+      const specifier = isStringModule(source);
+
+      const target =
+        specifier === null ? null : normalizeWorkspacePath(filename, specifier);
+
+      if (target === null) {
+        return;
+      }
+
+      if (isDevtoolsModule(target) && !mayUseDevtools(filename)) {
+        context.report({ messageId: "devtools", node });
+      }
+
+      const folder = devFolderOf(target);
+
+      if (
+        folder !== undefined &&
+        !isWithin(filename, folder) &&
+        !isTestSource(filename)
+      ) {
+        context.report({ data: { folder }, messageId: "devFolder", node });
+      }
+    };
+
+    return moduleSourceVisitors(context, check);
+  },
+  meta: {
+    docs: {
+      description:
+        "Keep devtools and test people out of anything a production entry can reach.",
+    },
+    messages: {
+      devFolder:
+        "Only modules inside {{folder}} may import it. The dev composition is an entry of its own, and production code must not reach it. Fix: move the importing module under `{{folder}}`, or import a production module instead.",
+      devtools:
+        "Devtools and test people (@tiger/devtools, @tiger/auth/devtools) belong in apps/*/src/dev/**, apps/cli, or tests. Devtools capabilities bypass per-request auth, so a production composition must never include them. Fix: move this import into `apps/<app>/src/dev/`, `apps/cli`, or a test file.",
+    },
+    type: "problem",
+  },
+});
+
 export default definePlugin({
   meta: { name: "tiger-boundaries" },
   rules: {
@@ -1047,6 +1109,7 @@ export default definePlugin({
     "no-browser-server-imports": noBrowserServerImports,
     "no-core-adapters": noCoreAdapters,
     "no-cross-layer-imports": noCrossLayerImports,
+    "no-devtools-in-production": noDevtoolsInProduction,
     "no-feature-transport": noFeatureTransport,
     "no-hand-rolled-surface": noHandRolledSurface,
   },
