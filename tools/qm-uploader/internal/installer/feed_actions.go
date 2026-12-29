@@ -235,9 +235,8 @@ func (i *Installer) sendFeedCommands(ctx context.Context, c *api.Client, w *watc
 			}
 			result, err := sender.FeedAction(ctx, cmd.path, cmd.body)
 			if err != nil {
-				var refusal *api.Error
 				delay := time.Minute
-				if errors.As(err, &refusal) {
+				if refusal, ok := errors.AsType[*api.Error](err); ok {
 					if refusal.Status == 401 && sender == c {
 						return errors.Join(sendErr, errCalendarRevoked)
 					}

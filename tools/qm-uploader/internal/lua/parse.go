@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"unicode/utf8"
@@ -40,14 +39,74 @@ type SyntaxError struct {
 
 func (e *SyntaxError) Error() string { return fmt.Sprintf("lua: line %d: %s", e.Line, e.Msg) }
 
-var numberText = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
+var smallPosKeys = func() [257]any {
+	var out [257]any
+	for i := 1; i < len(out); i++ {
+		out[i] = Number(strconv.Itoa(i))
+	}
+	return out
+}()
+
+func posKey(position int) any {
+	if position >= 1 && position < len(smallPosKeys) {
+		return smallPosKeys[position]
+	}
+	return Number(strconv.Itoa(position))
+}
+
+// validNumber matches ^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$ without regex overhead.
+func validNumber[S ~[]byte | ~string](s S) bool {
+	i, n := 0, len(s)
+	if i >= n {
+		return false
+	}
+	if s[i] == '-' {
+		i++
+		if i >= n {
+			return false
+		}
+	}
+	if s[i] == '0' {
+		i++
+	} else if s[i] >= '1' && s[i] <= '9' {
+		i++
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	} else {
+		return false
+	}
+	if i < n && s[i] == '.' {
+		i++
+		if i >= n || s[i] < '0' || s[i] > '9' {
+			return false
+		}
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	}
+	if i < n && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < n && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		if i >= n || s[i] < '0' || s[i] > '9' {
+			return false
+		}
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	}
+	return i == n
+}
 
 type parser struct {
-	src   []byte
-	pos   int
-	line  int
-	depth int
-	keys  map[string]any
+	src       []byte
+	pos       int
+	line      int
+	depth     int
+	keys      map[string]any
+	seenStack [maxDepth + 1]map[any]bool
 }
 
 // Parse reads `Name = value` assignments. A `nil` value is left out of the result.
@@ -216,7 +275,7 @@ func (p *parser) number(keep bool) (Number, error) {
 
 	text := p.src[start:p.pos]
 
-	if !numberText.Match(text) || (p.pos < len(p.src) && isIdentStart(p.src[p.pos])) {
+	if !validNumber(text) || (p.pos < len(p.src) && isIdentStart(p.src[p.pos])) {
 		return "", p.fail("unsupported number")
 	}
 
@@ -228,17 +287,41 @@ func (p *parser) number(keep bool) (Number, error) {
 
 func (p *parser) str(keep bool) (string, error) {
 	p.pos++
+	start := p.pos
+	src := p.src
+	for p.pos < len(src) {
+		c := src[p.pos]
+		if c == '"' {
+			end := p.pos
+			p.pos++
+			if !keep {
+				return "", nil
+			}
+			return string(src[start:end]), nil
+		}
+		if c == '\\' || c == '\n' || c >= utf8.RuneSelf {
+			break
+		}
+		p.pos++
+	}
 	var out []byte
+	if keep && p.pos > start {
+		out = make([]byte, p.pos-start, p.pos-start+16)
+		copy(out, src[start:p.pos])
+	}
 	var pending [utf8.UTFMax]byte
 	n := 0
-	for p.pos < len(p.src) {
-		c := p.src[p.pos]
+	for p.pos < len(src) {
+		c := src[p.pos]
 		p.pos++
 		b := c
 		switch c {
 		case '"':
 			if n != 0 {
 				return "", p.fail("a string is not valid UTF-8")
+			}
+			if !keep {
+				return "", nil
 			}
 			return string(out), nil
 		case '\n':
@@ -337,8 +420,14 @@ func (p *parser) walkTable(visit func(any, *parser) error) error {
 		return p.fail("tables are nested too deep")
 	}
 
-	seen := map[any]bool{}
+	var seen map[any]bool
+	defer func() {
+		if seen != nil {
+			clear(seen)
+		}
+	}()
 	position := 0
+	initialPos := 0
 	for {
 		if err := p.skip(); err != nil {
 			return err
@@ -353,15 +442,38 @@ func (p *parser) walkTable(visit func(any, *parser) error) error {
 			if err != nil {
 				return err
 			}
+			if seen == nil {
+				seen = p.seenStack[p.depth]
+				if seen == nil {
+					seen = make(map[any]bool, 8)
+					p.seenStack[p.depth] = seen
+				}
+				initialPos = position
+			}
+			if initialPos > 0 && isInInitialPos(key, initialPos) {
+				return p.fail("a key is set twice")
+			}
+			if seen[key] {
+				return p.fail("a key is set twice")
+			}
+			seen[key] = true
 		} else {
 			position++
-			key = Number(strconv.Itoa(position))
+			if visit != nil || seen != nil {
+				key = posKey(position)
+				if seen != nil {
+					if seen[key] {
+						return p.fail("a key is set twice")
+					}
+					seen[key] = true
+				}
+			}
 		}
-		if seen[key] {
-			return p.fail("a key is set twice")
-		}
-		seen[key] = true
-		if err := visit(key, p); err != nil {
+		if visit != nil {
+			if err := visit(key, p); err != nil {
+				return err
+			}
+		} else if err := p.skipValue(); err != nil {
 			return err
 		}
 		if err := p.skip(); err != nil {
@@ -371,6 +483,15 @@ func (p *parser) walkTable(visit func(any, *parser) error) error {
 			return p.fail("expected ',' or '}'")
 		}
 	}
+}
+
+func isInInitialPos(key any, initialPos int) bool {
+	n, ok := key.(Number)
+	if !ok {
+		return false
+	}
+	v, err := strconv.ParseInt(string(n), 10, 64)
+	return err == nil && v >= 1 && v <= int64(initialPos)
 }
 
 // History rows repeat the same short keys. Reuse only strings that this parser
@@ -410,17 +531,22 @@ func (p *parser) tableKey() (any, error) {
 	case c == '"':
 		key, err = p.stringKey()
 	case c == '-' || isDigit(c):
-		key, err = p.number(true)
-		if err == nil {
-			// Lua treats equivalent numeric keys as one key.
-			n, parseErr := strconv.ParseFloat(string(key.(Number)), 64)
-			if parseErr != nil {
-				return nil, p.fail("unsupported numeric key")
+		start := p.pos
+		if _, err = p.number(false); err == nil {
+			raw := p.src[start:p.pos]
+			if k, ok := fastUintKey(raw); ok {
+				key = k
+			} else {
+				// Lua treats equivalent numeric keys as one key.
+				n, parseErr := strconv.ParseFloat(string(raw), 64)
+				if parseErr != nil {
+					return nil, p.fail("unsupported numeric key")
+				}
+				if n == 0 {
+					n = 0
+				}
+				key = Number(strconv.FormatFloat(n, 'f', -1, 64))
 			}
-			if n == 0 {
-				n = 0
-			}
-			key = Number(strconv.FormatFloat(n, 'f', -1, 64))
 		}
 	default:
 		return nil, p.fail("a key must be a string or a number")
@@ -441,6 +567,23 @@ func (p *parser) tableKey() (any, error) {
 		return nil, p.fail("expected '='")
 	}
 	return key, p.skip()
+}
+
+func fastUintKey(raw []byte) (any, bool) {
+	if len(raw) == 0 || len(raw) > 15 {
+		return nil, false
+	}
+	n := 0
+	for _, c := range raw {
+		if c < '0' || c > '9' {
+			return nil, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	if n >= 1 && n < len(smallPosKeys) {
+		return smallPosKeys[n], true
+	}
+	return Number(raw), true
 }
 
 func byteAt(b []byte, i int) byte {

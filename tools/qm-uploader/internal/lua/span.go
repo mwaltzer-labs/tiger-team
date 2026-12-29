@@ -56,7 +56,7 @@ func Root(src []byte, name string) (map[any]Span, error) {
 func (p *parser) skipValue() error {
 	switch c := byteAt(p.src, p.pos); {
 	case c == '{':
-		return p.walkTable(func(_ any, p *parser) error { return p.skipValue() })
+		return p.walkTable(nil)
 	case c == '"':
 		_, err := p.str(false)
 		return err

@@ -77,7 +77,7 @@
                   name="$program-${uploaderVersion}-$os-$arch"
                   if [ "$os" = windows ]; then
                     name="$name.exe"
-                    GOOS=$os GOARCH=$arch go -C "$work/source" build -trimpath -buildvcs=false -ldflags "$flags" -o "$TMPDIR/nix-build-out/$name" "$package"
+                    GOOS=$os GOARCH=$arch go -C "$work/source" build -trimpath -buildvcs=false -ldflags "-w $flags" -o "$TMPDIR/nix-build-out/$name" "$package"
                   else
                     GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false -ldflags "-s -w $flags" -o "$TMPDIR/nix-build-out/$name" "$package"
                   fi

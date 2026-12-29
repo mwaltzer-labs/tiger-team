@@ -44,23 +44,20 @@ func (e *Error) Retryable() bool { return e.Status >= 500 || e.Status == 429 || 
 
 // IsRevoked reports whether err is a refusal of the token.
 func IsRevoked(err error) bool {
-	var e *Error
-
-	return errors.As(err, &e) && e.Revoked()
+	e, ok := errors.AsType[*Error](err)
+	return ok && e.Revoked()
 }
 
 // IsTooLarge reports whether err is a 413.
 func IsTooLarge(err error) bool {
-	var e *Error
-
-	return errors.As(err, &e) && e.Status == 413
+	e, ok := errors.AsType[*Error](err)
+	return ok && e.Status == 413
 }
 
 // IsPermanent is true for a refusal that will not change on a retry.
 func IsPermanent(err error) bool {
-	var e *Error
-
-	return errors.As(err, &e) && !e.Retryable()
+	e, ok := errors.AsType[*Error](err)
+	return ok && !e.Retryable()
 }
 
 // Client calls the Worker.

@@ -68,21 +68,48 @@ func (out feedExport) loginFiles(seq int64, nextSlot int) (map[string][]byte, er
 // Only a duty macro can have line breaks. Keep each break between pipe
 // characters so that two unsafe lines cannot form a valid pair.
 func checkFeedText(name string, value map[string]any) error {
-	duties, ok := value["duties"].([]any)
-	if name == "strategies" && ok {
-		value = maps.Clone(value)
-		duties = slices.Clone(duties)
-		value["duties"] = duties
-		for n, item := range duties {
-			row, _ := item.(map[string]any)
-			if macro, ok := row["macro"].(string); ok && strings.Contains(macro, "\n") {
-				checked := maps.Clone(row)
-				checked["macro"] = strings.ReplaceAll(macro, "\n", " ")
-				duties[n] = checked
+	if name != "strategies" {
+		return lua.CheckWowText(value)
+	}
+	for key, item := range value {
+		if !lua.SafeWowString(key, false) {
+			return errors.New("lua: unsafe WoW text")
+		}
+		if key == "duties" {
+			if duties, ok := item.([]any); ok {
+				for _, duty := range duties {
+					row, ok := duty.(map[string]any)
+					if !ok {
+						if err := lua.CheckWowText(duty); err != nil {
+							return err
+						}
+						continue
+					}
+					for rk, rv := range row {
+						if !lua.SafeWowString(rk, false) {
+							return errors.New("lua: unsafe WoW text")
+						}
+						if rk == "macro" {
+							if macro, ok := rv.(string); ok {
+								if !lua.SafeWowString(macro, true) {
+									return errors.New("lua: unsafe WoW text")
+								}
+								continue
+							}
+						}
+						if err := lua.CheckWowText(rv); err != nil {
+							return err
+						}
+					}
+				}
+				continue
 			}
 		}
+		if err := lua.CheckWowText(item); err != nil {
+			return err
+		}
 	}
-	return lua.CheckWowText(value)
+	return nil
 }
 
 func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
@@ -116,12 +143,12 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 			// Only prepareFeedCalendar can add the calendar to a slot.
 			continue
 		case "ledger":
-			if _, _, err := ledgerdata.Render(raw, now); err != nil {
+			if err := ledgerdata.Validate(raw); err != nil {
 				return out, err
 			}
 			value["generated_at"] = now.Unix()
 		case "strategies":
-			if _, err := strategydata.Render(raw, now); err != nil {
+			if err := strategydata.Validate(raw); err != nil {
 				return out, err
 			}
 			value["generated_at"] = now.Unix()
@@ -218,8 +245,7 @@ func (i *Installer) syncFeeds(ctx context.Context, c *api.Client, w *watcher, or
 	}
 	b, err := c.SyncBundle(ctx, state.Cursor, state.ETag)
 	if err != nil {
-		var refusal *api.Error
-		if errors.As(err, &refusal) {
+		if refusal, ok := errors.AsType[*api.Error](err); ok {
 			switch refusal.Status {
 			case 401:
 				return false, errCalendarRevoked

@@ -470,8 +470,7 @@ func readOrderSnapshot(ctx context.Context, c *api.Client, now time.Time) (*orde
 // the key stops it; a business refusal of an order never reaches this.
 func setOrdersRetry(state *config.OrdersState, now time.Time, err error) {
 	state.LastError = "orders_sync_failed"
-	var refusal *api.Error
-	if errors.As(err, &refusal) {
+	if refusal, ok := errors.AsType[*api.Error](err); ok {
 		switch refusal.Status {
 		case 401:
 			state.Suspended, state.LastError, state.RetryAt = true, "unauthorized", time.Time{}
@@ -493,8 +492,7 @@ func setOrdersRetry(state *config.OrdersState, now time.Time, err error) {
 // has no work order route and answers an unknown path with 404 or 405: the
 // pass then waits an hour instead of asking again on every tick.
 func orderFailure(state *config.OrdersState, now time.Time, err error) {
-	var refusal *api.Error
-	if errors.As(err, &refusal) && (refusal.Status == http.StatusNotFound || refusal.Status == http.StatusMethodNotAllowed) {
+	if refusal, ok := errors.AsType[*api.Error](err); ok && (refusal.Status == http.StatusNotFound || refusal.Status == http.StatusMethodNotAllowed) {
 		state.LastError, state.RetryAt = "orders_unsupported", now.Add(time.Hour)
 		return
 	}

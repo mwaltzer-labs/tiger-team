@@ -11,9 +11,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"tigerteam.gg/qm-uploader/internal/lua"
@@ -100,10 +98,10 @@ type checker struct{ strings int }
 // text accepts a text that holds only doubled "|" signs and no control character.
 func (c *checker) text(value string, maxBytes int) bool {
 	c.strings++
-	if c.strings > maxStrings || len(value) > maxBytes || !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl) {
+	if c.strings > maxStrings || len(value) > maxBytes || !utf8.ValidString(value) {
 		return false
 	}
-	return !strings.Contains(strings.ReplaceAll(value, "||", ""), "|")
+	return lua.SafeWowString(value, false)
 }
 
 func (c *checker) list(values []string, maxItems, maxBytes int) bool {
@@ -250,19 +248,33 @@ func (r *reply) value(generatedAt int64) map[string]any {
 	}
 }
 
-// Render checks the reply of the server and returns the text of StrategyData.lua.
-func Render(raw []byte, now time.Time) ([]byte, error) {
+func parse(raw []byte) (reply, error) {
 	var r reply
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if err := decoder.Decode(&r); err != nil {
-		return nil, fmt.Errorf("%w: %v", errReply, err)
+		return reply{}, fmt.Errorf("%w: %v", errReply, err)
 	}
 	if decoder.More() {
-		return nil, errReply
+		return reply{}, errReply
 	}
 	var c checker
 	if !c.valid(&r) {
-		return nil, errReply
+		return reply{}, errReply
+	}
+	return r, nil
+}
+
+// Validate checks a raw strategy reply against the contract without marshaling Lua output.
+func Validate(raw []byte) error {
+	_, err := parse(raw)
+	return err
+}
+
+// Render checks the reply of the server and returns the text of StrategyData.lua.
+func Render(raw []byte, now time.Time) ([]byte, error) {
+	r, err := parse(raw)
+	if err != nil {
+		return nil, err
 	}
 	file, err := lua.Marshal(Assignment, r.value(now.Unix()))
 	if err != nil {

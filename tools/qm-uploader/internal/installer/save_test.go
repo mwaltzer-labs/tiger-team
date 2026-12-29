@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -252,6 +253,35 @@ func TestReadSizedRequiresEOF(t *testing.T) {
 	input := io.MultiReader(strings.NewReader("abcd"), iotest.ErrReader(failure))
 	if raw, err := readSized(input, 4); raw != nil || !errors.Is(err, failure) {
 		t.Fatalf("expected the final read error, got %q %v", raw, err)
+	}
+}
+
+func TestHashExactGuards(t *testing.T) {
+	var scratch []byte
+	for name, tc := range map[string]struct {
+		content string
+		size    int64
+		wantErr error
+	}{
+		"exact":           {"abcd", 4, nil},
+		"empty":           {"", 0, nil},
+		"truncated":       {"abc", 4, errSaveChanged},
+		"empty now":       {"", 1, errSaveChanged},
+		"grew":            {"abcde", 4, errSaveChanged},
+		"grew from empty": {"a", 0, errSaveChanged},
+	} {
+		sum, err := config.HashExact(strings.NewReader(tc.content), tc.size, &scratch, errSaveChanged)
+		if !errors.Is(err, tc.wantErr) {
+			t.Errorf("%s: err=%v want=%v", name, err, tc.wantErr)
+		}
+		if err == nil && sum != sha256.Sum256([]byte(tc.content)) {
+			t.Errorf("%s: digest mismatch", name)
+		}
+	}
+	failure := errors.New("read failed")
+	input := io.MultiReader(strings.NewReader("abcd"), iotest.ErrReader(failure))
+	if _, err := config.HashExact(input, 4, &scratch, errSaveChanged); !errors.Is(err, failure) {
+		t.Fatalf("expected final read error, got %v", err)
 	}
 }
 

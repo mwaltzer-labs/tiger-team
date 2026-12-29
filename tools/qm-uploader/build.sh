@@ -44,7 +44,8 @@ for program in qm-uploader qm-installer; do
         name="$program-$version-$os-$arch"
         if [ "$os" = windows ]; then
             name="$name.exe"
-            GOOS=$os GOARCH=$arch go -C "$work/source" build -trimpath -buildvcs=false -ldflags "$flags" -o "$work/build/$name" "$package"
+            # Omit DWARF (-w) while keeping the COFF symbol table (no -s) for Windows release checks.
+            GOOS=$os GOARCH=$arch go -C "$work/source" build -trimpath -buildvcs=false -ldflags "-w $flags" -o "$work/build/$name" "$package"
         else
             GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false -ldflags "-s -w $flags" -o "$work/build/$name" "$package"
         fi

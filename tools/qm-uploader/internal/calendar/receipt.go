@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
-	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
+
+	"tigerteam.gg/qm-uploader/internal/lua"
 )
 
 // Outcomes of a command.
@@ -76,8 +76,8 @@ func ParseReply(data []byte) (Reply, error) {
 
 // gameText accepts a text that holds only doubled "|" signs and no control character.
 func gameText(text string, maxBytes int) bool {
-	if len(text) > maxBytes || !utf8.ValidString(text) || strings.ContainsFunc(text, unicode.IsControl) {
+	if len(text) > maxBytes || !utf8.ValidString(text) {
 		return false
 	}
-	return !strings.Contains(strings.ReplaceAll(text, "||", ""), "|")
+	return lua.SafeWowString(text, false)
 }

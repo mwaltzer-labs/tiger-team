@@ -257,8 +257,7 @@ func calendarKeyRefused(err error) bool {
 
 func calendarFailure(receipt *calendar.Receipt, now time.Time, err error) {
 	receipt.Failures++
-	var refusal *api.Error
-	if errors.As(err, &refusal) {
+	if refusal, ok := errors.AsType[*api.Error](err); ok {
 		switch {
 		case refusal.Status == http.StatusNotFound || refusal.Status == http.StatusMethodNotAllowed:
 			receipt.RetryAt = now.Add(time.Hour)
@@ -444,15 +443,19 @@ func readCalendarData(path string) ([]byte, error) {
 // readRetry is the next time to read the snapshot after a failed read. A 429 keeps its Retry-After, and an old backend
 // without the route waits an hour. Any other wait ends at the next full pass, so a backoff never makes a full pass skip the read.
 func readRetry(w *watcher, now time.Time, failures int, err error) time.Time {
-	var refusal *api.Error
-	if errors.As(err, &refusal) && (refusal.Status == http.StatusNotFound || refusal.Status == http.StatusMethodNotAllowed) {
-		return now.Add(time.Hour)
+	if refusal, ok := errors.AsType[*api.Error](err); ok {
+		if refusal.Status == http.StatusNotFound || refusal.Status == http.StatusMethodNotAllowed {
+			return now.Add(time.Hour)
+		}
+		if refusal.Status == http.StatusTooManyRequests && refusal.RetryAfter > 0 {
+			next := now.Add(refusal.RetryAfter)
+			if !w.nextRefresh.IsZero() && next.After(w.nextRefresh) {
+				next = w.nextRefresh
+			}
+			return next
+		}
 	}
-	wait := retryDelay(failures)
-	if errors.As(err, &refusal) && refusal.Status == http.StatusTooManyRequests && refusal.RetryAfter > 0 {
-		wait = refusal.RetryAfter
-	}
-	next := now.Add(wait)
+	next := now.Add(retryDelay(failures))
 	if !w.nextRefresh.IsZero() && next.After(w.nextRefresh) {
 		next = w.nextRefresh
 	}

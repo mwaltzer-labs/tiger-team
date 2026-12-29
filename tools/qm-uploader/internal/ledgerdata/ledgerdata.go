@@ -125,13 +125,15 @@ func (c *checker) text(value *string, maxBytes int) bool {
 	if c.strings > maxStrings || len(*value) > maxBytes {
 		return false
 	}
-	*value = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, *value)
-	return !strings.Contains(strings.ReplaceAll(*value, "||", ""), "|")
+	if strings.ContainsFunc(*value, unicode.IsControl) {
+		*value = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, *value)
+	}
+	return !lua.HasLonePipe(*value)
 }
 
 func (c *checker) optional(value *string, maxBytes int) bool {
@@ -259,23 +261,37 @@ func (r *reply) value(generatedAt int64) map[string]any {
 	}
 }
 
-// Render checks the reply of the server and returns the revision and the text of LedgerData.lua. generated_at is
-// the time of the check: it is when this PC last knew the lists, and the addon shows its age.
-func Render(raw []byte, now time.Time) (revision string, file []byte, err error) {
+func parse(raw []byte) (reply, error) {
 	if !utf8.Valid(raw) {
-		return "", nil, errReply
+		return reply{}, errReply
 	}
 	var r reply
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if err := decoder.Decode(&r); err != nil {
-		return "", nil, fmt.Errorf("%w: %v", errReply, err)
+		return reply{}, fmt.Errorf("%w: %v", errReply, err)
 	}
 	if decoder.More() {
-		return "", nil, errReply
+		return reply{}, errReply
 	}
 	var c checker
 	if !c.valid(&r) {
-		return "", nil, errReply
+		return reply{}, errReply
+	}
+	return r, nil
+}
+
+// Validate checks a raw ledger reply against the contract without marshaling Lua output.
+func Validate(raw []byte) error {
+	_, err := parse(raw)
+	return err
+}
+
+// Render checks the reply of the server and returns the revision and the text of LedgerData.lua. generated_at is
+// the time of the check: it is when this PC last knew the lists, and the addon shows its age.
+func Render(raw []byte, now time.Time) (revision string, file []byte, err error) {
+	r, err := parse(raw)
+	if err != nil {
+		return "", nil, err
 	}
 	file, err = lua.Marshal(Assignment, r.value(now.Unix()))
 	if err != nil {

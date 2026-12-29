@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 
+	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
 
@@ -108,27 +109,7 @@ func readStableFile(path string, afterRead func()) ([]byte, error) {
 }
 
 func readSized(r io.Reader, size int64) ([]byte, error) {
-	raw := make([]byte, size)
-	if _, err := io.ReadFull(r, raw); err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, ErrSaveChanged
-		}
-		return nil, err
-	}
-
-	var more [1]byte
-	n, err := r.Read(more[:])
-	if n != 0 {
-		return nil, ErrSaveChanged
-	}
-	if err == nil {
-		return nil, io.ErrNoProgress
-	}
-	if !errors.Is(err, io.EOF) {
-		return nil, err
-	}
-
-	return raw, nil
+	return config.ReadExact(r, size, ErrSaveChanged)
 }
 
 // ParseOutbox reads the saved variable text.

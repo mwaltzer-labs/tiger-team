@@ -3,7 +3,7 @@ package installer
 import (
 	"encoding/hex"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,7 +132,7 @@ func exportRows(state config.OrdersState, installID string, snapshot *orders.Sna
 	}
 	// Every receipt row starts with the same two bytes, so the order of the
 	// lines is the order of the command ids.
-	sort.Strings(receipts)
+	slices.Sort(receipts)
 	rows = append(rows, receipts...)
 	if snapshot == nil {
 		return rows, incomplete
@@ -162,7 +162,7 @@ func exportRows(state config.OrdersState, installID string, snapshot *orders.Sna
 		}
 	}
 	for _, group := range grouped {
-		sort.Strings(group)
+		slices.Sort(group)
 		rows = append(rows, group...)
 	}
 	return rows, incomplete

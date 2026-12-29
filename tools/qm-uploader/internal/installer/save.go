@@ -39,6 +39,22 @@ func (w *watcher) load(path string, stamp config.FileSignature, parse bool) (*sa
 		}
 		return s, nil
 	}
+	if !parse {
+		if prior, known := w.installSeen[path]; known {
+			digest, err := hashSave(path, stamp, &w.hashBuf)
+			if err != nil {
+				return nil, err
+			}
+			if digest == prior.digest {
+				s := &save{stamp: stamp, read: prior}
+				if w.saves == nil {
+					w.saves = map[string]*save{}
+				}
+				w.saves[path] = s
+				return s, nil
+			}
+		}
+	}
 	raw, err := readSave(path, stamp)
 	if err != nil {
 		return nil, err

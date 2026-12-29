@@ -3,9 +3,11 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -259,4 +261,57 @@ func (s *Store) Notice(name, message string) {
 		return
 	}
 	_ = WriteFileAtomic(s.path(name), []byte(message+"\n"), 0o600)
+}
+
+// ReadExact reads exactly size bytes from r and verifies EOF immediately after.
+func ReadExact(r io.Reader, size int64, errChanged error) ([]byte, error) {
+	raw := make([]byte, size)
+	if _, err := io.ReadFull(r, raw); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, errChanged
+		}
+		return nil, err
+	}
+	var more [1]byte
+	n, err := r.Read(more[:])
+	if n != 0 {
+		return nil, errChanged
+	}
+	if err == nil {
+		return nil, io.ErrNoProgress
+	}
+	if !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// HashExact hashes exactly size bytes from r into SHA-256 using a reusable scratch buffer,
+// verifying EOF immediately after without allocating a full-file buffer.
+func HashExact(r io.Reader, size int64, scratch *[]byte, errChanged error) ([sha256.Size]byte, error) {
+	if len(*scratch) < 32*1024 {
+		*scratch = make([]byte, 32*1024)
+	}
+	h := sha256.New()
+	written, err := io.CopyBuffer(h, io.LimitReader(r, size), *scratch)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	if written != size {
+		return [sha256.Size]byte{}, errChanged
+	}
+	var more [1]byte
+	n, err := r.Read(more[:])
+	if n != 0 {
+		return [sha256.Size]byte{}, errChanged
+	}
+	if err == nil {
+		return [sha256.Size]byte{}, io.ErrNoProgress
+	}
+	if !errors.Is(err, io.EOF) {
+		return [sha256.Size]byte{}, err
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum, nil
 }

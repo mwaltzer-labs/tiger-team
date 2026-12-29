@@ -1,10 +1,10 @@
 package combatlog
 
 import (
+	"bytes"
 	"cmp"
 	"math/bits"
 	"slices"
-	"strings"
 )
 
 // acc collects the events of one pull. Every collection has a limit, so a log of any size
@@ -109,16 +109,10 @@ type actionAcc struct {
 
 func newAcc(start int64) *acc {
 	return &acc{
-		start:         start,
-		last:          start,
-		players:       map[string]*player{},
-		abilities:     map[abilityKey]*ability{},
-		interruptSet:  map[string]bool{},
-		enemyCasts:    map[string]*enemySpell{},
-		debuffApplied: map[debuffKey]int64{},
-		lastParryBy:   map[string]int{},
-		feign:         map[string]int64{},
-		enemies:       map[string]int64{},
+		start:     start,
+		last:      start,
+		players:   map[string]*player{},
+		abilities: map[abilityKey]*ability{},
 	}
 }
 
@@ -132,7 +126,7 @@ func (a *acc) player(guid, name string) *player {
 	}
 
 	p := &player{name: name, index: len(a.order)}
-	a.players[strings.Clone(guid)] = p
+	a.players[guid] = p
 	a.order = append(a.order, p)
 
 	return p
@@ -200,11 +194,11 @@ func (p *player) addHit(h Hit) {
 }
 
 // damageTaken records damage on a player.
-func (a *acc) damageTaken(guid, name, source, spell string, amount, over, t int64) {
+func (a *acc) damageTaken(guid, name, source, spell string, amount, over, t int64) *player {
 	p := a.player(guid, name)
 
 	if p == nil {
-		return
+		return nil
 	}
 
 	lost := effective(amount, over)
@@ -217,7 +211,7 @@ func (a *acc) damageTaken(guid, name, source, spell string, amount, over, t int6
 
 	if ab == nil {
 		if len(a.abilities) >= maxAbilities {
-			return
+			return p
 		}
 
 		ab = &ability{}
@@ -231,18 +225,20 @@ func (a *acc) damageTaken(guid, name, source, spell string, amount, over, t int6
 	if amount > ab.max {
 		ab.max = amount
 	}
+	return p
 }
 
-func (a *acc) damageDone(guid, name string, amount, over int64) {
+func (a *acc) damageDone(guid, name string, amount, over int64) *player {
 	p := a.player(guid, name)
 
 	if p == nil {
-		return
+		return nil
 	}
 
 	lost := effective(amount, over)
 	p.dealt += lost
 	a.raidDamage += lost
+	return p
 }
 
 // heal records a heal that a player gave. target is nil when the target is not a player.
@@ -259,8 +255,7 @@ func (a *acc) heal(healer, target *player, spell, source string, amount, over, t
 	}
 }
 
-func (a *acc) tick(guid, source, spell string, t int64) {
-	p := a.players[guid]
+func (a *acc) tickPlayer(p *player, source, spell string, t int64) {
 	if p == nil {
 		return
 	}
@@ -278,20 +273,43 @@ func (a *acc) tick(guid, source, spell string, t int64) {
 }
 
 // The last nine advanced fields are power type, current, maximum, cost and five position and level fields.
-func (a *acc) mana(block [][]byte, t int64) {
-	if len(block) < 16 || len(block) > 19 || !isPlayer(block[0]) {
-		return
-	}
-	p := a.players[string(block[0])]
-	if p == nil {
+func (a *acc) mana(block [][]byte, t int64, hintGUID []byte, hintPlayer *player) {
+	if len(block) < 16 || len(block) > 19 {
 		return
 	}
 	power := block[len(block)-9:]
+	if len(power[0]) != 1 || power[0][0] != '0' {
+		return
+	}
+	var p *player
+	if hintPlayer != nil && bytes.Equal(block[0], hintGUID) {
+		p = hintPlayer
+	} else if isPlayer(block[0]) {
+		p = a.players[string(block[0])]
+	}
+	if p == nil {
+		return
+	}
 	current, ok := parseIntBytes(power[1])
 	maximum, valid := parseIntBytes(power[2])
-	if string(power[0]) == "0" && ok && valid && maximum > 0 && maximum <= 1<<53 && current >= 0 && current <= maximum {
+	if ok && valid && maximum > 0 && maximum <= 1<<53 && current >= 0 && current <= maximum {
 		p.manaAt, p.manaPct = t, int(current*100/maximum)
 	}
+}
+
+func (a *acc) damageTrailPlayer(p *player, t int64) []Hit {
+	hits := []Hit{}
+	first := (p.next - p.count + ringLength) % ringLength
+	for i := 0; i < p.count; i++ {
+		e := p.ring[(first+i)%ringLength]
+		if !e.heal && e.t >= t-5000 && e.t <= t {
+			hits = append(hits, Hit{T: a.rel(e.t), Spell: e.spell, Source: e.source, Amount: e.amount})
+		}
+	}
+	if len(hits) > 8 {
+		hits = append([]Hit(nil), hits[len(hits)-8:]...)
+	}
+	return hits
 }
 
 func (a *acc) damageTrail(events []ringEvent, t int64) []Hit {
@@ -301,7 +319,10 @@ func (a *acc) damageTrail(events []ringEvent, t int64) []Hit {
 			hits = append(hits, Hit{T: a.rel(e.t), Spell: e.spell, Source: e.source, Amount: e.amount})
 		}
 	}
-	return hits[max(0, len(hits)-8):]
+	if len(hits) > 8 {
+		hits = append([]Hit(nil), hits[len(hits)-8:]...)
+	}
+	return hits
 }
 
 func (a *acc) died(guid string, p *player, t int64) {
@@ -387,7 +408,7 @@ func (a *acc) died(guid string, p *player, t int64) {
 			death.HealerMana[h.name] = h.manaPct
 		}
 	}
-	p.periodic = nil
+	clear(p.periodic)
 	a.deaths = append(a.deaths, death)
 	p.count, p.next = 0, 0
 }
@@ -407,7 +428,7 @@ func (x *actionAcc) add(a *acc, guid string, action Action) {
 	entry, ok := x.by[key]
 	if !ok && len(x.by) < maxPlayers {
 		entry = &actionCount{name: action.Who}
-		x.by[strings.Clone(key)] = entry
+		x.by[key] = entry
 		ok = true
 	}
 
@@ -419,7 +440,7 @@ func (x *actionAcc) add(a *acc, guid string, action Action) {
 
 	if len(x.events) < maxActions {
 		action.T = a.rel(action.T)
-		x.events = append(x.events, action)
+		x.events = appendBounded(x.events, action, maxActions)
 	}
 }
 
@@ -455,29 +476,62 @@ func (x *actionAcc) result() Actions {
 	return out
 }
 
+func appendBounded[T any](s []T, v T, limit int) []T {
+	if len(s) == cap(s) {
+		next := cap(s) * 2
+		if next == 0 {
+			next = min(8, limit)
+		} else if next > limit {
+			next = limit
+		}
+		grown := make([]T, len(s), next)
+		copy(grown, s)
+		s = grown
+	}
+	return append(s, v)
+}
+
+func (a *acc) addResist(c Cause) {
+	if len(a.resists) < maxActions {
+		a.resists = appendBounded(a.resists, c, maxActions)
+	}
+}
+
+func (a *acc) addBreak(c Cause) {
+	if len(a.breaks) < maxActions {
+		a.breaks = appendBounded(a.breaks, c, maxActions)
+	}
+}
+
 func (a *acc) addSustain(s SustainUse) {
 	if len(a.sustain) < maxSustain {
 		s.T = a.rel(s.T)
-		a.sustain = append(a.sustain, s)
+		a.sustain = appendBounded(a.sustain, s, maxSustain)
 	}
 }
 
 func (a *acc) addTankSpike(s TankSpike) {
 	if len(a.tankSpikes) < maxSpikes {
 		s.T = a.rel(s.T)
-		a.tankSpikes = append(a.tankSpikes, s)
+		a.tankSpikes = appendBounded(a.tankSpikes, s, maxSpikes)
 	}
 }
 
 func (a *acc) addParry(enemyGUID string, pe ParryEvent) {
 	if len(a.parries) < maxParries {
 		pe.T = a.rel(pe.T)
-		a.lastParryBy[strings.Clone(enemyGUID)] = len(a.parries)
-		a.parries = append(a.parries, pe)
+		if a.lastParryBy == nil {
+			a.lastParryBy = map[string]int{}
+		}
+		a.lastParryBy[enemyGUID] = len(a.parries)
+		a.parries = appendBounded(a.parries, pe, maxParries)
 	}
 }
 
 func (a *acc) checkParrySwing(enemyGUID string, t int64) {
+	if len(a.lastParryBy) == 0 {
+		return
+	}
 	idx, ok := a.lastParryBy[enemyGUID]
 	if !ok || idx >= len(a.parries) {
 		return
@@ -497,6 +551,9 @@ type enemySpell struct {
 }
 
 func (a *acc) recordEnemyCast(t int64, spell, source string) {
+	if a.enemyCasts == nil {
+		a.enemyCasts = map[string]*enemySpell{}
+	}
 	s := a.enemyCasts[spell]
 
 	if s == nil {
@@ -511,11 +568,14 @@ func (a *acc) recordEnemyCast(t int64, spell, source string) {
 	s.count++
 
 	if len(s.events) < maxActions {
-		s.events = append(s.events, MissedCast{T: a.rel(t), Spell: spell, Source: source})
+		s.events = appendBounded(s.events, MissedCast{T: a.rel(t), Spell: spell, Source: source}, maxActions)
 	}
 }
 
 func (a *acc) recordDebuff(dstGUID, spell string, t int64) {
+	if a.debuffApplied == nil {
+		a.debuffApplied = map[debuffKey]int64{}
+	}
 	key := debuffKey{dstGUID: dstGUID, spell: spell}
 	if _, ok := a.debuffApplied[key]; ok || len(a.debuffApplied) < maxAuraTracks {
 		a.debuffApplied[key] = t
@@ -523,6 +583,9 @@ func (a *acc) recordDebuff(dstGUID, spell string, t int64) {
 }
 
 func (a *acc) consumeDebuffDelay(dstGUID, spell string, t int64) int64 {
+	if len(a.debuffApplied) == 0 {
+		return 0
+	}
 	key := debuffKey{dstGUID: dstGUID, spell: spell}
 	applied, ok := a.debuffApplied[key]
 	if !ok || t < applied {
@@ -567,8 +630,10 @@ func (a *acc) finish(end int64, result string) Pull {
 		StartedAt: a.start / 1000, DurationMS: duration,
 		RaidDamage: a.raidDamage, RaidHealing: a.raidHealing,
 		Resists: a.resists, Breaks: a.breaks, Deaths: a.deaths, Interrupts: interrupts, Dispels: a.dispel.result(),
-		Taken: []Ability{}, Players: []PlayerTaken{}, Healing: []Healer{}, Damage: []Dealer{}, Cooldowns: a.cooldowns,
+		Taken: make([]Ability, 0, len(a.abilities)), Players: make([]PlayerTaken, 0, len(a.order)),
+		Healing: make([]Healer, 0, len(a.order)), Damage: make([]Dealer, 0, len(a.order)), Cooldowns: a.cooldowns,
 		Sustain: a.sustain, TankSpikes: a.tankSpikes, Parries: a.parries,
+		Survival: make([]Survival, 0, len(a.order)),
 	}
 
 	pull.CausalChain = pull.causes()
@@ -597,7 +662,7 @@ func (a *acc) finish(end int64, result string) Pull {
 	for _, p := range a.order {
 		trail := p.deathTrail
 		if trail == nil {
-			trail = a.damageTrail(p.recent(), end)
+			trail = a.damageTrailPlayer(p, end)
 		}
 		pull.Survival = append(pull.Survival, Survival{Name: p.name, Trail: trail, ExtraGroundTicks: p.extraTicks})
 		if p.taken > 0 {
@@ -638,7 +703,16 @@ func (a *acc) finish(end int64, result string) Pull {
 }
 
 func (p Pull) causes() []Cause {
-	var events []Cause
+	total := len(p.Deaths) + len(p.Resists) + len(p.Breaks) + len(p.Interrupts.MissedEvents)
+	for _, v := range p.Parries {
+		if v.FastSwingMS > 0 {
+			total++
+		}
+	}
+	if total == 0 {
+		return nil
+	}
+	events := make([]Cause, 0, total)
 	for _, d := range p.Deaths {
 		events = append(events, Cause{
 			T: d.T, Kind: "death", Target: d.Name, Source: d.Source, Spell: d.Spell,
@@ -665,7 +739,10 @@ func (p Pull) causes() []Cause {
 		events = events[:min(3, len(events))]
 	}
 	slices.SortStableFunc(events, func(x, y Cause) int { return cmp.Compare(x.T, y.T) })
-	return events[:min(3, len(events))]
+	n := min(3, len(events))
+	out := make([]Cause, n)
+	copy(out, events[:n])
+	return out
 }
 
 // topEnemy is the enemy that took the most damage from the players.

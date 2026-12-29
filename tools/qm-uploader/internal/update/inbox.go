@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -276,7 +276,7 @@ func inboxHelper(path string, withdrawal Withdrawal) ([]byte, error) {
 	for install := range record {
 		installs = append(installs, install)
 	}
-	sort.Strings(installs)
+	slices.Sort(installs)
 	var out strings.Builder
 	out.WriteString(inboxHelperNote)
 	out.WriteString(InboxWithdrawnGlobal + " = {\n")

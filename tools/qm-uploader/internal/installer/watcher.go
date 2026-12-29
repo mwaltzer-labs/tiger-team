@@ -508,8 +508,7 @@ func (i *Installer) watchSaved(ctx context.Context, w *watcher, now time.Time, s
 			return outcome.Restart, retry(err)
 		}
 		if outcome.selfUpdateErr != nil {
-			var refusal *api.Error
-			if !errors.As(outcome.selfUpdateErr, &refusal) || refusal.Retryable() {
+			if refusal, ok := errors.AsType[*api.Error](outcome.selfUpdateErr); !ok || refusal.Retryable() {
 				return false, retry(outcome.selfUpdateErr)
 			}
 		}
