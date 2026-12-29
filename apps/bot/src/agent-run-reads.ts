@@ -13,12 +13,13 @@ export const CHECK_MAX_AGE_MS = 10_000;
 
 export function requestReadDedupe<R>(transport: DiscordFetch<R>): DiscordFetch<R> {
   const settled = new Map<string, Response>();
-  const pending = new Map<string, Deferred.Deferred<Response | null, never>>();
-  let sequence = 0;
+  const pending = new Map<string, { readonly deferred: Deferred.Deferred<Response | null, never>; readonly generation: number }>();
+  let generation = 0;
 
   const clear = () => {
-    sequence += 1;
+    generation += 1;
     settled.clear();
+    pending.clear();
   };
 
   const forget = Effect.sync(clear);
@@ -36,24 +37,27 @@ export function requestReadDedupe<R>(transport: DiscordFetch<R>): DiscordFetch<R
 
     const waiting = pending.get(call.url);
 
-    if (waiting !== undefined) {
-      return Effect.flatMap(Deferred.await(waiting), response =>
-        response === null ? send(call) : Effect.succeed(response.clone()));
+    if (waiting !== undefined && waiting.generation === generation) {
+      const joinedGeneration = generation;
+
+      return Effect.flatMap(Deferred.await(waiting.deferred), response =>
+        response === null || generation !== joinedGeneration ? send(call) : Effect.succeed(response.clone()));
     }
 
-    const started = sequence;
+    const started = generation;
     const shared = Deferred.makeUnsafe<Response | null, never>();
-    pending.set(call.url, shared);
+    const entry = { deferred: shared, generation: started };
+    pending.set(call.url, entry);
 
     return send(call).pipe(
       Effect.onExit(exit => {
-        const okResponse = Exit.isSuccess(exit) && exit.value.ok ? exit.value : null;
+        const fresh = Exit.isSuccess(exit) && exit.value.ok && generation === started ? exit.value : null;
 
-        if (okResponse !== null && sequence === started) settled.set(call.url, okResponse.clone());
+        if (fresh !== null) settled.set(call.url, fresh.clone());
 
-        if (pending.get(call.url) === shared) pending.delete(call.url);
+        if (pending.get(call.url) === entry) pending.delete(call.url);
 
-        return Deferred.done(shared, Exit.succeed(okResponse === null ? null : okResponse.clone()));
+        return Deferred.done(shared, Exit.succeed(fresh === null ? null : fresh.clone()));
       }),
     );
   });
@@ -151,8 +155,11 @@ export function runReadCache<R>(
 
   const writeThenForget = <E, S>(send: Effect.Effect<Response, E, S>, keys: readonly string[] | null) =>
     Effect.uninterruptibleMask(restore => Effect.gen(function* () {
+      pending.clear();
       const sent = yield* Effect.exit(restore(send));
+      pending.clear();
       const forgotten = yield* Effect.exit(forget(keys));
+      pending.clear();
 
       if (Exit.isFailure(sent)) return yield* Effect.failCause(sent.cause);
 

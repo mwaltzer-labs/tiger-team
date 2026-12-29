@@ -265,7 +265,7 @@ export function lootRecordStatements(db: D1Database, actor: Actor, input: LootRe
 
 export class GearStore extends Context.Service<GearStore, {
   readonly bis: (actor: Actor, input: BisInput) => Effect.Effect<{ outcome: GearOutcome; rows: readonly GearBisRow[] }, D1Failed>;
-  readonly bisByListId: (actor: Actor, listId: number) => Effect.Effect<{ outcome: GearOutcome; rows: readonly GearBisRow[] }, D1Failed>;
+  readonly bisForListSpec: (actor: Actor, listId: number) => Effect.Effect<{ outcome: GearOutcome; rows: readonly GearBisRow[] }, D1Failed>;
   readonly recordLoot: (actor: Actor, input: RecordLootInput) => Effect.Effect<{
     outcome: GearOutcome; record: GearLootRecord | null; created: boolean; reviewJobId: string | null;
   }, D1Failed>;
@@ -369,13 +369,13 @@ export class GearStore extends Context.Service<GearStore, {
         SELECT bl.id AS list_id, bl.class, bl.spec, bl.phase, bl.version, bi.slot AS item_slot, bi.rank, bi.item_id, bi.item_name, bi.item_url, bi.source AS item_source, kd.id AS kb_doc_id, kd.title AS kb_title, kd.source AS kb_source
         FROM bis_lists AS bl INNER JOIN bis_items AS bi ON bi.list_id = bl.id INNER JOIN kb_docs AS kd ON kd.id = bl.kb_doc_id
         WHERE bl.status = 'approved' AND lower(bl.spec) = lower(?) AND (? = '' OR lower(bl.class) = lower(?)) AND trim(kd.body_r2_key) <> '' AND trim(kd.source) <> '' AND trim(bi.source) <> ''
-        ORDER BY bl.class, bl.phase, bi.slot, bi.rank
+        ORDER BY bl.class, bl.phase, bl.id, bi.slot, bi.rank
       `).bind(spec, className, className).all<GearBisRow>());
 
         return rows.results.length === 0 ? { outcome: "not_approved", rows: [] } : { outcome: "ok", rows: rows.results };
       }),
-      bisByListId: (actor, listId) => Effect.gen(function* () {
-        const actorError = checkActor("gear.bisByListId", actor);
+      bisForListSpec: (actor, listId) => Effect.gen(function* () {
+        const actorError = checkActor("gear.bisForListSpec", actor);
 
         if (actorError !== null) return yield* Effect.fail(actorError);
         const member = yield* readActiveMember(actor.member_id);
@@ -384,11 +384,14 @@ export class GearStore extends Context.Service<GearStore, {
 
         if (!Number.isSafeInteger(listId) || listId < 1) return { outcome: "invalid", rows: [] };
 
-        const rows = yield* tryD1("gear.bisByListId", () => db.prepare(`
+        const rows = yield* tryD1("gear.bisForListSpec", () => db.prepare(`
         SELECT bl.id AS list_id, bl.class, bl.spec, bl.phase, bl.version, bi.slot AS item_slot, bi.rank, bi.item_id, bi.item_name, bi.item_url, bi.source AS item_source, kd.id AS kb_doc_id, kd.title AS kb_title, kd.source AS kb_source
-        FROM bis_lists AS bl INNER JOIN bis_items AS bi ON bi.list_id = bl.id INNER JOIN kb_docs AS kd ON kd.id = bl.kb_doc_id
-        WHERE bl.id = ? AND bl.status = 'approved' AND trim(kd.body_r2_key) <> '' AND trim(kd.source) <> '' AND trim(bi.source) <> ''
-        ORDER BY bl.class, bl.phase, bi.slot, bi.rank
+        FROM bis_lists AS seed
+        INNER JOIN bis_lists AS bl ON lower(bl.class) = lower(seed.class) AND lower(bl.spec) = lower(seed.spec)
+        INNER JOIN bis_items AS bi ON bi.list_id = bl.id
+        INNER JOIN kb_docs AS kd ON kd.id = bl.kb_doc_id
+        WHERE seed.id = ? AND bl.status = 'approved' AND trim(kd.body_r2_key) <> '' AND trim(kd.source) <> '' AND trim(bi.source) <> ''
+        ORDER BY bl.class, bl.phase, bl.id, bi.slot, bi.rank
       `).bind(listId).all<GearBisRow>());
 
         return rows.results.length === 0 ? { outcome: "not_approved", rows: [] } : { outcome: "ok", rows: rows.results };

@@ -112,5 +112,8 @@ CREATE INDEX IF NOT EXISTS idx_preparation_actions_expires
 CREATE INDEX IF NOT EXISTS idx_event_oauth_states_expires
   ON event_oauth_states(expires_at);
 
+CREATE INDEX IF NOT EXISTS idx_live_watch_evidence_jd
+  ON live_watch(julianday(evidence_at));
+
 CREATE INDEX IF NOT EXISTS idx_gif_provider_calls_called
   ON gif_provider_calls(called_at);

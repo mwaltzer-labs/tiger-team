@@ -19,7 +19,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { CRAFT_SCAN_LIFETIME_SECONDS, craftProfessionCode } from "./craft-format.ts";
 import type { AddonJson } from "./addon-wire.ts";
-import { D1Failed, likeLiteral, tryD1 } from "./d1.ts";
+import { D1Failed, likeLiteral, runCheckedD1Batch, tryD1 } from "./d1.ts";
 import {
   WORK_ORDER_QUANTITY_MAX,
   WORK_ORDER_RECIPE_MAX,
@@ -406,13 +406,17 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
           const pruneStmt = db.prepare("DELETE FROM guild_work_order_actions WHERE created_at < ?").bind(cutoff);
 
           if (db.batch !== undefined) {
-            const [expired] = await db.batch([expireStmt, pruneStmt]);
+            const [expired] = await runCheckedD1Batch(db, "work-order.expireStale", [expireStmt, pruneStmt]);
 
             return expired?.meta.changes ?? 0;
           }
 
           const expired = await expireStmt.run();
-          await pruneStmt.run();
+
+          if (expired.success !== true) throw new Error("work-order.expireStale expire statement did not succeed");
+          const pruned = await pruneStmt.run();
+
+          if (pruned.success !== true) throw new Error("work-order.expireStale prune statement did not succeed");
 
           return expired.meta.changes;
         })),
@@ -578,9 +582,8 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
       action: (action, input) => {
         const operation = `work-order.${action}`;
         const { commandId } = input;
-        const batch = db.batch;
 
-        if (commandId === undefined || batch === undefined) {
+        if (commandId === undefined || db.batch === undefined) {
           return tryD1(operation, async () => {
             if (!await activeMember(input.memberId)) return { kind: "refused" as const, reason: "not_a_member" as const };
             const spec = actionSpec(action, input);
@@ -625,7 +628,7 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
       WHERE NOT EXISTS (SELECT 1 FROM guild_work_order_actions a WHERE a.member_id = ?1 AND a.command_id = ?2)`)
             .bind(input.memberId, commandId, action, input.orderId, token, input.now);
 
-          await batch.call(db, [success, change, answer, refused]);
+          await runCheckedD1Batch(db, operation, [success, change, answer, refused]);
 
           return recordedAction(input.memberId, commandId);
         }).pipe(Effect.flatMap(first =>

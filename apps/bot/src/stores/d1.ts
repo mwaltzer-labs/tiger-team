@@ -60,6 +60,30 @@ export function runD1Batch(
   return Effect.flatMap(requireD1Batch(db, operation, batchRequired), batch => tryD1(operation, () => batch(statements)));
 }
 
+export async function runCheckedD1Batch(
+  db: D1Database,
+  operation: string,
+  statements: readonly D1PreparedStatement[],
+): Promise<readonly D1Result[]> {
+  if (db.batch === undefined) {
+    throw new Error(`${operation} requires D1 batch`);
+  }
+
+  const results = await db.batch(statements);
+
+  if (!Array.isArray(results) || results.length !== statements.length) {
+    throw new Error(`${operation} batch returned ${Array.isArray(results) ? results.length : "invalid"} results for ${statements.length} statements`);
+  }
+
+  for (let index = 0; index < results.length; index++) {
+    if (results[index]?.success !== true) {
+      throw new Error(`${operation} batch statement ${index} did not succeed`);
+    }
+  }
+
+  return results;
+}
+
 export function runD1BatchWith(
   db: D1Database,
   operation: string,

@@ -2,7 +2,7 @@ import type { D1Database } from "@tiger/core/d1-types";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { tryD1, type D1Failed } from "./d1.ts";
+import { runCheckedD1Batch, tryD1, type D1Failed } from "./d1.ts";
 import { preparePruneBotEffectsStatement } from "./effect-store.ts";
 
 export interface SaveBotMessageInput {
@@ -109,30 +109,28 @@ export class BotHistoryStore extends Context.Service<BotHistoryStore, BotHistory
         const unchanged = JSON.stringify(current.results) === JSON.stringify(sections);
         const hasRelease = releaseId !== undefined && releaseId !== "";
 
-        const stamp = hasRelease
-          ? [db.prepare("INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, 'bot-history') ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by").bind(KNOWLEDGE_SYNC_RELEASE_KEY, releaseId, new Date().toISOString())]
-          : [];
-
         if (unchanged) {
-          if (hasRelease) {
-            const stamped = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(KNOWLEDGE_SYNC_RELEASE_KEY).first<{ readonly value: string }>();
+          if (!hasRelease) return;
+          const stamped = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(KNOWLEDGE_SYNC_RELEASE_KEY).first<{ readonly value: string }>();
 
-            if (stamped?.value !== releaseId) await db.batch(stamp);
-          }
-
-          return;
+          if (stamped?.value === releaseId) return;
         }
 
-        await db.batch([
+        const stamp = hasRelease
+          ? db.prepare("INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, 'bot-history') ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by")
+              .bind(KNOWLEDGE_SYNC_RELEASE_KEY, releaseId, new Date().toISOString())
+          : db.prepare("DELETE FROM settings WHERE key = ?").bind(KNOWLEDGE_SYNC_RELEASE_KEY);
+
+        await runCheckedD1Batch(db, "bot-history.syncKnowledgeSections", [
           db.prepare("DELETE FROM knowledge_sections"),
           ...sections.map((section, id) => db.prepare("INSERT INTO knowledge_sections(id, title, url, text) VALUES (?, ?, ?, ?)").bind(id + 1, section.title, section.url, section.text)),
-          ...stamp,
+          stamp,
         ]);
       }),
 
       syncRequestSearch: since => tryD1("bot-history.syncRequestSearch", async () => {
         if (!db.batch) return;
-        await db.batch([
+        await runCheckedD1Batch(db, "bot-history.syncRequestSearch", [
           db.prepare(`DELETE FROM past_requests_fts WHERE rowid IN (
     SELECT r.rowid FROM bot_requests r LEFT JOIN discord_admin_requests a ON a.message_id = r.message_id
     WHERE r.created_at >= ? AND EXISTS (
@@ -170,12 +168,16 @@ export class BotHistoryStore extends Context.Service<BotHistoryStore, BotHistory
         ];
 
         if (db.batch !== undefined) {
-          await db.batch(statements);
+          await runCheckedD1Batch(db, "bot-history.pruneHistory", statements);
 
           return;
         }
 
-        for (const statement of statements) await statement.run();
+        for (const statement of statements) {
+          const result = await statement.run();
+
+          if (result.success !== true) throw new Error("bot-history.pruneHistory statement did not succeed");
+        }
       }),
 
       listSkillTrace: requestId => tryD1("bot-history.listSkillTrace", async () =>

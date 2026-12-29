@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import type { D1Database, D1PreparedStatement } from "@tiger/core/d1-types";
-import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
+import type { D1Database, D1PreparedStatement, D1Result } from "@tiger/core/d1-types";
+import { createDiscordGlobalLimit, discordFetchWithRetry, withDiscordGlobalLimit } from "@tiger/core/discord";
 import { BOT_RUN_BACKSTOP, botRunRequest } from "@tiger/core/pi-bot";
 import { looseStruct } from "@tiger/core/schema";
 import { openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
 import { fixtureId, GUILD_ID } from "../corpus/world.ts";
 import { AGENT_RULES } from "../src/agent-prompt.ts";
 import { runAgent } from "../src/agent-request.ts";
+import { requestReadDedupe } from "../src/agent-run-reads.ts";
 import { resolveAgentTool, resolveAgentToolOwner } from "../src/agent-tool-dispatch.ts";
 import { rolesOf } from "../src/agent-tool-registry.ts";
 import { toolbox } from "../src/agent-tools.ts";
 import { handleAutocomplete, autocompleteSchema } from "../src/autocomplete.ts";
-import { pruneBotHistory } from "../src/bot-history.ts";
+import { ensureKnowledgeSynced, pruneBotHistory } from "../src/bot-history.ts";
 import { DISCORD_STRING_OPTION_TYPE, DISCORD_SUBCOMMAND_GROUP_TYPE, DISCORD_SUBCOMMAND_TYPE } from "../src/capabilities/command-types.ts";
 import type { CommandComponentInput, CommandInput } from "../src/command-context.ts";
 import { handleGearCommand, prepareGearComponent, type GearCommandEnv } from "../src/gear-commands.ts";
@@ -22,11 +26,16 @@ import { handleRequest, type Env } from "../src/index.ts";
 import { handleLegendaryCommand } from "../src/legendary-commands.ts";
 import { NO_INTAKE } from "../src/outside-content.ts";
 import { PrivacyLedger } from "../src/privacy-ledger.ts";
+import { BotHistoryStore } from "../src/stores/bot-history-store.ts";
+import { D1Failed } from "../src/stores/d1.ts";
+import { hasFreshLivePullWatches, PullStore } from "../src/stores/pull-store.ts";
+import { WorkOrderStore } from "../src/stores/work-order-store.ts";
 import { Stack } from "./agent-live/stack.ts";
+import { deferred } from "./away-fixture.ts";
 import { CHANNEL, fakePi, loopFixture, MEMBER as LOOP_MEMBER, NOW as LOOP_NOW, OFFICER as LOOP_OFFICER, OTHER, REQUEST } from "./bot-loop-fixture.ts";
 import { boundTools } from "./bound-tools.ts";
 import { openFixture, UPLOAD } from "./core/addon-fixture.ts";
-import { createInteractionSigner, run as runEffect, runPrepared, type WithDb } from "./run-effect.ts";
+import { createInteractionSigner, run as runEffect, runExit, runPrepared, type WithDb } from "./run-effect.ts";
 import { workerEnv } from "./scheduled-env.ts";
 
 const NOW = "2026-12-10T21:00:00.000Z";
@@ -710,7 +719,7 @@ test("P3: migration 204 indexes eliminate hot full-table SCANs and pruneBotHisto
   assert.match(plan("SELECT message_id FROM bot_requests WHERE state = 'cancelled' AND cancel_edit_done = 0 LIMIT 20"), /USING (?:COVERING )?INDEX idx_bot_requests_cancel_pending/u);
   assert.match(plan("SELECT run_id FROM bot_runs WHERE owner = 'runner' AND state != 'done' ORDER BY CAST(run_id AS INTEGER) LIMIT 20"), /USING (?:COVERING )?INDEX idx_bot_runs_runner_active/u);
   assert.match(plan("SELECT r.message_id FROM bot_requests r WHERE r.requester_id = ? AND r.channel_id = ? AND CAST(r.message_id AS INTEGER) < CAST(? AS INTEGER) AND r.created_at >= ? AND r.reply_id IS NOT NULL AND r.state != 'cancelled' ORDER BY CAST(r.message_id AS INTEGER) DESC LIMIT 12", "u1", "c1", "999", "2026-01-01"), /USING (?:COVERING )?INDEX idx_bot_requests_member_channel_turns/u);
-  assert.match(plan("SELECT report_code FROM live_watch WHERE evidence_at >= ?", "2026-01-01"), /USING (?:COVERING )?INDEX idx_live_watch_evidence/u);
+  assert.match(plan("SELECT report_code FROM live_watch WHERE julianday(evidence_at) >= julianday(?)", "2026-01-01T00:00:00Z"), /USING (?:COVERING )?INDEX idx_live_watch_evidence_jd/u);
   assert.match(plan("SELECT id FROM raids WHERE status <> 'cancelled' AND held_until IS NULL AND julianday(starts_at) <= julianday(?) ORDER BY julianday(starts_at) DESC, id DESC LIMIT 1", NOW), /USING (?:COVERING )?INDEX idx_raids_active_starts_jd/u);
   assert.match(plan("SELECT id FROM raids WHERE status <> 'cancelled' AND unixepoch(ends_at) >= ? AND unixepoch(starts_at) <= ?", 1_700_000_000, 1_800_000_000), /USING (?:COVERING )?INDEX idx_raids_active_ends_unix/u);
   assert.match(plan("SELECT 1 FROM addon_events WHERE valid = 1 AND raid_id IS NOT NULL AND kind IN ('award', 'claims', 'given') AND json_extract(payload, '$.slot_key') = ?", "slot-1"), /USING (?:COVERING )?INDEX idx_addon_events_slot_key/u);
@@ -762,4 +771,342 @@ test("P3: migration 204 indexes eliminate hot full-table SCANs and pruneBotHisto
   assert.equal(batchCalls, 1, "pruneBotHistory uses a single D1 batch");
   assert.equal(batchedStatements, 19, "all 19 cleanup DELETEs execute in one batch");
   assert.equal(directRuns, 0, "no unbatched sequential DELETE runs");
+});
+
+test("Astra 1: interleaved knowledge releases never stamp release r2 onto another release's content", async t => {
+  const { database, d1 } = openMigratedDatabase();
+  t.after(() => database.close());
+
+  const kbA = [{ title: "Release A", url: "/a", text: "Content A" }] as const;
+  const kbB = [{ title: "Release B", url: "/b", text: "Content B" }] as const;
+  const assetsA = { fetch: async () => Response.json(kbA) };
+  const assetsB = { fetch: async () => Response.json(kbB) };
+
+  await runEffect(d1, ensureKnowledgeSynced({ ASSETS: assetsA, RELEASE_ID: "r1" }));
+
+  let interleaved = false;
+  const rawStatements = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+
+  const wrap = (stmt: D1PreparedStatement, sql: string): D1PreparedStatement => {
+    const proxy: D1PreparedStatement = {
+      bind: (...values) => wrap(stmt.bind(...values), sql),
+      run: () => stmt.run(),
+      first: <T extends object>() => stmt.first<T>(),
+      all: async <T extends object>() => {
+        const result = await stmt.all<T>();
+
+        if (!interleaved && sql.includes("FROM knowledge_sections ORDER BY id")) {
+          interleaved = true;
+          await runEffect(d1, ensureKnowledgeSynced({ ASSETS: assetsB, RELEASE_ID: "r1-intervening" }));
+        }
+
+        return result;
+      },
+    };
+
+    rawStatements.set(proxy, stmt);
+
+    return proxy;
+  };
+
+  const baseBatch = d1.batch;
+  assert.ok(baseBatch !== undefined);
+
+  const racingD1: D1Database = {
+    prepare: sql => wrap(d1.prepare(sql), sql),
+    batch: statements => baseBatch.call(d1, statements.map(statement => rawStatements.get(statement) ?? statement)),
+  };
+
+  await runEffect(racingD1, ensureKnowledgeSynced({ ASSETS: assetsA, RELEASE_ID: "r2" }));
+
+  const afterRaceRelease = database.prepare("SELECT value FROM settings WHERE key = 'knowledge_sync_release'").get()?.["value"];
+  const afterRaceFirst = database.prepare("SELECT title, text FROM knowledge_sections WHERE id = 1").get();
+
+  if (afterRaceRelease === "r2") {
+    assert.equal(afterRaceFirst?.["text"], "Content A", "stamped release r2 must match content A, never intervening content B");
+  }
+
+  await runEffect(d1, ensureKnowledgeSynced({ ASSETS: assetsA, RELEASE_ID: "r2" }));
+  const finalFirst = database.prepare("SELECT title, text FROM knowledge_sections WHERE id = 1").get();
+  const finalRelease = database.prepare("SELECT value FROM settings WHERE key = 'knowledge_sync_release'").get()?.["value"];
+  assert.equal(finalRelease, "r2");
+  assert.equal(finalFirst?.["title"], "Release A");
+  assert.equal(finalFirst?.["text"], "Content A", "next r2 request must serve content A");
+});
+
+test("Astra 2: legendary copy audit pagination renders all 18 long entries across pages 1..N with zero empty pages", async t => {
+  const leg = await openFixture();
+  t.after(() => leg.database.close());
+
+  const bigCopy = "1:Big-audit-all-pages:266151:1";
+
+  const auditEntries = Array.from({ length: 18 }, (_, index) => ({
+    position: index + 1,
+    member: `RaiderNameLong${String(index + 1).padStart(2, "0")}`,
+    tier: "qualified",
+    reason: `Very detailed eligibility note for raid audit line number ${String(index + 1).padStart(2, "0")} with extra context so eighteen lines exceed two thousand characters`,
+  }));
+
+  leg.database.prepare("INSERT INTO qm_chain_copies (copy_key, raid_id, chain_id, first_slot_key, recorded_at, decision) VALUES (?, 1, 1, 'Big-audit-all-pages:1', ?, ?)").run(bigCopy, UPLOAD, JSON.stringify({
+    state: "delivered",
+    main: "RaiderNameLong01",
+    unreported: [],
+    record: { loot_open_at: null, lootMaster: "officer", skipped: {}, receipts: [], custody: [], transfers: [], audit: auditEntries },
+  }));
+
+  const legEnv = { DB: leg.d1, DISCORD_BOT_TOKEN: "tok", FORM_SECRET: "synthetic-secret-value-at-least-32-chars", JOBS: { async send() {} } };
+
+  const readPage = async (page: number) => {
+    const res = await runEffect(legEnv, handleLegendaryCommand({
+      id: `70000000000000060${page}`,
+      actorId: "m1",
+      token: "t",
+      channelId: null,
+      name: "legendary",
+      path: ["legendary", "list"],
+      values: new Map<string, string | number | boolean>([["copy", bigCopy], ["raid", 1], ["page", page]]),
+      users: {},
+    }, { env: legEnv, now: UPLOAD }));
+
+    assert.ok(res);
+
+    return decodeInteractionReply(await res.json()).data?.content ?? "";
+  };
+
+  const seen = new Set<number>();
+  let page = 1;
+
+  for (let guard = 0; guard < 10; guard++) {
+    const text = await readPage(page);
+    assert.ok(text.length <= 2_000, `page ${page} fits Discord 2,000 char limit`);
+    const lines = text.split("\n").filter(line => /^#\d+ /u.test(line));
+    assert.ok(lines.length > 0, `page ${page} must contain audit entries, not an empty page`);
+
+    for (const line of lines) {
+      assert.match(line, /two thousand characters$/u, `page ${page} line stayed whole: ${line}`);
+      const num = Number(/^#(\d+) /u.exec(line)?.[1]);
+      assert.equal(seen.has(num), false, `entry #${num} must not repeat across pages`);
+      seen.add(num);
+    }
+
+    const nextMatch = /use page:\s*(\d+)/u.exec(text);
+
+    if (nextMatch === null) break;
+    page = Number(nextMatch[1]);
+  }
+
+  assert.equal(seen.size, 18, "all 18 audit entries must be reachable across pages 1..N");
+
+  for (let pos = 1; pos <= 18; pos++) {
+    assert.ok(seen.has(pos), `audit entry #${pos} must appear`);
+  }
+});
+
+test("Astra 3: BiS pagination visits all 33 approved items across two phases when clicking Next", async t => {
+  const { database, d1 } = openMigratedDatabase();
+  t.after(() => database.close());
+
+  database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at) VALUES (?, 'Tank', 'raider', '[]', ?)").run(MEMBER_ID, NOW);
+  database.prepare("INSERT INTO characters (id, member_id, first_name, last_name, class, spec, role, is_main) VALUES (1, ?, 'Main', 'Tank', 'Warrior', 'Protection', 'tank', 1)").run(MEMBER_ID);
+  database.prepare("INSERT INTO kb_docs (id, title, source, audience, body_r2_key, version) VALUES ('doc-p1', 'Phase 1', 'upload', 'members', 'gear/p1.md', 1), ('doc-p2', 'Phase 2', 'upload', 'members', 'gear/p2.md', 1), ('doc-pal', 'Paladin', 'upload', 'members', 'gear/pal.md', 1)").run();
+  database.prepare("INSERT INTO bis_lists (id, class, spec, phase, version, status, kb_doc_id, approved_by, created_at) VALUES (1, 'Warrior', 'Protection', 'phase-1', 1, 'approved', 'doc-p1', ?, ?), (2, 'Warrior', 'Protection', 'phase-2', 1, 'approved', 'doc-p2', ?, ?), (3, 'Paladin', 'Protection', 'phase-1', 1, 'approved', 'doc-pal', ?, ?)").run(MEMBER_ID, NOW, MEMBER_ID, NOW, MEMBER_ID, NOW);
+
+  const insertItem = database.prepare("INSERT INTO bis_items (list_id, slot, rank, item_id, item_name, item_url, source) VALUES (?, ?, ?, NULL, ?, ?, ?)");
+
+  for (let i = 1; i <= 32; i++) {
+    insertItem.run(1, `slot_${String(i).padStart(2, "0")}`, i, `Phase One Shield Item ${i}`, `https://example.test/items/phase1-bis-item-${String(i).padStart(2, "0")}`, `Hyjal Boss ${i}`);
+  }
+
+  insertItem.run(2, "slot_33", 1, "Phase Two Final Relic 33", "https://example.test/items/phase2-bis-item-33", "Black Temple Boss");
+  insertItem.run(3, "slot_99", 1, "Paladin Exclusive Shield", "https://example.test/items/paladin-shield", "Paladin Boss");
+
+  const gearEnv: WithDb<GearCommandEnv> = {
+    DB: d1,
+    JOBS: { async send() {} },
+    DISCORD_APPLICATION_ID: APP_ID,
+    DISCORD_GUILD_ID: GUILD_ID,
+    DISCORD_BOT_TOKEN: "tok",
+    FORM_SECRET: "synthetic-secret-value-at-least-32-chars",
+  };
+
+  const ctx = {
+    env: gearEnv,
+    context: { waitUntil() {} },
+    transport: withDiscordGlobalLimit(async () => Response.json({}), createDiscordGlobalLimit()),
+    now: NOW,
+  };
+
+  const input: CommandInput = { id: "700000000000000701", actorId: MEMBER_ID, token: "t", channelId: null, name: "gear", path: ["gear", "bis"], values: new Map(), users: {} };
+  const page1Res = await runEffect(gearEnv, handleGearCommand(input, ctx));
+  assert.ok(page1Res);
+  const page1 = decodeInteractionReply(await page1Res.json());
+  const text1 = page1.data?.content ?? "";
+  assert.match(text1, /\(33 items\)/u, "initial header reports all 33 items across both approved phases");
+
+  const decodeButtons = Schema.decodeUnknownSync(looseStruct({
+    data: Schema.optional(looseStruct({
+      content: Schema.optional(Schema.String),
+      components: Schema.optional(Schema.Array(looseStruct({
+        components: Schema.optional(Schema.Array(looseStruct({
+          custom_id: Schema.optional(Schema.String),
+          label: Schema.optional(Schema.String),
+          disabled: Schema.optional(Schema.Boolean),
+        }))),
+      }))),
+    })),
+  }));
+
+  const seenItems = new Set<string>();
+  let currentBody = decodeButtons(page1);
+
+  for (let guard = 0; guard < 10; guard++) {
+    const content = currentBody.data?.content ?? "";
+    assert.ok(content.length <= 2_000);
+    assert.match(content, /\(33 items\)/u, `page ${guard + 1} header keeps exact 33-item count`);
+    assert.doesNotMatch(content, /Paladin Exclusive Shield/u, "must not include another class's BiS list");
+
+    for (const match of content.matchAll(/slot_(\d{2}):/gu)) seenItems.add(match[1] ?? "");
+
+    const nextBtn = (currentBody.data?.components ?? [])
+      .flatMap(row => row.components ?? [])
+      .find(button => button.label === "Next");
+
+    if (nextBtn === undefined || nextBtn.disabled === true || nextBtn.custom_id === undefined) break;
+
+    const click: CommandComponentInput = {
+      id: `70000000000000075${guard}`,
+      type: 3,
+      actorId: MEMBER_ID,
+      token: "t",
+      channelId: null,
+      customId: nextBtn.custom_id,
+      values: new Map(),
+      selectedValues: [],
+      messageId: "700000000000000740",
+    };
+
+    const nextRes = await runPrepared(gearEnv, prepareGearComponent(click, ctx));
+    assert.ok(nextRes);
+    currentBody = decodeButtons(await nextRes.json());
+  }
+
+  assert.equal(seenItems.size, 33, "following Next buttons must visit all 33 approved items across both phases");
+  assert.ok(seenItems.has("33"), "second approved phase item slot_33 must appear");
+});
+
+test("Astra 4: checked D1 batch fails on success: false and truncated result arrays in BotHistoryStore and WorkOrderStore", async t => {
+  const { database, d1 } = openMigratedDatabase();
+  t.after(() => database.close());
+
+  const makeFakeBatchDb = (mode: "truncated" | "failed-entry"): D1Database => ({
+    prepare: sql => d1.prepare(sql),
+    batch: async statements => {
+      if (mode === "truncated") {
+        return statements.slice(0, -1).map((): D1Result => ({ success: true, meta: { changes: 0, last_row_id: 0 } }));
+      }
+
+      return statements.map((_, index): D1Result => ({
+        success: index !== statements.length - 1,
+        meta: { changes: 0, last_row_id: 0 },
+      }));
+    },
+  });
+
+  for (const mode of ["truncated", "failed-entry"] as const) {
+    const db = makeFakeBatchDb(mode);
+
+    const pruneExit = await runExit(db, pruneBotHistory(NOW));
+    assert.equal(Exit.isFailure(pruneExit), true, `pruneBotHistory must fail on ${mode} batch`);
+
+    if (Exit.isFailure(pruneExit)) {
+      const pruneErr = Cause.squash(pruneExit.cause);
+      assert.ok(pruneErr instanceof D1Failed && pruneErr.operation === "bot-history.pruneHistory", `pruneBotHistory returns D1Failed on ${mode}`);
+    }
+
+    const knowledgeExit = await runExit(db, Effect.flatMap(BotHistoryStore, store =>
+      store.syncKnowledgeSections([{ title: "T", url: "/t", text: "Body" }], "r1")));
+
+    assert.equal(Exit.isFailure(knowledgeExit), true, `syncKnowledgeSections must fail on ${mode} batch`);
+
+    if (Exit.isFailure(knowledgeExit)) {
+      const knowledgeErr = Cause.squash(knowledgeExit.cause);
+      assert.ok(knowledgeErr instanceof D1Failed && knowledgeErr.operation === "bot-history.syncKnowledgeSections", `syncKnowledgeSections returns D1Failed on ${mode}`);
+    }
+
+    const expireExit = await runExit(db, Effect.flatMap(WorkOrderStore, store => store.expireStale(NOW)));
+    assert.equal(Exit.isFailure(expireExit), true, `WorkOrderStore.expireStale must fail on ${mode} batch`);
+
+    if (Exit.isFailure(expireExit)) {
+      const expireErr = Cause.squash(expireExit.cause);
+      assert.ok(expireErr instanceof D1Failed && expireErr.operation === "work-order.expireStale", `expireStale returns D1Failed on ${mode}`);
+    }
+  }
+});
+
+test("Astra 5: requestReadDedupe drops in-flight GETs on PATCH so a post-PATCH GET hits the transport freshly", async t => {
+  const { database, d1 } = openMigratedDatabase();
+  t.after(() => database.close());
+
+  const url = `https://discord.com/api/v10/guilds/${GUILD_ID}/channels`;
+  const get1Started = deferred();
+  const releaseGet1 = deferred();
+  let getCalls = 0;
+
+  const transport = requestReadDedupe(withDiscordGlobalLimit(async (_input, init) => {
+    const method = init?.method ?? "GET";
+
+    if (method === "PATCH") {
+      return Response.json({ version: "patched" });
+    }
+
+    getCalls += 1;
+
+    if (getCalls === 1) {
+      get1Started.resolve();
+      await releaseGet1.promise;
+
+      return Response.json({ version: "stale" });
+    }
+
+    return Response.json({ version: "fresh" });
+  }, createDiscordGlobalLimit()));
+
+  const decodeVersion = Schema.decodeUnknownSync(Schema.Struct({ version: Schema.String }));
+
+  const get1Promise = runEffect(d1, discordFetchWithRetry(transport, url, { method: "GET" }, { retryRateLimits: false }));
+  await get1Started.promise;
+
+  const patchRes = await runEffect(d1, discordFetchWithRetry(transport, url, { method: "PATCH", body: "{}" }, { retryRateLimits: false }));
+  assert.equal(patchRes.status, 200);
+
+  const get2Promise = runEffect(d1, discordFetchWithRetry(transport, url, { method: "GET" }, { retryRateLimits: false }));
+  releaseGet1.resolve();
+
+  const [, get2Res] = await Promise.all([get1Promise, get2Promise]);
+  assert.equal(getCalls, 2, "post-PATCH GET must hit the transport instead of reusing pre-PATCH in-flight GET");
+  assert.equal(decodeVersion(await get2Res.json()).version, "fresh", "post-PATCH GET must return post-PATCH data");
+
+  const get3Res = await runEffect(d1, discordFetchWithRetry(transport, url, { method: "GET" }, { retryRateLimits: false }));
+  assert.equal(decodeVersion(await get3Res.json()).version, "fresh", "stale GET1 completion must not poison settled cache");
+});
+
+test("Astra 6: live_watch fresh queries preserve offset-timestamp equivalence (12:00-06:00 matches 18:00Z cutoff)", async t => {
+  const { database, d1 } = openMigratedDatabase();
+  t.after(() => database.close());
+
+  database.prepare("INSERT INTO live_watch (scope, group_id, report_code, evidence_at) VALUES ('raid', '1', 'AbCdEfGh12345678', '2026-12-18T12:00:00-06:00')").run();
+
+  const exactZ = await runEffect(d1, Effect.flatMap(PullStore, store => store.listFreshWatches("2026-12-18T18:00:00Z")));
+  assert.equal(exactZ.length, 1, "12:00-06:00 must match 18:00:00Z cutoff");
+  assert.equal(exactZ[0]?.report_code, "AbCdEfGh12345678");
+
+  const exactMillisZ = await runEffect(d1, Effect.flatMap(PullStore, store => store.listFreshWatches("2026-12-18T18:00:00.000Z")));
+  assert.equal(exactMillisZ.length, 1, "12:00-06:00 must match 18:00:00.000Z cutoff");
+
+  const hasFresh = await hasFreshLivePullWatches(d1, "2026-12-18T18:10:00.000Z");
+  assert.equal(hasFresh, true, "hasFreshLivePullWatches at 18:10Z (18:00Z cutoff) must match 12:00-06:00");
+
+  const pastCutoff = await runEffect(d1, Effect.flatMap(PullStore, store => store.listFreshWatches("2026-12-18T18:00:01Z")));
+  assert.equal(pastCutoff.length, 0, "12:00-06:00 must not match a later 18:00:01Z cutoff");
+  assert.equal(await hasFreshLivePullWatches(d1, "2026-12-18T18:10:01.000Z"), false);
 });

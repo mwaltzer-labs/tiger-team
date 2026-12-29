@@ -99,12 +99,13 @@ function bisPages(rows: readonly GearBisRow[]): BisPages {
   if (single.length <= MAX_DISCORD_CONTENT) return { header, pages: [lines] };
 
   const footerReserve = "\nPage 999 of 999".length;
-  const maxBody = MAX_DISCORD_CONTENT - header.length - 1 - footerReserve;
+  const maxBody = Math.max(1, MAX_DISCORD_CONTENT - header.length - 1 - footerReserve);
   const pages: string[][] = [];
   let current: string[] = [];
   let currentLength = 0;
 
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    const line = rawLine.length <= maxBody ? rawLine : `${rawLine.slice(0, Math.max(1, maxBody - 1))}…`;
     const added = current.length === 0 ? line.length : line.length + 1;
 
     if (current.length > 0 && currentLength + added > maxBody) {
@@ -402,7 +403,7 @@ export async function prepareGearComponent(
   const listId = Number(match[1]);
   const page = Number(match[2]);
 
-  return withGear(store => store.bisByListId({ member_id: input.actorId }, listId)).pipe(
+  return withGear(store => store.bisForListSpec({ member_id: input.actorId }, listId)).pipe(
     Effect.flatMap(result => result.outcome === "ok"
       ? bisPageReply(result.rows, page, secret, true)
       : Effect.succeed(commandReply(outcomeMessage(result.outcome)))),
