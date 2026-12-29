@@ -398,7 +398,7 @@ export class AddonSyncStore extends Context.Service<AddonSyncStore, {
       }),
       readUpdateKey: keyHash => tryD1("addon-sync.readUpdateKey", () =>
         db.prepare(`SELECT k.member_id, k.last_used_at FROM addon_update_keys k JOIN members m ON m.id = k.member_id AND m.left_at IS NULL
-    WHERE k.key_hash = ?`).bind(keyHash).first<UpdateKeyRow>()),
+    WHERE k.key_hash = ? AND m.rank IN (${RAID_RANK_SQL}, 'member')`).bind(keyHash).first<UpdateKeyRow>()),
       touchUpdateKey: (keyHash, now, cutoff) => tryD1("addon-sync.touchUpdateKey", async () => {
         await db.prepare("UPDATE addon_update_keys SET last_used_at = ? WHERE key_hash = ? AND (last_used_at IS NULL OR last_used_at <= ?)")
           .bind(now, keyHash, cutoff).run();

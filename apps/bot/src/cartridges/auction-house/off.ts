@@ -29,6 +29,7 @@ function offServices(now: string): Context.Context<AuctionServices> {
 export const AuctionHouseOff: Layer.Layer<AuctionHouse> = Layer.succeed(
   AuctionHouse,
   AuctionHouse.of({
+    readAddonMarket: () => Effect.succeed({ synced_at: null, items: [], disenchant: [] }),
     readPrice: () => Effect.succeed(DISABLED),
     readCraftCost: () => Effect.succeed(DISABLED),
     buildTools: (_env, _transport, now) => {

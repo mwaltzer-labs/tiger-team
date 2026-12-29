@@ -2,7 +2,7 @@ import { sha256Hex } from "@tiger/core/crypto";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { LEDGERS } from "@tiger/core/quartermaster";
-import { bearer, etagMatches, limited, refusal } from "./addon-http.ts";
+import { bearer, clientAddress, limited, refusal, replyWithRevision } from "./addon-http.ts";
 import { escapeWowText } from "./addon-strategies.ts";
 import { reportDefect } from "./background-failures.ts";
 import {
@@ -11,17 +11,12 @@ import {
   countAddonAddress,
   countAddonMember,
 } from "./domain/addon-sync.ts";
-import {
-  currentSeason,
-  ledgerStandings,
-  prizedItemCount,
-  seasonAwardCount,
-  seasonAwards,
-} from "./domain/quartermaster.ts";
-import type { SeasonAward, StandingRow } from "./stores/quartermaster-store.ts";
+import { currentSeason } from "./domain/quartermaster.ts";
+import { QuartermasterStore, type SeasonAward, type StandingRow } from "./stores/quartermaster-store.ts";
 import { AddonSyncStore } from "./stores/addon-sync-store.ts";
 import { D1Failed } from "./stores/d1.ts";
-import { QuartermasterStore } from "./stores/quartermaster-store.ts";
+import type { ConfirmedCharacter } from "./stores/member-key-store.ts";
+import { passport } from "./addon-passport.ts";
 
 const SCHEMA_VERSION = 1;
 
@@ -77,21 +72,27 @@ function award(entry: SeasonAward) {
   };
 }
 
-export function buildLedgerReply(memberId: string, now: string) {
+export function buildLedgerReply(memberId: string, now: string, snapshot?: readonly ConfirmedCharacter[]) {
   return Effect.gen(function* () {
+    const store = yield* QuartermasterStore;
+
     for (let attempt = 0; attempt < 3; attempt++) {
-      const season = yield* currentSeason();
-      const standings = yield* ledgerStandings(undefined, now);
-      const awards = yield* seasonAwards({ limit: LEDGER_AWARDS });
-      const prizedItems = yield* prizedItemCount();
-      const awardsTotal = yield* seasonAwardCount();
+      const [data, memberPassport] = yield* Effect.all([
+        store.addonLedgerData(now, LEDGER_AWARDS),
+        passport(memberId, now, snapshot, 0),
+      ], { concurrency: "unbounded" });
+
+      const { season, standings, awards, awardsTotal, bossKills, creditedCounts, activeMemberIds } = data;
+      const credited = season !== null && activeMemberIds.has(memberId) ? creditedCounts.get(memberId) ?? 0 : 0;
 
       const content = {
+        ...memberPassport,
+        my_attendance: { ...memberPassport.my_attendance, credited_count: credited },
         schema: SCHEMA_VERSION,
         you: memberId,
         season: season === null ? null : { name: escapeWowText(season.name) },
-        prized_items: prizedItems,
         ledgers: Object.fromEntries(LEDGERS.map(ledger => [ledger, standings[ledger].map(row)])),
+        boss_kills: Object.fromEntries(bossKills.map(entry => [escapeWowText(entry.boss), entry.kills])),
         awards: awards.map(award),
         awards_total: awardsTotal,
       };
@@ -109,7 +110,11 @@ export function buildLedgerReply(memberId: string, now: string) {
   });
 }
 
-function credentialMember(request: Request, now: string): Effect.Effect<string | null, D1Failed, AddonSyncStore> {
+type LedgerCredential =
+  | { readonly memberId: string; readonly keyHash: string }
+  | { readonly memberId: string; readonly keyHash: null; readonly token: string };
+
+function credentialMember(request: Request, now: string): Effect.Effect<LedgerCredential | null, D1Failed, AddonSyncStore> {
   const key = bearer(request);
 
   if (key === null) return Effect.succeed(null);
@@ -117,31 +122,40 @@ function credentialMember(request: Request, now: string): Effect.Effect<string |
   return Effect.gen(function* () {
     const member = yield* authenticateAddonUpdateKey(key, now);
 
-    if (member !== null) return member.memberId;
+    if (member !== null) return { memberId: member.memberId, keyHash: member.keyHash };
     const device = yield* authenticateAddonDevice(key);
 
-    return device.outcome === "ok" ? device.device.memberId : null;
+    return device.outcome === "ok" ? { memberId: device.device.memberId, keyHash: null, token: key } : null;
   });
 }
 
-export function handleLedgerRequest(request: Request, now: string): Effect.Effect<Response, never, AddonSyncStore | QuartermasterStore> {
+function credentialStillLive(credential: LedgerCredential): Effect.Effect<boolean, D1Failed, AddonSyncStore> {
+  if (credential.keyHash !== null) {
+    return Effect.map(
+      Effect.flatMap(AddonSyncStore, store => store.readUpdateKey(credential.keyHash)),
+      row => row?.member_id === credential.memberId,
+    );
+  }
+
+  return Effect.map(authenticateAddonDevice(credential.token), device => device.outcome === "ok" && device.device.memberId === credential.memberId);
+}
+
+export function handleLedgerRequest(request: Request, now: string) {
   return Effect.gen(function* () {
-    const addressRetry = yield* countAddonAddress("ledger", request.headers.get("CF-Connecting-IP") ?? "unknown", now);
+    const addressRetry = yield* countAddonAddress("ledger", clientAddress(request), now);
 
     if (addressRetry !== null) return limited(addressRetry);
-    const memberId = yield* credentialMember(request, now);
+    const credential = yield* credentialMember(request, now);
 
-    if (memberId === null) return refusal("unauthorized", 401);
-    const memberRetry = yield* countAddonMember("ledger", memberId, now);
+    if (credential === null) return refusal("unauthorized", 401);
+    const memberRetry = yield* countAddonMember("ledger", credential.memberId, now);
 
     if (memberRetry !== null) return limited(memberRetry);
-    const body = yield* buildLedgerReply(memberId, now);
-    const etag = `"${body.revision}"`;
-    const headers = { ETag: etag, "Cache-Control": "private, no-cache", "X-Robots-Tag": "noindex, nofollow" };
+    const body = yield* buildLedgerReply(credential.memberId, now);
 
-    if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
+    if (!(yield* credentialStillLive(credential))) return refusal("unauthorized", 401);
 
-    return Response.json(body, { headers });
+    return replyWithRevision(request, body, body.revision);
   }).pipe(Effect.catchCause(cause => Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.map(reportDefect("addon_ledger_request", cause), () =>
     refusal("retryable", 503),
   )));

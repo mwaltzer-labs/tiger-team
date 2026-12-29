@@ -280,6 +280,7 @@ test("main.ts passes sentryTelemetry into fetch, queue, and scheduled worker ent
     "export const instrumentWorkflowWithSentry = (_opts, cls) => cls;",
     "export const instrumentDurableObjectWithSentry = (_opts, cls) => cls;",
     "export const captureException = (error, hint) => sink.captureException(error, hint);",
+    "export const addBreadcrumb = () => {};",
     "export const logger = { info(name) { sink.logInfo(name); } };",
     "export const startSpan = (_opts, run) => run();",
   ].join("\n");

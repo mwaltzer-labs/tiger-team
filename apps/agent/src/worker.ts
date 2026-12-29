@@ -1,4 +1,4 @@
-import * as Sentry from "@sentry/cloudflare";
+import { addBreadcrumb, captureException, instrumentDurableObjectWithSentry, logger, startSpan, withSentry } from "@sentry/cloudflare";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { PiHarness } from "agents/harness/pi";
@@ -25,7 +25,7 @@ declare global {
   }
 }
 
-const agentTelemetry = createSentryTelemetry(Sentry);
+const agentTelemetry = createSentryTelemetry({ addBreadcrumb, captureException, logger, startSpan });
 
 const decodeBotRunRequest = Schema.decodeUnknownOption(botRunRequest, strictFields);
 
@@ -51,7 +51,7 @@ class InstrumentedBotRun extends BotRunBase {
   protected override readonly telemetry = agentTelemetry;
 }
 
-export const BotRun = Sentry.instrumentDurableObjectWithSentry(telemetryOptions, InstrumentedBotRun);
+export const BotRun = instrumentDurableObjectWithSentry(telemetryOptions, InstrumentedBotRun);
 
 class TigerConversationBase extends DurableObject<Env> {
   private readonly harness = new PiHarness({
@@ -114,7 +114,7 @@ class TigerConversationBase extends DurableObject<Env> {
   }
 }
 
-export const TigerConversation = Sentry.instrumentDurableObjectWithSentry(telemetryOptions, TigerConversationBase);
+export const TigerConversation = instrumentDurableObjectWithSentry(telemetryOptions, TigerConversationBase);
 
 class TigerAgent extends WorkerEntrypoint<Env> {
   ready() {
@@ -208,4 +208,4 @@ class TigerAgent extends WorkerEntrypoint<Env> {
   }
 }
 
-export default Sentry.withSentry(telemetryOptions, TigerAgent);
+export default withSentry(telemetryOptions, TigerAgent);

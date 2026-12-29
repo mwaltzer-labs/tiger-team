@@ -1,9 +1,10 @@
-import type { D1Database, D1PreparedStatement, D1Result } from "@tiger/core/d1-types";
+import { appliedReceipt, commandGuard, type AppliedCommand } from "./addon-calendar-store.ts";
+import type { D1Database, D1PreparedStatement, D1Result, D1Row } from "@tiger/core/d1-types";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { batchRequiredError, D1Failed, runD1BatchWith, tryD1 } from "./d1.ts";
+import { batchRequiredError, D1Failed, d1BatchRows, d1Num, d1OptText, d1Text, runCheckedD1BatchWith, runD1BatchWith, tryD1, tryD1Sync } from "./d1.ts";
 
 export type BountyRole = "recruit" | "tank" | "healer";
 
@@ -110,6 +111,7 @@ export interface CreateBountyGroupInput {
 }
 
 export interface CloseBountyRunInput {
+  readonly receipt?: AppliedCommand | undefined;
   readonly id: string;
   readonly state: "done" | "cancelled";
   readonly now: string;
@@ -123,6 +125,7 @@ export interface SaveBountyGoalInput {
 }
 
 export interface SaveBountyProfileInput {
+  readonly receipt?: AppliedCommand | undefined;
   readonly memberId: string;
   readonly character: string;
   readonly goals: readonly SaveBountyGoalInput[];
@@ -130,6 +133,7 @@ export interface SaveBountyProfileInput {
 }
 
 export interface ClaimBountySeatInput {
+  readonly receipt?: AppliedCommand | undefined;
   readonly runId: string;
   readonly memberId: string;
   readonly role: "tank" | "healer";
@@ -181,6 +185,57 @@ const runBatch = (
   build: () => readonly D1PreparedStatement[],
 ): Effect.Effect<readonly D1Result[], D1Failed> => runD1BatchWith(db, operation, batchRequired, build);
 
+export type BountyWrite = boolean | "claim_lost";
+
+function commandBatch(
+  db: D1Database, operation: string, receipt: AppliedCommand | undefined, requireChange: boolean,
+  build: (guard: ReturnType<typeof commandGuard>) => readonly D1PreparedStatement[],
+): Effect.Effect<BountyWrite, D1Failed> {
+  const guard = commandGuard(receipt);
+  const changed = requireChange ? { sql: "changes() = 1", values: [] } : undefined;
+
+  return Effect.map(runBatch(db, operation, () => [
+    ...build(guard), ...appliedReceipt(db, receipt, changed),
+  ]), results => {
+    const applied = results.at(-1)?.meta.changes === 1;
+
+    if (receipt && !applied) return "claim_lost";
+
+    return !requireChange || applied;
+  });
+}
+
+export interface BountyOpenParticipantRow extends Pick<BountyRunMemberRow, "member_id" | "role" | "goal"> {
+  readonly run_id: string;
+}
+
+export interface BountyBoardSnapshot {
+  readonly runs: readonly BountyOpenRunRow[];
+  readonly waiting: readonly BountyWaitingRow[];
+  readonly mine: readonly BountyMemberNeedRow[];
+  readonly participants: readonly BountyOpenParticipantRow[];
+}
+
+const OPEN_RUNS_SQL = "SELECT id, need_key, label, (SELECT COUNT(*) FROM bounty_run_members r WHERE r.run_id = u.id AND r.role = 'recruit' AND r.ended_at IS NULL) AS recruits FROM bounty_runs u WHERE state = 'open' ORDER BY created_at, id";
+
+const MEMBER_NEEDS_SQL = "SELECT need_key, label FROM bounty_needs WHERE member_id = ? ORDER BY slot";
+
+const OPEN_PARTICIPANTS_SQL = `SELECT r.run_id, r.member_id, r.role, n.label AS goal FROM bounty_run_members r
+  JOIN bounty_runs u ON u.id = r.run_id AND u.state = 'open'
+  JOIN members m ON m.id = r.member_id AND m.left_at IS NULL
+  LEFT JOIN bounty_needs n ON n.member_id = r.member_id AND n.need_key = r.need_key
+  WHERE r.ended_at IS NULL ORDER BY r.joined_at, r.id`;
+
+function readBountyRole(row: D1Row): BountyRole {
+  const role = d1Text(row, "role");
+
+  if (role === "recruit" || role === "tank" || role === "healer") return role;
+
+  throw new Error(`Unexpected bounty role: ${role}`);
+}
+
+const RECRUIT_RUNS = "SELECT run_id FROM bounty_run_members WHERE member_id = ? AND role = 'recruit' AND ended_at IS NULL";
+
 export class BountyStore extends Context.Service<BountyStore, {
   readonly listAudience: (since: string) => Effect.Effect<readonly BountyAudienceRow[], D1Failed>;
   readonly listInvitedIds: () => Effect.Effect<readonly string[], D1Failed>;
@@ -206,15 +261,17 @@ export class BountyStore extends Context.Service<BountyStore, {
   readonly listActiveRecruitRuns: (memberId: string) => Effect.Effect<readonly BountyActiveRecruitRunRow[], D1Failed>;
   readonly dropRecruitFromRun: (runId: string, memberId: string, now: string) => Effect.Effect<void, D1Failed>;
   readonly countActiveRecruits: (runId: string) => Effect.Effect<number, D1Failed>;
-  readonly closeRun: (input: CloseBountyRunInput) => Effect.Effect<boolean, D1Failed>;
+  readonly closeRun: (input: CloseBountyRunInput) => Effect.Effect<BountyWrite, D1Failed>;
   readonly listNeedTimestamps: (memberId: string) => Effect.Effect<readonly BountyNeedTimestampRow[], D1Failed>;
-  readonly saveProfileAndNeeds: (input: SaveBountyProfileInput) => Effect.Effect<void, D1Failed>;
-  readonly deleteMemberNeeds: (memberId: string) => Effect.Effect<void, D1Failed>;
+  readonly saveProfileAndNeeds: (input: SaveBountyProfileInput) => Effect.Effect<BountyWrite, D1Failed>;
+  readonly deleteMemberNeeds: (memberId: string, now: string, minRecruits: number, receipt?: AppliedCommand) => Effect.Effect<BountyWrite, D1Failed>;
   readonly readRunState: (id: string) => Effect.Effect<string | null, D1Failed>;
   readonly readRunSummary: (id: string) => Effect.Effect<BountyRunSummaryRow | null, D1Failed>;
+  readonly openParticipants: () => Effect.Effect<readonly BountyOpenParticipantRow[], D1Failed>;
+  readonly readBoard: (memberId: string) => Effect.Effect<BountyBoardSnapshot, D1Failed>;
   readonly listRunPeople: (id: string, closed: boolean) => Effect.Effect<readonly BountyRunMemberRow[], D1Failed>;
   readonly hasActiveRoleCharacter: (memberId: string, role: "tank" | "healer") => Effect.Effect<boolean, D1Failed>;
-  readonly claimSeat: (input: ClaimBountySeatInput) => Effect.Effect<boolean, D1Failed>;
+  readonly claimSeat: (input: ClaimBountySeatInput) => Effect.Effect<BountyWrite, D1Failed>;
   readonly releaseSeat: (runId: string, memberId: string, now: string) => Effect.Effect<boolean, D1Failed>;
   readonly bumpRunRevision: (runId: string, now: string) => Effect.Effect<void, D1Failed>;
 }>()("tiger/bot/BountyStore") {
@@ -244,7 +301,7 @@ export class BountyStore extends Context.Service<BountyStore, {
         (await db.prepare("SELECT label, (SELECT COUNT(*) FROM bounty_run_members r WHERE r.run_id = u.id AND r.role = 'recruit' AND r.ended_at IS NULL) AS recruits FROM bounty_runs u WHERE state = 'open' ORDER BY created_at").all<BountyOpenRunSummaryRow>()).results),
 
       listOpenRuns: () => tryD1("bounty.listOpenRuns", async () =>
-        (await db.prepare("SELECT id, need_key, label, (SELECT COUNT(*) FROM bounty_run_members r WHERE r.run_id = u.id AND r.role = 'recruit' AND r.ended_at IS NULL) AS recruits FROM bounty_runs u WHERE state = 'open' ORDER BY created_at, id").all<BountyOpenRunRow>()).results),
+        (await db.prepare(OPEN_RUNS_SQL).all<BountyOpenRunRow>()).results),
 
       joinRun: input => Effect.asVoid(runBatch(db, "bounty.joinRun", () => [
         db.prepare("INSERT INTO bounty_run_members (run_id, member_id, role, need_key, joined_at) VALUES (?, ?, 'recruit', ?, ?)").bind(input.runId, input.memberId, input.needKey, input.now),
@@ -293,7 +350,7 @@ export class BountyStore extends Context.Service<BountyStore, {
         db.prepare("SELECT first_name, last_name FROM characters WHERE member_id = ? AND archived_at IS NULL ORDER BY is_main DESC, id LIMIT 1").bind(memberId).first<BountyCharacterNameRow>()),
 
       listMemberNeeds: memberId => tryD1("bounty.listMemberNeeds", async () =>
-        (await db.prepare("SELECT need_key, label FROM bounty_needs WHERE member_id = ? ORDER BY slot").bind(memberId).all<BountyMemberNeedRow>()).results),
+        (await db.prepare(MEMBER_NEEDS_SQL).bind(memberId).all<BountyMemberNeedRow>()).results),
 
       findOpenRunForRecruitNeed: (memberId, needKey) => tryD1("bounty.findOpenRunForRecruitNeed", async () =>
         (await db.prepare("SELECT u.id FROM bounty_runs u JOIN bounty_run_members r ON r.run_id = u.id WHERE u.state = 'open' AND r.member_id = ? AND r.need_key = ? AND r.role = 'recruit' AND r.ended_at IS NULL").bind(memberId, needKey).first<{ readonly id: string }>())?.id ?? null),
@@ -309,28 +366,45 @@ export class BountyStore extends Context.Service<BountyStore, {
       countActiveRecruits: runId => tryD1("bounty.countActiveRecruits", async () =>
         (await db.prepare("SELECT COUNT(*) AS n FROM bounty_run_members WHERE run_id = ? AND role = 'recruit' AND ended_at IS NULL").bind(runId).first<{ readonly n: number }>())?.n ?? 0),
 
-      closeRun: input => Effect.map(runBatch(db, "bounty.closeRun", () => [
-        ...(input.clearGoals ? [db.prepare(`
-      DELETE FROM bounty_needs
-      WHERE EXISTS (SELECT 1 FROM bounty_runs WHERE id = ? AND state = 'open' AND need_key = bounty_needs.need_key)
-        AND member_id IN (SELECT member_id FROM bounty_run_members WHERE run_id = ? AND role = 'recruit' AND ended_at IS NULL)`).bind(input.id, input.id)] : []),
-        db.prepare("UPDATE bounty_run_members SET ended_at = ? WHERE run_id = ? AND ended_at IS NULL AND EXISTS (SELECT 1 FROM bounty_runs WHERE id = ? AND state = 'open')").bind(input.now, input.id, input.id),
-        db.prepare("UPDATE bounty_runs SET state = ?, closed_at = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND state = 'open'").bind(input.state, input.now, input.now, input.id),
-      ]), results => results.at(-1)?.meta.changes === 1),
+      closeRun: input => commandBatch(db, "bounty.closeRun", input.receipt, true, guard => [
+        ...(input.clearGoals ? [db.prepare(`DELETE FROM bounty_needs
+          WHERE EXISTS (SELECT 1 FROM bounty_runs WHERE id = ? AND state = 'open' AND need_key = bounty_needs.need_key)
+          AND member_id IN (SELECT member_id FROM bounty_run_members WHERE run_id = ? AND role = 'recruit' AND ended_at IS NULL)
+          AND ${guard.sql}`).bind(input.id, input.id, ...guard.values)] : []),
+        db.prepare(`UPDATE bounty_run_members SET ended_at = ? WHERE run_id = ? AND ended_at IS NULL
+          AND EXISTS (SELECT 1 FROM bounty_runs WHERE id = ? AND state = 'open') AND ${guard.sql}`)
+          .bind(input.now, input.id, input.id, ...guard.values),
+        db.prepare(`UPDATE bounty_runs SET state = ?, closed_at = ?, revision = revision + 1, updated_at = ?
+          WHERE id = ? AND state = 'open' AND ${guard.sql}`).bind(input.state, input.now, input.now, input.id, ...guard.values),
+      ]),
 
       listNeedTimestamps: memberId => tryD1("bounty.listNeedTimestamps", async () =>
         (await db.prepare("SELECT need_key, updated_at FROM bounty_needs WHERE member_id = ?").bind(memberId).all<BountyNeedTimestampRow>()).results),
 
-      saveProfileAndNeeds: input => Effect.asVoid(runBatch(db, "bounty.saveProfileAndNeeds", () => [
-        db.prepare("INSERT INTO bounty_profiles (member_id, character, updated_at) VALUES (?, ?, ?) ON CONFLICT (member_id) DO UPDATE SET character = excluded.character, updated_at = excluded.updated_at").bind(input.memberId, input.character, input.now),
-        db.prepare("DELETE FROM bounty_needs WHERE member_id = ?").bind(input.memberId),
-        ...input.goals.map((goal, index) => db.prepare("INSERT INTO bounty_needs (member_id, slot, need_key, label, updated_at) VALUES (?, ?, ?, ?, ?)").bind(input.memberId, index + 1, goal.key, goal.label, goal.updatedAt)),
-        db.prepare("UPDATE bounty_runs SET revision = revision + 1, updated_at = ? WHERE state = 'open' AND id IN (SELECT run_id FROM bounty_run_members WHERE member_id = ? AND role = 'recruit' AND ended_at IS NULL)").bind(input.now, input.memberId),
-      ])),
+      saveProfileAndNeeds: input => commandBatch(db, "bounty.saveProfileAndNeeds", input.receipt, false, guard => [
+        db.prepare(`INSERT INTO bounty_profiles (member_id, character, updated_at) SELECT ?, ?, ? WHERE ${guard.sql}
+          ON CONFLICT (member_id) DO UPDATE SET character = excluded.character, updated_at = excluded.updated_at`)
+          .bind(input.memberId, input.character, input.now, ...guard.values),
+        db.prepare(`DELETE FROM bounty_needs WHERE member_id = ? AND ${guard.sql}`).bind(input.memberId, ...guard.values),
+        ...input.goals.map((goal, index) => db.prepare(`INSERT INTO bounty_needs (member_id, slot, need_key, label, updated_at)
+          SELECT ?, ?, ?, ?, ? WHERE ${guard.sql}`).bind(input.memberId, index + 1, goal.key, goal.label, goal.updatedAt, ...guard.values)),
+        db.prepare(`UPDATE bounty_runs SET revision = revision + 1, updated_at = ?
+          WHERE state = 'open' AND id IN (${RECRUIT_RUNS}) AND ${guard.sql}`).bind(input.now, input.memberId, ...guard.values),
+      ]),
 
-      deleteMemberNeeds: memberId => tryD1("bounty.deleteMemberNeeds", async () => {
-        await db.prepare("DELETE FROM bounty_needs WHERE member_id = ?").bind(memberId).run();
-      }),
+      deleteMemberNeeds: (memberId, now, minRecruits, receipt) => commandBatch(db, "bounty.deleteMemberNeeds", receipt, false, guard => [
+        db.prepare(`UPDATE bounty_runs SET revision = revision + 1, updated_at = ?
+          WHERE state = 'open' AND id IN (${RECRUIT_RUNS}) AND ${guard.sql}`).bind(now, memberId, ...guard.values),
+        db.prepare(`UPDATE bounty_runs SET state = 'cancelled', closed_at = ?
+          WHERE state = 'open' AND id IN (${RECRUIT_RUNS}) AND ${guard.sql}
+          AND (SELECT COUNT(*) FROM bounty_run_members WHERE run_id = bounty_runs.id AND role = 'recruit' AND ended_at IS NULL) <= ?`)
+          .bind(now, memberId, ...guard.values, minRecruits),
+        db.prepare(`UPDATE bounty_run_members SET ended_at = ? WHERE ended_at IS NULL AND ${guard.sql}
+          AND run_id IN (${RECRUIT_RUNS}) AND ((member_id = ? AND role = 'recruit')
+            OR EXISTS (SELECT 1 FROM bounty_runs WHERE id = run_id AND state = 'cancelled'))`)
+          .bind(now, ...guard.values, memberId, memberId),
+        db.prepare(`DELETE FROM bounty_needs WHERE member_id = ? AND ${guard.sql}`).bind(memberId, ...guard.values),
+      ]),
 
       readRunState: id => tryD1("bounty.readRunState", async () =>
         (await db.prepare("SELECT state FROM bounty_runs WHERE id = ?").bind(id).first<{ readonly state: string }>())?.state ?? null),
@@ -338,16 +412,66 @@ export class BountyStore extends Context.Service<BountyStore, {
       readRunSummary: id => tryD1("bounty.readRunSummary", () =>
         db.prepare("SELECT id, label, state, revision FROM bounty_runs WHERE id = ?").bind(id).first<BountyRunSummaryRow>()),
 
+      openParticipants: () => tryD1("bounty.openParticipants", async () =>
+        (await db.prepare(OPEN_PARTICIPANTS_SQL).all<BountyOpenParticipantRow>()).results),
+
+      readBoard: memberId => db.batch !== undefined
+        ? Effect.flatMap(
+          runCheckedD1BatchWith(db, "bounty.readBoard", () => [
+            db.prepare(OPEN_RUNS_SQL),
+            db.prepare(WAITING_NEEDS_SQL),
+            db.prepare(MEMBER_NEEDS_SQL).bind(memberId),
+            db.prepare(OPEN_PARTICIPANTS_SQL),
+          ]),
+          ([runs, waiting, mine, participants]) => tryD1Sync("bounty.readBoard", () => ({
+            runs: d1BatchRows(runs).map(row => ({
+              id: d1Text(row, "id"),
+              need_key: d1Text(row, "need_key"),
+              label: d1Text(row, "label"),
+              recruits: d1Num(row, "recruits"),
+            })),
+            waiting: d1BatchRows(waiting).map(row => ({
+              member_id: d1Text(row, "member_id"),
+              need_key: d1Text(row, "need_key"),
+              label: d1Text(row, "label"),
+              updated_at: d1Text(row, "updated_at"),
+              character: d1Text(row, "character"),
+            })),
+            mine: d1BatchRows(mine).map(row => ({
+              need_key: d1Text(row, "need_key"),
+              label: d1Text(row, "label"),
+            })),
+            participants: d1BatchRows(participants).map(row => ({
+              run_id: d1Text(row, "run_id"),
+              member_id: d1Text(row, "member_id"),
+              role: readBountyRole(row),
+              goal: d1OptText(row, "goal"),
+            })),
+          })),
+        )
+        : tryD1("bounty.readBoard", async () => {
+          const [runs, waiting, mine, participants] = await Promise.all([
+            db.prepare(OPEN_RUNS_SQL).all<BountyOpenRunRow>(),
+            db.prepare(WAITING_NEEDS_SQL).all<BountyWaitingRow>(),
+            db.prepare(MEMBER_NEEDS_SQL).bind(memberId).all<BountyMemberNeedRow>(),
+            db.prepare(OPEN_PARTICIPANTS_SQL).all<BountyOpenParticipantRow>(),
+          ]);
+
+          return { runs: runs.results, waiting: waiting.results, mine: mine.results, participants: participants.results };
+        }),
       listRunPeople: (id, closed) => tryD1("bounty.listRunPeople", async () =>
         (await db.prepare(closed ? RUN_PEOPLE_CLOSED_SQL : RUN_PEOPLE_OPEN_SQL).bind(id).all<BountyRunMemberRow>()).results),
 
       hasActiveRoleCharacter: (memberId, role) => tryD1("bounty.hasActiveRoleCharacter", async () =>
         await db.prepare("SELECT 1 AS ok FROM characters c JOIN members m ON m.id = c.member_id WHERE c.member_id = ? AND c.role = ? AND c.archived_at IS NULL AND m.left_at IS NULL LIMIT 1").bind(memberId, role).first<{ readonly ok: number }>() !== null),
 
-      claimSeat: input => Effect.map(runBatch(db, "bounty.claimSeat", () => [
-        db.prepare("INSERT INTO bounty_run_members (run_id, member_id, role, need_key, joined_at) SELECT id, ?, ?, need_key, ? FROM bounty_runs WHERE id = ? AND state = 'open'").bind(input.memberId, input.role, input.now, input.runId),
-        db.prepare("UPDATE bounty_runs SET revision = revision + 1, updated_at = ? WHERE id = ? AND state = 'open' AND changes() = 1").bind(input.now, input.runId),
-      ]), results => results[0]?.meta.changes === 1),
+      claimSeat: input => commandBatch(db, "bounty.claimSeat", input.receipt, true, guard => [
+        db.prepare(`INSERT INTO bounty_run_members (run_id, member_id, role, need_key, joined_at)
+          SELECT id, ?, ?, need_key, ? FROM bounty_runs WHERE id = ? AND state = 'open' AND ${guard.sql}`)
+          .bind(input.memberId, input.role, input.now, input.runId, ...guard.values),
+        db.prepare(`UPDATE bounty_runs SET revision = revision + 1, updated_at = ?
+          WHERE id = ? AND state = 'open' AND changes() = 1 AND ${guard.sql}`).bind(input.now, input.runId, ...guard.values),
+      ]),
 
       releaseSeat: (runId, memberId, now) => tryD1("bounty.releaseSeat", async () =>
         (await db.prepare("UPDATE bounty_run_members SET ended_at = ? WHERE run_id = ? AND member_id = ? AND role IN ('tank', 'healer') AND ended_at IS NULL").bind(now, runId, memberId).run()).meta.changes === 1),

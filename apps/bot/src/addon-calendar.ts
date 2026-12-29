@@ -311,26 +311,38 @@ export function buildCalendarReply(env: CalendarAccessEnv, transport: DiscordFet
   });
 }
 
+export function memberCalendar(env: CalendarEnv, transport: DiscordFetch, member: string, now: string) {
+  return Effect.gen(function* () {
+    const access = memberEnv(env);
+
+    if (access === null) return null;
+    const caller = yield* calendarActor(access, transport, member);
+
+    if ("response" in caller) return caller.response;
+
+    if ("notAMember" in caller) return refusal("unauthorized", 401);
+
+    return { body: yield* buildCalendarReply(access, transport, caller.actor, now), canManageRosters: caller.actor.canManageRosters };
+  });
+}
+
 function snapshot(request: Request, env: CalendarEnv, now: string, transport: DiscordFetch): Effect.Effect<Response, D1Failed, BotStores> {
   return Effect.gen(function* () {
     const auth = yield* calendarMember(request, now);
 
     if ("response" in auth) return auth.response;
-    const access = memberEnv(env);
+    const calendar = yield* memberCalendar(env, transport, auth.memberId, now);
 
-    if (access === null) return refusal("retryable", 503);
-    const caller = yield* calendarActor(access, transport, auth.memberId);
+    if (calendar === null) return refusal("retryable", 503);
 
-    if ("response" in caller) return caller.response;
-
-    if ("notAMember" in caller) return refusal("unauthorized", 401);
-    const body = yield* buildCalendarReply(access, transport, caller.actor, now);
+    if (calendar instanceof Response) return calendar;
+    const { body, canManageRosters } = calendar;
     const etag = `"${body.revision}"`;
     const headers = { ETag: etag, "Cache-Control": "private, no-cache", "X-Robots-Tag": "noindex, nofollow" };
 
     const cached = request.headers.get("If-None-Match");
 
-    if (cached === etag && caller.actor.canManageRosters) {
+    if (cached === etag && canManageRosters) {
       yield* recordCalendarReceipt(auth.memberId, body.events, now).pipe(
         Effect.catch(() => Effect.sync(() => console.warn("Could not record calendar receipt."))),
       );

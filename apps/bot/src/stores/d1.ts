@@ -1,4 +1,4 @@
-import type { D1Database, D1PreparedStatement, D1Result } from "@tiger/core/d1-types";
+import type { D1Database, D1PreparedStatement, D1Result, D1Row } from "@tiger/core/d1-types";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -6,6 +6,7 @@ import * as Exit from "effect/Exit";
 import type * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 
 export class D1Failed extends Data.TaggedError("D1Failed")<{ readonly operation: string; readonly cause: unknown }> {}
 
@@ -49,6 +50,61 @@ export function requireD1Batch(
   const batch = db.batch?.bind(db);
 
   return batch === undefined ? Effect.fail(batchRequired(operation)) : Effect.succeed(batch);
+}
+
+export function d1Text(row: D1Row, key: string): string {
+  const value = row[key];
+
+  if (Predicate.isString(value)) return value;
+
+  throw new Error(`Expected text column ${key}`);
+}
+
+export function d1OptText(row: D1Row, key: string): string | null {
+  const value = row[key];
+
+  if (value === null || value === undefined) return null;
+
+  if (Predicate.isString(value)) return value;
+
+  throw new Error(`Expected nullable text column ${key}`);
+}
+
+export function d1Num(row: D1Row, key: string): number {
+  const value = row[key];
+
+  if (Predicate.isNumber(value)) return value;
+
+  throw new Error(`Expected numeric column ${key}`);
+}
+
+export function d1OptNum(row: D1Row, key: string): number | null {
+  const value = row[key];
+
+  if (value === null || value === undefined) return null;
+
+  if (Predicate.isNumber(value)) return value;
+
+  throw new Error(`Expected nullable numeric column ${key}`);
+}
+
+export function d1BatchRows(result: D1Result | undefined): readonly D1Row[] {
+  if (result?.success !== true || !Array.isArray(result.results)) {
+    throw new Error("Expected successful D1 batch query results");
+  }
+
+  return result.results;
+}
+
+export function runCheckedD1BatchWith(
+  db: D1Database,
+  operation: string,
+  build: () => readonly D1PreparedStatement[],
+): Effect.Effect<readonly D1Result[], D1Failed> {
+  if (db.batch === undefined) return failD1(operation, new Error(`${operation} requires D1 batch`));
+
+  return Effect.flatMap(tryD1Sync(operation, build), statements =>
+    tryD1(operation, () => runCheckedD1Batch(db, operation, statements)));
 }
 
 export function runD1Batch(

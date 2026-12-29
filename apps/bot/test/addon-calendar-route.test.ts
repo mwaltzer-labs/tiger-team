@@ -2557,3 +2557,23 @@ test("a settled installer creation receipt requires current access to the origin
   assert.deepEqual(await repeat(), made);
   assert.equal(events.events.size, 1);
 });
+
+test("a Discord outage omits the calendar while other bundle data stays available", async t => {
+  const { f, call, state } = await fixture({ seed: [dungeon()] });
+
+  t.after(() => f.database.close());
+  const first = await call(OTHER, "/api/addon/sync-bundle");
+
+  assert.match(await first?.text() ?? "", /"calendar":\{/u);
+  state.discordFails = true;
+  const down = await call(OTHER, "/api/addon/sync-bundle");
+
+  assert.equal(down?.status, 200);
+  const text = await down?.text() ?? "";
+
+  assert.match(text, /"ledger":\{/u);
+  assert.match(text, /"unavailable":\["calendar"\]/u);
+  assert.doesNotMatch(text, /"calendar":/u);
+  state.discordFails = false;
+  assert.match(await (await call(OTHER, "/api/addon/sync-bundle?seq=1"))?.text() ?? "", /"calendar":\{/u);
+});

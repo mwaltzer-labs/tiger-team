@@ -1893,7 +1893,7 @@ function run(raidId: number, lease: string, now: string, channels: SettleChannel
   });
 }
 
-function planBenchRecount(raidId: number, memberId: string, now: string, mode: "current" | "removed"): Effect.Effect<BenchRecountFacts, D1Failed, AddonSettlementStore | LegendaryReconciliationStore | LegendaryEvidenceStore> {
+function planBenchRecount(raidId: number, memberId: string, now: string, marks: "current" | readonly BenchTime[]): Effect.Effect<BenchRecountFacts, D1Failed, AddonSettlementStore | LegendaryReconciliationStore | LegendaryEvidenceStore> {
   return Effect.gen(function* () {
     const loaded = yield* settledAttendance(raidId);
 
@@ -1903,8 +1903,8 @@ function planBenchRecount(raidId: number, memberId: string, now: string, mode: "
     if (officer === null) return { kind: "no_officer" as const, uploadGeneration: loaded.generation };
 
     const { raid, evidence, people } = loaded;
-    const planned = mode === "removed" ? null : yield* attendanceDrafts(raid, evidence, people);
-    const { drafts, onlineIds } = planned ?? attendancePlan(raid, evidence, people, []);
+    const planned = marks === "current" ? yield* attendanceDrafts(raid, evidence, people) : null;
+    const { drafts, onlineIds } = planned ?? attendancePlan(raid, evidence, people, marks === "current" ? [] : marks);
 
     if (yield* runSettlement(store => store.hasProtectedAttendance(raidId, memberId, onlineIds))) {
       return { kind: "protected" as const, uploadGeneration: loaded.generation, onlineIds };
@@ -1936,8 +1936,12 @@ export function recountBench(raidId: number, memberId: string, now: string): Eff
   }).pipe(Effect.mapError(mapSettlementError));
 }
 
+export function benchStampRecount(raidId: number, mark: BenchTime, now: string) {
+  return planBenchRecount(raidId, mark.memberId, now, [mark]).pipe(Effect.mapError(mapSettlementError));
+}
+
 export function benchRemovalRecount(raidId: number, memberId: string, now: string): Effect.Effect<BenchRecountFacts, D1Failed, AddonSettlementStore | LegendaryReconciliationStore | LegendaryEvidenceStore> {
-  return planBenchRecount(raidId, memberId, now, "removed").pipe(Effect.mapError(mapSettlementError));
+  return planBenchRecount(raidId, memberId, now, []).pipe(Effect.mapError(mapSettlementError));
 }
 
 export function dueRaids(now: string): Effect.Effect<readonly number[], D1Failed, AddonSettlementStore> {

@@ -437,6 +437,7 @@ const MEMBER_LIMITS = {
   strategy: 30,
   ledger: 30,
   calendar: 60,
+  feed: 90,
 } as const;
 
 export type AddonMemberService = keyof typeof MEMBER_LIMITS;

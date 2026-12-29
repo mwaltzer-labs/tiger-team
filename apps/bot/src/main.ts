@@ -1,4 +1,4 @@
-import * as Sentry from "@sentry/cloudflare";
+import { addBreadcrumb, captureException, instrumentDurableObjectWithSentry, instrumentWorkflowWithSentry, logger, startSpan, withSentry } from "@sentry/cloudflare";
 import { DurableObject, WorkflowEntrypoint, env } from "cloudflare:workers";
 import type { WorkflowEvent, WorkflowStep } from "cloudflare:workers";
 import { createSentryTelemetry } from "@tiger/core/sentry-sink";
@@ -144,7 +144,7 @@ class LazyEventObject extends DurableObject<EventObjectEnv> {
   }
 }
 
-export const PrepDraftWorkflow = Sentry.instrumentWorkflowWithSentry(workerOptions, LazyPrepDraftWorkflow);
+export const PrepDraftWorkflow = instrumentWorkflowWithSentry(workerOptions, LazyPrepDraftWorkflow);
 
 export class RaidReviewWorkflow extends WorkflowEntrypoint<Env, unknown> {
   public override async run(): Promise<void> {}
@@ -154,16 +154,16 @@ export class ProposalExecution extends DurableObject {}
 
 export class Clarification extends DurableObject {}
 
-export const DiscordGateway = Sentry.instrumentDurableObjectWithSentry(workerOptions, LazyDiscordGateway);
+export const DiscordGateway = instrumentDurableObjectWithSentry(workerOptions, LazyDiscordGateway);
 
-export const EventObject = Sentry.instrumentDurableObjectWithSentry(workerOptions, LazyEventObject);
+export const EventObject = instrumentDurableObjectWithSentry(workerOptions, LazyEventObject);
 
 // SAFETY: `env` is this Worker's bindings; every field the hook reads is optional and checked before use.
 routeDiscordToFake(env as Partial<E2eStageEnv>);
 
-const sentryTelemetry = createSentryTelemetry(Sentry);
+const sentryTelemetry = createSentryTelemetry({ addBreadcrumb, captureException, logger, startSpan });
 
-export default Sentry.withSentry(telemetryOptions, {
+export default withSentry(telemetryOptions, {
   async fetch(request: Request, workerEnv: Env & E2eStageEnv, context: Parameters<BotWorker["fetch"]>[2]): Promise<Response> {
     const worker = await loadWorker();
 

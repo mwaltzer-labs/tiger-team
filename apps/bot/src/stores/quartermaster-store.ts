@@ -1,5 +1,5 @@
 import { compareText } from "@tiger/core/name-fold";
-import { RAID_RANK_SQL } from "./raid-ranks.ts";
+import { RAID_RANKS, RAID_RANK_SQL } from "./raid-ranks.ts";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -24,12 +24,12 @@ import {
 } from "@tiger/core/quartermaster";
 import { RAID_BEFORE_SECONDS } from "./addon-wire.ts";
 import { attendanceCoverage } from "./attendance-spans.ts";
-import type { D1Database, D1PreparedStatement } from "@tiger/core/d1-types";
+import type { D1Database, D1PreparedStatement, D1Row } from "@tiger/core/d1-types";
 import type { Actor } from "./jobs-store.ts";
 import { heldRaidVisible } from "./raid-store.ts";
 import { characterName, gameNames, NO_CHARACTER } from "@tiger/core/game-name";
 import { isPrizedItem, readPrizedList } from "./qm-items-store.ts";
-import { D1Failed, tryD1 } from "./d1.ts";
+import { D1Failed, d1BatchRows, d1Num, d1OptNum, d1OptText, d1Text, runCheckedD1BatchWith, tryD1, tryD1Sync } from "./d1.ts";
 
 export class QuartermasterStoreError extends Data.TaggedError("QuartermasterStoreError")<{
   readonly code: "invalid_actor" | "invalid_now" | "batch_required" | "season_not_saved" | "invalid_standing_row";
@@ -197,6 +197,16 @@ export interface AwardFilter {
   readonly limit: number;
 }
 
+export interface AddonLedgerData {
+  readonly season: Season | null;
+  readonly standings: LedgerStandings;
+  readonly awards: readonly SeasonAward[];
+  readonly awardsTotal: number;
+  readonly bossKills: readonly { readonly boss: string; readonly kills: number }[];
+  readonly creditedCounts: ReadonlyMap<string, number>;
+  readonly activeMemberIds: ReadonlySet<string>;
+}
+
 export type StartSeasonOutcome =
   | { readonly outcome: "ok"; readonly value: { readonly season: Season; readonly orders: ReadonlyMap<Ledger, readonly string[]>; readonly from: string | null } }
   | { readonly outcome: "not_gm" | "not_authorized" | "already_open" | "name_taken" | "waiting"; readonly detail?: string };
@@ -283,6 +293,16 @@ const DROP_COLUMNS = "id, season_id, raid_id, boss, item_name, prized, state, re
 const CREDITED_ATTENDANCE_STATUS_SQL = "'present', 'late', 'left_early', 'reserve_unused'";
 
 const NO_STANDINGS: LedgerStandings = { ordinary: [], prized: [], offspec: [] };
+
+const EMPTY_LEDGER_DATA: AddonLedgerData = {
+  season: null,
+  standings: NO_STANDINGS,
+  awards: [],
+  awardsTotal: 0,
+  bossKills: [],
+  creditedCounts: new Map(),
+  activeMemberIds: new Set(),
+};
 
 const LISTED_MEMBERS_SQL = `
   SELECT m.id, m.display_name, m.joined_at, c.first_name, c.last_name, c.class
@@ -449,8 +469,12 @@ function buildCreditedRaidCounts(rows: readonly CreditedRaidRow[]): ReadonlyMap<
     const raid = raids.get(row.raid_id) ?? { start: row.start, end: row.end, alone: false, spans: [] };
 
     if (row.from_minute !== null && row.to_minute !== null) {
-      raid.alone ||= row.to_minute - row.from_minute >= CREDITED_MINUTES;
-      raid.spans.push([row.start + Math.max(0, row.from_minute) * 60, Math.min(row.end, row.start + row.to_minute * 60)]);
+      const from = row.start + Math.max(0, row.from_minute) * 60;
+      const to = Math.min(row.end, row.start + Math.min(120, row.to_minute) * 60);
+
+      if (to <= from) continue;
+      raid.alone ||= to - from >= minimum;
+      raid.spans.push([from, to]);
     } else {
       raid.alone ||= row.minutes === null || row.minutes >= CREDITED_MINUTES;
       raid.spans.push(...parseSpans(row.spans) ?? [[row.start, row.minutes === null ? row.end : Math.min(row.end, row.start + row.minutes * 60)]]);
@@ -736,6 +760,115 @@ function decodeStandingRows(
   return { ok: true, read: { status: "ok", standing: { season, qualified: count >= QUALIFYING_RAIDS, creditedRaids: count, ledgers } } };
 }
 
+function buildStandings(
+  active: ActiveLedgers<ListedMember>,
+  counts: ReadonlyMap<string, number>,
+  wins: ReadonlyMap<string, number>,
+): LedgerStandings {
+  const read = (ledger: Ledger): StandingRow[] => {
+    const byTurn = active.byTurn[ledger];
+    const turnByMember = new Map(byTurn.map((entry, index) => [entry.memberId, index + 1]));
+
+    const rows = byTurn.toSorted((left, right) => compareCredit(right.record.credit, left.record.credit) || left.record.turn - right.record.turn).map(({ memberId, person, record }) => ({
+      position: 0,
+      memberId,
+      displayName: person.display_name,
+      name: memberNames(person).name,
+      class: person.class,
+      credit: creditText(record.credit),
+      creditDecimal: decimal(record.credit),
+      turn: turnByMember.get(memberId) ?? 0,
+      wins: wins.get(`${ledger} ${memberId}`) ?? 0,
+      qualified: (counts.get(memberId) ?? 0) >= QUALIFYING_RAIDS,
+      isNew: active.created.has(`${ledger} ${memberId}`),
+    }));
+
+    const ordered = ledger === "prized" ? [...rows.filter(row => row.qualified), ...rows.filter(row => !row.qualified)] : rows;
+
+    return ordered.map((row, index) => ({ ...row, position: index + 1 }));
+  };
+
+  return { ordinary: read("ordinary"), prized: read("prized"), offspec: read("offspec") };
+}
+
+function buildSeasonAwards(rows: readonly AwardRow[], people: ReadonlyMap<string, ListedMember>): readonly SeasonAward[] {
+  const nameOf = (memberId: string | null) => (memberId === null ? null : people.get(memberId) ?? null);
+
+  return rows.map(row => {
+    const result = row.result === null ? null : parseResult(row.result);
+    const winnerEntry = result?.entries.find(entry => entry.memberId === row.winner_id);
+    const winner = nameOf(row.winner_id);
+    const winnerNames = winner === null ? null : memberNames(winner);
+
+    const moved = result?.contested === true && winnerEntry?.before !== undefined && winnerEntry.after !== undefined
+      ? addCredit(storedCredit(winnerEntry.after.num, winnerEntry.after.den), credit(-BigInt(winnerEntry.before.num), BigInt(winnerEntry.before.den)))
+      : null;
+
+    const kindOf = (): AwardKind => {
+      if (row.assigned === 1) return "assigned";
+
+      if (result?.ledger === "ordinary") return "need";
+
+      if (result?.ledger === "prized") return "prized";
+
+      return result?.ledger === "offspec" ? "offspec" : "free";
+    };
+
+    const kind = kindOf();
+
+    return {
+      id: row.id,
+      at: row.opened_at,
+      raidId: row.raid_id,
+      raid: row.raid,
+      raidDate: row.raid_date,
+      boss: row.boss,
+      itemId: row.item_id,
+      itemName: row.item_name,
+      quality: row.quality,
+      winnerId: row.winner_id,
+      winner: row.winner_id === null ? "" : winnerNames?.name ?? NO_CHARACTER,
+      winnerDisplayName: winnerNames?.discord,
+      winnerClass: winner?.class ?? null,
+      kind,
+      ledger: result?.ledger ?? null,
+      group: result?.group ?? null,
+      claimantCount: result?.entries.filter(entry => entry.inGroup).length ?? 0,
+      change: moved === null ? null : creditText(moved),
+      changeDecimal: moved === null ? null : decimal(moved),
+      reason: winnerEntry?.reason ?? "",
+      claimants: (result?.entries ?? []).map(entry => {
+        const person = nameOf(entry.memberId);
+        const names = person === null ? null : memberNames(person);
+
+        return {
+          memberId: entry.memberId,
+          name: names?.name ?? NO_CHARACTER,
+          displayName: names?.discord,
+          claim: entry.claim,
+          inGroup: entry.inGroup,
+          creditBefore: entry.before === undefined ? null : creditText(storedCredit(entry.before.num, entry.before.den)),
+          turnBefore: entry.before?.turn ?? null,
+          reason: entry.reason,
+        };
+      }),
+    };
+  });
+}
+
+function readListedMemberRow(row: D1Row): ListedMember & { readonly rank: string; readonly left_at: string | null } {
+  return {
+    id: d1Text(row, "id"),
+    display_name: d1Text(row, "display_name"),
+    joined_at: d1Text(row, "joined_at"),
+    rank: d1Text(row, "rank"),
+    left_at: d1OptText(row, "left_at"),
+    first_name: d1OptText(row, "first_name"),
+    last_name: d1OptText(row, "last_name"),
+    class: d1OptText(row, "class"),
+  };
+}
+
 export class QuartermasterStore extends Context.Service<QuartermasterStore, {
   readonly canRunLoot: (actor: Actor) => Effect.Effect<boolean, D1Failed>;
   readonly currentSeason: () => Effect.Effect<Season | null, D1Failed>;
@@ -750,10 +883,12 @@ export class QuartermasterStore extends Context.Service<QuartermasterStore, {
   readonly isPrized: (itemName: string) => Effect.Effect<boolean, D1Failed>;
   readonly ledgerStanding: (seasonId: number, ledger: Ledger, memberId: string, now: string) => Effect.Effect<Standing | null, D1Failed>;
   readonly lastAward: (itemName: string) => Effect.Effect<DropView | null, D1Failed>;
-  readonly readMemberStanding: (actor: Actor, now: string) => Effect.Effect<MemberStandingRead, D1Failed>;
+  readonly readMemberStanding: (actor: Actor, now: string, excludeHeld?: boolean) => Effect.Effect<MemberStandingRead, D1Failed>;
   readonly ledgerStandings: (seasonId: number | undefined, now: string) => Effect.Effect<LedgerStandings, D1Failed>;
+  readonly addonLedgerData: (now: string, awardsLimit: number) => Effect.Effect<AddonLedgerData, D1Failed>;
   readonly prizedItemCount: () => Effect.Effect<number, D1Failed>;
   readonly memberIdByName: (name: string) => Effect.Effect<string | null, D1Failed>;
+  readonly seasonBossKills: () => Effect.Effect<readonly { boss: string; kills: number }[], D1Failed>;
   readonly seasonAwardCount: () => Effect.Effect<number, D1Failed>;
   readonly seasonAwards: (filter: AwardFilter) => Effect.Effect<readonly SeasonAward[], D1Failed>;
 }>()("tiger/bot/QuartermasterStore") {
@@ -994,7 +1129,7 @@ export class QuartermasterStore extends Context.Service<QuartermasterStore, {
 
         return { drop, raidTitle: raid?.title ?? "Raid" };
       }),
-      readMemberStanding: (actor, now) => Effect.gen(function* () {
+      readMemberStanding: (actor, now, excludeHeld = false) => Effect.gen(function* () {
         if (actor.member_id.trim().length === 0) {
           return yield* Effect.fail(storeFailure("quartermaster.readMemberStanding", "invalid_actor", "actor must be identified"));
         }
@@ -1019,7 +1154,7 @@ export class QuartermasterStore extends Context.Service<QuartermasterStore, {
       SELECT r.id, CAST(strftime('%s', r.starts_at) AS INTEGER) AS start, CAST(strftime('%s', r.ends_at) AS INTEGER) AS "end"
       FROM open_season
       CROSS JOIN raids AS r
-      WHERE ${heldRaidVisible("r.held_until")}
+      WHERE (${heldRaidVisible("r.held_until")}) AND (? = 0 OR r.held_until IS NULL)
         AND ${creditedRaidWindowSql("r", "?", "?")}
     ),
     entries AS (
@@ -1108,7 +1243,7 @@ export class QuartermasterStore extends Context.Service<QuartermasterStore, {
     SELECT caller.ok AS authorized, e.*
     FROM caller
     LEFT JOIN entries AS e ON 1 = 1
-  `).bind(actor.member_id, actor.member_id, now, now, actor.member_id, actor.member_id).all<typeof guardedMemberStandingRow.Encoded>());
+  `).bind(actor.member_id, actor.member_id, excludeHeld ? 1 : 0, now, now, actor.member_id, actor.member_id).all<typeof guardedMemberStandingRow.Encoded>());
 
         const decoded = decodeStandingRows(actor.member_id, rows.results, now);
 
@@ -1136,30 +1271,206 @@ export class QuartermasterStore extends Context.Service<QuartermasterStore, {
 
         const wins = new Map(winsRows.results.map(row => [`${row.ledger} ${row.member_id}`, row.n]));
 
-        const read = (ledger: Ledger): StandingRow[] => {
-          const byTurn = active.byTurn[ledger];
-          const turnByMember = new Map(byTurn.map((entry, index) => [entry.memberId, index + 1]));
+        return buildStandings(active, counts, wins);
+      }),
+      addonLedgerData: (now, awardsLimit) => Effect.gen(function* () {
+        const limit = Math.max(0, Math.floor(awardsLimit));
 
-          const rows = byTurn.toSorted((left, right) => compareCredit(right.record.credit, left.record.credit) || left.record.turn - right.record.turn).map(({ memberId, person, record }) => ({
-            position: 0,
-            memberId,
-            displayName: person.display_name,
-            name: memberNames(person).name,
-            class: person.class,
-            credit: creditText(record.credit),
-            creditDecimal: decimal(record.credit),
-            turn: turnByMember.get(memberId) ?? 0,
-            wins: wins.get(`${ledger} ${memberId}`) ?? 0,
-            qualified: (counts.get(memberId) ?? 0) >= QUALIFYING_RAIDS,
-            isNew: active.created.has(`${ledger} ${memberId}`),
-          }));
+        if (db.batch !== undefined) {
+          const [seasonRes, membersRes, accountsRes, creditedRes, winsRes, awardsRes, totalRes, killsRes] = yield* runCheckedD1BatchWith(
+            db,
+            "quartermaster.addonLedgerData",
+            () => [
+              db.prepare("SELECT id, name, seed, started_at, ledger_revision FROM qm_seasons WHERE status = 'open'"),
+              db.prepare(`
+                SELECT m.id, m.display_name, m.joined_at, m.rank, m.left_at, c.first_name, c.last_name, c.class
+                FROM members AS m
+                LEFT JOIN characters AS c ON c.member_id = m.id AND c.is_main = 1 AND c.archived_at IS NULL
+              `),
+              db.prepare("SELECT ledger, member_id, credit_num, credit_den, turn FROM qm_accounts WHERE season_id = (SELECT id FROM qm_seasons WHERE status = 'open')"),
+              db.prepare(`
+                WITH eligible_raids AS (
+                  SELECT r.id, r.starts_at, r.ends_at FROM raids AS r
+                  WHERE r.held_until IS NULL AND ${creditedRaidWindowSql("r", "?1", "?1")}
+                )
+                SELECT a.member_id, a.raid_id, CAST(strftime('%s', r.starts_at) AS INTEGER) AS start, CAST(strftime('%s', r.ends_at) AS INTEGER) AS "end", a.minutes, a.spans, NULL AS from_minute, NULL AS to_minute
+                FROM attendance AS a INNER JOIN eligible_raids AS r ON r.id = a.raid_id
+                WHERE a.status IN (${CREDITED_ATTENDANCE_STATUS_SQL})
+                UNION ALL
+                SELECT b.member_id, b.raid_id, CAST(strftime('%s', r.starts_at) AS INTEGER), CAST(strftime('%s', r.ends_at) AS INTEGER), NULL, NULL, b.from_minute, b.to_minute
+                FROM raid_bench_marks AS b INNER JOIN eligible_raids AS r ON r.id = b.raid_id
+              `).bind(now),
+              db.prepare(`
+                SELECT json_extract(d.result, '$.ledger') AS ledger, d.winner_id AS member_id, COUNT(*) AS n
+                FROM qm_drops AS d INNER JOIN raids AS r ON r.id = d.raid_id AND r.held_until IS NULL AND r.is_optional = 0
+                WHERE d.season_id = (SELECT id FROM qm_seasons WHERE status = 'open') AND d.state = 'delivered' AND json_extract(d.result, '$.contested') = 1 AND d.winner_id IS NOT NULL
+                GROUP BY 1, 2
+              `),
+              db.prepare(`
+                SELECT d.id, d.opened_at, d.raid_id, CASE WHEN r.title <> '' THEN r.title ELSE r.instance END AS raid, r.starts_at AS raid_date, d.boss, d.item_id, d.item_name,
+                  (SELECT i.quality FROM qm_items AS i WHERE i.item_id = d.item_id) AS quality, d.winner_id, d.result,
+                  EXISTS (SELECT 1 FROM addon_awards AS a WHERE a.drop_id = d.id AND a.kind = 'assigned') AS assigned
+                FROM qm_drops AS d
+                INNER JOIN raids AS r ON r.id = d.raid_id AND r.held_until IS NULL AND r.is_optional = 0
+                WHERE d.state = 'delivered' AND d.season_id = (SELECT id FROM qm_seasons WHERE status = 'open')
+                ORDER BY d.opened_at DESC, d.id DESC
+                LIMIT ?
+              `).bind(limit),
+              db.prepare(`
+                SELECT COUNT(*) AS n
+                FROM qm_drops AS d
+                INNER JOIN raids AS r ON r.id = d.raid_id AND r.held_until IS NULL AND r.is_optional = 0
+                WHERE d.state = 'delivered' AND d.season_id = (SELECT id FROM qm_seasons WHERE status = 'open')
+              `),
+              db.prepare(`
+                SELECT b.boss, COUNT(DISTINCT r.id) AS kills FROM raid_bosses b
+                JOIN raids r ON r.id = b.raid_id
+                JOIN addon_raid_settlements s ON s.raid_id = r.id AND s.state = 'settled'
+                JOIN qm_seasons q ON q.status = 'open' AND r.season_id = q.id
+                WHERE b.status = 'killed' AND r.held_until IS NULL AND r.is_optional = 0 AND r.status <> 'cancelled'
+                GROUP BY b.boss COLLATE NOCASE ORDER BY b.boss
+              `),
+            ],
+          );
 
-          const ordered = ledger === "prized" ? [...rows.filter(row => row.qualified), ...rows.filter(row => !row.qualified)] : rows;
+          return yield* tryD1Sync("quartermaster.addonLedgerData", () => {
+            const seasonRow = d1BatchRows(seasonRes)[0];
 
-          return ordered.map((row, index) => ({ ...row, position: index + 1 }));
+            const season: Season | null = seasonRow === undefined ? null : {
+              id: d1Num(seasonRow, "id"),
+              name: d1Text(seasonRow, "name"),
+              seed: d1Text(seasonRow, "seed"),
+              started_at: d1Text(seasonRow, "started_at"),
+              ledger_revision: d1Num(seasonRow, "ledger_revision"),
+            };
+
+            if (season === null) return EMPTY_LEDGER_DATA;
+
+            const allMembers = d1BatchRows(membersRes).map(readListedMemberRow);
+            const activeMemberIds = new Set<string>();
+            const raidMembers: ListedMember[] = [];
+            const people = new Map<string, ListedMember>();
+
+            for (const person of allMembers) {
+              people.set(person.id, person);
+
+              if (person.left_at === null) {
+                activeMemberIds.add(person.id);
+
+                if (RAID_RANKS.has(person.rank)) raidMembers.push(person);
+              }
+            }
+
+            const accounts = buildSeasonAccounts(d1BatchRows(accountsRes).map(row => ({
+              ledger: d1Text(row, "ledger"),
+              member_id: d1Text(row, "member_id"),
+              credit_num: d1Text(row, "credit_num"),
+              credit_den: d1Text(row, "credit_den"),
+              turn: d1Num(row, "turn"),
+            })));
+
+            const creditedCounts = buildCreditedRaidCounts(d1BatchRows(creditedRes).map(row => ({
+              member_id: d1Text(row, "member_id"),
+              raid_id: d1Num(row, "raid_id"),
+              start: d1Num(row, "start"),
+              end: d1Num(row, "end"),
+              minutes: d1OptNum(row, "minutes"),
+              spans: d1OptText(row, "spans"),
+              from_minute: d1OptNum(row, "from_minute"),
+              to_minute: d1OptNum(row, "to_minute"),
+            })));
+
+            const wins = new Map<string, number>();
+
+            for (const row of d1BatchRows(winsRes)) {
+              const ledger = d1OptText(row, "ledger");
+
+              if (ledger !== null) wins.set(`${ledger} ${d1Text(row, "member_id")}`, d1Num(row, "n"));
+            }
+
+            const active = buildActiveLedgers(raidMembers, accounts, "open", now);
+            const standings = buildStandings(active, creditedCounts, wins);
+
+            const awardRows: AwardRow[] = d1BatchRows(awardsRes).map(row => ({
+              id: d1Num(row, "id"),
+              opened_at: d1Text(row, "opened_at"),
+              raid_id: d1Num(row, "raid_id"),
+              raid: d1Text(row, "raid"),
+              raid_date: d1Text(row, "raid_date"),
+              boss: d1Text(row, "boss"),
+              item_id: d1OptNum(row, "item_id"),
+              item_name: d1Text(row, "item_name"),
+              quality: d1OptNum(row, "quality"),
+              winner_id: d1OptText(row, "winner_id"),
+              result: d1OptText(row, "result"),
+              assigned: d1Num(row, "assigned"),
+            }));
+
+            const totalRow = d1BatchRows(totalRes)[0];
+            const awardsTotal = totalRow === undefined ? 0 : d1Num(totalRow, "n");
+
+            const bossKills = d1BatchRows(killsRes).map(row => ({
+              boss: d1Text(row, "boss"),
+              kills: d1Num(row, "kills"),
+            }));
+
+            return { season, standings, awards: buildSeasonAwards(awardRows, people), awardsTotal, bossKills, creditedCounts, activeMemberIds };
+          });
+        }
+
+        const season = yield* currentSeason();
+
+        if (season === null) return EMPTY_LEDGER_DATA;
+
+        const [active, creditedCounts, winsRows, awardRows, totalRow, peopleRows, killsRows] = yield* Effect.all([
+          loadActiveLedgers(season.id, "open", now),
+          creditedRaidCounts(now, null, { kind: "published" }),
+          tryD1("quartermaster.addonLedgerData.wins", () => db.prepare(`
+            SELECT json_extract(d.result, '$.ledger') AS ledger, d.winner_id AS member_id, COUNT(*) AS n
+            FROM qm_drops AS d INNER JOIN raids AS r ON r.id = d.raid_id AND r.held_until IS NULL AND r.is_optional = 0
+            WHERE d.season_id = ? AND d.state = 'delivered' AND json_extract(d.result, '$.contested') = 1 AND d.winner_id IS NOT NULL
+            GROUP BY 1, 2
+          `).bind(season.id).all<{ readonly ledger: string; readonly member_id: string; readonly n: number }>()),
+          tryD1("quartermaster.addonLedgerData.awards", () => db.prepare(`
+            SELECT d.id, d.opened_at, d.raid_id, CASE WHEN r.title <> '' THEN r.title ELSE r.instance END AS raid, r.starts_at AS raid_date, d.boss, d.item_id, d.item_name,
+              (SELECT i.quality FROM qm_items AS i WHERE i.item_id = d.item_id) AS quality, d.winner_id, d.result,
+              EXISTS (SELECT 1 FROM addon_awards AS a WHERE a.drop_id = d.id AND a.kind = 'assigned') AS assigned
+            ${SEASON_AWARDS_FROM}
+            ORDER BY d.opened_at DESC, d.id DESC
+            LIMIT ?5
+          `).bind(season.id, null, null, null, limit).all<AwardRow>()),
+          tryD1("quartermaster.addonLedgerData.count", () =>
+            db.prepare(`SELECT COUNT(*) AS n ${SEASON_AWARDS_FROM}`).bind(season.id, null, null, null).first<{ readonly n: number }>()),
+          tryD1("quartermaster.addonLedgerData.members", () =>
+            db.prepare("SELECT m.id, m.display_name, m.joined_at, m.left_at, c.first_name, c.last_name, c.class FROM members AS m LEFT JOIN characters AS c ON c.member_id = m.id AND c.is_main = 1 AND c.archived_at IS NULL")
+              .all<ListedMember & { readonly left_at: string | null }>()),
+          tryD1("quartermaster.addonLedgerData.kills", () => db.prepare(`
+            SELECT b.boss, COUNT(DISTINCT r.id) AS kills FROM raid_bosses b
+            JOIN raids r ON r.id = b.raid_id
+            JOIN addon_raid_settlements s ON s.raid_id = r.id AND s.state = 'settled'
+            JOIN qm_seasons q ON q.status = 'open' AND r.season_id = q.id
+            WHERE b.status = 'killed' AND r.held_until IS NULL AND r.is_optional = 0 AND r.status <> 'cancelled'
+            GROUP BY b.boss COLLATE NOCASE ORDER BY b.boss
+          `).all<{ readonly boss: string; readonly kills: number }>()),
+        ], { concurrency: "unbounded" });
+
+        const wins = new Map(winsRows.results.map(row => [`${row.ledger} ${row.member_id}`, row.n]));
+        const people = new Map(peopleRows.results.map(row => [row.id, row]));
+        const activeMemberIds = new Set<string>();
+
+        for (const row of peopleRows.results) {
+          if (row.left_at === null) activeMemberIds.add(row.id);
+        }
+
+        return {
+          season,
+          standings: buildStandings(active, creditedCounts, wins),
+          awards: buildSeasonAwards(awardRows.results, people),
+          awardsTotal: totalRow?.n ?? 0,
+          bossKills: killsRows.results,
+          creditedCounts,
+          activeMemberIds,
         };
-
-        return { ordinary: read("ordinary"), prized: read("prized"), offspec: read("offspec") };
       }),
       prizedItemCount: () => tryD1("quartermaster.prizedItemCount", async () =>
         (await db.prepare("SELECT COUNT(*) AS n FROM qm_items WHERE status = 'prized'").first<{ readonly n: number }>())?.n ?? 0),
@@ -1180,6 +1491,13 @@ export class QuartermasterStore extends Context.Service<QuartermasterStore, {
 
         return matches.length === 1 ? matches[0]?.id ?? null : null;
       }),
+      seasonBossKills: () => tryD1("quartermaster.seasonBossKills", async () =>
+        (await db.prepare(`SELECT b.boss, COUNT(DISTINCT r.id) AS kills FROM raid_bosses b
+          JOIN raids r ON r.id = b.raid_id
+          JOIN addon_raid_settlements s ON s.raid_id = r.id AND s.state = 'settled'
+          JOIN qm_seasons q ON q.status = 'open' AND r.season_id = q.id
+          WHERE b.status = 'killed' AND r.held_until IS NULL AND r.is_optional = 0 AND r.status <> 'cancelled'
+          GROUP BY b.boss COLLATE NOCASE ORDER BY b.boss`).all<{ boss: string; kills: number }>()).results),
       seasonAwardCount: () => Effect.gen(function* () {
         const season = yield* currentSeason();
 
@@ -1208,68 +1526,8 @@ export class QuartermasterStore extends Context.Service<QuartermasterStore, {
           db.prepare(LISTED_MEMBERS_SQL).all<ListedMember>());
 
         const people = new Map(peopleRows.results.map(row => [row.id, row]));
-        const nameOf = (memberId: string | null) => (memberId === null ? null : people.get(memberId) ?? null);
 
-        return rows.results.map(row => {
-          const result = row.result === null ? null : parseResult(row.result);
-          const winnerEntry = result?.entries.find(entry => entry.memberId === row.winner_id);
-          const winner = nameOf(row.winner_id);
-          const winnerNames = winner === null ? null : memberNames(winner);
-
-          const moved = result?.contested === true && winnerEntry?.before !== undefined && winnerEntry.after !== undefined
-            ? addCredit(storedCredit(winnerEntry.after.num, winnerEntry.after.den), credit(-BigInt(winnerEntry.before.num), BigInt(winnerEntry.before.den)))
-            : null;
-
-          const kindOf = (): AwardKind => {
-            if (row.assigned === 1) return "assigned";
-
-            if (result?.ledger === "ordinary") return "need";
-
-            if (result?.ledger === "prized") return "prized";
-
-            return result?.ledger === "offspec" ? "offspec" : "free";
-          };
-
-          const kind = kindOf();
-
-          return {
-            id: row.id,
-            at: row.opened_at,
-            raidId: row.raid_id,
-            raid: row.raid,
-            raidDate: row.raid_date,
-            boss: row.boss,
-            itemId: row.item_id,
-            itemName: row.item_name,
-            quality: row.quality,
-            winnerId: row.winner_id,
-            winner: row.winner_id === null ? "" : winnerNames?.name ?? NO_CHARACTER,
-            winnerDisplayName: winnerNames?.discord,
-            winnerClass: winner?.class ?? null,
-            kind,
-            ledger: result?.ledger ?? null,
-            group: result?.group ?? null,
-            claimantCount: result?.entries.filter(entry => entry.inGroup).length ?? 0,
-            change: moved === null ? null : creditText(moved),
-            changeDecimal: moved === null ? null : decimal(moved),
-            reason: winnerEntry?.reason ?? "",
-            claimants: (result?.entries ?? []).map(entry => {
-              const person = nameOf(entry.memberId);
-              const names = person === null ? null : memberNames(person);
-
-              return {
-                memberId: entry.memberId,
-                name: names?.name ?? NO_CHARACTER,
-                displayName: names?.discord,
-                claim: entry.claim,
-                inGroup: entry.inGroup,
-                creditBefore: entry.before === undefined ? null : creditText(storedCredit(entry.before.num, entry.before.den)),
-                turnBefore: entry.before?.turn ?? null,
-                reason: entry.reason,
-              };
-            }),
-          };
-        });
+        return buildSeasonAwards(rows.results, people);
       }),
     }));
   }

@@ -2203,6 +2203,21 @@ function makeRaidService(db: D1Database) {
         return output;
       }),
 
+    addonAttendance: (actor: Actor) => tryD1("raid.addonAttendance", async () =>
+      (await db.prepare(`WITH records AS (
+          SELECT raid_id FROM attendance WHERE member_id = ?1
+          UNION SELECT raid_id FROM raid_bench_marks WHERE member_id = ?1
+        )
+        SELECT r.id AS raid, COALESCE(NULLIF(r.title, ''), r.instance) AS title, r.starts_at,
+          COALESCE(a.status, 'bench') AS status, a.minutes, COALESCE(b.to_minute - b.from_minute, 0) AS bench_minutes
+        FROM records JOIN raids r ON r.id = records.raid_id
+        JOIN members m ON m.id = ?1 AND m.left_at IS NULL
+        LEFT JOIN attendance a ON a.raid_id = r.id AND a.member_id = m.id
+        LEFT JOIN raid_bench_marks b ON b.raid_id = r.id AND b.member_id = m.id
+        WHERE r.is_optional = 0 AND r.status <> 'cancelled' AND r.held_until IS NULL
+        ORDER BY r.starts_at DESC, r.id DESC LIMIT 10`).bind(actor.member_id)
+        .all<MemberAttendanceRaid & { readonly bench_minutes: number }>()).results),
+
     readMemberAttendance: (actor: Actor, limit: number): Effect.Effect<MemberAttendanceRead, D1Failed> =>
       Effect.gen(function* () {
         const fail = (reason: string): Effect.Effect<never, D1Failed> =>

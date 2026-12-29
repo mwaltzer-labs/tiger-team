@@ -54,7 +54,7 @@ export const auctionOffers = (prices: ReadonlyMap<number, Listing>) => (itemId: 
 
 export type WeekPrices = ReadonlyMap<number, number | null>;
 
-const cheapestOffers = (prices: ReadonlyMap<number, Listing>) => (itemId: number, needed: number): Offer | undefined => {
+export const cheapestOffers = (prices: ReadonlyMap<number, Listing>) => (itemId: number, needed: number): Offer | undefined => {
   const listed = prices.get(itemId);
   const vendor = VENDOR_PRICES.get(itemId);
 

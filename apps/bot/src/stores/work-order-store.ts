@@ -1,6 +1,6 @@
 import { sha256Hex } from "@tiger/core/crypto";
 import { Snowflake } from "@tiger/core/discord-id";
-import type { D1Database } from "@tiger/core/d1-types";
+import type { D1Database, D1Result } from "@tiger/core/d1-types";
 import { sourcesOf, sqlStateList, targetSql } from "@tiger/core/lifecycle/table";
 import {
   WORK_ORDER_CRAFTER_ACTIVE_STATES,
@@ -19,7 +19,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { CRAFT_SCAN_LIFETIME_SECONDS, craftProfessionCode } from "./craft-format.ts";
 import type { AddonJson } from "./addon-wire.ts";
-import { D1Failed, likeLiteral, runCheckedD1Batch, tryD1 } from "./d1.ts";
+import { D1Failed, d1BatchRows, likeLiteral, runCheckedD1Batch, runCheckedD1BatchWith, tryD1, tryD1Sync } from "./d1.ts";
 import {
   WORK_ORDER_QUANTITY_MAX,
   WORK_ORDER_RECIPE_MAX,
@@ -346,6 +346,7 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
   readonly claimedByMe: (memberId: string, now: string, limit?: number) => Effect.Effect<readonly WorkOrderView[], D1Failed>;
   readonly requestedByMe: (memberId: string, now: string, limit?: number) => Effect.Effect<readonly WorkOrderView[], D1Failed>;
   readonly lists: (memberId: string, now: string, limit?: number) => Effect.Effect<WorkOrderLists, D1Failed>;
+  readonly expireAndLists: (memberId: string, now: string, limit?: number) => Effect.Effect<WorkOrderLists, D1Failed>;
   readonly action: (action: WorkOrderAction, input: WorkOrderActionInput) => Effect.Effect<WorkOrderActionResult, D1Failed>;
 }>()("tiger/bot/WorkOrderStore") {
   static layer(db: D1Database): Layer.Layer<WorkOrderStore> {
@@ -356,12 +357,6 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
       const row = await db.prepare(`SELECT ${COLUMNS} FROM guild_work_orders o WHERE ${where}`).bind(...values).first<WorkOrderView>();
 
       return row === null ? null : cleanView(row);
-    };
-
-    const readList = async (sql: string, ...values: readonly (string | number)[]): Promise<readonly WorkOrderView[]> => {
-      const rows = await db.prepare(sql).bind(...values).all<WorkOrderView>();
-
-      return rows.results.map(cleanView);
     };
 
     const lookupRecipe = async (recipe: string, nowSeconds: number): Promise<readonly CatalogRecipe[]> => {
@@ -392,12 +387,20 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
       return { order: cleanView(order), digest };
     };
 
+    const expireDueStmt = (now: string) =>
+      db.prepare(`SELECT 1 AS due FROM guild_work_orders WHERE ${sqlSourcesMatch("state", "expire")} AND expires_at <= ? LIMIT 1`).bind(now);
+
     const prepareExpireOrders = (now: string) =>
       db.prepare(`UPDATE guild_work_orders SET state = ${sqlTarget("expire")}, closed_at = ?, updated_at = ?
       WHERE ${sqlSourcesMatch("state", "expire")} AND expires_at <= ?`).bind(now, now, now);
 
-    const runExpireOrders = async (now: string): Promise<number> =>
-      (await prepareExpireOrders(now).run()).meta.changes;
+    const runExpireOrders = async (now: string): Promise<number> => {
+      const due = await expireDueStmt(now).first();
+
+      if (due === null) return 0;
+
+      return (await prepareExpireOrders(now).run()).meta.changes;
+    };
 
     const expireStale = (now: string): Effect.Effect<number, D1Failed> =>
       isoMillis("work-order.expireStale", Date.parse(now) - WORK_ORDER_RECEIPT_KEEP_MS).pipe(
@@ -422,20 +425,55 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
         })),
       );
 
-    const listAvailable = (memberId: string, now: string, limit: number) =>
-      readList(`SELECT ${COLUMNS} FROM guild_work_orders o
+    const availableStmt = (memberId: string, now: string, limit: number) =>
+      db.prepare(`SELECT ${COLUMNS} FROM guild_work_orders o
       WHERE ${sqlSourcesMatch("o.state", "claim")} AND o.expires_at > ? AND o.requester_id <> ? AND ${VISIBLE} AND ${ACTIVE_MEMBER}
-      ORDER BY o.created_at, o.id LIMIT ?`, now, memberId, memberId, memberId, memberId, readLimit(limit));
+      ORDER BY o.created_at, o.id LIMIT ?`).bind(now, memberId, memberId, memberId, memberId, readLimit(limit));
 
-    const listClaimedByMe = (memberId: string, limit: number) =>
-      readList(`SELECT ${COLUMNS} FROM guild_work_orders o
+    const claimedByMeStmt = (memberId: string, limit: number) =>
+      db.prepare(`SELECT ${COLUMNS} FROM guild_work_orders o
       WHERE o.state IN (${WORK_ORDER_CRAFTER_ACTIVE_SQL}) AND o.crafter_id = ? AND ${ACTIVE_MEMBER}
-      ORDER BY o.claimed_at, o.id LIMIT ?`, memberId, memberId, readLimit(limit));
+      ORDER BY o.claimed_at, o.id LIMIT ?`).bind(memberId, memberId, readLimit(limit));
 
-    const listRequestedByMe = (memberId: string, limit: number) =>
-      readList(`SELECT ${COLUMNS} FROM guild_work_orders o
+    const requestedByMeStmt = (memberId: string, limit: number) =>
+      db.prepare(`SELECT ${COLUMNS} FROM guild_work_orders o
       WHERE o.requester_id = ? AND ${ACTIVE_MEMBER}
-      ORDER BY o.created_at DESC, o.id DESC LIMIT ?`, memberId, memberId, readLimit(limit));
+      ORDER BY o.created_at DESC, o.id DESC LIMIT ?`).bind(memberId, memberId, readLimit(limit));
+
+    const cleanBatchList = (result: D1Result | undefined): readonly WorkOrderView[] =>
+      d1BatchRows(result).map(row => cleanView(decodeStoredView(row)));
+
+    const listAvailable = async (memberId: string, now: string, limit: number) =>
+      (await availableStmt(memberId, now, limit).all<WorkOrderView>()).results.map(cleanView);
+
+    const listClaimedByMe = async (memberId: string, limit: number) =>
+      (await claimedByMeStmt(memberId, limit).all<WorkOrderView>()).results.map(cleanView);
+
+    const listRequestedByMe = async (memberId: string, limit: number) =>
+      (await requestedByMeStmt(memberId, limit).all<WorkOrderView>()).results.map(cleanView);
+
+    const readLists = (operation: string, memberId: string, now: string, limit: number): Effect.Effect<WorkOrderLists, D1Failed> => {
+      if (db.batch !== undefined) {
+        return Effect.flatMap(
+          runCheckedD1BatchWith(db, operation, () => [
+            availableStmt(memberId, now, limit),
+            claimedByMeStmt(memberId, limit),
+            requestedByMeStmt(memberId, limit),
+          ]),
+          ([available, claimedByMe, requestedByMe]) => tryD1Sync(operation, () => ({
+            available: cleanBatchList(available),
+            claimedByMe: cleanBatchList(claimedByMe),
+            requestedByMe: cleanBatchList(requestedByMe),
+          })),
+        );
+      }
+
+      return tryD1(operation, async () => {
+        const [available, claimedByMe, requestedByMe] = await Promise.all([listAvailable(memberId, now, limit), listClaimedByMe(memberId, limit), listRequestedByMe(memberId, limit)]);
+
+        return { available, claimedByMe, requestedByMe };
+      });
+    };
 
     const recordedAction = async (memberId: string, commandId: string): Promise<ActionRecord | null> => {
       const row = await db.prepare("SELECT action, order_id, outcome, reason, response FROM guild_work_order_actions WHERE member_id = ? AND command_id = ?")
@@ -573,10 +611,42 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
       requestedByMe: (memberId, now, limit = 25) =>
         expireStale(now).pipe(Effect.flatMap(() => tryD1("work-order.requestedByMe", () => listRequestedByMe(memberId, limit)))),
 
-      lists: (memberId, now, limit = 25) => tryD1("work-order.lists", async () => {
-        const [available, claimedByMe, requestedByMe] = await Promise.all([listAvailable(memberId, now, limit), listClaimedByMe(memberId, limit), listRequestedByMe(memberId, limit)]);
+      lists: (memberId, now, limit = 25) => readLists("work-order.lists", memberId, now, limit),
 
-        return { available, claimedByMe, requestedByMe };
+      expireAndLists: (memberId, now, limit = 25) => Effect.gen(function* () {
+        if (db.batch === undefined) {
+          yield* tryD1("work-order.expireAndLists", () => runExpireOrders(now));
+
+          return yield* readLists("work-order.expireAndLists", memberId, now, limit);
+        }
+
+        const [due, available, claimedByMe, requestedByMe] = yield* runCheckedD1BatchWith(db, "work-order.expireAndLists", () => [
+          expireDueStmt(now),
+          availableStmt(memberId, now, limit),
+          claimedByMeStmt(memberId, limit),
+          requestedByMeStmt(memberId, limit),
+        ]);
+
+        if (yield* tryD1Sync("work-order.expireAndLists", () => d1BatchRows(due).length === 0)) {
+          return yield* tryD1Sync("work-order.expireAndLists", () => ({
+            available: cleanBatchList(available),
+            claimedByMe: cleanBatchList(claimedByMe),
+            requestedByMe: cleanBatchList(requestedByMe),
+          }));
+        }
+
+        const [, freshAvailable, freshClaimed, freshRequested] = yield* runCheckedD1BatchWith(db, "work-order.expireAndLists", () => [
+          prepareExpireOrders(now),
+          availableStmt(memberId, now, limit),
+          claimedByMeStmt(memberId, limit),
+          requestedByMeStmt(memberId, limit),
+        ]);
+
+        return yield* tryD1Sync("work-order.expireAndLists", () => ({
+          available: cleanBatchList(freshAvailable),
+          claimedByMe: cleanBatchList(freshClaimed),
+          requestedByMe: cleanBatchList(freshRequested),
+        }));
       }),
 
       action: (action, input) => {

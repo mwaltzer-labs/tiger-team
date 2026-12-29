@@ -35,7 +35,15 @@ const itemsSchema = Schema.Array(itemSchema).check(
   Schema.makeFilter(items => items.every((item, index) => index === 0 || item.slot > (items[index - 1]?.slot ?? 0))),
 );
 
-const observationSchema = Schema.Struct({ character: craftText(48, 1), scanned_at: unixSchema, rows: itemsSchema });
+const resistance = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2000 }));
+
+export const resistanceSets = Schema.Array(Schema.Struct({
+  name: craftText(48, 1), fire: resistance, nature: resistance, frost: resistance, shadow: resistance,
+})).check(Schema.isMaxLength(12), Schema.makeFilter(sets => new Set(sets.map(set => set.name)).size === sets.length));
+
+const observationSchema = Schema.Struct({
+  character: craftText(48, 1), scanned_at: unixSchema, rows: itemsSchema, resistance_sets: Schema.optionalKey(resistanceSets),
+});
 
 const decodeObservation = Schema.decodeUnknownOption(observationSchema, strictFields);
 
@@ -92,7 +100,7 @@ const ACTIVE_CHARACTERS = `SELECT c.id, c.first_name, c.last_name, c.class, c.sp
   (SELECT cm.first_name || ' ' || cm.last_name FROM characters cm WHERE cm.member_id = c.member_id AND cm.is_main = 1 AND cm.archived_at IS NULL) AS main
   FROM characters c JOIN members m ON m.id = c.member_id WHERE c.archived_at IS NULL AND m.left_at IS NULL ORDER BY c.id`;
 
-function readGearRow(row: GearRow): CharacterGear | null {
+export function readGearRow(row: GearRow): CharacterGear | null {
   try {
     return { scannedAt: row.scanned_at, items: decodeStoredItems(JSON.parse(row.items)) };
   } catch {
@@ -134,22 +142,50 @@ export class CharacterGearStore extends Context.Service<CharacterGearStore, {
       const crafts = yield* CraftStore;
       const readRow = (characterId: number) => tryD1("character-gear.applyMember", () => db.prepare(READ_ROW).bind(characterId).first<GearRow>());
 
-      const keep = (key: MemberUpdateKey, characterId: number, row: Observation, nowSeconds: number, receivedAt: string): Effect.Effect<Kept | null, D1Failed> =>
+      const keep = (
+        key: MemberUpdateKey,
+        characterId: number,
+        row: Observation,
+        nowSeconds: number,
+        receivedAt: string,
+        getConfirmed: () => Effect.Effect<readonly { readonly id: number; readonly member_id: string }[], D1Failed>,
+      ): Effect.Effect<Kept | null, D1Failed> =>
         Effect.gen(function* () {
           const items = JSON.stringify(row.rows);
           const stamp = Math.min(row.scanned_at, nowSeconds);
+
+          const sets = row.resistance_sets !== undefined && (yield* getConfirmed())
+            .some(entry => entry.id === characterId && entry.member_id === key.memberId) ? row.resistance_sets : undefined;
+
           const saved = yield* readRow(characterId);
 
           if (saved !== null && saved.scanned_at > row.scanned_at) return { status: "superseded" as const };
 
           if (saved !== null && saved.scanned_at === row.scanned_at) return { status: saved.items === items ? "duplicate" as const : "superseded" as const };
 
-          const written = yield* tryD1("character-gear.applyMember", () => db.prepare(`INSERT INTO character_gear (character_id, scanned_at, items, received_at)
+          const write = db.prepare(`INSERT INTO character_gear (character_id, scanned_at, items, received_at)
       SELECT c.id, ?2, ?3, ?4 FROM characters c JOIN members m ON m.id = c.member_id
       WHERE c.id = ?1 AND c.member_id = ?5 AND c.archived_at IS NULL AND m.left_at IS NULL AND ${liveMemberKeySql(6, 5)}
       ON CONFLICT (character_id) DO UPDATE SET scanned_at = excluded.scanned_at, items = excluded.items, received_at = excluded.received_at
       WHERE ?7 > character_gear.scanned_at`)
-            .bind(characterId, stamp, items, receivedAt, key.memberId, key.keyHash, row.scanned_at).run());
+            .bind(characterId, stamp, items, receivedAt, key.memberId, key.keyHash, row.scanned_at);
+
+          const written = yield* tryD1("character-gear.applyMember", async () => {
+            if (sets === undefined) return write.run();
+
+            if (db.batch === undefined) throw new Error("Gear sets require a D1 batch.");
+
+            const snapshot = db.prepare(`INSERT INTO settings (key, value, updated_at, updated_by)
+              SELECT ?, ?, ?, ? WHERE changes() = 1
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
+              .bind(`qm:resist:${key.memberId}:${characterId}`, JSON.stringify(sets), receivedAt, key.memberId);
+
+            const [result] = await db.batch([write, snapshot]);
+
+            if (result === undefined || !result.success) throw new Error("Gear write failed.");
+
+            return result;
+          });
 
           if (written.meta.changes > 0) return { status: "applied" as const };
 
@@ -167,13 +203,14 @@ export class CharacterGearStore extends Context.Service<CharacterGearStore, {
         nowSeconds: number,
         receivedAt: string,
         resolve: CraftCharacterResolver,
+        getConfirmed: () => Effect.Effect<readonly { readonly id: number; readonly member_id: string }[], D1Failed>,
       ): Effect.Effect<Kept | { readonly status: "rejected"; readonly reason: "unregistered" } | null, D1Failed> => {
         const character = resolve(row.character);
 
         if (character === null) return Effect.succeed({ status: "rejected" as const, reason: "unregistered" as const });
 
         return character.memberId === key.memberId
-          ? keep(key, character.id, row, nowSeconds, receivedAt)
+          ? keep(key, character.id, row, nowSeconds, receivedAt, getConfirmed)
           : Effect.succeed({ status: "rejected" as const, reason: "not_owned" as const });
       };
 
@@ -182,6 +219,12 @@ export class CharacterGearStore extends Context.Service<CharacterGearStore, {
           if (!(yield* memberKey.isLive(key))) return null;
           const resolve = yield* crafts.characters();
           const results: GearResult[] = [];
+          let confirmed: readonly { readonly id: number; readonly member_id: string }[] | undefined;
+
+          const getConfirmed = (): Effect.Effect<readonly { readonly id: number; readonly member_id: string }[], D1Failed> =>
+            confirmed !== undefined
+              ? Effect.succeed(confirmed)
+              : Effect.tap(memberKey.confirmedCharacters(receivedAt), rows => Effect.sync(() => { confirmed = rows; }));
 
           for (const [index, raw] of observations.entries()) {
             const parsed = decodeObservation(raw);
@@ -191,7 +234,7 @@ export class CharacterGearStore extends Context.Service<CharacterGearStore, {
               continue;
             }
 
-            const outcome = yield* decide(key, parsed.value, nowSeconds, receivedAt, resolve);
+            const outcome = yield* decide(key, parsed.value, nowSeconds, receivedAt, resolve, getConfirmed);
 
             if (outcome === null) return null;
             results.push({ index, ...outcome });

@@ -1,5 +1,6 @@
 import { AuctionSnapshotError, type AuctionPrice, type Observation } from "./capabilities/auction.ts";
 import { strictFields } from "./capabilities/contract.ts";
+import { groupBy } from "effect/Array";
 import * as Schema from "effect/Schema";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { Buffer } from "node:buffer";
@@ -152,18 +153,29 @@ function decodePart(data: Buffer, key: string): Map<string, History> {
   return part;
 }
 
+export async function snapshotHistories(bucket: AuctionBucket, version: string, ids: readonly number[], granularity: keyof History) {
+  const rows = new Map<number, Observation[]>();
+
+  for (const [pack, members] of Object.entries(groupBy(ids, id => String(id % PACKS)))) {
+    const key = version + "/" + pack;
+    const header = await bytes(bucket, key, { offset: 0, length: HEADER });
+
+    for (const [part, items] of Object.entries(groupBy(members, id => String(Math.floor(id / PACKS) % PARTS)))) {
+      const range = bounds(header, Number(part), key);
+      const payload = range.length ? await bytes(bucket, key, range) : Buffer.alloc(0);
+
+      if (payload.length !== range.length) throw new AuctionSnapshotError({ reason: "corrupt", key });
+      const histories = decodePart(payload, key);
+
+      for (const id of items) rows.set(id, histories.get(String(id))?.[granularity] ?? []);
+    }
+  }
+
+  return rows;
+}
+
 export async function snapshotHistory(bucket: AuctionBucket, version: string, id: number, granularity: keyof History): Promise<Observation[]> {
-  const key = version + "/" + (id % PACKS);
-  const header = await bytes(bucket, key, { offset: 0, length: HEADER });
-  const range = bounds(header, Math.floor(id / PACKS) % PARTS, key);
-
-  if (!range.length) return [];
-
-  const payload = await bytes(bucket, key, range);
-
-  if (payload.length !== range.length) throw new AuctionSnapshotError({ reason: "corrupt", key });
-
-  return decodePart(payload, key).get(String(id))?.[granularity] ?? [];
+  return (await snapshotHistories(bucket, version, [id], granularity)).get(id) ?? [];
 }
 
 export async function stageAuctionSnapshot(bucket: AuctionBucket, previous: string | null, token: string, now: string, fresh: ReadonlySet<AuctionPrice["kind"]>, prices: ReadonlyMap<number, AuctionPrice>): Promise<string> {

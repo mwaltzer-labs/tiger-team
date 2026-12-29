@@ -697,8 +697,23 @@ export class QmItemsStore extends Context.Service<QmItemsStore, {
         });
       },
       listItems: (filter, raidId) => tryD1("qm-items.listItems", async () => {
-        const rows = await db.prepare(`SELECT ${ITEM_COLUMNS} FROM qm_items WHERE (? = 'all' OR status = ?) AND (? IS NULL OR first_raid_id = ?) ORDER BY first_seen_at, id`)
-          .bind(filter, filter, raidId ?? null, raidId ?? null).all<LootItem>();
+        const predicates: string[] = [];
+        const values: D1Value[] = [];
+
+        if (filter !== "all") {
+          predicates.push("status = ?");
+          values.push(filter);
+        }
+
+        if (raidId !== undefined) {
+          predicates.push("first_raid_id = ?");
+          values.push(raidId);
+        }
+
+        const where = predicates.length === 0 ? "" : `WHERE ${predicates.join(" AND ")}`;
+
+        const rows = await db.prepare(`SELECT ${ITEM_COLUMNS} FROM qm_items ${where} ORDER BY first_seen_at, id`)
+          .bind(...values).all<LootItem>();
 
         return rows.results;
       }),

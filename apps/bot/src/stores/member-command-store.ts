@@ -854,6 +854,7 @@ export class MemberCommandStore extends Context.Service<MemberCommandStore, {
   readonly characterMain: (actor: Actor, input: CharacterMutationInput & { readonly previousMainId?: number | null }) => Effect.Effect<CharacterMutationResult, D1Failed>;
   readonly characterSpecSet: (actor: Actor, input: CharacterSpecInput & { readonly runLease?: CharacterSpecRunLease | undefined }, observer?: WriteObserver) => Effect.Effect<CharacterSpecLeasedResult, D1Failed>;
   readonly characterList: (actor: Actor) => Effect.Effect<CharacterList | null, D1Failed>;
+  readonly mainCharacter: (actor: Actor) => Effect.Effect<CharacterRecord | null, D1Failed>;
   readonly profile: (actor: Actor) => Effect.Effect<MemberProfile | null, D1Failed>;
   readonly setProfileSettings: (actor: Actor, input: ProfileSettingsInput, observer?: WriteObserver) => Effect.Effect<ProfileSettingsResult, D1Failed>;
   readonly whoami: (actor: Actor, input: { readonly now: string }) => Effect.Effect<WhoAmIResult | null, D1Failed>;
@@ -1270,6 +1271,20 @@ export class MemberCommandStore extends Context.Service<MemberCommandStore, {
           if ((yield* tryD1(op, () => readMember(db, actor))) === null) return null;
 
           return yield* readCharacters(actor.member_id, op);
+        }),
+
+        mainCharacter: actor => Effect.gen(function* () {
+          const op = "member-command.mainCharacter";
+          yield* checkActor(actor, op);
+
+          const row = yield* tryD1(op, () => stmt(db, `
+            SELECT id, first_name, last_name, class, spec, role, is_main, level
+            FROM characters
+            WHERE member_id = ? AND is_main = 1 AND archived_at IS NULL AND ${ACTIVE_MEMBER_EXISTS}
+            ORDER BY id LIMIT 1
+          `, [actor.member_id, actor.member_id]).first<CharacterRow>());
+
+          return row === null ? null : toCharacter(row);
         }),
 
         profile: actor => Effect.gen(function* () {

@@ -1,5 +1,10 @@
+export const PRIVATE_NO_STORE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  "X-Robots-Tag": "noindex, nofollow",
+} as const;
+
 export function reply<Value>(value: Value, status = 200): Response {
-  return Response.json(value, { status, headers: { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow" } });
+  return Response.json(value, { status, headers: PRIVATE_NO_STORE_HEADERS });
 }
 
 export function refusal(error: string, status: number): Response {
@@ -24,6 +29,19 @@ export function etagMatches(header: string | null, etag: string): boolean {
   }
 
   return false;
+}
+
+export function replyWithRevision<Value>(request: Request, value: Value, revision: string): Response {
+  const etag = `"${revision}"`;
+  const headers = { ETag: etag, ...PRIVATE_NO_STORE_HEADERS };
+
+  if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
+
+  return Response.json(value, { headers });
+}
+
+export function clientAddress(request: Request): string {
+  return request.headers.get("CF-Connecting-IP") ?? "unknown";
 }
 
 export function bearer(request: Request): string | null {

@@ -358,7 +358,7 @@ test("a bulk change keeps a review that another officer saved while it ran", asy
       await visitor.navigate("/officers/prized");
       Object.assign(f.env, { DB: interceptDatabase(f.d1, {
         async afterAll(query) {
-          if (!waiting || !query.includes("FROM qm_items WHERE (? = 'all'")) return;
+          if (!waiting || !query.includes("FROM qm_items") || !query.includes("ORDER BY first_seen_at, id")) return;
           waiting = false;
           intervene();
         },

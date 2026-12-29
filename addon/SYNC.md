@@ -1389,7 +1389,8 @@ It books nothing during the request:
 
 `acked_seq` is the acked seq of the install of this request. `state.acked`
 has it too, with the acked seqs of the other installs of the device. The
-uploader writes `state` to `Data.lua`.
+uploader writes `state` to `Data.lua`. The reply includes the same officer-only
+`bench_nights_30d` map as the state request.
 
 ### `POST /api/addon/legendary/import`
 
@@ -1405,6 +1406,10 @@ and refused events. A repeat of the same events adds no evidence.
 ### `GET /api/addon/state`
 
 Same auth. Returns `{ "acked_seq": n, "state": { ... } }` with no upload.
+Only officers, including raid leads, can read `state.bench_nights_30d`.
+It maps confirmed main character names to the number of official, settled
+raids with a bench mark in the last 30 days. It excludes held raids.
+A missing name has no confirmed count.
 `?raid_id=...` picks the package of that raid when it is a scheduled raid in its
 window. When two raids are active and no raid is named, the package is the raid that
 the officer signed up for, else the raid of the officer's last upload, else the raid
@@ -1423,6 +1428,18 @@ install. An event that the bot cannot read is stored too, so it does not hold
 `acked_seq`, but the bot never uses it. When pending events remain unacknowledged
 because of a sequence gap, the uploader surfaces the gap as a sync error instead
 of reporting a clean sync.
+
+### `POST /api/addon/bench`
+
+Use the officer uploader token. The server checks officer access again after
+it reads the body. Send at most 32 KiB with `command_id`, optional `raid_id`,
+`character_name`, `from_minute` and `to_minute`. Use the full confirmed guild
+name. Without an ID, exactly one official raid must be in progress.
+Use integer minutes from the scheduled start. The start must be at least 0.
+The end must be later than the start and at most 600. A new command replaces
+the member's span for that raid. This does not extend the attendance credit
+window. Repeat the same command ID and body to retry. A different body with
+the same ID gives `409`.
 
 ## Rules the bot applies
 
@@ -2627,6 +2644,10 @@ gzip like the other sync routes.
 | `character` | The character name without realm. |
 | `scanned_at` | Unix seconds. |
 | `rows` | 0 to 18 entries in slot order (each slot at most once). |
+| `resistance_sets` | Optional. Up to 12 sets with unique `name` values and integer `fire`, `nature`, `frost` and `shadow` values from 0 to 2000. |
+
+If the server cannot confirm guild membership for the character, it skips
+the resistance sets and processes the gear observation as usual.
 
 Each row has `slot` (1 to 18), `item_id`, `item_name` (1 to 120 bytes of safe text), `quality` (0 to 7), `enchant_id`
 (0 or more), `enchant_name` (safe text, or `null`; a name needs an `enchant_id` above 0), `can_enchant`,
@@ -3527,7 +3548,7 @@ This part has no UI. The addon only reads and checks the data.
 
 The request uses `Authorization: Bearer <update_key>`. The key of a member who
 left the guild is `401 unauthorized`, as for the craft sync. The reply is
-`Cache-Control: private, no-cache` and has an `ETag`. A request with the same
+`Cache-Control: private, no-store` and has an `ETag`. A request with the same
 tag in `If-None-Match` gets `304` with no body. The route allows 120 requests
 per trusted address and 30 per member in a ten-minute window. Other errors are
 `405 method not allowed`, `429 too_many_requests` (with `Retry-After`) and
@@ -3537,6 +3558,7 @@ per trusted address and 30 per member in a ten-minute window. Other errors are
 {
   "schema": 1,
   "revision": "s1-<64 hex>",
+  "duties": [],
   "nights": [{ "key": "wednesday", "label": "Wednesday" }],
   "my_nights": ["wednesday"],
   "strategies": [{
@@ -3596,6 +3618,10 @@ per trusted address and 30 per member in a ten-minute window. Other errors are
   summary, phase names, lines, cooldown cells, pull check items, night
   labels). WoW then shows one `|` and never reads `|c`, `|T`, `|H` or `|K` as a
   code. The text of a strategy cannot carry an escape sequence.
+
+`duties` contains only the caller's assignments for visible raids. Each entry
+has `raid_id`, `boss`, `text`, `categories`, `position`, `marked_ready` and a
+checked `macro` or null. With no assignments the array is empty.
 
 ### `StrategyData.lua`
 
@@ -3678,7 +3704,7 @@ officer uploader copy the same data to the game. The addon only reads and checks
 
 The request uses `Authorization: Bearer <key>`. The key is the update key of a member (the installer), or the device token
 of an officer (the uploader). Another key, and the key of a member who left the guild, is `401 unauthorized`. The reply is
-`Cache-Control: private, no-cache` and has an `ETag`. A request with the same tag in `If-None-Match` gets `304` with no
+`Cache-Control: private, no-store` and has an `ETag`. A request with the same tag in `If-None-Match` gets `304` with no
 body, and the client keeps its last body for that case. The route allows 120 requests per trusted address and 30 per member
 in a ten-minute window. Other errors are `405 method not allowed`, `429 too_many_requests` (with `Retry-After`) and `503 retryable`.
 
@@ -3722,7 +3748,7 @@ in a ten-minute window. Other errors are `405 method not allowed`, `429 too_many
   through both groups. A `qualified` member has 6 credited raids. A recruit is a raid-rank member with fewer.
 - **New members.** A member with a raid rank and no ledger account yet is in each list with `new` true, zero credit and a
   turn at the back, in join order. The row is marked until the settlement of a raid writes the account.
-- **Names.** `name` is the main character. No alt name is in the reply, and no list has one. `display_name` is the Discord
+- **Names.** `name` is the main character. The standings list only mains. `display_name` is the Discord
   display name. Show the first name and last initial, for example Alder S.
   Use the character name if no member is linked. Keep character names for records and actions. `class` is the class of the main, or missing.
 - **Awards.** The newest 500 delivered awards of the open season, newest first. An optional raid, an award that no delivery
@@ -3732,8 +3758,17 @@ in a ten-minute window. Other errors are `405 method not allowed`, `429 too_many
   when the award was not contested. `claimants` are the entries that `/loot why` shows: every claim with its credit and
   turn before the award (a stored number) and its reason. `credit_before` and `turn_before` are missing for a claimant
   outside the selected group.
-- **Private data stays out.** The reply has no attendance, bench mark, incident, claim of an open window, full saved claim
-  log, sync state, install or device name. A test checks the field list.
+- **Member data.** Only the caller receives their `you_profile` (main, version, spec, role,
+  crew, talent comparison, missing enchants and resistance sets), `my_attendance`
+  (credited and required counts, raids and bench minutes) and `my_loot_incidents`.
+  Held raids stay hidden from all callers. Incident summaries and open claims stay private.
+- **Guild data.** `main_alt` links confirmed game characters to mains and crews.
+  `worn_items` maps item IDs to confirmed character names. `prized_items` is the count.
+  `prized_catalog` lists item IDs and names. `bis_lists` contains approved gear.
+  `profession_shortages` lists gaps by profession with main and character counts.
+- **Boss kills.** `boss_kills` maps each boss name to the number of settled,
+  official raids with a kill in the open season. Held raids, optional raids and
+  incidents do not count. A missing boss has zero kills.
 - **The `|` sign.** The server doubles each `|` in each text, as for the strategies, so a name cannot make a WoW escape
   sequence such as `|c`, `|T`, `|H` or `|K`.
 - **`revision`** is `l1-` and the SHA-256 of the reply without `revision` and `generated_at`. It differs for each `you`.
@@ -3785,6 +3820,48 @@ TigerQuartermasterLedgerData = {
 - `addon/test/fixtures/LedgerData.sample.lua` is the file that the Go writer gives for a fixed reply. The addon tests load it,
   so a change of the writer or of the addon that breaks the other fails a test. Run the writer test with `UPDATE_GOLDEN=1`
   to write it again.
+
+## Member feeds and commands
+
+Use the member update key. GET replies have an ETag and
+`Cache-Control: private, no-store`. A matching tag gives `304`. The server
+checks access again after each private read and after it reads a command.
+Use JSON bodies of at most 32 KiB. The server escapes WoW text in replies.
+
+| Route under `/api/addon/` | Contract |
+| --- | --- |
+| GET `market` | Snapshot time, item prices, seven-day averages and trends, craft costs, savings and disenchant values. If Auction House is off, `synced_at` is null and both lists are empty. |
+| GET `news` | Published posts for the last seven days with class tags. |
+| GET `coach` | The caller's goals and raid trends. If Warcraft Logs is off, the caller gets saved goals and no trends. A muted member gets empty lists. |
+| GET `bounties` | Open runs with `participants` (confirmed game name and role), `goals`, `my_goals` and `waiting` (confirmed name and goal). |
+| POST `bounties/action` | Send `command_id` and `op`. Use `add_goal` with `goal`, `clear_goal`, `claim_spot` with `run_id` and `role` (tank or healer), or `complete_run` with `run_id`. |
+| POST `ledger/spec` | Send `op: set_my_character_spec`, `command_id`, `character_id`, `version`, `spec` and optional `role` for your main before the raid lock. |
+| POST `strategies/ready` | Send `op: mark_boss_ready`, `command_id`, `raid_id` and `boss` for your assignment. |
+| GET or POST `guild-bank` | Read shared banks. Officers can send their own confirmed `character`, `designated: true` and `reagents` with item IDs and counts. The officer device token also permits this write. |
+| POST `gear` | Same request and reply as `gear/sync`. |
+
+### `GET` and `POST /api/addon/lockouts`
+
+Send `character_name`, `shared` and `lockouts`. Each lockout has
+`instance_name`, `lockout_id`, `reset_at` (Unix seconds), `max_players` and
+`killed_bosses` (names). Use a positive integer or a text ID for the lockout.
+Only the unique owner of a confirmed guild character
+can share its list. New shares, bank uploads, resistance sets and bench marks
+require an accepted roster scan from the last 12 hours. Reads use the latest
+accepted scan. Set `shared` to false to delete that character's list, even when
+the character no longer has a current scan.
+GET returns `lockouts` with one row per shared instance, including the
+confirmed `character_name`, class and role. Expired entries and characters
+that lose confirmation stay out of the reply.
+
+### `GET /api/addon/sync-bundle?seq=0`
+
+Start at zero. Save the returned `seq` and replace only the keys present
+in `slices`. The keys are `calendar`, `orders`, `strategies`, `ledger`,
+`bounties`, `market`, `coach`, `news`, `guild_bank` and `lockouts`.
+An unavailable calendar is absent from the slices and listed in
+`unavailable`. Keep the last calendar until it is available again.
+The ETag applies to the member and the requested sequence.
 
 ## Guild calendar in the member installer
 

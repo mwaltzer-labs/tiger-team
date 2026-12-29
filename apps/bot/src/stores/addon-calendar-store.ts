@@ -4,17 +4,44 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { tryD1, type D1Failed } from "./d1.ts";
 
-export interface SettleCalendarCommandInput {
-  readonly outcome: "applied" | "refused";
-  readonly reason: string;
-  readonly message: string;
-  readonly eventId: string;
-  readonly result: string;
+export interface AddonClaim {
   readonly memberId: string;
   readonly commandId: string;
   readonly digest: string;
   readonly token: string;
   readonly claimedAt: string;
+}
+
+export interface SettleCalendarCommandInput extends AddonClaim {
+  readonly outcome: "applied" | "refused";
+  readonly reason: string;
+  readonly message: string;
+  readonly eventId: string;
+  readonly result: string;
+}
+
+export interface AppliedCommand extends AddonClaim {
+  readonly message: string;
+}
+
+const PENDING_CLAIM = "member_id = ? AND command_id = ? AND digest = ? AND outcome = 'pending' AND reason = ? AND created_at = ?";
+
+function claimValues(claim: AddonClaim) {
+  return [claim.memberId, claim.commandId, claim.digest, claim.token, claim.claimedAt];
+}
+
+export function commandGuard(claim: AddonClaim | undefined) {
+  return claim
+    ? { sql: `EXISTS (SELECT 1 FROM addon_calendar_commands WHERE ${PENDING_CLAIM})`, values: claimValues(claim) }
+    : { sql: "1", values: [] };
+}
+
+export function appliedReceipt(db: D1Database, claim: AppliedCommand | undefined, guard?: { readonly sql: string; readonly values: readonly (string | number)[] }) {
+  if (!claim) return [];
+
+  return [db.prepare(`UPDATE addon_calendar_commands SET outcome = 'applied', reason = op, message = ?
+    WHERE ${PENDING_CLAIM} AND ${guard?.sql ?? "1"}`)
+    .bind(claim.message, ...claimValues(claim), ...guard?.values ?? [])];
 }
 
 const READ_COMMAND_SQL = "SELECT op, digest, outcome, reason, message, event_id, result, created_at FROM addon_calendar_commands WHERE member_id = ? AND command_id = ?";

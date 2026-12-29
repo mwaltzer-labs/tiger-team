@@ -311,7 +311,16 @@ async function commitPost(db: D1Database, operation: string, input: CommitPrepar
   return results[1]?.meta.changes === 1;
 }
 
+interface AddonDuty {
+  readonly class: string | null;
+  readonly raid_id: number;
+  readonly boss: string;
+  readonly role_text: string | null;
+  readonly read_at: string | null;
+}
+
 export class PreparationStore extends Context.Service<PreparationStore, {
+  readonly addonDuties: (member: string, now: string) => Effect.Effect<readonly AddonDuty[], D1Failed>;
   readonly canPrepare: (actor: Actor) => Effect.Effect<boolean, D1Failed>;
   readonly getBrief: (actor: Actor, raidId: number) => Effect.Effect<PreparationBrief | null, D1Failed>;
   readonly getBoss: (actor: Actor, raidId: number, boss: string, viewer?: string) => Effect.Effect<PreparationBoss | null, D1Failed>;
@@ -345,6 +354,14 @@ export class PreparationStore extends Context.Service<PreparationStore, {
 }>()("tiger/bot/PreparationStore") {
   static layer(db: D1Database): Layer.Layer<PreparationStore> {
     return Layer.succeed(PreparationStore, PreparationStore.of({
+      addonDuties: (member, now) => tryD1("preparation.addonDuties", async () =>
+        (await db.prepare(`SELECT a.raid_id, a.boss, a.role_text, a.read_at, c.class FROM assignments a
+          JOIN signups s ON s.raid_id = a.raid_id AND s.member_id = a.member_id
+          LEFT JOIN characters c ON c.member_id = a.member_id AND c.archived_at IS NULL
+            AND (c.id = s.character_id OR (s.character_id IS NULL AND c.is_main = 1))
+          JOIN raids r ON r.id = a.raid_id AND r.status <> 'cancelled' AND ${heldRaidVisible("r.held_until")}
+          WHERE a.member_id = ? AND r.ends_at >= ? AND ${eligibleAssignmentSql("a")}
+          ORDER BY r.starts_at, a.raid_id, a.boss`).bind(member, member, now).all<AddonDuty>()).results),
       canPrepare: actor => tryD1("preparation.canPrepare", async () => {
         assertActor(actor);
 

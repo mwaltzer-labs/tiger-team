@@ -54,9 +54,23 @@ const CLAIM_WELCOME_CREATION_SQL = `
     WHERE json_extract(settings.value, '$.message_id') IS NULL AND json_extract(settings.value, '$.creation') IS NULL
   `;
 
+const LIST_BY_PREFIX_RANGE_SQL = "SELECT key, value FROM settings WHERE key >= ? AND key < ?";
+
 const LIST_BY_PREFIX_SQL = "SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?";
 
+function prefixUpperBound(prefix: string): string | null {
+  if (prefix.length === 0) return null;
+  const last = prefix.charCodeAt(prefix.length - 1);
+
+  if ((last >= 0xd7ff && last <= 0xdfff) || last >= 0xffff) return null;
+
+  return `${prefix.slice(0, -1)}${String.fromCharCode(last + 1)}`;
+}
+
+
 export class SettingsStore extends Context.Service<SettingsStore, {
+  readonly remove: (key: string) => Effect.Effect<void, D1Failed>;
+  readonly advanceBundle: (member: string, previous: string | null, next: string, now: string) => Effect.Effect<boolean, D1Failed>;
   readonly read: (key: string) => Effect.Effect<string | null, D1Failed>;
   readonly writeMaintenance: (key: string, value: string, now: string) => Effect.Effect<void, D1Failed>;
   readonly upsertMaintenance: (key: string, value: string, now: string) => Effect.Effect<void, D1Failed>;
@@ -69,6 +83,16 @@ export class SettingsStore extends Context.Service<SettingsStore, {
 }>()("tiger/bot/SettingsStore") {
   static layer(db: D1Database): Layer.Layer<SettingsStore> {
     return Layer.succeed(SettingsStore, SettingsStore.of({
+      remove: key => Effect.asVoid(tryD1("settings.remove", () => db.prepare("DELETE FROM settings WHERE key = ?").bind(key).run())),
+      advanceBundle: (member, previous, next, now) => tryD1("settings.advanceBundle", async () => {
+        const key = `qm:bundle:${member}`;
+
+        const write = previous === null
+          ? db.prepare("INSERT OR IGNORE INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)").bind(key, next, now, member)
+          : db.prepare("UPDATE settings SET value = ?, updated_at = ? WHERE key = ? AND value = ?").bind(next, now, key, previous);
+
+        return (await write.run()).meta.changes === 1;
+      }),
       read: key => tryD1("settings.read", async () =>
         (await db.prepare(READ_SQL).bind(key).first<{ readonly value: string }>())?.value ?? null),
 
@@ -101,8 +125,15 @@ export class SettingsStore extends Context.Service<SettingsStore, {
       claimWelcomeCreation: (key, value, now) => tryD1("settings.claimWelcomeCreation", async () =>
         (await db.prepare(CLAIM_WELCOME_CREATION_SQL).bind(key, value, now).run()).meta.changes === 1),
 
-      listByPrefix: prefix => tryD1("settings.listByPrefix", async () =>
-        (await db.prepare(LIST_BY_PREFIX_SQL).bind(prefix.length, prefix).all<SettingEntry>()).results),
+      listByPrefix: prefix => tryD1("settings.listByPrefix", async () => {
+        const upper = prefixUpperBound(prefix);
+
+        const stmt = upper === null
+          ? db.prepare(LIST_BY_PREFIX_SQL).bind([...prefix].length, prefix)
+          : db.prepare(LIST_BY_PREFIX_RANGE_SQL).bind(prefix, upper);
+
+        return (await stmt.all<SettingEntry>()).results;
+      }),
     }));
   }
 }

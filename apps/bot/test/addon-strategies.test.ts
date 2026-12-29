@@ -26,6 +26,7 @@ const body = {
 } satisfies StrategyBody;
 
 const replySchema = Schema.Struct({
+  duties: Schema.Array(Schema.Unknown),
   schema: Schema.Literal(1),
   revision: Schema.String.check(Schema.isPattern(/^s1-[0-9a-f]{64}$/u)),
   nights: Schema.Array(Schema.Struct({ key: Schema.Literals(["wednesday", "sunday"]), label: Schema.String })),
@@ -127,7 +128,7 @@ test("the reply holds the live plan of each boss under one night that fits every
   const response = await get(installer.update_key);
 
   assert.equal(response?.status, 200);
-  assert.equal(response?.headers.get("Cache-Control"), "private, no-cache");
+  assert.equal(response?.headers.get("Cache-Control"), "private, no-store");
   const reply = Schema.decodeUnknownSync(replySchema, strictFields)(await response?.json());
 
   assert.deepEqual(reply.my_nights, []);

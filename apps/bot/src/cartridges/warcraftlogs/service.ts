@@ -23,7 +23,23 @@ export interface WarcraftLogsRaid extends RaidWindow {
   readonly id: number;
 }
 
+export interface AddonCoachTrend {
+  readonly raid_id: number;
+  readonly character: string;
+  readonly kills: number;
+  readonly deaths: number | null;
+  readonly parse: number | null;
+  readonly active_pct: number | null;
+  readonly partial: boolean;
+}
+
 export interface WarcraftLogsService {
+  readonly readAddonCoachTrends: (
+    member: string,
+    now: string,
+    env: WclEnv,
+    transport: typeof fetch,
+  ) => Effect.Effect<readonly AddonCoachTrend[], D1Failed>;
   readonly status: (env: WclEnv) => Effect.Effect<WarcraftLogsStatus>;
   readonly runtime: <R = never>(
     env: WclEnv,

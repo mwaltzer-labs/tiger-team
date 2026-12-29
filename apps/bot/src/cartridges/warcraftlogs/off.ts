@@ -99,6 +99,7 @@ function processOffLivePullJob(
 export const WarcraftLogsOff: Layer.Layer<WarcraftLogs> = Layer.succeed(
   WarcraftLogs,
   WarcraftLogs.of({
+    readAddonCoachTrends: () => Effect.succeed([]),
     status: () => Effect.succeed(WARCRAFT_LOGS_OFF_STATUS),
     runtime: (_env, _transport, now, options = {}) => Effect.succeed({
       client: null,

@@ -74,7 +74,7 @@ export interface NoteKey {
 }
 
 const SELECT_GOALS = `SELECT g.id, g.member_id, g.character_id, trim(c.first_name || ' ' || c.last_name) AS character, g.encounter_id, g.boss, g.role, g.metric, g.metric_name,
-    g.target, g.direction, g.value_then, g.state, g.checked_value
+    g.target, g.direction, g.value_then, g.state, g.checked_value, g.created_at
   FROM member_goals g JOIN characters c ON c.id = g.character_id AND c.member_id = g.member_id`;
 
 const REPLACE_OPEN_SQL = `UPDATE member_goals SET role = ?, target = ?, direction = ?, value_then = ?, source_raid_id = ?, created_at = ?
@@ -111,7 +111,10 @@ const PENDING_SQL = `SELECT raid_id, member_id, body FROM member_goal_checks WHE
 const SEND_FAILED_SQL = `UPDATE member_goal_checks SET attempts = attempts + 1, updated_at = ?, state = CASE WHEN ? OR attempts + 1 >= ? THEN 'failed' ELSE 'pending' END
   WHERE raid_id = ? AND member_id = ? AND state = 'pending'`;
 
+
 export class MemberGoalStore extends Context.Service<MemberGoalStore, {
+  readonly coachingGoals: (member: string, now: string) => Effect.Effect<readonly (GoalRow & { readonly created_at: string })[], D1Failed>;
+  readonly coachingRaids: (member: string, now: string) => Effect.Effect<readonly { readonly raid_id: number; readonly character: string }[], D1Failed>;
   readonly save: (goal: NewGoal) => Effect.Effect<string | null, D1Failed>;
   readonly list: (memberId: string) => Effect.Effect<readonly GoalRow[], D1Failed>;
   readonly drop: (memberId: string, id: string) => Effect.Effect<boolean, D1Failed>;
@@ -135,6 +138,22 @@ export class MemberGoalStore extends Context.Service<MemberGoalStore, {
       Effect.asVoid(tryD1(operation, () => db.prepare(sql).bind(...values).run()));
 
     return Layer.succeed(MemberGoalStore, MemberGoalStore.of({
+      coachingGoals: (member, now) => tryD1("member-goals.coachingGoals", async () =>
+        (await db.prepare(`${SELECT_GOALS} JOIN raids r ON r.id = g.source_raid_id
+          WHERE g.member_id = ?1 AND c.archived_at IS NULL AND g.state <> 'dropped' AND r.held_until IS NULL
+            AND julianday(g.created_at) BETWEEN julianday(?2, '-28 days') AND julianday(?2)
+            AND NOT EXISTS (SELECT 1 FROM member_goal_mutes WHERE member_id = ?1)
+          ORDER BY g.state <> 'open', g.created_at DESC, g.id LIMIT 8`)
+          .bind(member, now).all<GoalRow & { readonly created_at: string }>()).results),
+      coachingRaids: (member, now) => tryD1("member-goals.coachingRaids", async () =>
+        (await db.prepare(`SELECT r.id AS raid_id, trim(c.first_name || ' ' || c.last_name) AS character
+          FROM attendance a JOIN characters c ON c.id = a.character_id AND c.member_id = a.member_id AND c.archived_at IS NULL
+          JOIN raids r ON r.id = a.raid_id AND r.is_optional = 0 AND r.status = 'done' AND r.held_until IS NULL
+          JOIN raid_wcl_reports w ON w.raid_id = r.id
+          WHERE a.member_id = ? AND a.status IN ('present', 'late', 'left_early')
+            AND NOT EXISTS (SELECT 1 FROM addon_raid_settlements s WHERE s.raid_id = r.id AND s.state <> 'settled')
+            AND julianday(r.ends_at) <= julianday(?, '-3 hours')
+          ORDER BY r.starts_at DESC, r.id DESC LIMIT 3`).bind(member, now).all<{ readonly raid_id: number; readonly character: string }>()).results),
       save: goal => tryD1("member-goals.save", async () => {
         const replaced = await db.prepare(REPLACE_OPEN_SQL)
           .bind(goal.role, goal.target, goal.direction, goal.value, goal.raid, goal.now, goal.memberId, goal.characterId, goal.encounter, goal.metric, goal.name)

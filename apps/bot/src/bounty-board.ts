@@ -1,4 +1,5 @@
 import { sha256Hex } from "@tiger/core/crypto";
+import type { AddonClaim, AppliedCommand } from "./stores/addon-calendar-store.ts";
 import { failureCode } from "./background-failures.ts";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
@@ -7,7 +8,7 @@ import * as Schema from "effect/Schema";
 import { bullets, fitRows, section } from "./discord-format.ts";
 import { Snowflake } from "./capabilities/discord-id.ts";
 import { D1Failed, tryD1 } from "./stores/d1.ts";
-import { BountyStore, mapBountyError, type BountyWaitingRow, type BountyOpenRunRow } from "./stores/bounty-store.ts";
+import { BountyStore, mapBountyError, type BountyWaitingRow, type BountyOpenRunRow, type BountyWrite } from "./stores/bounty-store.ts";
 import { JobsStore } from "./stores/jobs-store.ts";
 import { MembershipStore } from "./stores/membership-store.ts";
 import { discordFetchWithRetry, type DiscordMessagePayload, type DiscordFetch, DISCORD_API } from "@tiger/core/discord";
@@ -481,8 +482,8 @@ function dropFromRuns(memberId: string, keep: readonly string[], now: string): E
   });
 }
 
-function closeRun(id: string, state: "done" | "cancelled", now: string, clearGoals: boolean): Effect.Effect<boolean, D1Failed, BountyStore> {
-  return useBounty(store => store.closeRun({ id, state, now, clearGoals }));
+function closeRun(id: string, state: "done" | "cancelled", now: string, clearGoals: boolean, receipt?: AppliedCommand): Effect.Effect<BountyWrite, D1Failed, BountyStore> {
+  return useBounty(store => store.closeRun({ id, state, now, clearGoals, receipt }));
 }
 
 function saveForm(env: BountyEnv, input: CommandComponentInput, transport: DiscordFetch, now: string): Effect.Effect<Response, D1Failed, BountyBoardStores> {
@@ -522,40 +523,92 @@ function saveForm(env: BountyEnv, input: CommandComponentInput, transport: Disco
 
 function clearGoals(env: BountyEnv, input: CommandComponentInput, transport: DiscordFetch, now: string): Effect.Effect<Response, D1Failed, BountyBoardStores> {
   return Effect.gen(function* () {
-    yield* useBounty(store => store.deleteMemberNeeds(input.actorId));
-    yield* dropFromRuns(input.actorId, [], now);
+    yield* useBounty(store => store.deleteMemberNeeds(input.actorId, now, MIN_RECRUITS));
     yield* runBountyBoard(env, now, transport);
 
     return commandReply("Cleared. You are off the Bounty Board. Open the form again any time to add goals.");
   });
 }
 
-function claim(env: BountyEnv, input: CommandComponentInput, id: string, role: "tank" | "healer", transport: DiscordFetch, now: string): Effect.Effect<Response, D1Failed, BountyBoardStores> {
+interface BountyDecision {
+  readonly applied: BountyWrite;
+  readonly message: string;
+}
+
+function bountyDecision(applied: BountyWrite, message: string): BountyDecision {
+  return { applied, message };
+}
+
+export function changeBountyGoal(env: BountyEnv, member: string, goal: string | null, transport: DiscordFetch, now: string, claim: AddonClaim) {
+  return Effect.gen(function* () {
+    const store = yield* BountyStore;
+
+    const receipt = { ...claim, message: goal === null ? "Goals cleared." : "Goal saved." };
+
+    if (goal === null) {
+      const result = yield* store.deleteMemberNeeds(member, now, MIN_RECRUITS, receipt);
+
+      if (result === "claim_lost") return bountyDecision(result, receipt.message);
+    } else {
+      const character = yield* store.readPrimaryCharacter(member);
+      const key = needKey(goal);
+      const current = yield* store.listMemberNeeds(member);
+
+      if (character === null || !key) return bountyDecision(false, "Set your character and a dungeon goal.");
+      const other = current.filter(item => item.need_key !== key);
+
+      if (other.length >= 2) return bountyDecision(false, "Clear a goal first.");
+      const since = new Map((yield* store.listNeedTimestamps(member)).map(item => [item.need_key, item.updated_at]));
+
+      const result = yield* store.saveProfileAndNeeds({
+        receipt, memberId: member, character: `${character.first_name} ${character.last_name}`.trim(), now,
+        goals: [...other, { need_key: key, label: plain(goal, 60) }].map(item => ({
+          key: item.need_key, label: item.label, updatedAt: since.get(item.need_key) ?? now,
+        })),
+      });
+
+      if (result === "claim_lost") return bountyDecision(result, receipt.message);
+    }
+
+    yield* runBountyBoard(env, now, transport);
+
+    return bountyDecision(true, receipt.message);
+  });
+}
+
+export function claimBounty(env: BountyEnv, actorId: string, id: string, role: "tank" | "healer", transport: DiscordFetch, now: string, claim?: AddonClaim): Effect.Effect<BountyDecision, D1Failed, BountyBoardStores> {
   return Effect.gen(function* () {
     const run = yield* useBounty(store => store.readRunSummary(id));
 
-    if (run?.state !== "open") return commandReply("This run is closed.");
+    if (run?.state !== "open") return bountyDecision(false, "This run is closed.");
 
-    const eligible = yield* useBounty(store => store.hasActiveRoleCharacter(input.actorId, role));
+    const eligible = yield* useBounty(store => store.hasActiveRoleCharacter(actorId, role));
 
-    if (!eligible) return commandReply(`Only members with a ${role} character can claim this. Add one with \`/me character set\`.`);
+    if (!eligible) return bountyDecision(false, `Only members with a ${role} character can claim this. Add one with \`/me character set\`.`);
 
-    const claimed = yield* useBounty(store => store.claimSeat({ runId: id, memberId: input.actorId, role, now })).pipe(
+    const message = `You have the ${role} spot. Reach out to the recruits to pick a time.`;
+    const receipt = claim && { ...claim, message };
+
+    const claimed = yield* useBounty(store => store.claimSeat({ runId: id, memberId: actorId, role, now, receipt })).pipe(
       Effect.map(ok => ({ ok: true as const, value: ok })),
-      Effect.catch(() => Effect.succeed({ ok: false as const })),
+      Effect.catch(error => Effect.succeed({ ok: false as const, error })),
     );
 
     if (!claimed.ok) {
       const people = yield* runPeople(id, false);
 
-      if (people.some(person => person.member_id === input.actorId)) return commandReply(people.some(person => person.member_id === input.actorId && person.role === role) ? `You already have the ${role} spot.` : "You are already in this run.");
+      if (people.some(person => person.member_id === actorId)) return bountyDecision(false, people.some(person => person.member_id === actorId && person.role === role) ? `You already have the ${role} spot.` : "You are already in this run.");
 
-      if (people.some(person => person.role === role)) return commandReply(`The ${role} spot is taken.`);
+      if (people.some(person => person.role === role)) return bountyDecision(false, `The ${role} spot is taken.`);
 
-      return commandReply("Could not save your claim. Try again.");
+      if (claim) return yield* Effect.fail(claimed.error);
+
+      return bountyDecision(false, "Could not save your claim. Try again.");
     }
 
-    if (!claimed.value) return commandReply("This run is closed.");
+    if (claimed.value === "claim_lost") return bountyDecision(claimed.value, message);
+
+    if (!claimed.value) return bountyDecision(false, "This run is closed.");
 
     const people = yield* runPeople(id, false);
 
@@ -565,7 +618,7 @@ function claim(env: BountyEnv, input: CommandComponentInput, id: string, role: "
 
     yield* runBountyBoard(env, now, transport);
 
-    return commandReply(`You have the ${role} spot. Reach out to the recruits to pick a time.`);
+    return bountyDecision(true, message);
   });
 }
 
@@ -579,21 +632,27 @@ function release(env: BountyEnv, input: CommandComponentInput, id: string, trans
   });
 }
 
-function finish(env: BountyEnv, input: CommandComponentInput, id: string, transport: DiscordFetch, now: string): Effect.Effect<Response, D1Failed, BountyComponentStores> {
+export function finishBounty(env: BountyEnv, actorId: string, id: string, transport: DiscordFetch, now: string, claim?: AddonClaim): Effect.Effect<BountyDecision, D1Failed, BountyComponentStores> {
   return Effect.gen(function* () {
-    if ((yield* useBounty(store => store.readRunState(id))) !== "open") return commandReply("This run is closed.");
+    if ((yield* useBounty(store => store.readRunState(id))) !== "open") return bountyDecision(false, "This run is closed.");
     const people = yield* runPeople(id, false);
 
-    if (!people.some(person => person.member_id === input.actorId && person.role !== "recruit") && !(yield* isServingOfficer(input.actorId))) {
-      if ((yield* useBounty(store => store.readRunState(id))) !== "open") return commandReply("This run is closed.");
+    if (!people.some(person => person.member_id === actorId && person.role !== "recruit") && !(yield* isServingOfficer(actorId))) {
+      if ((yield* useBounty(store => store.readRunState(id))) !== "open") return bountyDecision(false, "This run is closed.");
 
-      return commandReply("Only the tank, the healer or an officer can mark the run done.");
+      return bountyDecision(false, "Only the tank, the healer or an officer can mark the run done.");
     }
 
-    if (!(yield* closeRun(id, "done", now, true))) return commandReply("This run is closed.");
+    const message = "Marked done. The recruits' goals for this run are cleared.";
+
+    const closed = yield* closeRun(id, "done", now, true, claim && { ...claim, message });
+
+    if (closed === "claim_lost") return bountyDecision(closed, message);
+
+    if (!closed) return bountyDecision(false, "This run is closed.");
     yield* runBountyBoard(env, now, transport);
 
-    return commandReply("Marked done. The recruits' goals for this run are cleared.");
+    return bountyDecision(true, message);
   });
 }
 
@@ -607,10 +666,10 @@ function dispatchVerifiedComponent(input: CommandComponentInput, verified: Verif
       Match.when("save", () => input.type === 5 ? saveForm(env, input, transport, now) : Effect.succeed(null)),
       Match.when("clear", () => clearGoals(env, input, transport, now)),
       Match.when("status", () => Effect.map(statusText(input.actorId), text => commandReply(text))),
-      Match.when("tank", () => claim(env, input, verified.reference, "tank", transport, now)),
-      Match.when("healer", () => claim(env, input, verified.reference, "healer", transport, now)),
+      Match.when("tank", () => Effect.map(claimBounty(env, input.actorId, verified.reference, "tank", transport, now), result => commandReply(result.message))),
+      Match.when("healer", () => Effect.map(claimBounty(env, input.actorId, verified.reference, "healer", transport, now), result => commandReply(result.message))),
       Match.when("release", () => release(env, input, verified.reference, transport, now)),
-      Match.when("done", () => finish(env, input, verified.reference, transport, now)),
+      Match.when("done", () => Effect.map(finishBounty(env, input.actorId, verified.reference, transport, now), result => commandReply(result.message))),
       Match.when("send", () => confirmSend(env, input, verified.reference, now)),
       Match.orElse(() => Effect.succeed(null)),
     );

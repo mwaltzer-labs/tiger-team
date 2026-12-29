@@ -149,6 +149,8 @@ export class BotHistoryStore extends Context.Service<BotHistoryStore, BotHistory
           db.prepare("DELETE FROM member_memory WHERE last_used_at < ? OR member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)").bind(cutoffs.memberMemory),
           db.prepare("DELETE FROM bot_messages WHERE created_at < ?").bind(cutoffs.botMessages),
           db.prepare("DELETE FROM member_goals WHERE (state <> 'open' AND created_at < ?) OR member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)").bind(cutoffs.memberMemory),
+          db.prepare(`DELETE FROM settings WHERE updated_by IN (SELECT id FROM members WHERE left_at IS NOT NULL)
+            AND (key = 'qm:bundle:' || updated_by OR key GLOB 'qm:resist:*' OR key GLOB 'qm:bank:*' OR key GLOB 'qm:lockouts:*')`),
           db.prepare("DELETE FROM member_goal_checks WHERE updated_at < ? OR member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)").bind(cutoffs.memberMemory),
           db.prepare("DELETE FROM member_goal_mutes WHERE member_id IN (SELECT id FROM members WHERE left_at IS NOT NULL)"),
           db.prepare("DELETE FROM profession_tool_calls WHERE created_at < ?").bind(cutoffs.professionToolCalls),

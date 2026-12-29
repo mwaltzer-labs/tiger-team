@@ -769,7 +769,7 @@ test("P3: migration 204 indexes eliminate hot full-table SCANs and pruneBotHisto
 
   await runEffect(countedD1, pruneBotHistory(NOW));
   assert.equal(batchCalls, 1, "pruneBotHistory uses a single D1 batch");
-  assert.equal(batchedStatements, 19, "all 19 cleanup DELETEs execute in one batch");
+  assert.equal(batchedStatements, 20, "all 20 cleanup DELETEs execute in one batch");
   assert.equal(directRuns, 0, "no unbatched sequential DELETE runs");
 });
 

@@ -54,7 +54,7 @@ async function seeded() {
   return { f, winner: decided.winner, loser: decided.winner === "m1" ? "m2" : "m1" };
 }
 
-const ledgerReply = looseStruct({
+const ledgerReply = Schema.Struct({
   schema: Schema.Finite,
   revision: Schema.String,
   you: Schema.NullOr(Schema.String),
@@ -71,7 +71,10 @@ const AWARD_KEYS = ["at", "boss", "change", "change_dec", "claimants", "group", 
 
 const CLAIMANT_KEYS = ["claim", "credit_before", "in_group", "member_id", "name", "reason", "turn_before"];
 
-const TOP_KEYS = ["awards", "awards_total", "generated_at", "ledgers", "prized_items", "revision", "schema", "season", "you"];
+const TOP_KEYS = [
+  "awards", "awards_total", "bis_lists", "boss_kills", "generated_at", "ledgers", "main_alt", "my_attendance", "my_loot_incidents",
+  "prized_catalog", "prized_items", "profession_shortages", "revision", "schema", "season", "worn_items", "you", "you_profile",
+];
 
 function get(token: string | undefined, extra: Record<string, string> = {}): Request {
   const headers = new Headers({ "CF-Connecting-IP": "203.0.113.9", ...extra });
@@ -81,7 +84,7 @@ function get(token: string | undefined, extra: Record<string, string> = {}): Req
   return new Request("https://tigerteam.gg/api/addon/ledger", { method: "GET", headers });
 }
 
-test("the ledger endpoint gives every credential the same lists, names the caller in `you`, and holds no private field", async () => {
+test("the ledger endpoint gives every credential the same lists, names the caller in `you`, and keeps private fields out of shared records", async () => {
   const { f } = await seeded();
   const env = { DB: f.d1, JOBS: { async send() {} } };
 
@@ -109,7 +112,7 @@ test("the ledger endpoint gives every credential the same lists, names the calle
     }
 
     assert.doesNotMatch(text, /Ash Grove|Ash|Grove/u, "an alt name is never in the file");
-    assert.doesNotMatch(text, /minutes|bench|incident|spans|install|sync|acked|"77"|:77[,}]/iu);
+    assert.doesNotMatch(JSON.stringify(raider), /minutes|bench|incident|spans|install|sync|acked|"77"|:77[,}]/iu);
     assert.ok(raider.ledgers.ordinary.every(row => row.name.length > 0));
     const newcomer = raider.ledgers.ordinary.find(row => row.member_id === "late");
 
@@ -688,13 +691,11 @@ test("LedgerData keeps the season name, standings, and award count on one season
   let transition: Promise<StartSeasonOutcome> | undefined;
 
   const db = interceptDatabase(f.d1, {
-    onPrepare(query) {
-      if (query.includes("SELECT id, status FROM qm_seasons") && transition === undefined) {
+    async beforeFirst(query) {
+      if (query.includes("FROM qm_seasons WHERE status = 'open'") && transition === undefined) {
         transition = run(f.d1, startSeason({ member_id: "gm" }, { name: "Next", seed: "unused", now: NOW }));
+        await transition;
       }
-    },
-    async beforeFirst() {
-      await transition;
     },
   });
 

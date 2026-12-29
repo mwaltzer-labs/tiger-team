@@ -1,0 +1,30 @@
+{
+  "family": "addon-feeds",
+  "scope": "Quartermaster member feeds, commands and sync bundles.",
+  "promises": [
+    "Every route rejects an unknown key, a non-member and a member who left.",
+    "Only the caller can read their attendance, bench credit, incidents, goals and Warcraft Logs trends. A muted member gets no coaching data.",
+    "A spec change affects only the caller's main. The raid lock starts thirty minutes before the raid.",
+    "Members see only their own boss duties. A held raid stays hidden. A ready command updates the assignment.",
+    "The directory uses confirmed game names. The ledger shows approved gear, prized items, worn items, crew, missing enchants and profession shortages.",
+    "Only confirmed guild characters can send resistance sets. Only an officer can designate a confirmed guild bank and send its reagent stock.",
+    "Bounty commands check the caller's role, update the Discord card and replay a saved result only for the same command.",
+    "AuctionHouseOff returns an empty market without auction D1, R2, Blizzard or Wowhead calls. WarcraftLogsOff keeps the caller's saved goals and returns no trends without Warcraft Logs calls. Both rules apply to individual feeds and the sync bundle.",
+    "The market contains only aggregate prices, craft savings and disenchant values. The news feed escapes game codes and includes only recent published items.",
+    "The ledger and strategies use private, no-store and check access after the read. Member writes check access after reading the body.",
+    "Only the unique owner can share lockouts. Only active shared lockouts appear in the feed and bundle. A withdrawal removes the saved list even after a rename or scan expiry.",
+    "Only an officer device can stamp bench minutes or read bench_nights_30d. Each command replays its result after scan expiry and rejects a changed body.",
+    "A settled bench correction saves the mark, attendance and receipt together. A failed recount permits retry. Forty online minutes and a mark from minute 40 to 45 give 45 minutes and no raid credit.",
+    "After takeover, a delayed worker cannot change bench marks or bounty goals. A failed clear keeps the run and its recruits.",
+    "Rollback archives long bench spans and leaves no credit after minute 120.",
+    "The ledger, bounties, guild bank and lockouts in one bundle use one confirmed roster.",
+    "The ledger counts boss_kills only for settled official raids in the open season. Held raids stay out of counts.",
+    "The sync-bundle ETag covers the requested seq. A calendar outage leaves other slices available and preserves the last calendar.",
+    "The market reuses the same snapshot across hour changes. Bounties use confirmed game names and recover after a failed write.",
+    "A sync returns changed domains and a sequence for one member. A stale writer cannot move the sequence back."
+  ],
+  "checks": [
+    ["node", "--test", "--test-concurrency=1", "apps/bot/test/addon-feeds.test.ts", "apps/bot/test/warcraftlogs-night-goals.test.ts"],
+    ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "tools/vitest.effect.config.ts", "apps/bot/test/effect/addon-feeds.effect.test.ts"]
+  ]
+}

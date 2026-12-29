@@ -1,3 +1,4 @@
+import { appliedReceipt, commandGuard, type AppliedCommand } from "./addon-calendar-store.ts";
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -450,11 +451,16 @@ function decodeMemberIncidents(
 }
 
 export class LootRecordsStore extends Context.Service<LootRecordsStore, {
-  readonly readMemberLootIncidents: (actor: Actor, limit: number) => Effect.Effect<MemberLootIncidentsRead, D1Failed>;
+  readonly readMemberLootIncidents: (actor: Actor, limit: number, publishedOnly?: boolean) => Effect.Effect<MemberLootIncidentsRead, D1Failed>;
   readonly record: (actor: { readonly member_id: string }, input: IncidentInput) => Effect.Effect<RecordOutcome, D1Failed>;
   readonly resolve: (actor: { readonly member_id: string }, input: { readonly id: number; readonly resolution: string; readonly now: string }) => Effect.Effect<ResolveOutcome, D1Failed>;
   readonly recentCopies: (actor: { readonly member_id: string }, filter: { readonly raidId: number | null; readonly limit: number }) => Effect.Effect<readonly AwardCopy[] | null, D1Failed>;
   readonly list: (actor: { readonly member_id: string }, filter: { readonly open: boolean; readonly raidId: number | null; readonly limit: number }) => Effect.Effect<readonly Incident[] | null, D1Failed>;
+  readonly benchNights: (now: string) => Effect.Effect<ReadonlyMap<string, number>, D1Failed>;
+  readonly stampBench: <R>(
+    receipt: AppliedCommand, raidId: number | null, mark: Pick<BenchMark, "memberId" | "fromMinute" | "toMinute">,
+    readRecount: (raidId: number) => Effect.Effect<BenchRecountFacts, D1Failed, R>,
+  ) => Effect.Effect<boolean | "claim_lost", D1Failed, R>;
   readonly markBench: (actor: { readonly member_id: string }, input: BenchInput) => Effect.Effect<BenchOutcome, D1Failed>;
   readonly removeBenchWithRecount: <R>(actor: { readonly member_id: string }, input: { readonly raidId: number; readonly memberId: string }, readRecount: () => Effect.Effect<BenchRecountFacts, D1Failed, R>) => Effect.Effect<RemoveBenchRecountOutcome, D1Failed, R>;
   readonly benchMarks: (raidId: number, memberId?: string) => Effect.Effect<readonly BenchMark[], D1Failed>;
@@ -504,7 +510,7 @@ export class LootRecordsStore extends Context.Service<LootRecordsStore, {
       });
 
     return Layer.succeed(LootRecordsStore, LootRecordsStore.of({
-      readMemberLootIncidents: (actor, limit) => Effect.gen(function* () {
+      readMemberLootIncidents: (actor, limit, publishedOnly = false) => Effect.gen(function* () {
         if (actor.member_id.trim().length === 0) {
           return yield* Effect.fail(storeFailure("loot-records.readMemberLootIncidents", "invalid_actor", "actor must be identified"));
         }
@@ -522,6 +528,7 @@ export class LootRecordsStore extends Context.Service<LootRecordsStore, {
     matched AS (
       ${INCIDENT_SELECT}
       WHERE (i.from_member_id = ? OR i.to_member_id = ?)
+        ${publishedOnly ? "AND NOT EXISTS (SELECT 1 FROM raids r WHERE r.id = i.raid_id AND r.held_until IS NOT NULL)" : ""}
         AND EXISTS (SELECT 1 FROM caller)
       ORDER BY i.id DESC
       LIMIT ?
@@ -617,6 +624,51 @@ export class LootRecordsStore extends Context.Service<LootRecordsStore, {
           .bind(filter.open ? 1 : 0, filter.raidId, filter.raidId, Math.max(1, Math.min(50, filter.limit))).all<IncidentRow>());
 
         return rows.results.map(toIncident);
+      }),
+      benchNights: now => tryD1("loot-records.benchNights", async () => {
+        const rows = await db.prepare(`SELECT b.member_id, COUNT(*) AS nights FROM raid_bench_marks b
+          JOIN raids r ON r.id = b.raid_id JOIN addon_raid_settlements s ON s.raid_id = r.id AND s.state = 'settled'
+          WHERE ${OFFICIAL_RAID_SQL} AND r.held_until IS NULL
+          AND julianday(r.starts_at) BETWEEN julianday(?1, '-30 days') AND julianday(?1)
+          GROUP BY b.member_id`).bind(now).all<{ member_id: string; nights: number }>();
+
+        return new Map(rows.results.map(row => [row.member_id, row.nights]));
+      }),
+      stampBench: (receipt, raidId, mark, readRecount) => Effect.gen(function* () {
+        const target = raidId === null
+          ? { sql: "julianday(?) >= julianday(r.starts_at) AND julianday(?) < julianday(r.ends_at)", values: [receipt.claimedAt, receipt.claimedAt] }
+          : { sql: "r.id = ?", values: [raidId] };
+
+        const raid = `SELECT MIN(r.id) AS id FROM raids r WHERE ${OFFICIAL_RAID_SQL} AND r.held_until IS NULL
+          AND ${target.sql}
+          AND EXISTS (${OFFICER_SQL}) AND EXISTS (SELECT 1 FROM members WHERE id = ? AND left_at IS NULL)
+          HAVING COUNT(*) = 1`;
+
+        const args = [...target.values, receipt.memberId, mark.memberId];
+        const selected = yield* tryD1("loot-records.stampBench.raid", () => db.prepare(raid).bind(...args).first<{ id: number }>());
+
+        if (!selected) return false;
+        const facts = yield* readRecount(selected.id);
+
+        return yield* tryD1("loot-records.stampBench", async () => {
+          if (!db.batch) throw new Error("Bench marks require a D1 batch.");
+          const claim = commandGuard(receipt);
+          const plan = buildBenchRecountParts(db, selected.id, mark.memberId, facts);
+          const eligible = andSqlGuard(plan.settlementGuard, { sql: `(${raid}) = ?`, values: [...args, selected.id] });
+
+          const write = db.prepare(`INSERT INTO raid_bench_marks (raid_id, member_id, from_minute, to_minute, recorded_by, recorded_at)
+            SELECT ?, ?, ?, ?, ?, ? WHERE ${claim.sql} AND ${eligible.sql}
+            ON CONFLICT (raid_id, member_id) DO UPDATE SET from_minute = excluded.from_minute, to_minute = excluded.to_minute,
+              recorded_by = excluded.recorded_by, recorded_at = excluded.recorded_at`)
+            .bind(selected.id, mark.memberId, mark.fromMinute, mark.toMinute, receipt.memberId, receipt.claimedAt, ...claim.values, ...eligible.values);
+
+          const results = await db.batch([
+            write, ...plan.statements(andSqlGuard(claim, { sql: "changes() = 1", values: [] })),
+            ...appliedReceipt(db, receipt, eligible),
+          ]);
+
+          return results.at(-1)?.meta.changes === 1 ? true : "claim_lost" as const;
+        });
       }),
       markBench: (actor, input) => Effect.gen(function* () {
         if (!(yield* isOfficer(actor.member_id))) return { outcome: "not_authorized" };

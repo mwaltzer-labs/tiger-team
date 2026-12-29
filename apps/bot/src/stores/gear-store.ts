@@ -263,7 +263,15 @@ export function lootRecordStatements(db: D1Database, actor: Actor, input: LootRe
   ];
 }
 
+const approvedBis = (membersOnly: boolean) => `SELECT bl.id AS list_id, bl.class, bl.spec, bl.phase, bl.version, bi.slot AS item_slot, bi.rank, bi.item_id, bi.item_name, bi.item_url, bi.source AS item_source, kd.id AS kb_doc_id, kd.title AS kb_title, kd.source AS kb_source
+        FROM bis_lists AS bl INNER JOIN bis_items AS bi ON bi.list_id = bl.id INNER JOIN kb_docs AS kd ON kd.id = bl.kb_doc_id
+        WHERE bl.status = 'approved' AND (? = '' OR lower(bl.spec) = lower(?)) AND (? = '' OR lower(bl.class) = lower(?)) AND trim(kd.body_r2_key) <> '' AND trim(kd.source) <> '' AND trim(bi.source) <> ''
+        ${membersOnly ? "AND kd.audience IN ('members', 'public')" : ""}
+        ORDER BY bl.class, bl.phase, bl.spec, bl.id, bi.slot, bi.rank
+      `;
+
 export class GearStore extends Context.Service<GearStore, {
+  readonly approvedLists: () => Effect.Effect<readonly GearBisRow[], D1Failed>;
   readonly bis: (actor: Actor, input: BisInput) => Effect.Effect<{ outcome: GearOutcome; rows: readonly GearBisRow[] }, D1Failed>;
   readonly bisForListSpec: (actor: Actor, listId: number) => Effect.Effect<{ outcome: GearOutcome; rows: readonly GearBisRow[] }, D1Failed>;
   readonly recordLoot: (actor: Actor, input: RecordLootInput) => Effect.Effect<{
@@ -341,6 +349,8 @@ export class GearStore extends Context.Service<GearStore, {
     });
 
     return Layer.succeed(GearStore, GearStore.of({
+      approvedLists: () => tryD1("gear.approvedLists", async () =>
+        (await db.prepare(approvedBis(true)).bind("", "", "", "").all<GearBisRow>()).results),
       bis: (actor, input) => Effect.gen(function* () {
         const actorError = checkActor("gear.bis", actor);
 
@@ -365,12 +375,7 @@ export class GearStore extends Context.Service<GearStore, {
 
         if (spec.length === 0 || spec.length > 100 || className.length > 100) return { outcome: "invalid", rows: [] };
 
-        const rows = yield* tryD1("gear.bis", () => db.prepare(`
-        SELECT bl.id AS list_id, bl.class, bl.spec, bl.phase, bl.version, bi.slot AS item_slot, bi.rank, bi.item_id, bi.item_name, bi.item_url, bi.source AS item_source, kd.id AS kb_doc_id, kd.title AS kb_title, kd.source AS kb_source
-        FROM bis_lists AS bl INNER JOIN bis_items AS bi ON bi.list_id = bl.id INNER JOIN kb_docs AS kd ON kd.id = bl.kb_doc_id
-        WHERE bl.status = 'approved' AND lower(bl.spec) = lower(?) AND (? = '' OR lower(bl.class) = lower(?)) AND trim(kd.body_r2_key) <> '' AND trim(kd.source) <> '' AND trim(bi.source) <> ''
-        ORDER BY bl.class, bl.phase, bl.id, bi.slot, bi.rank
-      `).bind(spec, className, className).all<GearBisRow>());
+        const rows = yield* tryD1("gear.bis", () => db.prepare(approvedBis(false)).bind(spec, spec, className, className).all<GearBisRow>());
 
         return rows.results.length === 0 ? { outcome: "not_approved", rows: [] } : { outcome: "ok", rows: rows.results };
       }),

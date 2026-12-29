@@ -9,7 +9,7 @@ import { dieOnLeaseStop } from "./lease-stop.ts";
 import { formatCopper } from "./auction-money.ts";
 import { AUCTION_SNAPSHOT_PACKS, snapshotCurrent, snapshotHistory, type AuctionBucket } from "./auction-snapshot.ts";
 import { ahConfig, type BlizzardAhEnv } from "./blizzard-ah-client.ts";
-import { AuctionHouse, AuctionSnapshotError, DISABLED, GameData, NO_DATA, WowheadUnavailable, ahPrice, craftCost, type AuctionServices } from "./capabilities/auction.ts";
+import { AuctionHouse, AuctionSnapshotError, DISABLED, GameData, NO_DATA, WowheadUnavailable, ahPrice, craftCost, type AuctionServices, type Observation } from "./capabilities/auction.ts";
 import type { AhHistoryWindow, AhPrice, AhPriceRefusal, CraftCost, CraftCostRefusal, CraftProfit, CraftProfitRefusal } from "./capabilities/auction-contracts.ts";
 import { InvalidInput, RequestTime, runEffect } from "./capabilities/contract.ts";
 import { GameLookupCache, foreverSearch, resolveRecipe, type GameLookupCacheState } from "./game-lookup.ts";
@@ -23,7 +23,11 @@ export type CraftCostResult = CraftCost | CraftCostRefusal;
 
 const CARD_LIMIT = 1_900;
 
-type CachedAuctionTable = { readonly version: string; readonly prices: Awaited<ReturnType<typeof snapshotCurrent>> };
+interface CachedAuctionTable {
+  readonly version: string;
+  readonly prices: Awaited<ReturnType<typeof snapshotCurrent>>;
+  readonly hourly: Map<number, Observation[]>;
+}
 
 export function createAuctionTableCache(): WeakMap<AuctionBucket, CachedAuctionTable> {
   return new WeakMap();
@@ -35,15 +39,20 @@ export class AuctionTableCache extends Context.Service<AuctionTableCache, WeakMa
   static readonly layer: Layer.Layer<AuctionTableCache> = Layer.sync(AuctionTableCache, createAuctionTableCache);
 }
 
-async function currentPrices(bucket: AuctionBucket, version: string, tables: WeakMap<AuctionBucket, CachedAuctionTable>): ReturnType<typeof snapshotCurrent> {
+export async function currentAuctionTable(bucket: AuctionBucket, version: string, tables: WeakMap<AuctionBucket, CachedAuctionTable>): Promise<CachedAuctionTable> {
   const kept = tables.get(bucket);
 
-  if (kept?.version === version) return kept.prices;
+  if (kept?.version === version) return kept;
   const prices = await snapshotCurrent(bucket, version);
+  const table = { version, prices, hourly: new Map<number, Observation[]>() };
 
-  tables.set(bucket, { version, prices });
+  tables.set(bucket, table);
 
-  return prices;
+  return table;
+}
+
+export async function currentPrices(bucket: AuctionBucket, version: string, tables: WeakMap<AuctionBucket, CachedAuctionTable>): ReturnType<typeof snapshotCurrent> {
+  return (await currentAuctionTable(bucket, version, tables)).prices;
 }
 
 function toSnapshotError(key: string, cause: unknown): AuctionSnapshotError | LeaseLost {

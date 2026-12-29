@@ -69,6 +69,29 @@ protection. A rollback must keep the upload filter or disable these uploads.
 Raid records still include raid participants. The change does not delete
 existing records.
 
+## Quartermaster member feeds
+
+Tiger Team maintainers own the feed routes and the D1 records.
+Check the update key after a private read and after reading a member command.
+Keep personal duties, attendance and incident data in private, no-store replies.
+Use only unique, confirmed guild characters for shared lockouts and bank stock.
+A member can withdraw their own lockouts even after a scan expires. Remove the
+member's feed settings during departure cleanup.
+
+Only a current officer uploader can stamp bench minutes or read rotation counts.
+Check access again after the request body. Test departures, duplicate names,
+command retries and held raids with synthetic records in the addon feeds plan.
+Verify live uploader delivery separately.
+
+Before you restore Worker `841fe71f`, stop bench writes and let active requests
+finish. Keep migration 204. Run [the rollback script](../scripts/rollback-live-bench.sql)
+in the guild D1 database. It archives the full spans that end after minute 120.
+It removes marks that start at or after minute 120 and limits the other marks
+to minute 120. The old Worker can give credit for later minutes.
+Check that `SELECT COUNT(*) FROM raid_bench_marks WHERE to_minute > 120`
+returns zero. If a step fails, keep writes stopped and repeat the script.
+Restore the old Worker only after the check passes. Then resume writes.
+
 ## Raid records and guild roster scans
 
 Tiger Team maintainers own the officer upload and the bot's attendance tools.

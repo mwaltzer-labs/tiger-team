@@ -4,6 +4,7 @@ import * as Match from "effect/Match";
 import * as Schema from "effect/Schema";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 import { TOOL_RESULT_BYTES } from "@tiger/core/pi-bot";
+import { coaching } from "../src/addon-coach.ts";
 import { pruneBotHistory } from "../src/bot-history.ts";
 import { NightReview } from "../src/capabilities/night-review.ts";
 import { runGoalChecks, setGoalMessages } from "../src/member-goals.ts";
@@ -604,4 +605,20 @@ test("night review refreshes stale or missing-spell master cache against the lat
   const emptyCatalog = await validEmpty.night({ aura: "Judgement of Wisdom" });
   assert.equal(emptyCatalog.status, "ok");
   assert.deepEqual([emptyCatalog.aura?.average, emptyCatalog.aura?.weighted, emptyCatalog.aura?.count, emptyCatalog.aura?.pulls.map(pull => pull.uptimePct)], [0, 0, 4, [0, 0, 0, 0]]);
+});
+
+test("the addon coach returns the caller's own Warcraft Logs trend and drops held reports", async () => {
+  const { f, save, wcl } = await setup();
+
+  await save();
+  f.database.prepare(`INSERT INTO attendance (raid_id, member_id, character_id, status, minutes, recorded_by, recorded_at)
+    SELECT 1, member_id, id, 'present', 120, ?, ? FROM characters WHERE member_id = ?`).run(OFFICER_ID, NOW, MEMBER_ID);
+  const env = { DB: f.db, ...ENV_SECRETS };
+  const read = () => runEffect(env, coaching(MEMBER_ID, NOW, ENV_SECRETS, wcl.fetch));
+  const reply = await read();
+
+  assert.deepEqual(reply.trends, [{ raid_id: 1, character: "Brak Stone", kills: 2, deaths: 1, parse: 40, active_pct: 80, partial: false }]);
+  assert.doesNotMatch(JSON.stringify(reply), /Oren|Mira|report_code/u);
+  f.database.prepare("UPDATE raids SET held_until = ? WHERE id = 1").run(AFTER);
+  assert.deepEqual(await read(), { member_goals: [], trends: [] });
 });

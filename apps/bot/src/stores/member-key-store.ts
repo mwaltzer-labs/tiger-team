@@ -7,7 +7,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { batchRequiredError, requireD1Batch, runD1Batch, storeFail, tryD1, type D1Failed } from "./d1.ts";
+import { batchRequiredError, d1BatchRows, d1Num, d1OptNum, d1OptText, d1Text, requireD1Batch, runCheckedD1BatchWith, runD1Batch, storeFail, tryD1, tryD1Sync, type D1Failed } from "./d1.ts";
+import { RAID_RANK_SQL } from "./raid-ranks.ts";
 
 export interface MemberUpdateKey {
   readonly memberId: string;
@@ -35,7 +36,7 @@ const decodeLiveKey = Schema.decodeUnknownSync(liveKeySchema);
 
 export function liveMemberKeySql(keyHashParam = 1, memberIdParam = 2): string {
   return `EXISTS (SELECT 1 FROM addon_update_keys k JOIN members m ON m.id = k.member_id
-  WHERE k.key_hash = ?${keyHashParam} AND k.member_id = ?${memberIdParam} AND m.left_at IS NULL)`;
+  WHERE k.key_hash = ?${keyHashParam} AND k.member_id = ?${memberIdParam} AND m.left_at IS NULL AND m.rank IN (${RAID_RANK_SQL}, 'member'))`;
 }
 
 export const liveMemberKey = liveMemberKeySql(1, 2);
@@ -204,7 +205,45 @@ function parseStoredLevels(payload: string): ReadonlyMap<string, number | null> 
   return levels;
 }
 
+function rosterMatches<T extends { readonly first_name: string; readonly last_name: string }>(
+  rows: readonly T[], roster: ReadonlySet<string> | ReadonlyMap<string, unknown>,
+) {
+  const owners = new Map<string, number>();
+  const candidates: { readonly row: T; readonly key: string }[] = [];
+
+  for (const row of rows) {
+    const first = foldName(row.first_name);
+    const full = foldName(`${row.first_name} ${row.last_name}`);
+
+    owners.set(first, (owners.get(first) ?? 0) + 1);
+
+    if (full !== first) owners.set(full, (owners.get(full) ?? 0) + 1);
+
+    const hasFirst = roster.has(first);
+    const hasFull = full !== first && roster.has(full);
+
+    if (hasFirst !== hasFull) candidates.push({ row, key: hasFirst ? first : full });
+  }
+
+  return candidates.filter(({ key }) => owners.get(key) === 1);
+}
+
+export interface ConfirmedCharacter {
+  readonly class: string;
+  readonly role: string;
+  readonly id: number;
+  readonly member_id: string;
+  readonly name: string;
+  readonly crew: string | null;
+  readonly is_main: number;
+  readonly items: string | null;
+  readonly scanned_at: number | null;
+  readonly officer: number;
+}
+
 export class MemberKeyStore extends Context.Service<MemberKeyStore, {
+  readonly characterIdsByName: (member: string, name: string) => Effect.Effect<readonly number[], D1Failed>;
+  readonly confirmedCharacters: (uploadAt?: string) => Effect.Effect<readonly ConfirmedCharacter[], D1Failed>;
   readonly isLive: (key: MemberUpdateKey) => Effect.Effect<boolean, D1Failed>;
   readonly listPendingGuildRosters: (now: string, limit: number) => Effect.Effect<readonly PendingGuildRoster[], D1Failed>;
   readonly recordGuildRosterOutcome: (eventId: string, outcome: GuildRosterOutcome, now: string) => Effect.Effect<void, D1Failed>;
@@ -218,6 +257,82 @@ export class MemberKeyStore extends Context.Service<MemberKeyStore, {
 }>()("tiger/bot/MemberKeyStore") {
   static layer(db: D1Database): Layer.Layer<MemberKeyStore> {
     return Layer.succeed(MemberKeyStore, MemberKeyStore.of({
+      characterIdsByName: (member, name) => tryD1("member-key.characterIdsByName", async () => {
+        const rows = await db.prepare("SELECT id FROM characters WHERE member_id = ? AND trim(first_name || ' ' || last_name) = ?")
+          .bind(member, name).all<{ id: number }>();
+
+        return rows.results.map(row => row.id);
+      }),
+      confirmedCharacters: uploadAt => Effect.gen(function* () {
+        const scanSql = `SELECT e.payload, s.scan_at ${TRUSTED_GUILD_SCAN}`;
+
+        const charsSql = `SELECT c.id, c.member_id, c.first_name, c.last_name, c.class, c.role,
+          trim(c.first_name || ' ' || c.last_name) AS name, m.crew, c.is_main, g.items, g.scanned_at,
+          m.rank IN ('gm', 'officer') AS officer, m.rank IN (${RAID_RANK_SQL}, 'member') AS eligible
+          FROM characters c JOIN members m ON m.id = c.member_id
+          LEFT JOIN character_gear g ON g.character_id = c.id
+          WHERE c.archived_at IS NULL AND m.left_at IS NULL ORDER BY c.id`;
+
+        type ScanRow = { readonly payload: string; readonly scan_at: number };
+
+        type CharRow = ConfirmedCharacter & { first_name: string; last_name: string; eligible: number };
+
+        const matchConfirmed = (scan: ScanRow | null, charRows: readonly CharRow[]): readonly ConfirmedCharacter[] => {
+          if (scan === null) return [];
+
+          if (uploadAt !== undefined) {
+            const age = Date.parse(uploadAt) / 1000 - scan.scan_at;
+
+            if (age < -300 || age > GUILD_ROSTER_MAX_AGE_SECONDS) return [];
+          }
+
+          const roster = decodeGuildRoster(JSON.parse(scan.payload));
+
+          if (Option.isNone(roster) || roster.value.guild !== GUILD_NAME) return [];
+          const names = new Set(roster.value.names.map(foldName));
+
+          return rosterMatches(charRows, names).flatMap(({ row }) => row.eligible === 1 ? [row] : []);
+        };
+
+        if (db.batch !== undefined) {
+          const [scanResult, charsResult] = yield* runCheckedD1BatchWith(db, "member-key.confirmedCharacters", () => [
+            db.prepare(scanSql),
+            db.prepare(charsSql),
+          ]);
+
+          return yield* tryD1Sync("member-key.confirmedCharacters", () => {
+            const firstScan = d1BatchRows(scanResult)[0];
+            const scan = firstScan === undefined ? null : { payload: d1Text(firstScan, "payload"), scan_at: d1Num(firstScan, "scan_at") };
+
+            const charRows: readonly CharRow[] = d1BatchRows(charsResult).map(row => ({
+              id: d1Num(row, "id"),
+              member_id: d1Text(row, "member_id"),
+              first_name: d1Text(row, "first_name"),
+              last_name: d1Text(row, "last_name"),
+              class: d1Text(row, "class"),
+              role: d1Text(row, "role"),
+              name: d1Text(row, "name"),
+              crew: d1OptText(row, "crew"),
+              is_main: d1Num(row, "is_main"),
+              items: d1OptText(row, "items"),
+              scanned_at: d1OptNum(row, "scanned_at"),
+              officer: d1Num(row, "officer"),
+              eligible: d1Num(row, "eligible"),
+            }));
+
+            return matchConfirmed(scan, charRows);
+          });
+        }
+
+        return yield* tryD1("member-key.confirmedCharacters", async () => {
+          const scan = await db.prepare(scanSql).first<ScanRow>();
+
+          if (scan === null) return [];
+          const charRows = (await db.prepare(charsSql).all<CharRow>()).results;
+
+          return matchConfirmed(scan, charRows);
+        });
+      }),
       isLive: key => tryD1("member-key.isLive", () =>
         db.prepare(`SELECT ${liveMemberKey} AS live`).bind(key.keyHash, key.memberId)
           .first<{ readonly live: 0 | 1 }>(),
@@ -361,33 +476,9 @@ export class MemberKeyStore extends Context.Service<MemberKeyStore, {
         if (levels === null) return new Map();
 
         const observedAt = new Date(scan.scan_at * 1000).toISOString();
-        const owners = new Map<string, number>();
-        const folded: { readonly id: number; readonly first: string; readonly full: string | null }[] = [];
-
-        for (const character of activeCharacters.results) {
-          const first = foldName(character.first_name);
-          const combined = foldName(`${character.first_name} ${character.last_name}`);
-          const full = combined === first ? null : combined;
-
-          owners.set(first, (owners.get(first) ?? 0) + 1);
-
-          if (full !== null) owners.set(full, (owners.get(full) ?? 0) + 1);
-
-          folded.push({ id: character.id, first, full });
-        }
-
         const result = new Map<number, RosterLevel>();
 
-        for (const character of folded) {
-          const firstMatched = levels.has(character.first);
-          const fullMatched = character.full !== null && levels.has(character.full);
-
-          if (firstMatched === fullMatched) continue;
-
-          const key = firstMatched ? character.first : character.full;
-
-          if (key === null || owners.get(key) !== 1) continue;
-
+        for (const { row: character, key } of rosterMatches(activeCharacters.results, levels)) {
           const level = levels.get(key) ?? 0;
 
           if (level > 0) result.set(character.id, { level, observedAt });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { D1Database, D1PreparedStatement, D1Result } from "@tiger/core/d1-types";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -9,7 +10,12 @@ import * as Option from "effect/Option";
 import { openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
 import { D1Failed, deferWork, type WaitUntilContext } from "../src/stores/d1.ts";
 import { botOperationLayer } from "../src/operation-layer.ts";
+import { BountyStore } from "../src/stores/bounty-store.ts";
+import { MemberKeyStore } from "../src/stores/member-key-store.ts";
+import { QuartermasterStore } from "../src/stores/quartermaster-store.ts";
+import { SettingsStore } from "../src/stores/settings-store.ts";
 import { TickScheduleStore } from "../src/stores/tick-schedule-store.ts";
+import { WorkOrderStore } from "../src/stores/work-order-store.ts";
 import { withDeferredTestLayer, withTestStores, runPure, runWithStores, runExitWithStores } from "./run-effect.ts";
 import { trackAllStores } from "./store-runtime-tracker.ts";
 
@@ -350,4 +356,173 @@ test("deferWork disposes the runtime only after failing deferred work settles", 
   assert.equal(closedWhenWorkFailed, false);
   assert.equal(lease.state.closed, true);
   assert.equal(tracker.disposes, 1);
+});
+
+function wrapBatchResults(
+  base: D1Database,
+  transform: (results: readonly D1Result[], call: number) => readonly D1Result[],
+): D1Database {
+  const realBatch = base.batch?.bind(base);
+
+  assert.ok(realBatch);
+  let calls = 0;
+
+  return {
+    prepare: query => base.prepare(query),
+    async batch(statements: readonly D1PreparedStatement[]) {
+      calls += 1;
+      const results = await realBatch(statements);
+
+      return transform(results, calls);
+    },
+  };
+}
+
+test("strict D1 batch readers fail with D1Failed on failed statements or truncated results", async t => {
+  const { database, d1 } = openMigratedDatabase();
+  t.after(() => { database.close(); });
+  const now = "2026-12-10T19:00:00.000Z";
+
+  database.exec(`
+    INSERT INTO members (id, display_name, rank, joined_at) VALUES ('m1', 'Alder', 'raider', '${now}');
+    INSERT INTO qm_seasons (id, name, status, seed, started_by, started_at) VALUES (1, 'S1', 'open', 'seed', 'm1', '${now}');
+    INSERT INTO guild_work_orders (
+      id, request_key, requester_id, profession, recipe_key, recipe_name, item_name,
+      quantity, materials, state, created_at, updated_at, expires_at, content_digest
+    ) VALUES (
+      'wo_due', 'addon:m1:k1', 'm1', 'tailoring', 'bag', 'Bag', 'Bag',
+      1, 'have', 'open', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z', 'digest'
+    );
+  `);
+
+  const failEntry = (index: number) => (results: readonly D1Result[]) =>
+    results.map((entry, current) => current === index ? { ...entry, success: false } : entry);
+
+  const truncate = (results: readonly D1Result[]) => results.slice(0, -1);
+
+  const cases: readonly {
+    readonly name: string;
+    readonly transform: (results: readonly D1Result[], call: number) => readonly D1Result[];
+    readonly program: Effect.Effect<unknown, D1Failed, QuartermasterStore | MemberKeyStore | BountyStore | WorkOrderStore>;
+  }[] = [
+    {
+      name: "addonLedgerData failed statement",
+      transform: failEntry(1),
+      program: Effect.flatMap(QuartermasterStore, store => store.addonLedgerData(now, 10)),
+    },
+    {
+      name: "addonLedgerData truncated batch",
+      transform: truncate,
+      program: Effect.flatMap(QuartermasterStore, store => store.addonLedgerData(now, 10)),
+    },
+    {
+      name: "confirmedCharacters failed statement",
+      transform: failEntry(1),
+      program: Effect.flatMap(MemberKeyStore, store => store.confirmedCharacters()),
+    },
+    {
+      name: "confirmedCharacters truncated batch",
+      transform: truncate,
+      program: Effect.flatMap(MemberKeyStore, store => store.confirmedCharacters()),
+    },
+    {
+      name: "bounty.readBoard failed statement",
+      transform: failEntry(2),
+      program: Effect.flatMap(BountyStore, store => store.readBoard("m1")),
+    },
+    {
+      name: "bounty.readBoard truncated batch",
+      transform: truncate,
+      program: Effect.flatMap(BountyStore, store => store.readBoard("m1")),
+    },
+    {
+      name: "work-order.lists failed statement",
+      transform: failEntry(1),
+      program: Effect.flatMap(WorkOrderStore, store => store.lists("m1", now, 25)),
+    },
+    {
+      name: "work-order.lists truncated batch",
+      transform: truncate,
+      program: Effect.flatMap(WorkOrderStore, store => store.lists("m1", now, 25)),
+    },
+    {
+      name: "work-order.expireAndLists check batch failed statement",
+      transform: failEntry(0),
+      program: Effect.flatMap(WorkOrderStore, store => store.expireAndLists("m1", now, 25)),
+    },
+    {
+      name: "work-order.expireAndLists check batch truncated",
+      transform: truncate,
+      program: Effect.flatMap(WorkOrderStore, store => store.expireAndLists("m1", now, 25)),
+    },
+    {
+      name: "work-order.expireAndLists expiry update statement failed",
+      transform: (results, call) => call === 2 ? failEntry(0)(results) : results,
+      program: Effect.flatMap(WorkOrderStore, store => store.expireAndLists("m1", now, 25)),
+    },
+    {
+      name: "work-order.expireAndLists expiry update batch truncated",
+      transform: (results, call) => call === 2 ? truncate(results) : results,
+      program: Effect.flatMap(WorkOrderStore, store => store.expireAndLists("m1", now, 25)),
+    },
+  ];
+
+  for (const scenario of cases) {
+    database.exec("UPDATE guild_work_orders SET state = 'open', closed_at = NULL WHERE id = 'wo_due'");
+    const faulty = wrapBatchResults(d1, scenario.transform);
+
+    await withTestStores(faulty, async stores => {
+      const exit = await runExitWithStores(stores, scenario.program);
+      assert.equal(Exit.isFailure(exit), true, scenario.name);
+
+      if (Exit.isFailure(exit)) {
+        const error = Cause.findErrorOption(exit.cause);
+        assert.equal(Option.isSome(error), true, `${scenario.name}: expected D1Failed`);
+
+        if (Option.isSome(error)) assert.ok(error.value instanceof D1Failed, scenario.name);
+      }
+    });
+  }
+});
+
+test("SettingsStore.listByPrefix handles ASCII and Unicode codepoint boundaries", async t => {
+  const { database, d1 } = openMigratedDatabase();
+  t.after(() => { database.close(); });
+  const now = "2026-12-10T19:00:00.000Z";
+  const insert = database.prepare("INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, 'test')");
+
+  const keys = [
+    "qm:lockout",
+    "qm:lockouts:m1:1",
+    "qm:lockouts:m2:2",
+    "qm:lockouts;",
+    "\uD7FF",
+    "\uD7FFa",
+    "\uE000",
+    "\uFFFF",
+    "\uFFFFa",
+    "😀",
+    "😀a",
+    "😀:",
+    "😀:1",
+    "😀;",
+    "😀\uFFFE",
+    "😀\uFFFF",
+    "😀\uFFFFx",
+    "😁",
+  ];
+
+  for (const key of keys) insert.run(key, key, now);
+
+  const prefixes = ["", "qm:lockouts:", "\uD7FF", "\uFFFF", "😀", "😀:", "😀\uFFFF"];
+
+  await withTestStores(d1, async stores => {
+    for (const prefix of prefixes) {
+      const rows = await runWithStores(stores, Effect.flatMap(SettingsStore, store => store.listByPrefix(prefix)));
+      const actual = rows.map(row => row.key).sort();
+      const expected = keys.filter(key => key.startsWith(prefix)).sort();
+
+      assert.deepEqual(actual, expected, `prefix=${JSON.stringify(prefix)}`);
+    }
+  });
 });

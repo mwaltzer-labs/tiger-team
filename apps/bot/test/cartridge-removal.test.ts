@@ -112,6 +112,12 @@ const WARCRAFT_LOGS_REMOVAL: CartridgeRemovalSpec = {
       file: "apps/bot/src/index.ts",
       find: '      ["live pulls", async () => stores(Effect.flatMap((await import("./cartridges/warcraftlogs/service.ts")).WarcraftLogs, service => service.runLivePullWatcher(env, now, transport)))],\n',
     },
+    { file: "apps/bot/src/addon-coach.ts", find: 'import { WarcraftLogs } from "./cartridges/warcraftlogs/service.ts";\n' },
+    {
+      file: "apps/bot/src/addon-coach.ts",
+      find: "    const trends = yield* (yield* WarcraftLogs).readAddonCoachTrends(member, now, env, transport);\n",
+      replace: "    const trends = empty.trends;\n",
+    },
     { file: "apps/bot/src/raid-jobs.ts", find: 'import { WarcraftLogs } from "./cartridges/warcraftlogs/service.ts";\n' },
     { file: "apps/bot/src/raid-jobs.ts", find: 'import { askOfficersToPick } from "./warcraftlogs-officer.ts";\n' },
     { file: "apps/bot/src/raid-jobs.ts", find: 'import { LeaseLost } from "./capabilities/lease.ts";\n' },
@@ -225,6 +231,18 @@ const AUCTION_HOUSE_REMOVAL: CartridgeRemovalSpec = {
       file: "apps/bot/src/operation-layer.ts",
       find: "  const base = hasAuctionHouseCredentials(env)\n    ? AuctionHouseLive.pipe(Layer.provideMerge(withLogs))\n    : Layer.merge(withLogs, AuctionHouseOff);\n",
       replace: "  const base = withLogs;\n",
+    },
+    { file: "apps/bot/src/addon-api.ts", find: 'import { AuctionHouse } from "./cartridges/auction-house/service.ts";\n' },
+    { file: "apps/bot/src/addon-bundle.ts", find: 'import { AuctionHouse } from "./cartridges/auction-house/service.ts";\n' },
+    {
+      file: "apps/bot/src/addon-api.ts",
+      find: "    return yield* (yield* AuctionHouse).readAddonMarket(env.AH_FILES);\n",
+      replace: "    return { synced_at: null, items: [], disenchant: [] };\n",
+    },
+    {
+      file: "apps/bot/src/addon-bundle.ts",
+      find: "      market: (yield* AuctionHouse).readAddonMarket(env.AH_FILES),\n",
+      replace: "      market: Effect.succeed({ synced_at: null, items: [], disenchant: [] }),\n",
     },
     {
       file: "apps/bot/src/ah-commands.ts",

@@ -85,12 +85,17 @@ const resolveItem = Effect.fnUntraced(function* (input: string): Effect.fn.Retur
 
 const readHistory = Effect.fnUntraced(function* (snapshot: AuctionSnapshot, itemId: number, window: AhHistoryWindow): Effect.fn.Return<AhHistory | null, AuctionSnapshotError | Stop, RequestTime | Operations> {
   const { now } = yield* RequestTime;
+  const history = yield* snapshot.history(itemId, Number.parseInt(window, 10) <= 14 ? "hourly" : "daily");
+
+  return yield* historySummary(history, itemId, window, now);
+});
+
+export const historySummary = Effect.fnUntraced(function* (history: readonly Observation[], itemId: number, window: AhHistoryWindow, now: string): Effect.fn.Return<AhHistory | null, AuctionSnapshotError> {
   const days = Number.parseInt(window, 10);
   const granularity = days <= 14 ? "hourly" : "daily";
   const unit = granularity === "daily" ? 24 * HOUR_MS : HOUR_MS;
   const since = Date.parse(now) - days * 24 * HOUR_MS;
   const start = granularity === "daily" ? Math.floor(since / unit) * unit : since;
-  const history = yield* snapshot.history(itemId, granularity);
 
   for (const [bucket, minPrice, medianPrice, quantity] of history) {
     if (

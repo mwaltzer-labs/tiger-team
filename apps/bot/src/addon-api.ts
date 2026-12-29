@@ -1,12 +1,13 @@
 import { readStreamBytes } from "@tiger/core/bounded-stream";
 import { sha256Hex } from "@tiger/core/crypto";
+import { benchNights, lockouts, shareLockouts, stampBench } from "./addon-raids.ts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { looseStruct, positiveInt, strictFields } from "@tiger/core/schema";
-import { bearer, etagMatches, limited, refusal, reply } from "./addon-http.ts";
+import { bearer, clientAddress, etagMatches, limited, PRIVATE_NO_STORE_HEADERS, refusal, reply } from "./addon-http.ts";
 import { JobsStore, type JobClaimListener, type JobRecord } from "./stores/jobs-store.ts";
 import { logEffectRecovery, recoverEffectVoid } from "./background-failures.ts";
 import { craftCharacters } from "./domain/addon-crafts.ts";
@@ -43,6 +44,7 @@ import {
   storeAddonEvents,
   syncAddonCrafts,
   type AddonDevice,
+  type StateOptions,
   type CraftSnapshotBucket,
   type SyncBodyResult,
 } from "./domain/addon-sync.ts";
@@ -57,6 +59,12 @@ import { CREW_NAMES, type CrewSlug } from "@tiger/core/crews";
 import { queueChannelMessage, queueDirectMessage } from "./raid-post-queue.ts";
 import { officersChannel, type DiscordFetch } from "@tiger/core/discord";
 import { handleStrategiesRequest } from "./addon-strategies.ts";
+import { bounties, bossReady, bountyAction, changeSpec, deposit, guildBank } from "./addon-actions.ts";
+import { news, syncBundle } from "./addon-bundle.ts";
+import { coaching, type CoachEnv } from "./addon-coach.ts";
+import type { RequestEnv } from "./bot-requests.ts";
+import { AuctionHouse } from "./cartridges/auction-house/service.ts";
+import type { BotOperation } from "./operation-layer.ts";
 import { handleLedgerRequest } from "./addon-ledger.ts";
 import { processStrategyEdits } from "./addon-strategy-edits.ts";
 import { processGuildRosters } from "./guild-roster.ts";
@@ -101,7 +109,9 @@ const SYSTEM_ACTOR = { member_id: "addon-settlement" } as const;
 
 const decodeSettlementPayload = Schema.decodeUnknownOption(Schema.Struct({ raid_id: positiveInt }));
 
-export interface AddonEnv extends Omit<CalendarEnv, "DB" | "FORM_SECRET" | "DISCORD_BOT_TOKEN" | "DISCORD_GUILD_ID"> {
+export interface AddonEnv extends CoachEnv, Omit<CalendarEnv, "DB" | "FORM_SECRET" | "DISCORD_BOT_TOKEN" | "DISCORD_GUILD_ID"> {
+  readonly DISCORD_LFG_CHANNEL_ID?: string | undefined;
+  readonly AH_FILES?: RequestEnv["AH_FILES"] | undefined;
   readonly CRAFT_FILES?: CraftSnapshotBucket | undefined;
   readonly JOBS: { send(input: { readonly id: string }, options?: { delaySeconds: number }): Promise<void> };
   readonly DISCORD_OFFICERS_CHANNEL_ID?: string;
@@ -122,7 +132,7 @@ async function weakOrStrongEtag(bytes: Uint8Array<ArrayBuffer>): Promise<string>
 export async function replyWithEtag<Value>(request: Request, value: Value, etagValue: Value = value): Promise<Response> {
   const etagBytes = UTF8_ENCODER.encode(JSON.stringify(etagValue));
   const etag = await weakOrStrongEtag(etagBytes);
-  const headers = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow", ETag: etag };
+  const headers = { ...PRIVATE_NO_STORE_HEADERS, ETag: etag };
 
   if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
 
@@ -202,10 +212,6 @@ function link(request: Request, now: string): Effect.Effect<Response, D1Failed, 
 
     return refusal("bad_code", 400);
   });
-}
-
-function clientAddress(request: Request): string {
-  return request.headers.get("CF-Connecting-IP") ?? "unknown";
 }
 
 const SCAN_SERVICES = { crafts: "craft", talents: "talent", gear: "gear" } as const;
@@ -321,7 +327,19 @@ function orderReply(result: WorkOrderActionResult): Response {
   return result.outcome === "ok" ? reply({ order: result.order }) : orderRefusal(result.reason);
 }
 
-function orderMember(request: Request, now: string): Effect.Effect<{ readonly response: Response } | { readonly memberId: string }, D1Failed, AddonSyncStore> {
+interface OrderMemberAuth {
+  readonly memberId: string;
+  readonly keyHash: string;
+}
+
+function updateKeyStillLive(auth: OrderMemberAuth): Effect.Effect<boolean, D1Failed, AddonSyncStore> {
+  return Effect.map(
+    Effect.flatMap(AddonSyncStore, store => store.readUpdateKey(auth.keyHash)),
+    row => row?.member_id === auth.memberId,
+  );
+}
+
+function orderMember(request: Request, now: string): Effect.Effect<{ readonly response: Response } | OrderMemberAuth, D1Failed, AddonSyncStore> {
   return Effect.gen(function* () {
     const addressRetry = yield* countAddonAddress("order", clientAddress(request), now);
 
@@ -336,7 +354,7 @@ function orderMember(request: Request, now: string): Effect.Effect<{ readonly re
 
     if (memberRetry !== null) return { response: limited(memberRetry) } as const;
 
-    return { memberId: member.memberId } as const;
+    return { memberId: member.memberId, keyHash: member.keyHash } as const;
   });
 }
 
@@ -349,7 +367,7 @@ function withOrderBody<Value, R>(
   request: Request,
   now: string,
   parse: (body: AddonJson) => Value | null,
-  run: (memberId: string, value: Value) => Effect.Effect<Response, D1Failed, R>,
+  run: (auth: OrderMemberAuth, value: Value) => Effect.Effect<Response, D1Failed, R>,
 ): Effect.Effect<Response, D1Failed, AddonSyncStore | R> {
   return Effect.gen(function* () {
     const auth = yield* orderMember(request, now);
@@ -358,14 +376,16 @@ function withOrderBody<Value, R>(
     const body = yield* readJsonOrRefuse(request);
 
     if ("response" in body) return body.response;
+
+    if (!(yield* updateKeyStillLive(auth))) return refusal("unauthorized", 401);
     const value = parse(body.value);
 
-    return value === null ? refusal("bad_request", 400) : yield* run(auth.memberId, value);
+    return value === null ? refusal("bad_request", 400) : yield* run(auth, value);
   });
 }
 
 function orderCreate(request: Request, now: string): Effect.Effect<Response, D1Failed, WorkOrderStore | AddonSyncStore> {
-  return withOrderBody(request, now, parseWorkOrderCreate, (memberId, parsed) =>
+  return withOrderBody(request, now, parseWorkOrderCreate, ({ memberId }, parsed) =>
     Effect.flatMap(WorkOrderStore, store => store.create({
       source: "addon", key: parsed.request_key, requesterId: memberId, recipe: parsed.recipe,
       quantity: parsed.quantity, materials: parsed.materials, targetMemberId: parsed.target_member_id, note: parsed.note, now,
@@ -373,7 +393,7 @@ function orderCreate(request: Request, now: string): Effect.Effect<Response, D1F
 }
 
 function orderAction(request: Request, now: string, action: WorkOrderAction): Effect.Effect<Response, D1Failed, WorkOrderStore | AddonSyncStore> {
-  return withOrderBody(request, now, parseWorkOrderAction, (memberId, parsed) =>
+  return withOrderBody(request, now, parseWorkOrderAction, ({ memberId }, parsed) =>
     Effect.flatMap(WorkOrderStore, store => store.action(action, { orderId: parsed.order_id, memberId, now, commandId: parsed.command_id })).pipe(Effect.map(orderReply)));
 }
 
@@ -390,6 +410,8 @@ function orderRead(request: Request, now: string, read: "available" | "claimedBy
     if ("response" in auth) return auth.response;
     const orders = yield* Effect.flatMap(WorkOrderStore, store => store[read](auth.memberId, now, orderLimit(request)));
 
+    if (!(yield* updateKeyStillLive(auth))) return refusal("unauthorized", 401);
+
     return yield* tryAddon("replyWithEtag", () => replyWithEtag(request, { orders }));
   });
 }
@@ -400,10 +422,9 @@ function orderLists(request: Request, now: string): Effect.Effect<Response, D1Fa
 
     if ("response" in auth) return auth.response;
     const limit = orderLimit(request);
-    const store = yield* WorkOrderStore;
+    const lists = yield* Effect.flatMap(WorkOrderStore, store => store.expireAndLists(auth.memberId, now, limit));
 
-    yield* store.expireOrders(now);
-    const lists = yield* store.lists(auth.memberId, now, limit);
+    if (!(yield* updateKeyStillLive(auth))) return refusal("unauthorized", 401);
 
     return yield* tryAddon("replyWithEtag", () => replyWithEtag(request, { available: lists.available, mine: lists.claimedByMe, requested: lists.requestedByMe }));
   });
@@ -502,6 +523,18 @@ function withSyncBody<R>(
   }));
 }
 
+function officerState(request: Request, device: AddonDevice, now: string, options: StateOptions) {
+  return Effect.gen(function* () {
+    const current = yield* readAddonState(device.id, now, options);
+    const counts = yield* benchNights(now);
+    const verified = yield* authenticated(request);
+
+    if ("response" in verified) return verified.response;
+
+    return { ...current, bench_nights_30d: counts };
+  });
+}
+
 function sync(request: Request, env: AddonServicesEnv, clock: () => string, discord: DiscordFetch, onLootWrite?: () => void): Effect.Effect<Response, D1Failed, BotStores> {
   return withSyncBody(request, null, (device, parsed) => Effect.gen(function* () {
     const now = clock();
@@ -524,7 +557,12 @@ function sync(request: Request, env: AddonServicesEnv, clock: () => string, disc
       yield* recoverEffectVoid("addon_api_recovery", "start_settlement", startSettlement(env, raidId, `kick-g${generation}`, now));
     }
 
-    return reply({ acked_seq: acked, state: yield* readAddonState(device.id, now, { raidId: parsed.raidId, installId: parsed.installId, addonVersion: parsed.addonVersion ?? null, uploadedRaidId: stored.raids.length === 1 ? stored.raids[0] ?? null : null }) });
+    const current = yield* officerState(request, device, now, {
+      raidId: parsed.raidId, installId: parsed.installId, addonVersion: parsed.addonVersion ?? null,
+      uploadedRaidId: stored.raids.length === 1 ? stored.raids[0] ?? null : null,
+    });
+
+    return current instanceof Response ? current : reply({ acked_seq: acked, state: current });
   }));
 }
 
@@ -556,8 +594,9 @@ function state(request: Request, now: string): Effect.Effect<Response, D1Failed,
 
     if (owner !== null && owner !== device.id) return refusal("install_in_use", 409);
     const askedRaid = Number(query.get("raid_id"));
-    const current = yield* readAddonState(device.id, now, { installId, addonVersion: query.get("addon_version"), raidId: Number.isSafeInteger(askedRaid) && askedRaid > 0 ? askedRaid : null });
+    const current = yield* officerState(request, device, now, { installId, addonVersion: query.get("addon_version"), raidId: Number.isSafeInteger(askedRaid) && askedRaid > 0 ? askedRaid : null });
 
+    if (current instanceof Response) return current;
     const ackedSeqValue = installId === null ? 0 : current.acked[installId] ?? 0;
 
     return yield* tryAddon("replyWithEtag", () => replyWithEtag(request, { acked_seq: ackedSeqValue, state: current }, { acked_seq: ackedSeqValue, state: { ...current, generated_at: 0 } }));
@@ -567,11 +606,16 @@ function state(request: Request, now: string): Effect.Effect<Response, D1Failed,
 const decodeOwnerBody = Schema.decodeUnknownOption(Schema.Struct({ character: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(48)) }), strictFields);
 
 function orderOwner(request: Request, now: string): Effect.Effect<Response, D1Failed, AddonSyncStore | CraftStore> {
-  return withOrderBody(request, now, body => Option.getOrNull(decodeOwnerBody(body)), (memberId, parsed) =>
-    Effect.map(craftCharacters(), characters => characters(parsed.character)?.memberId === memberId ? reply({ owned: true }) : refusal("not_owned", 403)));
+  return withOrderBody(request, now, body => Option.getOrNull(decodeOwnerBody(body)), (auth, parsed) => Effect.gen(function* () {
+    const characters = yield* craftCharacters();
+
+    if (!(yield* updateKeyStillLive(auth))) return refusal("unauthorized", 401);
+
+    return characters(parsed.character)?.memberId === auth.memberId ? reply({ owned: true }) : refusal("not_owned", 403);
+  }));
 }
 
-interface AddonCall {
+export interface AddonCall {
   readonly request: Request;
   readonly env: AddonServicesEnv;
   readonly now: string;
@@ -581,13 +625,13 @@ interface AddonCall {
 }
 
 type AddonRoute =
-  | { readonly kind: "effect"; readonly method: "GET" | "POST"; readonly run: (call: AddonCall) => Effect.Effect<Response, D1Failed, BotStores> }
+  | { readonly kind: "effect"; readonly method: "GET" | "POST"; readonly run: (call: AddonCall) => Effect.Effect<Response, D1Failed, BotOperation> }
   | { readonly kind: "order"; readonly method: "GET" | "POST"; readonly run: (request: Request, now: string) => Effect.Effect<Response, D1Failed, WorkOrderStore | AddonSyncStore> }
   | { readonly kind: "poll"; readonly method: "POST"; readonly run: (request: Request, parsed: PollRequest, now: string) => Effect.Effect<Response, D1Failed, AddonSyncStore> };
 
-const reads = (run: (call: AddonCall) => Effect.Effect<Response, D1Failed, BotStores>): AddonRoute => ({ kind: "effect", method: "GET", run });
+const reads = (run: (call: AddonCall) => Effect.Effect<Response, D1Failed, BotOperation>): AddonRoute => ({ kind: "effect", method: "GET", run });
 
-const writes = (run: (call: AddonCall) => Effect.Effect<Response, D1Failed, BotStores>): AddonRoute => ({ kind: "effect", method: "POST", run });
+const writes = (run: (call: AddonCall) => Effect.Effect<Response, D1Failed, BotOperation>): AddonRoute => ({ kind: "effect", method: "POST", run });
 
 const orderPost = (run: (request: Request, now: string) => Effect.Effect<Response, D1Failed, WorkOrderStore | AddonSyncStore>): AddonRoute => ({ kind: "order", method: "POST", run });
 
@@ -597,7 +641,83 @@ const orderStep = (step: WorkOrderAction): AddonRoute => orderPost((request, now
 
 const calendar = ({ request, env, now, discord }: AddonCall) => handleCalendarRequest(request, env, now, discord);
 
+type MemberRead = (call: AddonCall, member: string, keyHash: string | undefined) => Effect.Effect<object, D1Failed, BotOperation>;
+
+type MemberWrite = (call: AddonCall, member: string, body: AddonJson) => Effect.Effect<Response, D1Failed, BotStores>;
+
+function feed(call: AddonCall, run: MemberRead, device = false) {
+  return Effect.gen(function* () {
+    const { request, now } = call;
+    const retry = yield* countAddonAddress("feed", clientAddress(request), now);
+
+    if (retry !== null) return limited(retry);
+    const key = bearer(request);
+
+    if (key === null) return refusal("unauthorized", 401);
+    const auth = yield* authenticateAddonUpdateKey(key, now);
+    const officer = auth === null && device ? yield* authenticateAddonDevice(key) : null;
+    const member = auth?.memberId ?? (officer?.outcome === "ok" ? officer.device.memberId : null);
+
+    if (member === null) return refusal("unauthorized", 401);
+    const memberRetry = yield* countAddonMember("feed", member, now);
+
+    if (memberRetry !== null) return limited(memberRetry);
+    const result = yield* run(call, member, auth?.keyHash);
+
+    if (request.method === "GET" && auth !== null && !(yield* (yield* AddonSyncStore).readUpdateKey(auth.keyHash))) return refusal("unauthorized", 401);
+
+    return result instanceof Response ? result : yield* tryAddon("feed", () => replyWithEtag(request, result));
+  }).pipe(Effect.catchCause(cause => syncFailure("addon_feed", cause)));
+}
+
+const memberRead = (run: MemberRead) => reads(call => feed(call, run));
+
+const memberWrite = (run: MemberWrite, device = false) => writes(call => feed(call, (_, member, keyHash) => Effect.gen(function* () {
+  const body = yield* readJsonOrRefuse(call.request, 32_768);
+
+  if ("response" in body) return body.response;
+
+  if (keyHash === undefined) {
+    const verified = yield* authenticated(call.request);
+
+    if ("response" in verified) return verified.response;
+
+    if (verified.device.memberId !== member) return refusal("unauthorized", 401);
+  } else if ((yield* (yield* AddonSyncStore).readUpdateKey(keyHash))?.member_id !== member) return refusal("unauthorized", 401);
+
+  return yield* run({ ...call, now: call.clock() }, member, body.value);
+}), device));
+
+const uploads = new Map<string, AddonRoute>([
+  ["/api/addon/guild-bank", memberWrite(({ now }, member, body) => deposit(member, body, now), true)],
+  ["/api/addon/lockouts", memberWrite(({ now }, member, body) => shareLockouts(member, body, now))],
+]);
+
+function bench({ request, clock }: AddonCall) {
+  return withAuthenticated(request, () => Effect.gen(function* () {
+    const body = yield* readJsonOrRefuse(request, 32_768);
+
+    if ("response" in body) return body.response;
+
+    return yield* withAuthenticated(request, device => stampBench(device.memberId, body.value, clock()));
+  })).pipe(Effect.catchCause(cause => syncFailure("addon_bench", cause)));
+}
+
 const ADDON_ROUTES: ReadonlyMap<string, AddonRoute> = new Map<string, AddonRoute>([
+  ["/api/addon/market", memberRead(({ env }) => Effect.gen(function* () {
+    return yield* (yield* AuctionHouse).readAddonMarket(env.AH_FILES);
+  }))],
+  ["/api/addon/news", memberRead(({ now }) => news(now))],
+  ["/api/addon/coach", memberRead(({ env, discord, now }, member) => coaching(member, now, env, discord))],
+  ["/api/addon/ledger/spec", memberWrite(({ now }, member, body) => changeSpec(member, body, now))],
+  ["/api/addon/strategies/ready", memberWrite(({ now }, member, body) => bossReady(member, body, now))],
+  ["/api/addon/bounties", memberRead((_, member) => bounties(member))],
+  ["/api/addon/bounties/action", memberWrite(({ env, discord, now }, member, body) => bountyAction(env, member, body, discord, now))],
+  ["/api/addon/guild-bank", memberRead(() => guildBank())],
+  ["/api/addon/lockouts", memberRead(({ now }) => lockouts(now))],
+  ["/api/addon/bench", writes(bench)],
+  ["/api/addon/sync-bundle", memberRead(syncBundle)],
+  ["/api/addon/gear", writes(({ request, env, clock }) => syncMemberScans(request, env, clock, "gear"))],
   ["/api/addon/link", writes(({ request, now }) => link(request, now))],
   ["/api/addon/link/start", writes(({ request, env, now }) => startRequest(request, env, now, "link"))],
   ["/api/addon/link/poll", { kind: "poll", method: "POST", run: executeLinkPoll }],
@@ -631,7 +751,7 @@ const ADDON_ROUTES: ReadonlyMap<string, AddonRoute> = new Map<string, AddonRoute
 export type PreparedAddonRequest =
   | { readonly kind: "response"; readonly response: Response | null }
   | { readonly kind: "order"; readonly effect: Effect.Effect<Response, D1Failed, WorkOrderStore | AddonSyncStore> }
-  | { readonly kind: "effect"; readonly effect: Effect.Effect<Response | null, D1Failed, BotStores> };
+  | { readonly kind: "effect"; readonly effect: Effect.Effect<Response | null, D1Failed, BotOperation> };
 
 export async function prepareAddonRequest(
   request: Request,
@@ -641,11 +761,13 @@ export async function prepareAddonRequest(
   discord: DiscordFetch,
   onLootWrite?: () => void,
 ): Promise<PreparedAddonRequest> {
-  const route = ADDON_ROUTES.get(new URL(request.url).pathname);
+  const path = new URL(request.url).pathname;
+  const upload = uploads.get(path);
+  const route = upload && request.method === "POST" ? upload : ADDON_ROUTES.get(path);
 
   if (route === undefined) return { kind: "effect", effect: Effect.succeed(null) };
 
-  if (request.method !== route.method) return { kind: "effect", effect: Effect.succeed(new Response("Method not allowed", { status: 405, headers: { Allow: route.method, "Cache-Control": "no-store" } })) };
+  if (request.method !== route.method) return { kind: "effect", effect: Effect.succeed(new Response("Method not allowed", { status: 405, headers: { Allow: upload ? "GET, POST" : route.method, "Cache-Control": "no-store" } })) };
 
   if (route.kind === "order") return { kind: "order", effect: route.run(request, now) };
 
