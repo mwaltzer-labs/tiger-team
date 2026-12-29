@@ -12,7 +12,7 @@ export interface Problem {
 interface Rule {
   readonly id: string;
   readonly why: string;
-  readonly run: (repo: Repo, docs: readonly string[]) => readonly Problem[];
+  readonly run: (repo: Repo, docs: readonly string[], cache?: RepoCache) => readonly Problem[];
 }
 
 const DOC_PATTERNS = [
@@ -216,13 +216,7 @@ interface RepoCache {
   readonly linksByDoc: Map<string, DocLinksResult>;
 }
 
-const repoCacheByRepo = new WeakMap<Repo, RepoCache>();
-
-function getRepoCache(repo: Repo): RepoCache {
-  const cached = repoCacheByRepo.get(repo);
-
-  if (cached !== undefined) return cached;
-
+function createRepoCache(repo: Repo): RepoCache {
   const exactFiles = new Set<string>();
   const dirPrefixes = new Set<string>();
   const pathSuffixes = new Set<string>();
@@ -237,7 +231,7 @@ function getRepoCache(repo: Repo): RepoCache {
     }
   }
 
-  const created: RepoCache = {
+  return {
     exactFiles,
     dirPrefixes,
     pathSuffixes,
@@ -245,14 +239,9 @@ function getRepoCache(repo: Repo): RepoCache {
     paragraphsByDoc: new Map(),
     linksByDoc: new Map(),
   };
-
-  repoCacheByRepo.set(repo, created);
-
-  return created;
 }
 
-function cachedLines(repo: Repo, doc: string): readonly Line[] {
-  const cache = getRepoCache(repo);
+function cachedLines(repo: Repo, cache: RepoCache, doc: string): readonly Line[] {
   const existing = cache.linesByDoc.get(doc);
 
   if (existing !== undefined) return existing;
@@ -264,43 +253,39 @@ function cachedLines(repo: Repo, doc: string): readonly Line[] {
   return parsed;
 }
 
-function cachedParagraphs(repo: Repo, doc: string): readonly Paragraph[] {
-  const cache = getRepoCache(repo);
+function cachedParagraphs(repo: Repo, cache: RepoCache, doc: string): readonly Paragraph[] {
   const existing = cache.paragraphsByDoc.get(doc);
 
   if (existing !== undefined) return existing;
 
-  const parsed = paragraphsOf(cachedLines(repo, doc));
+  const parsed = paragraphsOf(cachedLines(repo, cache, doc));
 
   cache.paragraphsByDoc.set(doc, parsed);
 
   return parsed;
 }
 
-function cachedDocLinks(repo: Repo, doc: string): DocLinksResult {
-  const cache = getRepoCache(repo);
+function cachedDocLinks(repo: Repo, cache: RepoCache, doc: string): DocLinksResult {
   const existing = cache.linksByDoc.get(doc);
 
   if (existing !== undefined) return existing;
 
-  const parsed = extractDocLinks(cachedLines(repo, doc), cachedParagraphs(repo, doc));
+  const parsed = extractDocLinks(cachedLines(repo, cache, doc), cachedParagraphs(repo, cache, doc));
 
   cache.linksByDoc.set(doc, parsed);
 
   return parsed;
 }
 
-function hasPath(repo: Repo, path: string): boolean {
+function hasPath(cache: RepoCache, path: string): boolean {
   const clean = normalize(path).replace(/\/$/u, "");
 
   if (clean === ".") return true;
 
-  const cache = getRepoCache(repo);
-
   return cache.exactFiles.has(clean) || cache.dirPrefixes.has(clean);
 }
 
-function resolves(repo: Repo, doc: string, token: string): boolean {
+function resolves(repo: Repo, cache: RepoCache, doc: string, token: string): boolean {
   const clean = normalize(token.replace(/^\.\//u, "")).replace(/\/$/u, "");
   const parts = clean.split("/");
 
@@ -311,12 +296,12 @@ function resolves(repo: Repo, doc: string, token: string): boolean {
     if (repo.files.some((file) => exact.test(file) || tail.test(file))) return true;
     const fixed = parts.slice(0, parts.findIndex((part) => /[*<]/u.test(part)));
 
-    return clean.includes("*") && fixed.length > 0 && hasPath(repo, fixed.join("/"));
+    return clean.includes("*") && fixed.length > 0 && hasPath(cache, fixed.join("/"));
   }
 
-  if (hasPath(repo, clean) || hasPath(repo, join(dirname(doc), clean))) return true;
+  if (hasPath(cache, clean) || hasPath(cache, join(dirname(doc), clean))) return true;
 
-  return !TOP_LEVEL_DIRS.has(parts[0] ?? "") && getRepoCache(repo).pathSuffixes.has(clean);
+  return !TOP_LEVEL_DIRS.has(parts[0] ?? "") && cache.pathSuffixes.has(clean);
 }
 
 function looksLikePath(token: string): boolean {
@@ -978,15 +963,15 @@ function lineCount(text: string): number {
 const pathRule: Rule = {
   id: "path",
   why: "A backticked repo path names a file or folder that exists.",
-  run(repo, docs) {
+  run(repo, docs, cache = createRepoCache(repo)) {
     const found: Problem[] = [];
 
     for (const doc of docs) {
-      for (const paragraph of cachedParagraphs(repo, doc)) {
+      for (const paragraph of cachedParagraphs(repo, cache, doc)) {
         for (const span of scanCodeSpans(paragraph.text)) {
           const token = span.content.trim().replace(/(?::\d+(?:-\d+)?){1,2}$|#.*$/u, "");
 
-          if (token !== "" && looksLikePath(token) && !resolves(repo, doc, token)) {
+          if (token !== "" && looksLikePath(token) && !resolves(repo, cache, doc, token)) {
             found.push(problem(doc, lineAtOffset(paragraph, span.start), "path", `no such path: ${token}`));
           }
         }
@@ -1000,17 +985,17 @@ const pathRule: Rule = {
 const linkRule: Rule = {
   id: "link",
   why: "A relative Markdown link opens a file or folder that exists.",
-  run(repo, docs) {
+  run(repo, docs, cache = createRepoCache(repo)) {
     const found: Problem[] = [];
 
     for (const doc of docs) {
-      const { links } = cachedDocLinks(repo, doc);
+      const { links } = cachedDocLinks(repo, cache, doc);
 
       for (const { line, link } of links) {
         if (link.external || link.path === "") continue;
         const absolute = resolveTarget(doc, link.path);
 
-        if (!hasPath(repo, absolute)) found.push(problem(doc, line, "link", `broken link: ${link.path}`));
+        if (!hasPath(cache, absolute)) found.push(problem(doc, line, "link", `broken link: ${link.path}`));
       }
     }
 
@@ -1021,12 +1006,12 @@ const linkRule: Rule = {
 const anchorRule: Rule = {
   id: "anchor",
   why: "A #heading anchor in a local Markdown link matches a heading in the target file.",
-  run(repo, docs) {
-    const cache = new Map<string, ReadonlySet<string>>();
+  run(repo, docs, repoCache = createRepoCache(repo)) {
+    const slugCache = new Map<string, ReadonlySet<string>>();
     const found: Problem[] = [];
 
     for (const doc of docs) {
-      const { links } = cachedDocLinks(repo, doc);
+      const { links } = cachedDocLinks(repo, repoCache, doc);
 
       for (const { line, link } of links) {
         if (link.external || link.fragment === "") continue;
@@ -1036,11 +1021,11 @@ const anchorRule: Rule = {
         const content = repo.text.get(target);
 
         if (content === undefined) continue;
-        let slugs = cache.get(target);
+        let slugs = slugCache.get(target);
 
         if (!slugs) {
-          slugs = headingSlugs(cachedLines(repo, target));
-          cache.set(target, slugs);
+          slugs = headingSlugs(cachedLines(repo, repoCache, target));
+          slugCache.set(target, slugs);
         }
 
         if (!slugs.has(link.fragment.toLowerCase())) found.push(problem(doc, line, "anchor", `broken anchor: ${link.raw}`));
@@ -1054,11 +1039,11 @@ const anchorRule: Rule = {
 const sourceLineLinkRule: Rule = {
   id: "source-line-link",
   why: "Active prose docs link to files or headings instead of hard-coded source line numbers.",
-  run(repo, docs) {
+  run(repo, docs, cache = createRepoCache(repo)) {
     const found: Problem[] = [];
 
     for (const doc of docs.filter((file) => ACTIVE_PROSE_DOC.test(file))) {
-      const { links, definitionLines } = cachedDocLinks(repo, doc);
+      const { links, definitionLines } = cachedDocLinks(repo, cache, doc);
 
       for (const { line, link } of links) {
         if ((!link.external && SOURCE_LINE_TARGET.test(link.raw)) || (link.external && isRepoSourceLineUrl(link.raw))) {
@@ -1066,7 +1051,7 @@ const sourceLineLinkRule: Rule = {
         }
       }
 
-      for (const paragraph of cachedParagraphs(repo, doc)) {
+      for (const paragraph of cachedParagraphs(repo, cache, doc)) {
         const inlineSpans = scanInlineLinks(paragraph.text, paragraph);
         const strippedLines = stripInlineLinkSpans(paragraph.text, inlineSpans, "]").split("\n");
 
@@ -1098,11 +1083,11 @@ const sourceLineLinkRule: Rule = {
 const retiredTermRule: Rule = {
   id: "retired-term",
   why: "Active prose docs do not reintroduce retired tool or concept names.",
-  run(repo, docs) {
+  run(repo, docs, cache = createRepoCache(repo)) {
     const found: Problem[] = [];
 
     for (const doc of docs.filter((file) => ACTIVE_PROSE_DOC.test(file))) {
-      for (const paragraph of cachedParagraphs(repo, doc)) {
+      for (const paragraph of cachedParagraphs(repo, cache, doc)) {
         const proseLines = retiredTermProse(paragraph.text).split("\n");
 
         for (let index = 0; index < paragraph.lines.length; index += 1) {
@@ -1150,9 +1135,9 @@ function commentDocs(line: string): string[] {
 const commentDocRule: Rule = {
   id: "comment-doc",
   why: "A code or workflow comment that names docs/<name>.md names a file that exists.",
-  run(repo) {
+  run(repo, _docs, cache = createRepoCache(repo)) {
     const found: Problem[] = [];
-    const { exactFiles } = getRepoCache(repo);
+    const { exactFiles } = cache;
 
     for (const file of repo.files) {
       const code = CODE_ROOTS.some((root) => file.startsWith(root)) && CODE_FILE.test(file) && !SELF.test(file) && !MIGRATION.test(file);
@@ -1200,12 +1185,12 @@ const trimPunctuation = (word: string): string => word.replace(/[.,;:)]+$/u, "")
 const npmScriptRule: Rule = {
   id: "npm-script",
   why: "`npm run <script>` names a script that exists in the root or the named workspace.",
-  run(repo, docs) {
+  run(repo, docs, cache = createRepoCache(repo)) {
     const scripts = workspaceScripts(repo);
     const found: Problem[] = [];
 
     for (const doc of docs) {
-      for (const line of cachedLines(repo, doc)) {
+      for (const line of cachedLines(repo, cache, doc)) {
         for (const match of line.text.matchAll(NPM_RUN)) {
           const name = trimPunctuation(match[2] ?? "");
           const where = trimPunctuation(WORKSPACE_FLAG.exec(`${match[1] ?? ""} ${match[3] ?? ""}`)?.[1] ?? "") || ".";
@@ -1226,7 +1211,7 @@ const npmScriptRule: Rule = {
 const addonVersionRule: Rule = {
   id: "addon-version",
   why: "An addon doc names the addon version of the TOC, or writes <version>.",
-  run(repo, docs) {
+  run(repo, docs, cache = createRepoCache(repo)) {
     const toc = /^## Version:\s*(\S+)/mu.exec(repo.text.get(ADDON_TOC) ?? "");
     const current = toc?.[1];
 
@@ -1234,7 +1219,7 @@ const addonVersionRule: Rule = {
     const found: Problem[] = [];
 
     for (const doc of docs.filter((file) => file.startsWith("addon/") && file.endsWith(".md"))) {
-      for (const line of cachedLines(repo, doc)) {
+      for (const line of cachedLines(repo, cache, doc)) {
         for (const pattern of VERSION_CLAIMS) {
           for (const match of line.text.matchAll(pattern)) {
             if (match[1] !== current) found.push(problem(doc, line.n, "addon-version", `version ${match[1]} is not ${current}; write <version>`));
@@ -1303,8 +1288,9 @@ export function isDoc(file: string): boolean {
 
 export function checkDocs(repo: Repo): Problem[] {
   const docs = repo.files.filter(isDoc);
+  const cache = createRepoCache(repo);
 
-  return RULES.flatMap((rule) => rule.run(repo, docs));
+  return RULES.flatMap((rule) => rule.run(repo, docs, cache));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -1867,5 +1867,152 @@ test("scoped TS programs follow triple-slash reference directives in standalone 
       findings.some(item => item.code === "missing_required_binding" && item.stage === "test" && item.binding === testCase.binding),
       `${testCase.label} (test):\n${formatFindings(findings)}`,
     );
+  }
+});
+
+test("createProgramForConfig sees edited declarations on disk on the second call", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "tiger-infra-ts-decl-"));
+
+  try {
+    const tsconfigPath = path.join(dir, "tsconfig.json");
+    const entryPath = path.join(dir, "entry.ts");
+    const localDtsPath = path.join(dir, "local.d.ts");
+    const pkgDtsDir = path.join(dir, "node_modules", "synthetic-pkg");
+    const pkgDtsPath = path.join(pkgDtsDir, "index.d.ts");
+
+    mkdirSync(pkgDtsDir, { recursive: true });
+    writeFileSync(
+      tsconfigPath,
+      JSON.stringify({
+        compilerOptions: {
+          target: "ES2023",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+          noEmit: true,
+          types: [],
+        },
+        include: ["./**/*.ts"],
+      }),
+    );
+    writeFileSync(localDtsPath, "declare const LOCAL_VAL: string;\n");
+    writeFileSync(pkgDtsPath, "export declare const PKG_VAL: string;\n");
+    writeFileSync(
+      entryPath,
+      [
+        'import { PKG_VAL } from "synthetic-pkg";',
+        "export const checkLocal: string = LOCAL_VAL;",
+        "export const checkPkg: string = PKG_VAL;",
+        "",
+      ].join("\n"),
+    );
+
+    const firstProgram = createProgramForConfig(tsconfigPath);
+    const firstEntrySf = firstProgram.getSourceFile(entryPath);
+
+    assert.ok(firstEntrySf !== undefined);
+    assert.deepEqual(firstProgram.getSemanticDiagnostics(firstEntrySf), []);
+
+    writeFileSync(localDtsPath, "declare const LOCAL_VAL: number;\n");
+    writeFileSync(pkgDtsPath, "export declare const PKG_VAL: number;\n");
+
+    const secondProgram = createProgramForConfig(tsconfigPath);
+    const secondEntrySf = secondProgram.getSourceFile(entryPath);
+
+    assert.ok(secondEntrySf !== undefined);
+
+    const secondCodes = secondProgram.getSemanticDiagnostics(secondEntrySf).map(d => d.code);
+
+    assert.equal(
+      secondCodes.filter(code => code === 2322).length,
+      2,
+      `expected two TS2322 errors after editing local and node_modules declarations, got: ${JSON.stringify(secondCodes)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("createProgramForConfig discovers newly added source files on disk on the second call", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "tiger-infra-ts-added-"));
+
+  try {
+    const tsconfigPath = path.join(dir, "tsconfig.json");
+    const entryPath = path.join(dir, "entry.ts");
+    const addedPath = path.join(dir, "added.ts");
+
+    writeFileSync(
+      tsconfigPath,
+      JSON.stringify({
+        compilerOptions: {
+          target: "ES2023",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+          noEmit: true,
+          types: [],
+        },
+        include: ["./**/*.ts"],
+      }),
+    );
+    writeFileSync(entryPath, "export const initialValue = 1;\n");
+
+    const firstProgram = createProgramForConfig(tsconfigPath);
+
+    assert.equal(firstProgram.getSourceFile(addedPath), undefined);
+
+    writeFileSync(addedPath, "export const newlyAdded: number = 1;\n");
+
+    const secondProgram = createProgramForConfig(tsconfigPath);
+
+    assert.ok(secondProgram.getSourceFile(addedPath) !== undefined, "expected newly added source file to be discovered on second call");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("createProgramForConfig honors explicit tsconfig files when applying declaration overlays", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "tiger-infra-ts-files-"));
+
+  try {
+    const strictTsconfigPath = path.join(dir, "tsconfig.json");
+    const strictEntryPath = path.join(dir, "entry.ts");
+    const excludedOverlayDtsPath = path.join(dir, "excluded.d.ts");
+
+    writeFileSync(
+      strictTsconfigPath,
+      JSON.stringify({
+        compilerOptions: {
+          target: "ES2023",
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          strict: true,
+          noEmit: true,
+          types: [],
+        },
+        files: ["entry.ts"],
+      }),
+    );
+    writeFileSync(strictEntryPath, "export const missingGlobal = EXCLUDED_OVERLAY_GLOBAL;\n");
+
+    const overlayFiles = new Map([
+      [excludedOverlayDtsPath, "declare const EXCLUDED_OVERLAY_GLOBAL: string;\n"],
+    ]);
+
+    for (const rootFiles of [undefined, [strictEntryPath]] as const) {
+      const restrictedProgram = createProgramForConfig(strictTsconfigPath, rootFiles, { overlayFiles });
+      const restrictedEntrySf = restrictedProgram.getSourceFile(strictEntryPath);
+
+      assert.ok(restrictedEntrySf !== undefined);
+
+      const restrictedCodes = restrictedProgram.getSemanticDiagnostics(restrictedEntrySf).map(d => d.code);
+
+      assert.ok(
+        restrictedCodes.includes(2304),
+        `expected TS2304 when overlay .d.ts is excluded by tsconfig files (rootFiles=${String(rootFiles !== undefined)}), got: ${JSON.stringify(restrictedCodes)}`,
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

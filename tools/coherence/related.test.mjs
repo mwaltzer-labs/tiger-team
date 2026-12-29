@@ -98,6 +98,13 @@ write(
   `// ${"padding ".repeat(2_000)}\nawait import("../src/late-source.ts");\n`,
 );
 
+write("spec/lifecycle/job.tla.ts", "export const jobSpec = true;\n");
+
+write(
+  "apps/bot/test/core/lifecycle-job.test.ts",
+  'import "../../../../spec/lifecycle/job.tla.ts";\n',
+);
+
 for (let n = 1; n <= 6; n += 1) {
   write(`apps/bot/test/d1-consumer-${n}.test.ts`, 'import "../../../packages/core/src/data/d1-types.ts";\n');
 }
@@ -271,4 +278,8 @@ test("verify spec sources globs match real files and preserve capability plan li
 
   assert.match(realChecks(["apps/bot/src/capabilities/officer-dms.ts"]), /verify\/auction-capabilities\.verify\.json/u);
   assert.match(realChecks(["apps/bot/src/capabilities/event-create.ts"]), /verify\/auction-capabilities\.verify\.json/u);
+});
+
+test("importing tests discover source files under spec/", () => {
+  assert.deepEqual(lines("spec/lifecycle/job.tla.ts"), ["apps/bot/test/core/lifecycle-job.test.ts"]);
 });

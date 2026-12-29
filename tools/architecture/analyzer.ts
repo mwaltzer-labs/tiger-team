@@ -191,8 +191,6 @@ const DIRECTIVE_SUBSTRINGS = [
   "eslint-disable",
 ] as const;
 
-const JSX_SCRIPT_TAG_PATTERN = /<script\b/iu;
-
 function hasCommentScanCandidate(code: string, isProduction: boolean): boolean {
   if (!code.includes("//") && !code.includes("/*")) return false;
 
@@ -203,14 +201,11 @@ function hasCommentScanCandidate(code: string, isProduction: boolean): boolean {
   return isProduction && code.includes("SAFETY");
 }
 
-function hasRequireScanCandidate(code: string, isProduction: boolean, browser: boolean): boolean {
-  if (!isProduction && !browser) return false;
-
+function hasRequireScanCandidate(code: string): boolean {
   return (
     code.includes("require")
     || code.includes("Require")
-    || code.includes("\\u")
-    || code.includes("\\x")
+    || code.includes("\\")
   );
 }
 
@@ -822,38 +817,13 @@ function analyzeBlock(
   isTest: boolean,
 ) {
   const needsComments = hasCommentScanCandidate(block.code, isProduction);
-  const isToolingOnly = !isProduction && !isTest && !block.browser;
-  const hasJsxScript = JSX_SCRIPT_TAG_PATTERN.test(block.code);
-
-  if (isToolingOnly && !needsComments && !hasJsxScript) {
-    return {
-      imports: [],
-      bypasses: [],
-      typeEscapes: [],
-      toolLiterals: [],
-      objectSchemas: [],
-      runtimeCalls: [],
-    };
-  }
-
   const virtualFileName = path.endsWith(".astro") ? `${path}${block.tsx ? ".tsx" : ".ts"}` : path;
   const sourceFile = ts.createSourceFile(virtualFileName, block.code, ts.ScriptTarget.Latest, false);
   const comments = needsComments ? scanComments(sourceFile, block.code, lineOffset) : [];
   const bypasses = comments.length > 0 ? extractBypassDirectives(comments) : [];
 
-  if (isToolingOnly && !hasJsxScript) {
-    return {
-      imports: [],
-      bypasses,
-      typeEscapes: [],
-      toolLiterals: [],
-      objectSchemas: [],
-      runtimeCalls: [],
-    };
-  }
-
   const { isRequireCallee, scopeOf } =
-    hasRequireScanCandidate(block.code, isProduction, block.browser)
+    hasRequireScanCandidate(block.code)
       ? createRequireMatcher(sourceFile)
       : noopRequireMatcher;
 
@@ -872,7 +842,7 @@ function analyzeBlock(
   };
 
   const visit = (node: ts.Node, inAsParent: boolean): void => {
-    if (hasJsxScript && (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node))) {
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
       const opening = ts.isJsxElement(node) ? node.openingElement : node;
 
       if (ts.isIdentifier(opening.tagName) && opening.tagName.text.toLowerCase() === "script") {

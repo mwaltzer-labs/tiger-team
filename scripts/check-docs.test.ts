@@ -381,3 +381,23 @@ test("markdown-layout: approved root, docs, addon, skill, content, spec, and too
     assert.deepEqual(rulesHit({ [file]: "# Title\n" }), [], file);
   }
 });
+
+test("mutating repo.text or repo.files in place between checkDocs calls immediately detects broken links", () => {
+  const text = new Map<string, string>(Object.entries({ ...BASE, "docs/a.md": "See [ok](real.md).\n" }));
+  const files = [...text.keys()];
+  const repo: Repo = { files, text };
+
+  assert.deepEqual(checkDocs(repo), []);
+
+  text.set("docs/a.md", "See [bad](gone.md).\n");
+  assert.deepEqual(checkDocs(repo).map((item) => item.rule), ["link"]);
+
+  text.set("docs/a.md", "See [ok](real.md).\n");
+  assert.deepEqual(checkDocs(repo), []);
+
+  const realIdx = files.indexOf("docs/real.md");
+  files.splice(realIdx, 1);
+  text.delete("docs/real.md");
+
+  assert.deepEqual(checkDocs(repo).map((item) => item.rule), ["link"]);
+});

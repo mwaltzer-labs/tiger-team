@@ -1017,3 +1017,59 @@ test("node --test pattern spellings reuse canonically and agent types invalidate
     "Reuse: node --test --test-name-pattern schema apps/bot/test/core/data.test.ts",
   ]);
 });
+
+test("node --test pattern flags do not reuse space-separated dash-prefixed values rejected by Node", () => {
+  const root = repo();
+
+  writeFileSync(
+    join(root, "dash.check.mjs"),
+    [
+      'import { appendFileSync } from "node:fs";',
+      'import { test } from "node:test";',
+      'test("--foo", () => { appendFileSync("calls.log", "dash-foo\\n"); });',
+      'test("other", () => { appendFileSync("calls.log", "other\\n"); });',
+      "",
+    ].join("\n"),
+  );
+
+  writeSpec(
+    root,
+    spec(
+      "dash",
+      ["node", "--test", "--test-name-pattern=--foo", "dash.check.mjs"],
+      ["node", "--test", "--test-name-pattern", "--foo", "dash.check.mjs"],
+    ),
+  );
+
+  const dryRun = run(root, "--dry-run", "dash");
+
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  assert.deepEqual(dryRun.stdout.trim().split("\n"), [
+    "Check: node --test --test-name-pattern=--foo dash.check.mjs",
+    "Check: node --test --test-name-pattern --foo dash.check.mjs",
+  ]);
+
+  const executed = run(root, "dash");
+
+  assert.equal(executed.status, 1, `expected exit 1, got ${executed.status}\nstdout:\n${executed.stdout}\nstderr:\n${executed.stderr}`);
+  assert.deepEqual(executed.calls, ["dash-foo"]);
+  assert.doesNotMatch(executed.stdout, /^Reuse:/mu);
+  assert.match(executed.stderr, /check failed in family dash with exit status 9:/u);
+
+  writeSpec(
+    root,
+    spec(
+      "dashskip",
+      ["node", "--test", "--test-skip-pattern=--foo", "dash.check.mjs"],
+      ["node", "--test", "--test-skip-pattern", "--foo", "dash.check.mjs"],
+    ),
+  );
+
+  const skipDryRun = run(root, "--dry-run", "dashskip");
+
+  assert.equal(skipDryRun.status, 0, skipDryRun.stderr);
+  assert.deepEqual(skipDryRun.stdout.trim().split("\n"), [
+    "Check: node --test --test-skip-pattern=--foo dash.check.mjs",
+    "Check: node --test --test-skip-pattern --foo dash.check.mjs",
+  ]);
+});

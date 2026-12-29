@@ -390,7 +390,7 @@ def canonical_argv(argv, cwd=None):
                 if sep:
                     out.append(f"{flag}={val}")
                     i += 1
-                elif i + 1 < len(argv):
+                elif i + 1 < len(argv) and not argv[i + 1].startswith("-"):
                     out.append(f"{flag}={argv[i + 1]}")
                     i += 2
                 else:

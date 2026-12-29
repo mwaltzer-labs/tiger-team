@@ -79,6 +79,86 @@ it("analyzeRepoSource enforces SAFETY substantive reasons, Oxlint-ignored files,
   assert.ok(jsxTypeEscapes.some(item => item.message.includes("Non-null")));
 });
 
+it("tracks browser->tooling->server transitive imports", () => {
+  const toolingBridgeViolations = checkSynthetic([
+    {
+      path: "apps/site/src/lib/server-db.ts",
+      content: 'import { readFile } from "node:fs/promises";\nexport const read = readFile;\n',
+    },
+    {
+      path: "tools/bridge/server-helper.ts",
+      content: 'import { read } from "../../apps/site/src/lib/server-db.ts";\nexport const bridged = read;\n',
+    },
+    {
+      path: "apps/site/src/scripts/client-via-tooling.ts",
+      content: 'import { bridged } from "../../../../tools/bridge/server-helper.ts";\nexport const run = bridged;\n',
+    },
+  ]);
+
+  assert.ok(
+    toolingBridgeViolations.some(
+      item =>
+        item.rule === "site-client-server-boundary"
+        && item.path === "apps/site/src/scripts/client-via-tooling.ts"
+        && item.message.includes("tools/bridge/server-helper.ts"),
+    ),
+    `Expected browser->tooling->server boundary violation, got: ${JSON.stringify(toolingBridgeViolations)}`,
+  );
+});
+
+it("extracts require calls on test modules", () => {
+  const testRequireModule = analyzeSource({
+    path: "apps/bot/test/require-extraction.test.ts",
+    content: [
+      'const fs = require("node:fs");',
+      'const pathMod = module["\\x72equire"]("node:path");',
+      "export const refs = [fs, pathMod];",
+      "",
+    ].join("\n"),
+  });
+
+  assert.deepEqual(
+    testRequireModule.imports.map(item => item.specifier),
+    ["node:fs", "node:path"],
+    `Expected require imports on test module, got: ${JSON.stringify(testRequireModule.imports)}`,
+  );
+});
+
+it("scans JSX script tags with whitespace after <", () => {
+  const spacedJsxViolations = checkSynthetic([
+    {
+      path: "apps/site/src/components/server-leak.ts",
+      content: 'import { readFile } from "node:fs/promises";\nexport const leak = readFile;\n',
+    },
+    {
+      path: "apps/site/src/components/SpacedScript.tsx",
+      content: [
+        "export const SpacedScript = () => (",
+        "  <>",
+        "    < Script>const x: any = 1;</ Script>",
+        "    <",
+        '      script src="./server-leak.ts" />',
+        "  </>",
+        ");",
+        "",
+      ].join("\n"),
+    },
+  ]);
+
+  assert.ok(
+    spacedJsxViolations.some(
+      item => item.rule === "no-untracked-type-escape" && item.path === "apps/site/src/components/SpacedScript.tsx",
+    ),
+    `Expected spaced < Script> type escape, got: ${JSON.stringify(spacedJsxViolations)}`,
+  );
+  assert.ok(
+    spacedJsxViolations.some(
+      item => item.rule === "site-client-server-boundary" && item.path === "apps/site/src/components/SpacedScript.tsx",
+    ),
+    `Expected newline-spaced <\\n script src=...> boundary violation, got: ${JSON.stringify(spacedJsxViolations)}`,
+  );
+});
+
 it("rejects every architecture violation in the repository", () => {
   const result = runArchitectureCheck(REPO_ROOT);
 

@@ -83,8 +83,6 @@ function resolveAlias(spec, aliases) {
   }
 }
 
-const CODE_ROOTS = ["apps", "packages", "scripts", "tools"];
-
 function buildImportIndex() {
   const files = new Set();
   const testFiles = [];
@@ -100,7 +98,7 @@ function buildImportIndex() {
 
     for (const entry of entries) {
       if (entry.isDirectory()) {
-        if (entry.name === "node_modules" || entry.name === "dist" || entry.name.startsWith(".")) continue;
+        if (entry.name === "node_modules" || entry.name === "dist" || entry.name === "coverage" || entry.name.startsWith(".")) continue;
 
         walk(join(dir, entry.name), rel ? rel + "/" + entry.name : entry.name);
       } else if (jsFile.test(entry.name)) {
@@ -113,32 +111,7 @@ function buildImportIndex() {
     }
   }
 
-  let rootEntries = [];
-
-  try {
-    rootEntries = readdirSync(repo, { withFileTypes: true });
-  } catch {
-    rootEntries = [];
-  }
-
-  let walkedCodeRoot = false;
-
-  for (const entry of rootEntries) {
-    if (entry.isDirectory()) {
-      if (CODE_ROOTS.includes(entry.name)) {
-        walkedCodeRoot = true;
-        walk(join(repo, entry.name), entry.name);
-      }
-    } else if (jsFile.test(entry.name)) {
-      files.add(entry.name);
-
-      if (jsTestFile.test(entry.name)) testFiles.push(entry.name);
-    }
-  }
-
-  if (!walkedCodeRoot) {
-    walk(repo, "");
-  }
+  walk(repo, "");
 
   const aliases = packageAliases();
   const importers = new Map();

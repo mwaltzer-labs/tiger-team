@@ -191,26 +191,17 @@ interface BlockedTokenCache {
   readonly byRaw: Map<string, boolean>;
 }
 
-const blockedTokenCachesBySet = new WeakMap<ReadonlySet<string>, BlockedTokenCache>();
-
-function getBlockedTokenCache(blockedHashes: ReadonlySet<string>): BlockedTokenCache {
-  let cache = blockedTokenCachesBySet.get(blockedHashes);
-
-  if (cache === undefined) {
-    cache = {
-      byLower: new Map<string, boolean>(),
-      byRaw: new Map<string, boolean>(),
-    };
-    blockedTokenCachesBySet.set(blockedHashes, cache);
-  }
-
-  return cache;
+function createBlockedTokenCache(): BlockedTokenCache {
+  return {
+    byLower: new Map<string, boolean>(),
+    byRaw: new Map<string, boolean>(),
+  };
 }
 
 function isBlockedInternalToken(
   token: string,
   blockedHashes: ReadonlySet<string>,
-  cache: BlockedTokenCache = getBlockedTokenCache(blockedHashes),
+  cache: BlockedTokenCache,
 ): boolean {
   const cachedRaw = cache.byRaw.get(token);
 
@@ -233,9 +224,12 @@ function isAsciiAlnum(code: number): boolean {
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
-function hasBlockedInternalToken(text: string, context: ScanContext): boolean {
+function hasBlockedInternalToken(
+  text: string,
+  context: ScanContext,
+  cache: BlockedTokenCache,
+): boolean {
   const blockedHashes = context.blockedTermHashes ?? BLOCKED_INTERNAL_TERM_HASHES;
-  const cache = getBlockedTokenCache(blockedHashes);
   const length = text.length;
   let index = 0;
 
@@ -383,6 +377,7 @@ function checkInternalHomelab(
   file: string,
   lines: readonly string[],
   context: ScanContext,
+  cache: BlockedTokenCache = createBlockedTokenCache(),
 ): readonly HygieneViolation[] {
   const blockedHashes = context.blockedTermHashes ?? BLOCKED_INTERNAL_TERM_HASHES;
   const found: HygieneViolation[] = [];
@@ -404,7 +399,7 @@ function checkInternalHomelab(
         continue;
       }
 
-      if (!isBlockedInternalToken(token, blockedHashes)) continue;
+      if (!isBlockedInternalToken(token, blockedHashes, cache)) continue;
 
       found.push({
         file,
@@ -587,6 +582,7 @@ function mayMatchRule(
   file: string,
   text: string,
   context: ScanContext,
+  blockedTokenCache: BlockedTokenCache,
 ): boolean {
   if (ruleId === "no-tailnet-host") {
     TAILNET_HOST_PATTERN.lastIndex = 0;
@@ -607,7 +603,7 @@ function mayMatchRule(
   }
 
   if (ruleId === "no-internal-homelab") {
-    return hasBlockedInternalToken(text, context);
+    return hasBlockedInternalToken(text, context, blockedTokenCache);
   }
 
   if (ruleId === "no-editorial-model-notes") {
@@ -634,6 +630,7 @@ export function scanEntries(
   context: ScanContext,
 ): readonly HygieneViolation[] {
   const violations: HygieneViolation[] = [];
+  const blockedTokenCache = createBlockedTokenCache();
 
   for (const entry of entries) {
     let lines: readonly string[] | undefined;
@@ -647,9 +644,13 @@ export function scanEntries(
     for (const rule of PUBLIC_HYGIENE_RULES) {
       if (isExemptFromRule(entry.file, rule.id)) continue;
 
-      if (!mayMatchRule(rule.id, entry.file, entry.text, context)) continue;
+      if (!mayMatchRule(rule.id, entry.file, entry.text, context, blockedTokenCache)) continue;
 
-      for (const violation of rule.check(entry.file, getLines(), context)) {
+      const ruleViolations = rule.id === "no-internal-homelab"
+        ? checkInternalHomelab(entry.file, getLines(), context, blockedTokenCache)
+        : rule.check(entry.file, getLines(), context);
+
+      for (const violation of ruleViolations) {
         violations.push(violation);
       }
     }

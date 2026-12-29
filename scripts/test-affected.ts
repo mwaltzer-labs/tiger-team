@@ -96,13 +96,7 @@ interface KnownFilesIndex {
   readonly workspacePackages: readonly WorkspacePackageEntry[];
 }
 
-const workspacePackagesByRepo = new WeakMap<Repo, readonly WorkspacePackageEntry[]>();
-
 function getWorkspacePackages(repo: Repo): readonly WorkspacePackageEntry[] {
-  const cached = workspacePackagesByRepo.get(repo);
-
-  if (cached !== undefined) return cached;
-
   const entries: WorkspacePackageEntry[] = [];
 
   for (const [file, text] of repo.text) {
@@ -128,8 +122,6 @@ function getWorkspacePackages(repo: Repo): readonly WorkspacePackageEntry[] {
 
     entries.push({ file, dir: posix.dirname(file), name, exports });
   }
-
-  workspacePackagesByRepo.set(repo, entries);
 
   return entries;
 }
@@ -254,21 +246,7 @@ export function importers(repo: Repo, changed: readonly string[] = []): Map<stri
   return result;
 }
 
-const reachedCacheByRepo = new WeakMap<Repo, Map<string, Set<string>>>();
-
-function reachedFiles(repo: Repo, changed: readonly string[], tests: readonly string[]): Set<string> {
-  let byChanged = reachedCacheByRepo.get(repo);
-
-  if (byChanged === undefined) {
-    byChanged = new Map<string, Set<string>>();
-    reachedCacheByRepo.set(repo, byChanged);
-  }
-
-  const cacheKey = changed.join("\0");
-  const cached = byChanged.get(cacheKey);
-
-  if (cached !== undefined) return cached;
-
+function computeReachedFiles(repo: Repo, changed: readonly string[], tests: readonly string[]): Set<string> {
   const reached = new Set(changed);
   const queue = [...changed];
   const by = importers(repo, changed);
@@ -295,9 +273,21 @@ function reachedFiles(repo: Repo, changed: readonly string[], tests: readonly st
     for (const test of tests) if (test.startsWith(suite.tests)) reached.add(test);
   }
 
-  byChanged.set(cacheKey, reached);
-
   return reached;
+}
+
+function affectedTestsWithReached(
+  changed: readonly string[],
+  tests: readonly string[],
+  getReached: () => ReadonlySet<string>,
+): string[] {
+  if (changed.length === 0) return [];
+
+  if (changed.some((file) => EVERYTHING_PATH.test(file))) return [...tests];
+
+  const reached = getReached();
+
+  return tests.filter((file) => reached.has(file)).sort();
 }
 
 export function affectedTests(repo: Repo, changed: readonly string[]): string[] {
@@ -305,10 +295,7 @@ export function affectedTests(repo: Repo, changed: readonly string[]): string[] 
 
   const tests = repo.files.filter((file) => runnerOf(file) !== null);
 
-  if (changed.some((file) => EVERYTHING_PATH.test(file))) return tests;
-  const reached = reachedFiles(repo, changed, tests);
-
-  return tests.filter((file) => reached.has(file)).sort();
+  return affectedTestsWithReached(changed, tests, () => computeReachedFiles(repo, changed, tests));
 }
 
 export function shouldRunWorkflowTests(
@@ -347,12 +334,13 @@ function configReferencesReached(repo: Repo, project: string, reached: ReadonlyS
   return false;
 }
 
-export function coherencePlan(
+function coherencePlanWithReached(
   repo: Repo,
   changed: readonly string[],
   projects: readonly string[],
-  full = false,
-  deleted?: ReadonlySet<string>,
+  full: boolean,
+  deleted: ReadonlySet<string> | undefined,
+  getReached: () => ReadonlySet<string>,
 ): CoherencePlan {
   if (full || changed.some((file) => COHERENCE_FULL_PATH.test(file))) {
     return { mode: "full", runHooksTest: true, runHelperTests: true };
@@ -366,8 +354,7 @@ export function coherencePlan(
 
   if (changed.length === 0) return { mode: "none", runHooksTest: false, runHelperTests: false };
 
-  const tests = repo.files.filter((file) => runnerOf(file) !== null);
-  const reached = reachedFiles(repo, changed, tests);
+  const reached = getReached();
   const selected = new Set<string>();
 
   for (const project of projects) {
@@ -388,6 +375,20 @@ export function coherencePlan(
   if (selected.size === 0) return { mode: "none", runHooksTest, runHelperTests };
 
   return { mode: "projects", projects: [...selected].sort(), runHooksTest, runHelperTests };
+}
+
+export function coherencePlan(
+  repo: Repo,
+  changed: readonly string[],
+  projects: readonly string[],
+  full = false,
+  deleted?: ReadonlySet<string>,
+): CoherencePlan {
+  return coherencePlanWithReached(repo, changed, projects, full, deleted, () => {
+    const tests = repo.files.filter((file) => runnerOf(file) !== null);
+
+    return computeReachedFiles(repo, changed, tests);
+  });
 }
 
 function readCoherenceProjects(root: string): string[] {
@@ -513,9 +514,18 @@ function main(argv: readonly string[]): number {
     ? { files: [], text: new Map() }
     : readRepo(root, file => SOURCE_FILE.test(file) || /^packages\/[^/]+\/package\.json$/u.test(file) || /(?:^|\/)coherence\.config\.json$/u.test(file));
 
-  const chosen = affectedTests(repo, changed);
+  const tests = repo.files.filter((file) => runnerOf(file) !== null);
+  let sharedReached: Set<string> | undefined;
+
+  const getSharedReached = (): ReadonlySet<string> => {
+    sharedReached ??= computeReachedFiles(repo, changed, tests);
+
+    return sharedReached;
+  };
+
+  const chosen = affectedTestsWithReached(changed, tests, getSharedReached);
   const projects = readCoherenceProjects(root);
-  const coherence = coherencePlan(repo, changed, projects, full, deleted);
+  const coherence = coherencePlanWithReached(repo, changed, projects, full, deleted, getSharedReached);
   const alreadyRunsWorkflow = shouldRunWorkflowTests(changed, full, repo, deleted);
 
   const docScanCandidates = alreadyRunsWorkflow

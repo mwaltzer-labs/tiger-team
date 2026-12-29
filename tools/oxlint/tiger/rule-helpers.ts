@@ -6,7 +6,7 @@ const repoRoot = path.resolve(import.meta.dirname, "../../..");
 
 const workspacePathCache = new WeakMap<RegExp, Map<string, string>>();
 
-const dynamicImportPattern = /\bimport(?:\s|\/\*[\s\S]*?\*\/)*\(/u;
+const dynamicImportPattern = /\bimport(?:\s+|\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*\(/u;
 
 const surfaceConstructorNames = new Set([
   "HttpApi",
@@ -36,7 +36,7 @@ export interface FileImportIndex {
 const fileImportIndexByProgram = new WeakMap<ESTree.Program, FileImportIndex>();
 
 export function hasRequireCandidate(sourceText: string): boolean {
-  return sourceText.includes("require") || sourceText.includes("Require") || sourceText.includes("\\u");
+  return sourceText.includes("require") || sourceText.includes("Require") || sourceText.includes("\\");
 }
 
 export function hasDynamicImportCandidate(sourceText: string): boolean {

@@ -437,3 +437,39 @@ test("deleting files or removing doc references triggers Coherence helper and wo
     false,
   );
 });
+
+test("mutating repo.text and repo.files in place between calls immediately discovers newly importing tests", () => {
+  const text = new Map<string, string>(
+    Object.entries({
+      "packages/core/package.json": CORE_PACKAGE,
+      "apps/bot/src/rank.ts": "export const rank = 1;\n",
+      "apps/bot/test/other.test.ts": "export {};\n",
+    }),
+  );
+
+  const files = [...text.keys()];
+  const repo: Repo = { files, text };
+
+  assert.deepEqual(affectedTests(repo, ["apps/bot/src/rank.ts"]), []);
+  assert.deepEqual(coherencePlan(repo, ["apps/bot/src/rank.ts"], COHERENCE_PROJECTS), {
+    mode: "projects",
+    projects: ["apps/bot"],
+    runHooksTest: false,
+    runHelperTests: false,
+  });
+
+  text.set("apps/bot/test/other.test.ts", 'import "../src/rank.ts";\n');
+  text.set("apps/relay/test/uses-rank.test.ts", 'import "../../bot/src/rank.ts";\n');
+  files.push("apps/relay/test/uses-rank.test.ts");
+
+  assert.deepEqual(affectedTests(repo, ["apps/bot/src/rank.ts"]), [
+    "apps/bot/test/other.test.ts",
+    "apps/relay/test/uses-rank.test.ts",
+  ]);
+  assert.deepEqual(coherencePlan(repo, ["apps/bot/src/rank.ts"], COHERENCE_PROJECTS), {
+    mode: "projects",
+    projects: ["apps/bot", "apps/relay"],
+    runHooksTest: false,
+    runHelperTests: false,
+  });
+});

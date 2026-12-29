@@ -427,3 +427,24 @@ test("runCli returns 0 on the live repository with zero violations", () => {
 
   assert.equal(exitCode, 0);
 });
+
+test("mutating context.blockedTermHashes in place between scanEntries calls detects newly blocked tokens", () => {
+  const blockedTermHashes = new Set<string>();
+
+  const context: ScanContext = {
+    allowedGuildSnowflakes: new Set<string>(),
+    overwritesChannelSnowflakes: new Set<string>(),
+    blockedTermHashes,
+  };
+
+  const entry: readonly RepoTextEntry[] = [{ file: "docs/ops.md", text: "Runs on synthetic-mutated-host.\n" }];
+
+  assert.deepEqual(scanEntries(entry, context), []);
+
+  blockedTermHashes.add(hashHygieneToken("synthetic-mutated-host"));
+
+  const afterMutation = scanEntries(entry, context);
+
+  assert.equal(afterMutation.length, 1);
+  assert.equal(afterMutation[0]?.rule, "no-internal-homelab");
+});
