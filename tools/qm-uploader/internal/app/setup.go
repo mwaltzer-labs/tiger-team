@@ -74,6 +74,14 @@ func (a *App) Setup(ctx context.Context, in *bufio.Reader, out io.Writer, opt Se
 		}
 	}
 
+	release, err := a.Store.LockInstaller(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if saved, err := a.Store.LoadInstaller(); err == nil && saved.WithUploader && !samePath(saved.WoWPath, cfg.WoWPath) {
+		return errors.New("run qm-uploader member forget to clear private data before you change the WoW folder")
+	}
 	if err := a.Store.SaveConfig(cfg); err != nil {
 		return err
 	}
@@ -91,6 +99,7 @@ func (a *App) Setup(ctx context.Context, in *bufio.Reader, out io.Writer, opt Se
 
 	if err != nil {
 		addonFailed = true
+		a.RecordSyncFailure(err)
 		say("Could not check the addon version now (%v). The uploader will try again in the background.", err)
 	} else {
 		changed, err := a.UpdateAddon(ctx, c, cfg, latest)
@@ -99,7 +108,7 @@ func (a *App) Setup(ctx context.Context, in *bufio.Reader, out io.Writer, opt Se
 		case err != nil:
 			addonFailed = true
 			say("The addon install did not work: %v. The uploader will try again.", err)
-			a.recordError(err)
+			a.RecordSyncFailure(err)
 		case changed:
 			say("Addon %s installed.", latest.Addon.Version)
 		default:
@@ -129,7 +138,13 @@ func (a *App) Setup(ctx context.Context, in *bufio.Reader, out io.Writer, opt Se
 		return nil
 	}
 
-	say("Done. The uploader runs in the background and starts at login. Nothing else to do.")
+	message := "Done. The uploader runs in the background and starts at login."
+	if saved, err := a.Store.LoadInstaller(); err == nil && !saved.WithUploader {
+		message += " Run qm-uploader member enable to use your existing member link for this WoW folder."
+	} else if errors.Is(err, config.ErrNoKey) {
+		message += " For the calendar, work orders, and member scans, run qm-uploader member link."
+	}
+	say("%s", message)
 	return nil
 }
 
@@ -290,7 +305,7 @@ func (a *App) findWoW(in *bufio.Reader, out io.Writer, given string) (string, er
 			return pick.Path, nil
 		}
 
-		if a.Env.GOOS == "darwin" {
+		if a.Env.ChooseFolder != nil {
 			path, err := wow.Choose(a.Env)
 
 			if err != nil {
@@ -320,6 +335,9 @@ func (a *App) findWoW(in *bufio.Reader, out io.Writer, given string) (string, er
 			}
 		}
 
+		if a.Env.ChooseFolder != nil {
+			return "", errors.New("run qm-uploader --wow FOLDER with the path to one WoW Forever client")
+		}
 		answer, err := prompt(in, out, "Type the number, or paste the path of your World of Warcraft folder: ")
 
 		if err != nil {
@@ -414,7 +432,7 @@ func (a *App) uninstall(forget bool, control Control) error {
 	control.Stop()
 
 	if forget {
-		for _, name := range []string{"config.json", "state.json", diagnostics.SentFile} {
+		for _, name := range []string{"config.json", "state.json", config.OfficerNotice, diagnostics.SentFile} {
 			if rmErr := os.Remove(filepath.Join(a.Store.Dir, name)); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 				err = errors.Join(err, rmErr)
 			}
@@ -425,10 +443,10 @@ func (a *App) uninstall(forget bool, control Control) error {
 }
 
 func samePath(a, b string) bool {
-	x, err1 := filepath.EvalSymlinks(a)
-	y, err2 := filepath.EvalSymlinks(b)
+	x, err1 := os.Stat(a)
+	y, err2 := os.Stat(b)
 
-	return err1 == nil && err2 == nil && x == y
+	return err1 == nil && err2 == nil && os.SameFile(x, y)
 }
 
 // Start starts the uploader and checks that it answers. On a Mac, launchd starts it from the saved agent.
@@ -441,6 +459,10 @@ func (a *App) Start(exe string) error {
 		return err
 	}
 
+	return a.waitForUploader()
+}
+
+func (a *App) waitForUploader() error {
 	answers := a.Answers
 
 	if answers == nil {
@@ -460,11 +482,19 @@ func (a *App) Start(exe string) error {
 
 // Relaunch starts the program again after an update. On a Mac, launchd starts the new copy, so it stays supervised.
 func (a *App) Relaunch(exe string) error {
+	var err error
 	if a.GOOS == "darwin" {
-		return autostart.Restart(a.autostartTarget())
+		err = autostart.Restart(a.autostartTarget())
+	} else {
+		err = a.StartBackground(exe)
 	}
-
-	return a.StartBackground(exe)
+	if err == nil {
+		err = a.waitForUploader()
+	}
+	if err != nil {
+		a.RecordSyncFailure(errors.New("The uploader did not restart after the update. Run qm-uploader install."))
+	}
+	return err
 }
 
 // StartBackground starts `exe run --background` detached from this window.

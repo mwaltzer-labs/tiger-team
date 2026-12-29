@@ -2,6 +2,7 @@ package installer
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -11,7 +12,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -297,18 +298,14 @@ func (w *watcher) collect(state *config.InstallerState, stable map[string]config
 			recordResult(state, item, "", time.Time{})
 		}
 	}
-	sort.Slice(filtered, func(i, j int) bool {
-		x, y := filtered[i], filtered[j]
-		if (x.Op == "remove") != (y.Op == "remove") {
-			return x.Op == "remove"
+	slices.SortFunc(filtered, func(x, y candidate) int {
+		if x.Op == "remove" && y.Op != "remove" {
+			return -1
 		}
-		if x.Key() != y.Key() {
-			return x.Key() < y.Key()
+		if y.Op == "remove" && x.Op != "remove" {
+			return 1
 		}
-		if x.At != y.At {
-			return x.At > y.At
-		}
-		return x.path < y.path
+		return cmp.Or(cmp.Compare(x.Key(), y.Key()), cmp.Compare(y.At, x.At), cmp.Compare(x.path, y.path))
 	})
 	return filtered, parsed, problem
 }

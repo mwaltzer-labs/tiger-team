@@ -201,6 +201,7 @@ func (i *Installer) Update(ctx context.Context) (Outcome, error) {
 	outcome, err := i.apply(ctx, c, clients)
 
 	if api.IsRevoked(err) {
+		i.Store.Notice(config.MemberNotice, relinkMessage(saved))
 		// Keep the old folder in the configuration until its inbox is withdrawn.
 		if _, err := i.withdrawSelected(saved, time.Now()); err != nil {
 			return outcome, fmt.Errorf("could not withdraw the old work order inboxes: %w", err)
@@ -345,6 +346,30 @@ func (i *Installer) keep(key string, clients []string) error {
 		return nil
 	}
 
+	if err := i.keepKey(key, clients, false); err != nil {
+		return err
+	}
+	stable := shortcut.StableExe(i.Shortcut)
+
+	if err := i.copyExe(stable); err != nil {
+		fmt.Fprintf(i.Out, "I could not copy the installer (%v). To update later, run this installer again.\n", err)
+
+		return nil
+	}
+
+	place, err := shortcut.Add(i.Shortcut, stable)
+
+	if err != nil {
+		fmt.Fprintf(i.Out, "I could not add the shortcut (%v). To update later, open this installer again.\n", err)
+
+		return nil
+	}
+
+	fmt.Fprintf(i.Out, "To update later, double-click %q in %s. It needs no browser and no login.\n", shortcut.Name, place)
+	return nil
+}
+
+func (i *Installer) keepKey(key string, clients []string, withUploader bool) error {
 	previous, err := i.Store.LoadInstaller()
 	if err != nil && !errors.Is(err, config.ErrNoKey) {
 		return err
@@ -386,29 +411,12 @@ func (i *Installer) keep(key string, clients []string) error {
 			return fmt.Errorf("could not clear the old calendar data: %w", err)
 		}
 	}
-	if err := i.Store.SaveInstaller(config.InstallerConfig{UpdateKey: key, InstallName: i.InstallName, WoWPath: i.WoWPath}); err != nil {
+	if err := i.Store.SaveInstaller(config.InstallerConfig{WithUploader: withUploader, UpdateKey: key, InstallName: i.InstallName, WoWPath: i.WoWPath}); err != nil {
 		return fmt.Errorf("could not save the update key: %w", err)
 	}
 	if err := i.Store.DeleteInstallerState(); err != nil {
 		return fmt.Errorf("could not reset craft sync state: %w", err)
 	}
-	stable := shortcut.StableExe(i.Shortcut)
-
-	if err := i.copyExe(stable); err != nil {
-		fmt.Fprintf(i.Out, "I could not copy the installer (%v). To update later, run this installer again.\n", err)
-
-		return nil
-	}
-
-	place, err := shortcut.Add(i.Shortcut, stable)
-
-	if err != nil {
-		fmt.Fprintf(i.Out, "I could not add the shortcut (%v). To update later, open this installer again.\n", err)
-
-		return nil
-	}
-
-	fmt.Fprintf(i.Out, "To update later, double-click %q in %s. It needs no browser and no login.\n", shortcut.Name, place)
 	return nil
 }
 

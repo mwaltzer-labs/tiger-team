@@ -47,6 +47,7 @@ type parser struct {
 	pos   int
 	line  int
 	depth int
+	keys  map[string]any
 }
 
 // Parse reads `Name = value` assignments. A `nil` value is left out of the result.
@@ -372,6 +373,33 @@ func (p *parser) walkTable(visit func(any, *parser) error) error {
 	}
 }
 
+// History rows repeat the same short keys. Reuse only strings that this parser
+// already checked. An escape always goes through the string decoder.
+func (p *parser) stringKey() (any, error) {
+	const maxKey = 64
+	raw := p.src[p.pos+1:]
+	n := bytes.IndexAny(raw[:min(len(raw), maxKey+1)], "\"\\")
+	literal := n >= 0 && raw[n] == '"'
+	if literal {
+		if key, ok := p.keys[string(raw[:n])]; ok {
+			p.pos += n + 2
+			return key, nil
+		}
+	}
+	value, err := p.str(true)
+	if err != nil {
+		return nil, err
+	}
+	key := any(value)
+	if literal && len(p.keys) < 256 {
+		if p.keys == nil {
+			p.keys = make(map[string]any)
+		}
+		p.keys[value] = key
+	}
+	return key, nil
+}
+
 func (p *parser) tableKey() (any, error) {
 	if err := p.skip(); err != nil {
 		return nil, err
@@ -380,7 +408,7 @@ func (p *parser) tableKey() (any, error) {
 	var err error
 	switch c := byteAt(p.src, p.pos); {
 	case c == '"':
-		key, err = p.str(true)
+		key, err = p.stringKey()
 	case c == '-' || isDigit(c):
 		key, err = p.number(true)
 		if err == nil {

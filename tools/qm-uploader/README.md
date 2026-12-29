@@ -22,7 +22,7 @@ the addon, the uploader and the bot is in [`addon/SYNC.md`](../../addon/SYNC.md)
      open System Settings, go to **Privacy & Security** and click **Open Anyway**, and confirm in the next window. macOS can ask for access to a folder or a
      disk: click **Allow**. The app shows its result in a window. There is no Intel Mac build.
    - **Linux.** Open the properties of the file, allow it to run as a program, then open it.
-3. **Click Link this PC.** The program opens your browser on a page of tigerteam.gg. Click **Link this PC**. Only an officer
+3. **Click Link this PC.** The program opens your browser on a page of tigerteam.gg. Click **Link this PC**. An officer, a raid lead,
    or the GM can click it.
 
 The program finds your WoW folder. If it cannot, or finds more than one, it asks you to choose or to paste the path of your
@@ -41,6 +41,33 @@ the right ledgers.
 If `qm-uploader status` shows "This PC is not allowed to sync any more", an officer removed the link or you are no longer an
 officer. Run `qm-uploader link` and click **Link this PC** again.
 
+## Use one watcher for officer and member sync
+
+Officers and raid leads can run both syncs with the uploader. First link the uploader as described above.
+Then select one command.
+
+- If you already use the installer for the same WoW client, run `qm-uploader member enable`.
+  This keeps the member key and work order binding. The installer must use only this client.
+- For a new member link, run `qm-uploader member link`. In the browser, click **Install on this PC**.
+  Use your own Discord account. The officer link alone cannot read your member data.
+
+Both commands stop the separate installer watcher and remove its login entry.
+The uploader checks the addon and writes the loot lists and combat recap once.
+The member key gives access to the calendar, six calendar slots, work orders,
+guild crafts, and boss strategies. Member sync also sends your eligible craft, talent, and gear scans.
+The officer token stays separate. Only the officer sync can send loot events.
+
+Run `qm-uploader sync` for a manual refresh. Otherwise the uploader checks saved files every three seconds
+and refreshes all data about every 15 minutes. Restart WoW once after you add the calendar slots.
+After that, use `/reload` to save changes or load new data.
+Work orders normally bind automatically. For manual pairing, use `qm-uploader orders bind INSTALL_ID`.
+Use `qm-uploader orders export-string` for the results.
+
+Run `qm-uploader status` to check both links. If the server refuses the member key, run
+`qm-uploader member link` again. To remove only the member link, run `qm-uploader member forget`.
+This revokes the member key and clears the private inbox and calendar files.
+If the server cannot confirm removal, the command keeps the link so you can try again.
+
 ## Import a raid from another PC
 
 Use your own linked uploader. Run `qm-uploader legendary-import --raid N --saved-file PATH`.
@@ -50,7 +77,8 @@ The bot keeps the source install and event numbers.
 
 ## Stop or remove it
 
-1. Run `qm-uploader uninstall --forget`. It stops the program, removes the start at login and deletes your saved link.
+1. Run `qm-uploader uninstall --forget`. It first removes any member link that the uploader uses.
+   Then it stops the program, removes the login entry and deletes the officer link.
 2. Delete the folder `TigerQuartermaster` in your config folder: `%AppData%\TigerQuartermaster` on Windows,
    `~/Library/Application Support/TigerQuartermaster` on macOS, `~/.config/TigerQuartermaster` on Linux. This also deletes the
    local `archive` folder. Copy it first if you want to keep it.
@@ -66,9 +94,13 @@ last sync time and the last error. `uploader.log` is a small log with counts and
 `archive/` is the local record of the loot (loot policy rule 24), one file for each raid. The program never changes or
 deletes these files. D1 stays the official record.
 
+After a link failure, check `uploader-status.txt` or `member-status.txt` in the config folder for recovery steps.
+If the uploader did not restart after an update, run `qm-uploader install`.
+For a separate installer watcher, run `qm-installer update`. If the server refused its key, run `qm-installer install`.
+
 ## Privacy
 
-The uploader sends only the events that the addon saved in `TigerQuartermaster.lua`: the raid group snapshots, the items that
+The officer sync sends the events that the addon saved in `TigerQuartermaster.lua`: the raid group snapshots, the items that
 drop and the awards. It also sends the install id of the addon and the PC name you gave at link time. It reads no account
 files, other addons, or chat logs. It reads only the saved file of this addon, the addon manifests (`.toc`) in the WoW folder
 to find the Forever client, and your local combat log (`Logs/WoWCombatLog*.txt`) to write `RecapData.lua` on your PC.
@@ -103,14 +135,16 @@ Use `/qm qa start` for a local run or `/qm qa reset` to clear saved counts.
    again at login.
 
 If the installer cannot find the Forever client, it asks for your **World of Warcraft** folder. On a Mac it opens a folder
-window. On Windows and Linux, drag the folder onto the window of the installer and press Enter. If Windows
+window. On Windows and Linux, drag the folder onto the terminal and press Enter.
+Without a terminal, both programs try the Windows folder picker or Linux `zenity` or `kdialog`.
+If no picker opens, run the program in a terminal with `--wow FOLDER`. Replace `FOLDER` with the quoted folder path.
+On Linux, both programs also check Steam Deck cards, Flatpak Steam and common Wine prefixes. If Windows
 SmartScreen reports an unknown publisher or an invalid signature, close the warning and contact a Tiger Team officer. For a
 manual install, or if Windows Defender blocks the installer, sign in at https://tigerteam.gg/addon and select **Download the
-addon ZIP**. Extract the `TigerQuartermaster` folder into `Interface/AddOns` in WoW Forever. The installer is needed for
-automatic updates, background craft sync and the Events tab.
+addon ZIP**. Extract the `TigerQuartermaster` folder into `Interface/AddOns` in WoW Forever. Automatic updates, craft sync and Events need the installer or an uploader with a member link.
 
-If Events says the events are not on your PC, run the installer above for that WoW folder. The officer uploader
-and the manual ZIP do not download the calendar. After the installer downloads the events, type `/reload` in WoW.
+If Events says the events are not on your PC, run `qm-installer sync` or use the uploader with a member link.
+The manual ZIP does not download the calendar. After the sync, type `/reload` in WoW.
 
 Update both the addon and the installer. The installer sends talents and shared
 crafts only for characters on the last complete Tiger Team roster saved by

@@ -268,3 +268,19 @@ func TestSpanTableDecodesOnlyATable(t *testing.T) {
 		t.Fatal("a value that is not a table has no table")
 	}
 }
+
+func TestRepeatedStringKeysStillCheckEscapesAndDuplicates(t *testing.T) {
+	for _, src := range []string{
+		"X={{[\"a\\nb\"]=1},{[\"a\nb\"]=2}}",
+		`X={["a"]=1,["\097"]=2}`,
+		`X={{["a\\"]=1},{["a\"x\q"]=2}}`,
+		`X={{["a"]=1},{["a"]=1,["a"]=2}}`,
+	} {
+		if _, err := Parse([]byte(src)); err == nil {
+			t.Fatalf("accepted %s", src)
+		}
+	}
+	if _, err := Parse([]byte(`X={{["\097"]=1},{["a"]=2},{["a\"b"]=3}}`)); err != nil {
+		t.Fatal(err)
+	}
+}

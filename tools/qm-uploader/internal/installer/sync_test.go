@@ -385,6 +385,12 @@ func TestWatcherPersists429AndSuspends401AcrossRestarts(t *testing.T) {
 	if len(s.sent()) != 2 || !i.Store.LoadInstallerState().Suspended {
 		t.Fatal("a restart ignored suspension")
 	}
+	var status strings.Builder
+	i.Out = &status
+	i.Status()
+	if !strings.Contains(status.String(), "qm-installer install") || strings.Contains(status.String(), testKey) {
+		t.Fatal("status must explain how to replace a refused key without printing it")
+	}
 	saveKey(t, i.Store, otherKey, i.WoWPath)
 	step(t, i, w, now.Add(time.Hour+sampleEvery))
 	if len(s.sent()) != 3 || i.Store.LoadInstallerState().Suspended {

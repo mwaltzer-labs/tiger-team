@@ -1,8 +1,9 @@
 package combatlog
 
 import (
+	"cmp"
 	"math/bits"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -381,12 +382,8 @@ func (x *actionAcc) result() Actions {
 		out.By = append(out.By, c)
 	}
 
-	sort.Slice(out.By, func(i, j int) bool {
-		if out.By[i].N != out.By[j].N {
-			return out.By[i].N > out.By[j].N
-		}
-
-		return out.By[i].Name < out.By[j].Name
+	slices.SortFunc(out.By, func(x, y Count) int {
+		return cmp.Or(cmp.Compare(y.N, x.N), cmp.Compare(x.Name, y.Name))
 	})
 
 	if len(out.By) > topRanks {
@@ -496,7 +493,9 @@ func (a *acc) finish(end int64, result string) Pull {
 			}
 		}
 
-		sort.SliceStable(events, func(i, j int) bool { return events[i].T < events[j].T })
+		slices.SortStableFunc(events, func(x, y MissedCast) int {
+			return cmp.Compare(x.T, y.T)
+		})
 		interrupts.MissedEvents = events[:min(len(events), maxActions)]
 	}
 
@@ -524,17 +523,8 @@ func (a *acc) finish(end int64, result string) Pull {
 		})
 	}
 
-	sort.Slice(pull.Taken, func(i, j int) bool {
-		x, y := pull.Taken[i], pull.Taken[j]
-
-		switch {
-		case x.Total != y.Total:
-			return x.Total > y.Total
-		case x.Spell != y.Spell:
-			return x.Spell < y.Spell
-		}
-
-		return x.Source < y.Source
+	slices.SortFunc(pull.Taken, func(x, y Ability) int {
+		return cmp.Or(cmp.Compare(y.Total, x.Total), cmp.Compare(x.Spell, y.Spell), cmp.Compare(x.Source, y.Source))
 	})
 
 	if len(pull.Taken) > topAbilities {
@@ -561,26 +551,14 @@ func (a *acc) finish(end int64, result string) Pull {
 		}
 	}
 
-	sort.Slice(pull.Players, func(i, j int) bool {
-		if pull.Players[i].Taken != pull.Players[j].Taken {
-			return pull.Players[i].Taken > pull.Players[j].Taken
-		}
-
-		return pull.Players[i].Name < pull.Players[j].Name
+	slices.SortFunc(pull.Players, func(x, y PlayerTaken) int {
+		return cmp.Or(cmp.Compare(y.Taken, x.Taken), cmp.Compare(x.Name, y.Name))
 	})
-	sort.Slice(pull.Damage, func(i, j int) bool {
-		if pull.Damage[i].Total != pull.Damage[j].Total {
-			return pull.Damage[i].Total > pull.Damage[j].Total
-		}
-
-		return pull.Damage[i].Name < pull.Damage[j].Name
+	slices.SortFunc(pull.Damage, func(x, y Dealer) int {
+		return cmp.Or(cmp.Compare(y.Total, x.Total), cmp.Compare(x.Name, y.Name))
 	})
-	sort.Slice(pull.Healing, func(i, j int) bool {
-		if pull.Healing[i].Total != pull.Healing[j].Total {
-			return pull.Healing[i].Total > pull.Healing[j].Total
-		}
-
-		return pull.Healing[i].Name < pull.Healing[j].Name
+	slices.SortFunc(pull.Healing, func(x, y Healer) int {
+		return cmp.Or(cmp.Compare(y.Total, x.Total), cmp.Compare(x.Name, y.Name))
 	})
 
 	if len(pull.Players) > topPlayers {

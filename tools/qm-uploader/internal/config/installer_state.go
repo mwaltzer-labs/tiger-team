@@ -80,6 +80,7 @@ func (s *Store) SaveInstallerState(state InstallerState) error {
 }
 
 func (s *Store) DeleteInstallerState() error {
+	s.Notice(MemberNotice, "")
 	return s.remove(installerStateName)
 }
 

@@ -19,8 +19,11 @@ import (
 	"syscall"
 	"time"
 
+	"tigerteam.gg/qm-uploader/internal/api"
 	"tigerteam.gg/qm-uploader/internal/app"
 	"tigerteam.gg/qm-uploader/internal/config"
+	"tigerteam.gg/qm-uploader/internal/installer"
+	"tigerteam.gg/qm-uploader/internal/shortcut"
 	"tigerteam.gg/qm-uploader/internal/version"
 	"tigerteam.gg/qm-uploader/internal/wow"
 )
@@ -32,7 +35,12 @@ const usage = `Tiger Team uploader
   qm-uploader link CODE     link with a code from /officer addon link (a PC with no browser)
                             (all of these accept --wow FOLDER and --name PCNAME)
   qm-uploader status        show the link, the versions, the last sync and the last error
-  qm-uploader sync          sync once now and exit
+  qm-uploader member link   link member sync in the browser
+  qm-uploader member enable use the installer link for the same WoW folder
+  qm-uploader member forget revoke the member key and clear private member data
+  qm-uploader orders bind INSTALL_ID
+  qm-uploader orders export-string
+  qm-uploader sync          sync officer and linked member data now
   qm-uploader legendary-import --raid N --saved-file PATH
                             import one raid from another officer's saved file
   qm-uploader run           run in the foreground (the autostart entry does this)
@@ -66,10 +74,23 @@ func newApp() (*app.App, error) {
 
 	home, _ := os.UserHomeDir()
 
-	return &app.App{
+	a := &app.App{
 		Store: store, Log: store.NewLog(), Version: version.Version, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Exe: exe,
-		Env: wow.Env{GOOS: runtime.GOOS, Home: home, Getenv: os.Getenv, DriveExists: driveExists, ChooseFolder: wow.ChooseMacFolder},
-	}, nil
+		Env: wow.Env{GOOS: runtime.GOOS, Home: home, Getenv: os.Getenv, DriveExists: driveExists, ChooseFolder: wow.DesktopPicker()},
+	}
+	a.MemberPass = memberInstaller(a).UploaderPass()
+	return a, nil
+}
+
+func memberInstaller(a *app.App) *installer.Installer {
+	return &installer.Installer{
+		Env: a.Env, Store: a.Store, Out: os.Stdout,
+		Shortcut: shortcut.Target{GOOS: a.GOOS, Home: a.Env.Home, Getenv: a.Env.Getenv},
+		OpenURL:  func(address string) error { return app.OpenBrowser(a.GOOS, address) },
+		NewClient: func(key string) (*api.Client, error) {
+			return api.New(config.DefaultAPIBase, key, "qm-uploader/"+a.Version)
+		},
+	}
 }
 
 func driveExists(root string) bool {
@@ -148,7 +169,39 @@ func realMain(args []string) int {
 		return interactive(ctx, a, opt, cmd == "")
 	case "status":
 		a.Status(os.Stdout, app.Running())
-
+		if saved, err := a.Store.LoadInstaller(); err == nil && saved.WithUploader {
+			memberInstaller(a).Status()
+		} else {
+			fmt.Println("To add member sync, run qm-uploader member link.")
+		}
+		return 0
+	case "member":
+		if len(args) != 2 {
+			break
+		}
+		return report(memberCommand(ctx, a, args[1]), "Member settings saved. Run qm-uploader status to check sync.")
+	case "orders":
+		cfg, cfgErr := a.Store.LoadConfig()
+		saved, keyErr := a.Store.LoadInstaller()
+		if cfgErr != nil || keyErr != nil || !saved.WithUploader {
+			return report(errors.New("run qm-uploader member link first"), "")
+		}
+		i := memberInstaller(a)
+		i.WoWPath = cfg.WoWPath
+		if err := i.CheckUploaderFolder(saved); err != nil {
+			return report(err, "")
+		}
+		if len(args) == 3 && args[1] == "bind" {
+			err = i.BindOrders(ctx, args[2])
+		} else if len(args) == 2 && args[1] == "export-string" {
+			err = i.ExportOrders()
+		} else {
+			break
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 		return 0
 	case "sync":
 		return syncOnce(ctx, a)
@@ -165,7 +218,13 @@ func realMain(args []string) int {
 
 		return report(err, "The uploader starts at login and runs now.")
 	case "uninstall":
-		return report(a.Uninstall(slices.Contains(args[1:], "--forget")), "Stopped, and removed from the start at login.")
+		forget := slices.Contains(args[1:], "--forget")
+		if forget {
+			if err := memberCommand(ctx, a, "forget"); err != nil {
+				return report(err, "")
+			}
+		}
+		return report(a.Uninstall(forget), "Stopped, and removed from the start at login.")
 	}
 
 	fmt.Fprint(os.Stderr, usage)
@@ -241,7 +300,39 @@ func interactive(ctx context.Context, a *app.App, opt app.SetupOptions, pause bo
 	return 0
 }
 
+func memberCommand(ctx context.Context, a *app.App, command string) error {
+	i := memberInstaller(a)
+	release, err := i.Lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	switch command {
+	case "forget":
+		saved, err := i.Store.LoadInstaller()
+		if errors.Is(err, config.ErrNoKey) || (err == nil && !saved.WithUploader) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return i.Forget(ctx)
+	case "link", "enable":
+		cfg, err := a.Store.LoadConfig()
+		if err != nil {
+			return err
+		}
+		return i.LinkUploader(ctx, cfg, command == "enable")
+	}
+	return errors.New("use qm-uploader member link, enable or forget")
+}
+
 func syncOnce(ctx context.Context, a *app.App) int {
+	release, err := a.Store.LockInstaller(ctx)
+	if err != nil {
+		return report(err, "")
+	}
+	defer release()
 	cfg, err := a.Store.LoadConfig()
 
 	if err != nil {
@@ -263,12 +354,20 @@ func syncOnce(ctx context.Context, a *app.App) int {
 			}
 
 			a.MarkSynced(sent, nil)
-			fmt.Printf("Synced. %d events sent.\n", sent)
-
-			return 0
+			fmt.Printf("Officer sync complete. %d events sent.\n", sent)
 		}
 	}
-
+	if err != nil {
+		a.RecordSyncFailure(err)
+		if api.IsRevoked(err) {
+			fmt.Fprintln(os.Stderr, "Run qm-uploader link to link this PC again.")
+		}
+	}
+	memberErr := memberInstaller(a).SyncUploaderLocked(ctx, cfg.WoWPath)
+	if err == nil && memberErr == nil {
+		return 0
+	}
+	err = errors.Join(err, memberErr)
 	fmt.Fprintln(os.Stderr, "Error:", err)
 
 	return 1

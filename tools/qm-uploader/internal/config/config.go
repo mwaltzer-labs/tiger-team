@@ -28,8 +28,9 @@ type Config struct {
 // InstallerConfig is what the raider installer saves after the first install, in installer.json.
 // Keep the update key private. It permits raider updates, craft sync, and revocation.
 type InstallerConfig struct {
-	UpdateKey   string `json:"update_key"`
-	InstallName string `json:"install_name,omitempty"`
+	WithUploader bool   `json:"with_uploader,omitempty"`
+	UpdateKey    string `json:"update_key"`
+	InstallName  string `json:"install_name,omitempty"`
 	// WoWPath is the folder of --wow at the first install, so that the shortcut finds the same client.
 	WoWPath string `json:"wow_path,omitempty"`
 }
@@ -243,4 +244,18 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	ok = true
 
 	return nil
+}
+
+const (
+	MemberNotice  = "member-status.txt"
+	OfficerNotice = "uploader-status.txt"
+)
+
+// Notices contain fixed recovery steps only. A notice must never delay a withdrawal.
+func (s *Store) Notice(name, message string) {
+	if message == "" {
+		_ = s.remove(name)
+		return
+	}
+	_ = WriteFileAtomic(s.path(name), []byte(message+"\n"), 0o600)
 }

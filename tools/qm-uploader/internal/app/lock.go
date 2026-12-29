@@ -73,18 +73,8 @@ func (l *Lock) serve() {
 // Release frees the lock.
 func (l *Lock) Release() { _ = l.ln.Close() }
 
-// Running reports whether an uploader holds the lock.
-func Running() bool {
-	conn, err := net.DialTimeout("tcp", lockAddr, time.Second)
-
-	if err != nil {
-		return false
-	}
-
-	_ = conn.Close()
-
-	return true
-}
+// Running reports whether the uploader answers on the control port.
+func Running() bool { return Control(lockAddr).Running() }
 
 func (control Control) Stop() {
 	conn, err := net.DialTimeout("tcp", string(control), time.Second)

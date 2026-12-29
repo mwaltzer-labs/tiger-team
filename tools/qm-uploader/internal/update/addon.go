@@ -258,7 +258,7 @@ func entryPath(name string) (rel string, isDir bool, err error) {
 	isDir = strings.HasSuffix(name, "/")
 
 	for _, part := range strings.Split(strings.TrimSuffix(name, "/"), "/") {
-		if part == "" || part == "." || part == ".." {
+		if part == "" || part == "." || part == ".." || strings.Contains(part, ":") {
 			return "", false, fmt.Errorf("the ZIP has an entry that is not allowed: %q", name)
 		}
 	}
@@ -299,23 +299,28 @@ func unpack(data []byte, dest string) error {
 			return fmt.Errorf("the ZIP has an entry that is not a plain file: %q", f.Name)
 		}
 
+		if f.UncompressedSize64 > maxZipUnpacked-total {
+			return errors.New("the addon ZIP is too large when unpacked")
+		}
 		total += f.UncompressedSize64
-	}
-
-	if total > maxZipUnpacked {
-		return errors.New("the addon ZIP is too large when unpacked")
 	}
 
 	if err := os.Mkdir(dest, 0o755); err != nil {
 		return err
 	}
 
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
 	for _, f := range zr.File {
 		rel, isDir, _ := entryPath(f.Name)
-		target := filepath.Join(dest, filepath.FromSlash(rel))
+		target := filepath.Clean(filepath.FromSlash(rel))
 
 		if isDir || f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := root.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
 
@@ -326,23 +331,23 @@ func unpack(data []byte, dest string) error {
 			return fmt.Errorf("the ZIP has a file named like the addon folder: %q", f.Name)
 		}
 
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		if err := root.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
 
-		if err := writeEntry(f, target); err != nil {
+		if err := writeEntry(root, f, target); err != nil {
 			return err
 		}
 	}
 
-	if _, err := os.Stat(filepath.Join(dest, addonFolder+".toc")); err != nil {
+	if _, err := root.Stat(addonFolder + ".toc"); err != nil {
 		return fmt.Errorf("the addon ZIP has no %s.toc", addonFolder)
 	}
 
 	return nil
 }
 
-func writeEntry(f *zip.File, target string) error {
+func writeEntry(root *os.Root, f *zip.File, target string) error {
 	rc, err := f.Open()
 
 	if err != nil {
@@ -351,7 +356,7 @@ func writeEntry(f *zip.File, target string) error {
 
 	defer rc.Close()
 
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	out, err := root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 
 	if err != nil {
 		return err

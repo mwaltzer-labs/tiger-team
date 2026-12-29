@@ -3,7 +3,9 @@ package wow
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -200,5 +202,49 @@ func TestCombatLogPathWorksWithGlobCharactersInThePath(t *testing.T) {
 
 	if got := CombatLogPaths(client); !slices.Equal(got, []string{logPath}) {
 		t.Fatalf("got %q, want %q", got, logPath)
+	}
+}
+
+func TestLinuxGameLibraries(t *testing.T) {
+	home := t.TempDir()
+	media := filepath.Join(home, "media")
+	for _, prefix := range []string{
+		"media/deck/SD Card/steamapps/compatdata/100/pfx",
+		"media/card/SteamLibrary/steamapps/compatdata/101/pfx",
+		".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/102/pfx",
+		".var/app/net.lutris.Lutris/data/lutris/prefixes/bnet",
+		"Games/Heroic/Prefixes/default/bnet",
+		".var/app/com.usebottles.bottles/data/bottles/bottles/bnet",
+	} {
+		mkdir(t, home, prefix, "drive_c", "Program Files", "World of Warcraft", "_classic_beta_", "Interface")
+	}
+	mkdir(t, media, "deck", "second", "World of Warcraft", "_classic_beta_", "Interface")
+	_, ok, all := Detect(Env{GOOS: "linux", Home: home, Volumes: media})
+	if ok || len(all) != 7 {
+		t.Fatalf("found %d clients, want seven choices", len(all))
+	}
+}
+
+func TestDesktopPickerWithoutATerminal(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux desktop tools")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("GAME_PATH", filepath.Join(dir, "Games & More"))
+	for _, tool := range []string{"kdialog", "zenity"} {
+		if err := os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\nprintf '%s\\n' \"$GAME_PATH\"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := chooseDesktop("linux"); err == nil || !strings.Contains(err.Error(), "--wow FOLDER") {
+			t.Fatal("no headless instructions")
+		}
+		t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+		if path, err := chooseDesktop("linux"); err != nil || path != os.Getenv("GAME_PATH") {
+			t.Fatalf("%s picker: %q, %v", tool, path, err)
+		}
+		t.Setenv("WAYLAND_DISPLAY", "")
 	}
 }

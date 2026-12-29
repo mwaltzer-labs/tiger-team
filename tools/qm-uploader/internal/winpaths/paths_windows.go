@@ -3,6 +3,7 @@
 package winpaths
 
 import (
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -29,9 +30,7 @@ func knownFolder(folder Folder) string {
 		return ""
 	}
 
-	name, _ := syscall.UTF16PtrFromString("ole32.dll")
-	const searchSystem32 = 0x00000800 // LOAD_LIBRARY_SEARCH_SYSTEM32
-	module, _, _ := loadLibraryEx.Call(uintptr(unsafe.Pointer(name)), 0, searchSystem32)
+	module := loadOLE()
 	if module == 0 {
 		return ""
 	}
@@ -56,4 +55,73 @@ func knownFolder(folder Folder) string {
 		length++
 	}
 	return syscall.UTF16ToString(unsafe.Slice(path, length))
+}
+
+func loadOLE() uintptr {
+	name, _ := syscall.UTF16PtrFromString("ole32.dll")
+	const searchSystem32 = 0x00000800 // LOAD_LIBRARY_SEARCH_SYSTEM32
+	module, _, _ := loadLibraryEx.Call(uintptr(unsafe.Pointer(name)), 0, searchSystem32)
+	return module
+}
+
+// ChooseFolder runs the Windows Shell folder dialog on one COM apartment thread.
+func ChooseFolder() string {
+	shell := syscall.NewLazyDLL("shell32.dll")
+	browse := shell.NewProc("SHBrowseForFolderW")
+	toPath := shell.NewProc("SHGetPathFromIDListW")
+	if browse.Find() != nil || toPath.Find() != nil {
+		return ""
+	}
+	module := syscall.Handle(loadOLE())
+	if module == 0 {
+		return ""
+	}
+	defer syscall.FreeLibrary(module)
+	initCOM, err := syscall.GetProcAddress(module, "CoInitializeEx")
+	if err != nil {
+		return ""
+	}
+	uninit, err := syscall.GetProcAddress(module, "CoUninitialize")
+	if err != nil {
+		return ""
+	}
+	free, err := syscall.GetProcAddress(module, "CoTaskMemFree")
+	if err != nil {
+		return ""
+	}
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	const apartmentThreaded = 2
+	hr, _, _ := syscall.SyscallN(initCOM, 0, apartmentThreaded)
+	if int32(hr) < 0 {
+		return ""
+	}
+	defer syscall.SyscallN(uninit)
+
+	type browseInfo struct {
+		owner, root     uintptr
+		display, title  *uint16
+		flags           uint32
+		callback, param uintptr
+		image           int32
+	}
+	var display, path [syscall.MAX_PATH]uint16
+	title, _ := syscall.UTF16PtrFromString("Choose your World of Warcraft folder")
+	const (
+		fileSystemOnly = 0x0001
+		newDialog      = 0x0040
+		noNewFolder    = 0x0200
+	)
+	info := browseInfo{display: &display[0], title: title, flags: fileSystemOnly | newDialog | noNewFolder}
+	id, _, _ := browse.Call(uintptr(unsafe.Pointer(&info)))
+	if id == 0 {
+		return ""
+	}
+	defer syscall.SyscallN(free, id)
+	ok, _, _ := toPath.Call(id, uintptr(unsafe.Pointer(&path[0])))
+	if ok == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(path[:])
 }

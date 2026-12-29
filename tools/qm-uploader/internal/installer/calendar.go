@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -282,7 +282,9 @@ func calendarExports(state *config.CalendarState) []calendar.Export {
 		}
 		out = append(out, calendar.Export{CommandID: id, Receipt: receipt})
 	}
-	sort.Slice(out, func(a, b int) bool { return out[a].CommandID < out[b].CommandID })
+	slices.SortFunc(out, func(x, y calendar.Export) int {
+		return cmp.Compare(x.CommandID, y.CommandID)
+	})
 	return out
 }
 

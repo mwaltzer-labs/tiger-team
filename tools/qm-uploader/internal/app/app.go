@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +33,9 @@ type App struct {
 	GOARCH  string
 	Exe     string // the running program; the update replaces this file
 	Now     func() time.Time
+
+	// MemberPass runs with the installer lock held. It has its own credential.
+	MemberPass func(context.Context, string, time.Time) error
 
 	// NewClient makes the API client. Tests replace it.
 	NewClient func(cfg config.Config) (*api.Client, error)
@@ -73,11 +76,17 @@ func (a *App) NewClientFor(cfg config.Config) (*api.Client, error) {
 	return api.New(apiBase(cfg), cfg.Token, "qm-uploader/"+a.Version)
 }
 
-func (a *App) recordError(err error) {
+func (a *App) RecordSyncFailure(err error) {
 	if err == nil {
 		return
 	}
 
+	if api.IsRevoked(err) {
+		err = errors.New(relinkHelp)
+		a.Store.Notice(config.OfficerNotice, relinkHelp)
+	} else {
+		a.Store.Notice(config.OfficerNotice, "Officer sync failed. Run qm-uploader status for details.")
+	}
 	a.Log.Printf("error: %v", err)
 
 	_ = a.Store.UpdateState(func(s *config.State) {
@@ -204,11 +213,13 @@ func (a *App) syncFiles(ctx context.Context, c *api.Client, cfg config.Config, f
 		return 0, nil, err
 	}
 
-	sort.SliceStable(files, func(i, j int) bool {
-		a, _ := os.Stat(files[i])
-		b, _ := os.Stat(files[j])
-
-		return a != nil && b != nil && a.ModTime().Before(b.ModTime())
+	slices.SortStableFunc(files, func(x, y string) int {
+		a, _ := os.Stat(x)
+		b, _ := os.Stat(y)
+		if a == nil || b == nil {
+			return 0
+		}
+		return a.ModTime().Compare(b.ModTime())
 	})
 
 	var errs []error
@@ -245,6 +256,9 @@ func (a *App) SyncLedger(ctx context.Context, c *api.Client, cfg config.Config) 
 
 // MarkSynced records a good sync in the state file.
 func (a *App) MarkSynced(sent int, updateErr error) {
+	if updateErr == nil {
+		a.Store.Notice(config.OfficerNotice, "")
+	}
 	_ = a.Store.UpdateState(func(s *config.State) {
 		s.LastSync = a.now()
 		s.LastSyncEvents = sent
@@ -304,6 +318,10 @@ func (a *App) Status(out interface{ Write([]byte) (int, error) }, running bool) 
 	} else {
 		line("Running:      %s", map[bool]string{true: "yes", false: "no"}[running])
 	}
+	if !running {
+		line("Run qm-uploader install to start the uploader.")
+	}
+	line("Run qm-uploader sync to refresh now.")
 	line("Log file:     %s", filepath.Join(a.Store.Dir, "uploader.log"))
 }
 

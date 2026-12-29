@@ -3,13 +3,14 @@ package syncer
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 
 	"tigerteam.gg/qm-uploader/internal/lua"
@@ -319,7 +320,9 @@ func Pending(events []Event, acked int64) ([]Event, error) {
 		out = append(out, e)
 	}
 
-	sort.Slice(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
+	slices.SortFunc(out, func(x, y Event) int {
+		return cmp.Compare(x.Seq, y.Seq)
+	})
 
 	return out, nil
 }

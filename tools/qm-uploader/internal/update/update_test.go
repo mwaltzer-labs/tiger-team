@@ -138,6 +138,7 @@ func TestZipSlipIsRefusedAndOldAddonStays(t *testing.T) {
 	root := filepath.Dir(iface)
 
 	bad := map[string]map[string]string{
+		"nested drive": {"TigerQuartermaster/TigerQuartermaster.toc": "## Version: 9\n", "TigerQuartermaster/C:/outside.lua": "x"},
 		"dot dot":      {"TigerQuartermaster/TigerQuartermaster.toc": "## Version: 9\n", "TigerQuartermaster/../../evil.lua": "x"},
 		"leading dots": {"../evil.lua": "x", "TigerQuartermaster/TigerQuartermaster.toc": "## Version: 9\n"},
 		"absolute":     {"/tmp/evil.lua": "x", "TigerQuartermaster/TigerQuartermaster.toc": "## Version: 9\n"},
@@ -635,5 +636,28 @@ func TestAnAddonUpdateKeepsStrategyDataAndOnlyKnownFilesAreWritten(t *testing.T)
 		if got := read(t, filepath.Join(addon, name)); got != text {
 			t.Fatalf("%s lost: %q", name, got)
 		}
+	}
+}
+
+func TestZipWriterCannotFollowAReplacedDirectoryOutsideStaging(t *testing.T) {
+	dest, outside := t.TempDir(), t.TempDir()
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.Symlink(outside, filepath.Join(dest, "sub")); err != nil {
+		t.Skip(err)
+	}
+	data := makeZip(t, map[string]string{"TigerQuartermaster/sub/Main.lua": "x"})
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeEntry(root, zr.File[0], "sub/Main.lua"); err == nil {
+		t.Fatal("wrote through a directory link")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "Main.lua")); !os.IsNotExist(err) {
+		t.Fatal("file outside staging changed")
 	}
 }

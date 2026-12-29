@@ -2,11 +2,12 @@ package membercraft
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -59,7 +60,9 @@ func observationHash(op, profession, rank string, recipes []recipe) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(fields(op, profession)))
 	_, _ = h.Write([]byte(rank))
-	sort.Slice(recipes, func(i, j int) bool { return recipes[i].key() < recipes[j].key() })
+	slices.SortFunc(recipes, func(x, y recipe) int {
+		return cmp.Compare(x.key(), y.key())
+	})
 	for _, r := range recipes {
 		_, _ = h.Write([]byte(fields(r.Name, r.Item, strconv.FormatInt(r.ItemID, 10), strconv.FormatInt(r.RecipeID, 10), r.Category)))
 	}

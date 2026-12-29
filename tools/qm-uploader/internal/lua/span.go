@@ -2,7 +2,8 @@ package lua
 
 import (
 	"bytes"
-	"sort"
+	"cmp"
+	"slices"
 	"strconv"
 )
 
@@ -150,7 +151,9 @@ func SortedEntries(entries map[any]Span) []Span {
 		}
 		items = append(items, item{index, span})
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].index < items[j].index })
+	slices.SortFunc(items, func(x, y item) int {
+		return cmp.Compare(x.index, y.index)
+	})
 	spans := make([]Span, len(items))
 	for i, it := range items {
 		spans[i] = it.span

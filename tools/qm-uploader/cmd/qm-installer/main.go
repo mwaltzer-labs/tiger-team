@@ -32,7 +32,7 @@ const usage = `Tiger Team installer
   qm-installer run          Watch for changes in the foreground.
   qm-installer run --background
                             Watch for changes without a console.
-  qm-installer sync         Sync crafts now.
+  qm-installer sync         Refresh member data now.
   qm-installer status       Show the watcher, last sync, and retry status.
   qm-installer orders bind INSTALL_ID
                             Bind the work order import to one account save and print the pairing text.
@@ -147,7 +147,7 @@ func execute(ctx context.Context, i *installer.Installer, name string, args []st
 		if err := i.Sync(ctx); err != nil {
 			return err
 		}
-		fmt.Fprintln(i.Out, "Craft sync complete.")
+		fmt.Fprintln(i.Out, "Member sync complete.")
 		return nil
 	case "status":
 		i.Status()
@@ -175,6 +175,10 @@ func execute(ctx context.Context, i *installer.Installer, name string, args []st
 		}
 		fmt.Fprintln(i.Out, "Removed the saved key and installer files. The addon stays in your WoW folder.")
 		return nil
+	}
+
+	if saved, err := i.Store.LoadInstaller(); err == nil && saved.WithUploader && name != "install" {
+		return errors.New("run qm-uploader sync to update member data. Run qm-installer install to use a separate watcher again")
 	}
 
 	var outcome installer.Outcome
@@ -244,16 +248,9 @@ func newInstaller(folder string) *installer.Installer {
 	home, _ := os.UserHomeDir()
 	exe, _ := os.Executable()
 
-	choose := wow.ChooseMacFolder
-
-	if runtime.GOOS != "darwin" {
-		choose = func() (string, error) {
-			if info, err := os.Stdin.Stat(); err != nil || info.Mode()&os.ModeCharDevice == 0 {
-				return "", errors.New("there is no window to ask in")
-			}
-
-			return askForFolder(os.Stdin, os.Stdout)
-		}
+	choose := wow.DesktopPicker()
+	if choose == nil {
+		choose = func() (string, error) { return askForFolder(os.Stdin, os.Stdout) }
 	}
 
 	i := &installer.Installer{

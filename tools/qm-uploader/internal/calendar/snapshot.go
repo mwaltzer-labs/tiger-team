@@ -2,6 +2,7 @@ package calendar
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +10,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"time"
 
@@ -295,7 +295,9 @@ func ReceiptsRevision(receipts []Export) string {
 
 func exports(receipts []Export, now time.Time) []any {
 	sorted := append([]Export(nil), receipts...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].CommandID < sorted[j].CommandID })
+	slices.SortFunc(sorted, func(x, y Export) int {
+		return cmp.Compare(x.CommandID, y.CommandID)
+	})
 	if len(sorted) > MaxReceipts {
 		sorted = sorted[:MaxReceipts]
 	}
