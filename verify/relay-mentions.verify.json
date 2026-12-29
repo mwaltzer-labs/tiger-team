@@ -21,6 +21,7 @@
       "lint",
       "--",
       "packages/core/src/discord-gateway.ts",
+      "apps/relay/src/ingress.ts",
       "apps/relay/src/main.ts",
       "apps/relay/test/gateway.test.ts",
       "apps/relay/test/spool.test.ts",

@@ -4,6 +4,41 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+export function validateCountSummary(raw) {
+  let summary;
+
+  try {
+    summary = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: "Counted node --test produced invalid summary JSON." };
+  }
+
+  if (summary === null || Object.getPrototypeOf(summary) !== Object.prototype) {
+    return { ok: false, reason: "Counted node --test summary must be a JSON object." };
+  }
+
+  if (
+    summary.sawSummary !== true ||
+    !Number.isInteger(summary.passed) ||
+    summary.passed < 0 ||
+    !Number.isInteger(summary.skipped) ||
+    summary.skipped < 0 ||
+    !Number.isInteger(summary.todo) ||
+    summary.todo < 0
+  ) {
+    return { ok: false, reason: `Counted node --test produced an incomplete or malformed summary: ${raw.trim()}` };
+  }
+
+  if (summary.passed < 1) {
+    return {
+      ok: false,
+      reason: `Counted node --test matched zero passing tests (passed=${summary.passed}, skipped=${summary.skipped}, todo=${summary.todo}).`,
+    };
+  }
+
+  return { ok: true, summary };
+}
+
 export default async function* countNodeTestEvents(source) {
   let passed = 0;
   let skipped = 0;
@@ -59,12 +94,10 @@ function runFilteredTests(args) {
       return 1;
     }
 
-    const summary = JSON.parse(readFileSync(countPath, "utf8"));
+    const checked = validateCountSummary(readFileSync(countPath, "utf8"));
 
-    if (!summary.sawSummary || summary.passed < 1) {
-      process.stderr.write(
-        `Counted node --test matched zero passing tests (passed=${summary.passed}, skipped=${summary.skipped}, todo=${summary.todo}).\n`,
-      );
+    if (!checked.ok) {
+      process.stderr.write(`${checked.reason}\n`);
 
       return 1;
     }

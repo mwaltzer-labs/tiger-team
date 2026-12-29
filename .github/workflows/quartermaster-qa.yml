@@ -105,21 +105,29 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
+          set -euo pipefail
           families=()
           all_families=()
           for spec in verify/*.verify.json; do
             spec=${spec#verify/}
             all_families+=("${spec%.verify.json}")
           done
+          if [ "${#all_families[@]}" -eq 0 ]; then
+            echo "::error::No verify/*.verify.json specs found."
+            exit 1
+          fi
           weights_file=$(mktemp)
+          trap 'rm -f "$weights_file"' EXIT
           printf '%s\n' '{"lifecycle-models":120,"lint-fence":95,"events":90,"legendary-chains":60,"addon-diagnostics":35,"quartermaster-qa":35,"member-chat-tools":35,"warcraftlogs":35,"agent-usage-eval":35,"chat-parity":30,"infra-contract":30,"tear":30,"coherence":30,"ci-performance":25,"discord-transport":25,"architecture":20,"guild-work-orders":20,"addon-crafts":20}' > "$weights_file"
+          alloc_json=$(python3 -I .github/scripts/ci_shards.py allocate --shards "$SHARDS" --weights "$weights_file" "${all_families[@]}")
+          shard_lines=$(python3 -I -c 'import json, os, sys; print("\n".join(json.loads(sys.argv[1])[int(os.environ["SHARD"])]))' "$alloc_json")
           while IFS= read -r family; do
             if [ -n "$family" ]; then families+=("$family"); fi
-          done < <(
-            python3 -I .github/scripts/ci_shards.py allocate --shards "$SHARDS" --weights "$weights_file" "${all_families[@]}" \
-              | python3 -c 'import json, os, sys; print("\n".join(json.load(sys.stdin)[int(os.environ["SHARD"])]))'
-          )
-          rm -f "$weights_file"
+          done <<< "$shard_lines"
+          if [ "${#families[@]}" -eq 0 ]; then
+            echo "::error::Shard $SHARD/$SHARDS received zero verify families from ci_shards.py."
+            exit 1
+          fi
           status=0
           nix develop --command bash verify/run.sh --jobs 2 "${families[@]}" || status=$?
           echo "verify shard $((SHARD + 1))/$SHARDS took ${SECONDS} s" >> "$GITHUB_STEP_SUMMARY"

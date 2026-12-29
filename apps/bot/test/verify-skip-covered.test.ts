@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const RUNNER = new URL("../../../verify/run.sh", import.meta.url);
 
-const TEST_COUNTER = new URL("../../../tools/shared/run-counted-node-test.mjs", import.meta.url);
+const TEST_COUNTER = new URL("../../../.github/scripts/run-counted-node-test.mjs", import.meta.url);
 
 const REPO = new URL("../../../", import.meta.url);
 
@@ -23,11 +23,11 @@ function repo(...checks: unknown[]) {
 
   roots.push(root);
   mkdirSync(join(root, "verify"));
-  mkdirSync(join(root, "tools", "shared"), { recursive: true });
+  mkdirSync(join(root, ".github", "scripts"), { recursive: true });
   mkdirSync(join(root, "apps/bot/test"), { recursive: true });
   mkdirSync(join(root, "addon"));
   copyFileSync(RUNNER, join(root, "verify", "run.sh"));
-  copyFileSync(TEST_COUNTER, join(root, "tools", "shared", "run-counted-node-test.mjs"));
+  copyFileSync(TEST_COUNTER, join(root, ".github", "scripts", "run-counted-node-test.mjs"));
   writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "node --test apps/bot/test/*.test.ts" } }));
   writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ include: ["apps/bot/**/*.ts"] }));
   writeFileSync(join(root, "apps/bot/test/other.test.ts"), 'import { test } from "node:test";\ntest("other", () => {});\n');

@@ -153,7 +153,13 @@
       "apps/bot/test/guild-loot-history.test.ts",
       "apps/bot/test/loot-capabilities.test.ts",
       "apps/bot/src/capabilities/contract.ts",
-      "apps/bot/src/capabilities/raid-common.ts"
+      "apps/bot/src/capabilities/raid-common.ts",
+      "apps/agent/test/member-tool-inputs.test.ts",
+      "apps/bot/test/message-capabilities.test.ts",
+      "apps/bot/test/effect/message-capabilities.effect.test.ts",
+      "apps/bot/test/addon-api.test.ts",
+      "apps/bot/test/core/addon-sync.test.ts",
+      "apps/bot/test/core/addon-settlement.test.ts"
     ],
     ["npm", "run", "typecheck"],
     ["npm", "run", "typecheck", "--workspace", "@tiger/agent"],

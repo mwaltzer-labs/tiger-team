@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
@@ -7,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   formatUpgradeCanaryReport,
+  runSeamCommand,
   runUpgradeCanary,
   UPGRADE_SEAMS,
   type UpgradeSeamSpec,
@@ -127,7 +129,107 @@ test("timeout bad twin terminates hung seam with exit code 124 promptly", async 
   assert.ok(elapsedMs < 2_000, `expected timeout to settle in <2000ms, got ${Math.round(elapsedMs)}ms`);
 });
 
-test("inventory contract verifies all 14 upgrade seams reference existing files", () => {
+test("timeout bad twin kills SIGTERM-ignoring descendants with independent stdio before resolving", async () => {
+  const workDir = mkdtempSync(join(os.tmpdir(), "check-upgrade-descendant-"));
+  const pidFile = join(workDir, "descendant.pid");
+  let descendantPid: number | null = null;
+
+  const isPidAlive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  try {
+    const descendantCode = [
+      'const fs = require("node:fs");',
+      'process.on("SIGTERM", () => {});',
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+      "setInterval(() => {}, 1000);",
+    ].join(" ");
+
+    const parentScript = [
+      'const { spawn } = require("node:child_process");',
+      `spawn(process.execPath, ["-e", ${JSON.stringify(descendantCode)}], { stdio: "ignore" });`,
+      "setInterval(() => {}, 1000);",
+    ].join(" ");
+
+    const seam: UpgradeSeamSpec = {
+      id: "sigterm-ignoring-descendant",
+      description: "Parent exits on SIGTERM while descendant ignores SIGTERM with stdio ignore",
+      steps: [{ command: "node", args: ["-e", parentScript] }],
+      requiredPaths: [],
+      estimatedMs: 1_000,
+    };
+
+    const result = await runSeamCommand(REPO_ROOT, seam, 400);
+
+    assert.equal(result.ok, false);
+    assert.equal(result.exitCode, 124);
+    assert.equal(existsSync(pidFile), true, "expected descendant pid file to be written before timeout");
+
+    descendantPid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+    assert.equal(Number.isInteger(descendantPid) && descendantPid > 0, true);
+    assert.equal(
+      isPidAlive(descendantPid),
+      false,
+      `descendant pid ${descendantPid} was still alive after runSeamCommand resolved with exit 124`,
+    );
+  } finally {
+    if (descendantPid !== null && isPidAlive(descendantPid)) {
+      try {
+        process.kill(descendantPid, "SIGKILL");
+      } catch {
+        descendantPid = null;
+      }
+    }
+
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("tla-lifecycle seam uses counted node test runner and fails closed on non-matching pattern", async () => {
+  const tlaSeam = UPGRADE_SEAMS.find((seam) => seam.id === "tla-lifecycle");
+
+  assert.notEqual(tlaSeam, undefined);
+  assert.equal(tlaSeam?.steps[0]?.command, "node");
+  assert.equal(tlaSeam?.steps[0]?.args[0], ".github/scripts/run-counted-node-test.mjs");
+
+  const workDir = mkdtempSync(join(os.tmpdir(), "check-upgrade-counted-"));
+
+  try {
+    const sampleTest = join(workDir, "sample.test.mjs");
+
+    writeFileSync(sampleTest, 'import { test } from "node:test";\ntest("existing case", () => {});\n');
+
+    const zeroMatch: UpgradeSeamSpec = {
+      id: "zero-match-counted",
+      description: "Non-matching test-name-pattern must fail closed",
+      steps: [
+        {
+          command: "node",
+          args: [".github/scripts/run-counted-node-test.mjs", "--test-name-pattern=does_not_exist", sampleTest],
+        },
+      ],
+      requiredPaths: [],
+      estimatedMs: 500,
+    };
+
+    const result = await runSeamCommand(REPO_ROOT, zeroMatch, 10_000);
+
+    assert.equal(result.ok, false);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.output, /matched zero passing tests/u);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("inventory contract verifies all 14 upgrade seams reference only existing repo-tracked paths", () => {
   assert.equal(UPGRADE_SEAMS.length, 14);
 
   const ids = new Set<string>();
@@ -139,6 +241,11 @@ test("inventory contract verifies all 14 upgrade seams reference existing files"
     assert.ok(seam.requiredPaths.length > 0, `seam ${seam.id} must list requiredPaths`);
 
     for (const relPath of seam.requiredPaths) {
+      assert.equal(
+        relPath.startsWith("node_modules/") || relPath.includes("/node_modules/"),
+        false,
+        `seam ${seam.id} requiredPath must not depend on node_modules: ${relPath}`,
+      );
       assert.equal(
         existsSync(join(REPO_ROOT, relPath)),
         true,

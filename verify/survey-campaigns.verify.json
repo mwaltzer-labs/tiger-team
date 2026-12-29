@@ -35,7 +35,12 @@
       "apps/bot/src/capabilities/plain.ts",
       "apps/bot/src/capabilities/discord-id.ts",
       "apps/bot/src/capabilities/surveys.ts",
-      "apps/bot/test/officer-draft-capabilities.test.ts"
+      "apps/bot/test/officer-draft-capabilities.test.ts",
+      "apps/bot/src/capabilities/profile-settings.ts",
+      "apps/bot/src/profile-settings-action.ts",
+      "apps/bot/test/operations-e2e.test.ts",
+      "apps/bot/test/profile-settings-contract.test.ts",
+      "apps/bot/test/effect/profile-settings-contract.effect.test.ts"
     ],
     ["npm", "run", "typecheck"],
     [

@@ -125,7 +125,9 @@
       "apps/bot/test/stage.e2e.ts",
       "apps/bot/test/chat-parity-map.ts",
       "apps/bot/test/agent-discovery.test.ts",
-      "apps/bot/test/effect/agent-discovery.effect.test.ts"
+      "apps/bot/test/effect/agent-discovery.effect.test.ts",
+      "apps/bot/test/core/addon-fixture.ts",
+      "apps/bot/test/agent-live/stack.ts"
     ],
     ["npm", "run", "typecheck"],
     [

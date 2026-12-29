@@ -7,7 +7,7 @@ import { after, test } from "node:test";
 
 const RUNNER = new URL("../../../verify/run.sh", import.meta.url);
 
-const TEST_COUNTER = new URL("../../../tools/shared/run-counted-node-test.mjs", import.meta.url);
+const TEST_COUNTER = new URL("../../../.github/scripts/run-counted-node-test.mjs", import.meta.url);
 
 const REPO = new URL("../../../", import.meta.url);
 
@@ -37,9 +37,9 @@ function repo(...files: SpecFile[]) {
   const root = mkdtempSync(join(tmpdir(), "verify-runner-"));
   roots.push(root);
   mkdirSync(join(root, "verify"));
-  mkdirSync(join(root, "tools", "shared"), { recursive: true });
+  mkdirSync(join(root, ".github", "scripts"), { recursive: true });
   copyFileSync(RUNNER, join(root, "verify", "run.sh"));
-  copyFileSync(TEST_COUNTER, join(root, "tools", "shared", "run-counted-node-test.mjs"));
+  copyFileSync(TEST_COUNTER, join(root, ".github", "scripts", "run-counted-node-test.mjs"));
 
   for (const name of ["first", "second"]) {
     writeFileSync(
@@ -924,9 +924,9 @@ test("manifests reject duplicate JSON object keys while allowing sibling keys an
   assert.equal(valid.status, 0, valid.stderr);
 });
 
-test("shared counted node test runner passes on matching tests and fails on zero matches", () => {
+test("shared counted node test runner passes on matching tests, fails on zero matches, and rejects incomplete count JSON", () => {
   const root = repo();
-  const counterScript = join(root, "tools", "shared", "run-counted-node-test.mjs");
+  const counterScript = join(root, ".github", "scripts", "run-counted-node-test.mjs");
 
   const passRun = spawnSync(
     process.execPath,
@@ -944,4 +944,34 @@ test("shared counted node test runner passes on matching tests and fails on zero
 
   assert.equal(zeroRun.status, 1, zeroRun.stdout + zeroRun.stderr);
   assert.match(zeroRun.stderr, /matched zero passing tests/u);
+
+  const summaryCheck = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      [
+        'import assert from "node:assert/strict";',
+        `import { validateCountSummary } from ${JSON.stringify(TEST_COUNTER.href)};`,
+        "for (const raw of [",
+        '  \'{"sawSummary":true}\',',
+        '  \'{"sawSummary":true,"passed":0,"skipped":0,"todo":0}\',',
+        '  \'{"sawSummary":true,"passed":1.5,"skipped":0,"todo":0}\',',
+        '  \'{"sawSummary":true,"passed":"1","skipped":0,"todo":0}\',',
+        '  \'{"sawSummary":false,"passed":1,"skipped":0,"todo":0}\',',
+        '  \'{"sawSummary":"true","passed":1,"skipped":0,"todo":0}\',',
+        '  \'{"sawSummary":true,"passed":1,"skipped":-1,"todo":0}\',',
+        '  "not-json",',
+        '  "[]",',
+        '  "null",',
+        "]) {",
+        "  assert.equal(validateCountSummary(raw).ok, false, `expected ${raw} to fail closed`);",
+        "}",
+        'assert.equal(validateCountSummary(\'{"sawSummary":true,"passed":1,"skipped":0,"todo":0}\').ok, true);',
+      ].join("\n"),
+    ],
+    { cwd: root, encoding: "utf8", env: cleanEnv({}) },
+  );
+
+  assert.equal(summaryCheck.status, 0, summaryCheck.stdout + summaryCheck.stderr);
 });

@@ -84,8 +84,8 @@ VITEST_RE = re.compile(r"(?:^|[\s'\"`(/;&|])vitest(?:\.[cm]?js)?(?=$|[\s'\"`;&|]
 # Node exits 0 and emits a file-level test:pass (no entryFile, name is the
 # relative or absolute file path) when a filtered node --test run matches zero
 # tests, so the text summary still shows "tests 1". Count only real test cases
-# through the shared reporter module in tools/shared/run-counted-node-test.mjs.
-TEST_COUNTER_URL = (Path.cwd() / "tools" / "shared" / "run-counted-node-test.mjs").resolve().as_uri()
+# through the shared reporter module in .github/scripts/run-counted-node-test.mjs.
+TEST_COUNTER_URL = (Path.cwd() / ".github" / "scripts" / "run-counted-node-test.mjs").resolve().as_uri()
 
 
 @cache

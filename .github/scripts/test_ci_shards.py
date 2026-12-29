@@ -227,6 +227,43 @@ class ReportGraderTests(unittest.TestCase):
         self.assertEqual(len(parsed), 2)
         self.assertEqual({item for shard in parsed for item in shard}, {"a", "b", "c"})
 
+    def test_workflow_shard_allocation_fails_closed_on_allocator_error_or_empty_shard(self):
+        for rel in (".github/workflows/ci.yml", ".github/workflows/quartermaster-qa.yml"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("done < <(", text, f"{rel} must not mask allocator exit status via process substitution")
+            self.assertIn("alloc_json=$(python3 -I .github/scripts/ci_shards.py allocate", text)
+            self.assertIn('if [ "${#families[@]}" -eq 0 ]; then', text)
+
+        with tempfile.TemporaryDirectory(prefix="ci-shards-shell-") as tmp:
+            work = Path(tmp)
+            (work / "verify").mkdir()
+            (work / ".github" / "scripts").mkdir(parents=True)
+            (work / "verify" / "alpha.verify.json").write_text('{"family":"alpha","checks":[["true"]]}\n', encoding="utf-8")
+            marker = work / "runner-invoked"
+
+            # Bad twin 1: allocator exits non-zero; shell must abort before calling verify/run.sh.
+            (work / ".github" / "scripts" / "ci_shards.py").write_text("import sys; sys.exit(2)\n", encoding="utf-8")
+            script = (
+                "set -euo pipefail\n"
+                "families=()\n"
+                "all_families=(alpha)\n"
+                'alloc_json=$(python3 -I .github/scripts/ci_shards.py allocate --shards "$SHARDS" "${all_families[@]}")\n'
+                "shard_lines=$(python3 -I -c 'import json, os, sys; print(\"\\n\".join(json.loads(sys.argv[1])[int(os.environ[\"SHARD\"])]))' \"$alloc_json\")\n"
+                'while IFS= read -r family; do if [ -n "$family" ]; then families+=("$family"); fi; done <<< "$shard_lines"\n'
+                'if [ "${#families[@]}" -eq 0 ]; then exit 1; fi\n'
+                f'touch "{marker}"\n'
+            )
+            env = {**os.environ, "SHARD": "0", "SHARDS": "2"}
+            failed = subprocess.run(["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse(marker.exists(), "verify runner must not run when allocator fails")
+
+            # Bad twin 2: allocator returns an empty shard list; shell must fail closed instead of running all families.
+            (work / ".github" / "scripts" / "ci_shards.py").write_text('print("[[], []]")\n', encoding="utf-8")
+            empty_shard = subprocess.run(["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True)
+            self.assertNotEqual(empty_shard.returncode, 0)
+            self.assertFalse(marker.exists(), "verify runner must not run when shard receives zero families")
+
 
 class VerifyRunnerReportAndTimeoutTests(unittest.TestCase):
     def make_repo(self, specs):

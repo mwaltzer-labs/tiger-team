@@ -271,9 +271,9 @@ jobs:
         run: npm ci
       # Generate Worker types once before parallel checks, and run site tsc
       # (which runs astro sync) before astro check so no two steps write the
-      # same generated files concurrently. effect-tsgo checks root tsconfig.json,
-      # apps/agent/tsconfig.json, and tools/oxlint/tiger/tsconfig.json for both
-      # TypeScript 7 and Effect diagnostics in one pass.
+      # same generated files concurrently. Keep `npm run typecheck` (TS 7.0.2)
+      # alongside `typecheck:effect` so verify/run.sh --skip-covered matches
+      # the exact compiler version CI runs.
       - name: Type check
         working-directory: tiger-team
         run: |
@@ -285,6 +285,7 @@ jobs:
             shift
             ( set +e; "$@" > "$logs/$name.log" 2>&1; echo "$?" > "$logs/$name.status" ) &
           }
+          start root npm run typecheck
           start effect npm run typecheck:effect
           start agent npm run typecheck --workspace @tiger/agent
           (
@@ -296,7 +297,7 @@ jobs:
           ) &
           wait || true
           fail=0
-          for name in effect site astro agent; do
+          for name in root effect site astro agent; do
             status=$(cat "$logs/$name.status" 2>/dev/null || echo 1)
             echo "::group::Type check $name (exit $status)"
             cat "$logs/$name.log"
@@ -523,7 +524,7 @@ jobs:
           run sh addon/test/ledger-roundtrip.test.sh
           run sh addon/test/gear-roundtrip.test.sh
           run sh addon/test/diagnostics-roundtrip.test.sh
-          run env QM_LEGENDARY_SERIALIZATION=1 node tools/shared/run-counted-node-test.mjs --test-name-pattern='Lua saves reach' apps/bot/test/core/legendary-data.test.ts apps/bot/test/core/legendary-rollover.test.ts
+          run env QM_LEGENDARY_SERIALIZATION=1 node .github/scripts/run-counted-node-test.mjs --test-name-pattern='Lua saves reach' apps/bot/test/core/legendary-data.test.ts apps/bot/test/core/legendary-rollover.test.ts
           if [ "$COHERENCE_CACHE_HIT" != true ]; then
             run npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund
           fi
@@ -710,21 +711,29 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
+          set -euo pipefail
           families=()
           all_families=()
           for spec in verify/*.verify.json; do
             spec=${spec#verify/}
             all_families+=("${spec%.verify.json}")
           done
+          if [ "${#all_families[@]}" -eq 0 ]; then
+            echo "::error::No verify/*.verify.json specs found."
+            exit 1
+          fi
           weights_file=$(mktemp)
+          trap 'rm -f "$weights_file"' EXIT
           printf '%s\n' '{"events":85,"lint-fence":35,"infra-contract":30,"quartermaster-qa":25,"legendary-chains":20,"architecture":12,"quartermaster-performance":10,"addon-crafts":8,"guild-roster-review":6,"guild-work-orders":6,"ci-performance":6,"addon-diagnostics":5,"quartermaster-interface":5,"release-workspace":5,"conformance":4,"character-spec":3,"admin-failure-history":3,"bot-roster-summary":3,"relay-mentions":3}' > "$weights_file"
+          alloc_json=$(python3 -I .github/scripts/ci_shards.py allocate --shards "$SHARDS" --weights "$weights_file" "${all_families[@]}")
+          shard_lines=$(python3 -I -c 'import json, os, sys; print("\n".join(json.loads(sys.argv[1])[int(os.environ["SHARD"])]))' "$alloc_json")
           while IFS= read -r family; do
             if [ -n "$family" ]; then families+=("$family"); fi
-          done < <(
-            python3 -I .github/scripts/ci_shards.py allocate --shards "$SHARDS" --weights "$weights_file" "${all_families[@]}" \
-              | python3 -c 'import json, os, sys; print("\n".join(json.load(sys.stdin)[int(os.environ["SHARD"])]))'
-          )
-          rm -f "$weights_file"
+          done <<< "$shard_lines"
+          if [ "${#families[@]}" -eq 0 ]; then
+            echo "::error::Shard $SHARD/$SHARDS received zero verify families from ci_shards.py."
+            exit 1
+          fi
           status=0
           flags=(--jobs 2 --skip-covered)
           if [ "$ADDON_JOB" = true ]; then flags+=(--addon-job); fi

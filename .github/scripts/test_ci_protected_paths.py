@@ -42,6 +42,14 @@ class ProtectedPathsRegressionTests(unittest.TestCase):
             self.assertEqual(report.protected_paths, (path,))
             self.assertIn("check", report.required_switches)
 
+    def test_counted_node_test_runner_is_a_protected_ci_control_path(self):
+        path = ".github/scripts/run-counted-node-test.mjs"
+        self.assertTrue(ci_protected_paths.is_protected_path(path))
+        report = ci_protected_paths.evaluate([ci_protected_paths.DiffEntry("M", path)], head_sha="d" * 40)
+        self.assertTrue(report.flagged)
+        self.assertEqual(report.protected_paths, (path,))
+        self.assertEqual(report.required_switches, ("check", "addon", "nix"))
+
     def test_ordinary_test_modification_remains_unflagged(self):
         report = ci_protected_paths.evaluate(
             [ci_protected_paths.DiffEntry("M", "apps/bot/test/example.test.ts")],

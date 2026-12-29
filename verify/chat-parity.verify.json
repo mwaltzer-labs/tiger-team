@@ -198,7 +198,9 @@
       "apps/bot/test/batch-z-runtime-scope.test.ts",
       "apps/bot/test/officer-capabilities.test.ts",
       "apps/bot/test/effect/officer-capabilities.effect.test.ts",
-      "apps/bot/test/officer-draft-capabilities.test.ts"
+      "apps/bot/test/officer-draft-capabilities.test.ts",
+      "apps/bot/test/channel-posts.test.ts",
+      "apps/bot/test/effect/channel-posts.effect.test.ts"
     ],
     ["npm", "run", "typecheck"],
     [

@@ -15,7 +15,7 @@
   "checks": [
     ["shellcheck", "scripts/safe-worktree-cleanup.sh", "scripts/safe-worktree-cleanup.test.sh"],
     ["bash", "scripts/safe-worktree-cleanup.test.sh"],
-    ["npm", "run", "lint", "--", "apps/bot/scripts/release-workspace.ts", "apps/bot/test/release-workspace.test.ts", "apps/bot/test/release-refusal.test.ts", "apps/bot/test/deploy-order.test.ts", "apps/bot/issue-alert-webhook-provider.ts", "apps/bot/test/effect/issue-alert-webhook-provider.effect.test.ts", "apps/agent/scripts/check-pi-adoption.ts", "apps/agent/scripts/pi-cloudflare.ts", "apps/agent/scripts/pi-release.ts", "apps/agent/scripts/pi-upload-guard.ts", "apps/agent/test/pi-release.test.ts"],
+    ["npm", "run", "lint", "--", "apps/bot/alchemy.run.ts", "apps/bot/scripts/release-workspace.ts", "apps/bot/test/release-workspace.test.ts", "apps/bot/test/release-refusal.test.ts", "apps/bot/test/deploy-order.test.ts", "apps/bot/issue-alert-webhook-provider.ts", "apps/bot/test/effect/issue-alert-webhook-provider.effect.test.ts", "apps/agent/scripts/check-pi-adoption.ts", "apps/agent/scripts/pi-cloudflare.ts", "apps/agent/scripts/pi-release.ts", "apps/agent/scripts/pi-upload-guard.ts", "apps/agent/test/pi-release.test.ts"],
     ["npm", "run", "typecheck"],
     ["node", "--test", "apps/bot/test/release-workspace.test.ts", "apps/bot/test/release-refusal.test.ts", "apps/bot/test/deploy-order.test.ts", "apps/agent/test/pi-release.test.ts"],
     ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "tools/vitest.effect.config.ts", "apps/bot/test/effect/issue-alert-webhook-provider.effect.test.ts"],

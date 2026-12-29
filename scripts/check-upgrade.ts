@@ -68,7 +68,7 @@ export const UPGRADE_SEAMS: readonly UpgradeSeamSpec[] = [
     ],
     requiredPaths: [
       "tools/coherence/hooks.test.sh",
-      "tools/coherence/node_modules/@posthog/coherence/dist/cli.js",
+      "tools/coherence/package.json",
     ],
     estimatedMs: 7_000,
   },
@@ -112,7 +112,6 @@ export const UPGRADE_SEAMS: readonly UpgradeSeamSpec[] = [
       },
     ],
     requiredPaths: [
-      "node_modules/.bin/tear",
       "apps/bot/test/tear/signup-order.system.ts",
     ],
     estimatedMs: 6_000,
@@ -189,15 +188,22 @@ export const UPGRADE_SEAMS: readonly UpgradeSeamSpec[] = [
     steps: [
       {
         command: "node",
-        args: ["--test", "--test-name-pattern=fails on a model whose invariant breaks", "tools/lifecycle-models/run.test.ts"],
+        args: [
+          ".github/scripts/run-counted-node-test.mjs",
+          "--test-name-pattern=fails on a model whose invariant breaks",
+          "tools/lifecycle-models/run.test.ts",
+        ],
       },
     ],
-    requiredPaths: ["tools/lifecycle-models/run.test.ts"],
+    requiredPaths: [
+      ".github/scripts/run-counted-node-test.mjs",
+      "tools/lifecycle-models/run.test.ts",
+    ],
     estimatedMs: 1_300,
   },
   {
     id: "go-uploader",
-    description: "Go toolchain (go vet + go test) + Authenticode/rcodesign checks",
+    description: "Go uploader vet and unit tests",
     steps: [
       { command: "go", args: ["-C", "tools/qm-uploader", "vet", "./..."] },
       { command: "go", args: ["-C", "tools/qm-uploader", "test", "."] },
@@ -221,7 +227,6 @@ export const UPGRADE_SEAMS: readonly UpgradeSeamSpec[] = [
       },
     ],
     requiredPaths: [
-      "node_modules/vitest/vitest.mjs",
       "tools/vitest.effect.config.ts",
       "apps/bot/test/effect/lifecycle-effect-actor.effect.test.ts",
     ],
@@ -242,7 +247,6 @@ export const UPGRADE_SEAMS: readonly UpgradeSeamSpec[] = [
       { command: "node_modules/.bin/spock", args: ["prove", "spec", "--model", "safe", "--no-cache"] },
     ],
     requiredPaths: [
-      "node_modules/.bin/spock",
       "spec/ReminderCancel.spock",
     ],
     estimatedMs: 360,
@@ -253,6 +257,32 @@ interface StepOutcome {
   readonly exitCode: number;
   readonly timedOut: boolean;
   readonly output: string;
+}
+
+function isProcessGroupAlive(pid: number | undefined): boolean {
+  if (pid === undefined) return false;
+
+  try {
+    process.kill(-pid, 0);
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForProcessGroupExit(pid: number | undefined, maxWaitMs: number): Promise<boolean> {
+  const deadline = performance.now() + maxWaitMs;
+
+  while (isProcessGroupAlive(pid)) {
+    if (performance.now() >= deadline) return false;
+
+    await new Promise<void>((resolveWait) => {
+      setTimeout(resolveWait, 15);
+    });
+  }
+
+  return true;
 }
 
 function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void {
@@ -337,11 +367,28 @@ function runSingleStep(
     });
 
     child.on("close", (code: number | null) => {
-      finish({
-        exitCode: timedOut ? 124 : (code ?? 1),
-        timedOut,
-        output: chunks.join("").trim(),
-      });
+      if (!timedOut) {
+        finish({
+          exitCode: code ?? 1,
+          timedOut: false,
+          output: chunks.join("").trim(),
+        });
+
+        return;
+      }
+
+      void (async () => {
+        if (!(await waitForProcessGroupExit(child.pid, 150))) {
+          killProcessGroup(child.pid, "SIGKILL");
+          await waitForProcessGroupExit(child.pid, 1_000);
+        }
+
+        finish({
+          exitCode: 124,
+          timedOut: true,
+          output: chunks.join("").trim(),
+        });
+      })();
     });
   });
 }

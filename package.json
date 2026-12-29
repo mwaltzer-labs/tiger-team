@@ -31,7 +31,7 @@
     "test:effect": "vitest run --config tools/vitest.effect.config.ts",
     "build": "node node_modules/typescript-compiler/bin/tsc -p packages/core/tsconfig.build.json",
     "build:site": "npm run build --prefix apps/site",
-    "check": "npm run types --workspace @tiger/agent && npm run lint && npm run typecheck:effect && npm run typecheck --workspace @tiger/site && npm run typecheck:astro --workspace @tiger/site && npm test && npm run test:effect && npm run test:tear && npm run check:specs && npm test --workspace @tiger/site && npm run build && npm test --workspace @tiger/agent",
+    "check": "npm run types --workspace @tiger/agent && npm run lint && npm run typecheck && npm run typecheck:effect && npm run typecheck --workspace @tiger/site && npm run typecheck:astro --workspace @tiger/site && npm test && npm run test:effect && npm run test:tear && npm run check:specs && npm test --workspace @tiger/site && npm run build && npm test --workspace @tiger/agent",
     "e2e": "npm run e2e --workspace @tiger/bot"
   },
   "dependencies": {
