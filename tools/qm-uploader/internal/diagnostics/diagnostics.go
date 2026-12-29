@@ -13,12 +13,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"tigerteam.gg/qm-uploader/internal/api"
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/lua"
 	"tigerteam.gg/qm-uploader/internal/version"
@@ -40,12 +40,6 @@ const (
 
 const knownCode = "addon_action_failed"
 
-var (
-	versionPattern = regexp.MustCompile(`^(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})$`)
-	// A registered event or a named addon entry point, and the file and line when the addon knows them.
-	contextPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,39}(?:@[A-Za-z]+\.lua:[1-9][0-9]{0,4})?$`)
-)
-
 // Reject unknown labels and files here so one bad entry cannot block a valid batch.
 var labels = strings.Fields(`action slash minimap OnUpdate raid_tools_tick raid_tools_event ui_callback ui_setup startup
 ADDON_LOADED PLAYER_ENTERING_WORLD PLAYER_LOGOUT GROUP_ROSTER_UPDATE
@@ -61,7 +55,7 @@ Store.lua SyncBus.lua Demo.lua ClientAdapter.lua GuideData.lua UI.lua RaidTools.
 CraftsData.lua StrategyData.lua CalendarData.lua RecapData.lua LedgerData.lua Main.lua`)
 
 func knownContext(value string) bool {
-	if len(value) > 80 || !contextPattern.MatchString(value) {
+	if len(value) > 80 || !ascii.DiagContext(value) {
 		return false
 	}
 	label, source, hasSource := strings.Cut(value, "@")
@@ -129,7 +123,7 @@ func entry(item any) (api.DiagnosticReport, bool) {
 
 	r := api.DiagnosticReport{Version: text("version"), Code: text("code"), Context: text("context")}
 
-	return r, versionPattern.MatchString(r.Version) && r.Code == knownCode && knownContext(r.Context)
+	return r, ascii.DottedVersion(r.Version, 3, true) && r.Code == knownCode && knownContext(r.Context)
 }
 
 // Sender is the part of the API client that the reporter uses.
@@ -283,7 +277,7 @@ func (r *Reporter) read(path string, sig fileSig) ([]api.DiagnosticReport, bool)
 func (r *Reporter) uploader(reports []api.DiagnosticReport) *api.DiagnosticUploader {
 	kind := map[string]string{SentFile: "officer", InstallerSentFile: "member"}[r.File]
 
-	if kind == "" || !versionPattern.MatchString(version.Version) || !slices.ContainsFunc(reports, func(x api.DiagnosticReport) bool { return x.Detail != nil }) {
+	if kind == "" || !ascii.DottedVersion(version.Version, 3, true) || !slices.ContainsFunc(reports, func(x api.DiagnosticReport) bool { return x.Detail != nil }) {
 		return nil
 	}
 

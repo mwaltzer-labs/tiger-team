@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -230,7 +228,45 @@ func InboxEpoch(client string) (int64, error) {
 	return epoch, failed
 }
 
-var helperEntry = regexp.MustCompile(`\["([A-Za-z0-9_*-]{1,128})"\] = ([0-9]{1,16}),`)
+func isHelperKeyChar(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '*' || c == '-'
+}
+
+func scanHelperEntries(raw []byte, record map[string]int64) {
+	var openPat = []byte(`["`)
+	for pos := 0; pos < len(raw); {
+		idx := bytes.Index(raw[pos:], openPat)
+		if idx < 0 {
+			return
+		}
+		kStart := pos + idx + 2
+		kEnd := kStart
+		for kEnd < len(raw) && kEnd-kStart < 128 && isHelperKeyChar(raw[kEnd]) {
+			kEnd++
+		}
+		if kEnd == kStart || kEnd+5 > len(raw) || string(raw[kEnd:kEnd+5]) != `"] = ` {
+			pos = kStart
+			continue
+		}
+		dStart := kEnd + 5
+		dEnd := dStart
+		for dEnd < len(raw) && dEnd-dStart < 16 && raw[dEnd] >= '0' && raw[dEnd] <= '9' {
+			dEnd++
+		}
+		if dEnd == dStart || dEnd >= len(raw) || raw[dEnd] != ',' {
+			pos = kStart
+			continue
+		}
+		var epoch int64
+		for i := dStart; i < dEnd; i++ {
+			epoch = epoch*10 + int64(raw[i]-'0')
+		}
+		if epoch > 0 {
+			record[string(raw[kStart:kEnd])] = epoch
+		}
+		pos = dEnd + 1
+	}
+}
 
 // helperRecord reads the withdrawals. A missing file does not prevent a merge.
 func helperRecord(path string) (map[string]int64, error) {
@@ -249,11 +285,7 @@ func helperRecord(path string) (map[string]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, match := range helperEntry.FindAllStringSubmatch(string(raw), -1) {
-		if epoch, err := strconv.ParseInt(match[2], 10, 64); err == nil && epoch > 0 {
-			record[match[1]] = epoch
-		}
-	}
+	scanHelperEntries(raw, record)
 	return record, nil
 }
 
@@ -487,12 +519,7 @@ type inboxFile struct {
 }
 
 func (file inboxFile) matches() bool {
-	info, err := os.Lstat(file.path)
-	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm() != file.mode) {
-		return false
-	}
-	old, err := os.ReadFile(file.path)
-	return err == nil && bytes.Equal(old, file.data)
+	return config.FileMatchesMode(file.path, file.data, file.mode)
 }
 
 // current reports whether every file is already what it should be. Any doubt

@@ -2,12 +2,14 @@ package lua
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -15,30 +17,82 @@ import (
 // indentSpaces holds 128 ASCII spaces (maxDepth * 2) so indent appends in one copy.
 const indentSpaces = "                                                                                                                                "
 
+var (
+	safeASCII = func() [256]bool {
+		var t [256]bool
+		for c := 0x20; c < 0x7f; c++ {
+			if c != '"' && c != '\\' {
+				t[c] = true
+			}
+		}
+		return t
+	}()
+
+	safeWowByte = func() [256]bool {
+		var t [256]bool
+		for c := 0x20; c < 0x7f; c++ {
+			if c != '|' {
+				t[c] = true
+			}
+		}
+		return t
+	}()
+
+	safeWowNewlineByte = func() [256]bool {
+		t := safeWowByte
+		t['\n'] = true
+		return t
+	}()
+)
+
+type kv struct {
+	k string
+	v any
+}
+
+var kvPool = sync.Pool{
+	New: func() any {
+		s := make([]kv, 0, 64)
+		return &s
+	},
+}
+
 type writer struct {
-	buf  []byte
-	keys []string
+	buf []byte
+	kvs []kv
 }
 
 // Marshal writes `name = value` as Lua text. The value is what encoding/json
 // gives for any JSON (use a decoder with UseNumber). Keys are always written
 // as ["key"]. A null in an object is left out. A null in a list is an error.
 func Marshal(name string, value any) ([]byte, error) {
-	if len(name) == 0 || !isIdentStart(name[0]) || strings.ContainsFunc(name, func(r rune) bool {
-		return !(r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'))
-	}) {
+	if len(name) == 0 || !identStartTable[name[0]] {
 		return nil, fmt.Errorf("lua: %q is not a valid name", name)
 	}
+	for i := 1; i < len(name); i++ {
+		if !identContTable[name[i]] {
+			return nil, fmt.Errorf("lua: %q is not a valid name", name)
+		}
+	}
 
+	kvPtr := kvPool.Get().(*[]kv)
 	w := writer{
-		buf:  make([]byte, 0, estimateMarshalCap(name, value)),
-		keys: make([]string, 0, 32),
+		buf: make([]byte, 0, estimateMarshalCap(name, value)),
+		kvs: (*kvPtr)[:0],
 	}
 
 	w.buf = append(w.buf, name...)
 	w.buf = append(w.buf, " = "...)
 
-	if err := w.writeValue(value, 0); err != nil {
+	err := w.writeValue(value, 0)
+	if len(w.kvs) > 0 {
+		clear(w.kvs)
+	}
+	if cap(w.kvs) <= 1024 {
+		*kvPtr = w.kvs[:0]
+		kvPool.Put(kvPtr)
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -47,27 +101,49 @@ func Marshal(name string, value any) ([]byte, error) {
 	return w.buf, nil
 }
 
+func estimateListCap(list []any) int {
+	n := len(list)
+	if n == 0 {
+		return 4
+	}
+	perItem := 64
+	switch first := list[0].(type) {
+	case map[string]any:
+		perItem = max(len(first)*44, 64)
+	case []any:
+		perItem = max(len(first)*24, 32)
+	case string:
+		perItem = len(first) + 12
+	}
+	return n * perItem
+}
+
 func estimateMarshalCap(name string, value any) int {
-	est := len(name) + 16
+	est := len(name) + 32
 	switch x := value.(type) {
 	case map[string]any:
-		est += len(x) * 32
+		est += len(x) * 44
 		for _, v := range x {
 			switch sub := v.(type) {
 			case []any:
-				est += len(sub) * 256
+				est += estimateListCap(sub)
 			case map[string]any:
 				est += len(sub) * 64
+				for _, sv := range sub {
+					if list, ok := sv.([]any); ok {
+						est += estimateListCap(list)
+					}
+				}
 			case string:
 				est += len(sub) + 8
 			}
 		}
 	case []any:
-		est += len(x) * 256
+		est += estimateListCap(x)
 	case string:
 		est += len(x) + 8
 	}
-	return min(max(est, 256), 1<<20)
+	return min(max(est, 256), 2<<20)
 }
 
 // Whole is true when a file that Marshal wrote is complete. Marshal ends the file with a closing brace and a line
@@ -142,7 +218,6 @@ func (w *writer) indent(depth int) {
 func (w *writer) writeList(list []any, depth int) error {
 	if len(list) == 0 {
 		w.buf = append(w.buf, "{}"...)
-
 		return nil
 	}
 
@@ -169,60 +244,134 @@ func (w *writer) writeList(list []any, depth int) error {
 }
 
 func (w *writer) writeObject(obj map[string]any, depth int) error {
-	base := len(w.keys)
+	base := len(w.kvs)
 	for k, v := range obj {
 		if v != nil {
-			w.keys = append(w.keys, k)
+			w.kvs = append(w.kvs, kv{k: k, v: v})
 		}
 	}
 
-	keys := w.keys[base:]
-	if len(keys) == 0 {
-		return w.writeEmptyTable()
+	items := w.kvs[base:]
+	if len(items) == 0 {
+		w.buf = append(w.buf, "{}"...)
+		return nil
 	}
 
-	slices.Sort(keys)
+	if len(items) <= 16 {
+		for i := 1; i < len(items); i++ {
+			cur := items[i]
+			j := i - 1
+			for j >= 0 && items[j].k > cur.k {
+				items[j+1] = items[j]
+				j--
+			}
+			items[j+1] = cur
+		}
+	} else {
+		slices.SortFunc(items, func(a, b kv) int { return cmp.Compare(a.k, b.k) })
+	}
+
 	w.buf = append(w.buf, "{\n"...)
+	childDepth := depth + 1
+	indLen := childDepth * 2
 
-	for _, k := range keys {
-		w.indent(depth + 1)
-		w.buf = append(w.buf, '[')
-
-		if err := w.writeString(k); err != nil {
-			w.keys = w.keys[:base]
-			return err
+	for i := range items {
+		k := items[i].k
+		if indLen <= len(indentSpaces) {
+			pos := len(w.buf)
+			need := indLen + len(k) + 7
+			if cap(w.buf)-pos < need {
+				w.buf = slices.Grow(w.buf, need)
+			}
+			b := w.buf[:pos+need]
+			copy(b[pos:], indentSpaces[:indLen])
+			off := pos + indLen
+			b[off] = '['
+			b[off+1] = '"'
+			off += 2
+			plain := true
+			for j := 0; j < len(k); j++ {
+				c := k[j]
+				if !safeASCII[c] {
+					plain = false
+					break
+				}
+				b[off+j] = c
+			}
+			if plain {
+				off += len(k)
+				b[off] = '"'
+				b[off+1] = ']'
+				b[off+2] = ' '
+				b[off+3] = '='
+				b[off+4] = ' '
+				w.buf = b[:off+5]
+			} else {
+				w.buf = b[:pos+indLen]
+				w.buf = append(w.buf, '[')
+				if err := w.writeString(k); err != nil {
+					clear(w.kvs[base:])
+					w.kvs = w.kvs[:base]
+					return err
+				}
+				w.buf = append(w.buf, "] = "...)
+			}
+		} else {
+			w.indent(childDepth)
+			w.buf = append(w.buf, '[')
+			if err := w.writeString(k); err != nil {
+				clear(w.kvs[base:])
+				w.kvs = w.kvs[:base]
+				return err
+			}
+			w.buf = append(w.buf, "] = "...)
 		}
 
-		w.buf = append(w.buf, "] = "...)
-
-		if err := w.writeValue(obj[k], depth+1); err != nil {
-			w.keys = w.keys[:base]
+		if err := w.writeValue(items[i].v, childDepth); err != nil {
+			clear(w.kvs[base:])
+			w.kvs = w.kvs[:base]
 			return err
 		}
 
 		w.buf = append(w.buf, ",\n"...)
 	}
 
-	w.keys = w.keys[:base]
+	clear(w.kvs[base:])
+	w.kvs = w.kvs[:base]
 	w.indent(depth)
 	w.buf = append(w.buf, '}')
 
 	return nil
 }
 
-func (w *writer) writeEmptyTable() error {
-	w.buf = append(w.buf, "{}"...)
-	return nil
-}
-
 // writeString writes a double-quoted string. Backslash, quote and every control
 // byte are escaped, so no input can end the string early or add code.
 func (w *writer) writeString(s string) error {
-	w.buf = append(w.buf, '"')
-	start := 0
-	for i := 0; i < len(s); {
+	pos := len(w.buf)
+	need := len(s) + 2
+	if cap(w.buf)-pos < need {
+		w.buf = slices.Grow(w.buf, need)
+	}
+	b := w.buf[:pos+need]
+	b[pos] = '"'
+	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c >= 0x20 && c < utf8.RuneSelf && c != '"' && c != '\\' && c != 0x7f {
+		if !safeASCII[c] {
+			w.buf = b[:pos+1+i]
+			return w.writeStringSlow(s, i)
+		}
+		b[pos+1+i] = c
+	}
+	b[pos+1+len(s)] = '"'
+	w.buf = b
+	return nil
+}
+
+func (w *writer) writeStringSlow(s string, i int) error {
+	start := i
+	for i < len(s) {
+		c := s[i]
+		if safeASCII[c] {
 			i++
 			continue
 		}
@@ -252,7 +401,6 @@ func (w *writer) writeString(s string) error {
 	}
 	w.buf = append(w.buf, s[start:]...)
 	w.buf = append(w.buf, '"')
-
 	return nil
 }
 
@@ -281,21 +429,25 @@ func HasLonePipe(s string) bool {
 // SafeWowString reports whether s contains no lone '|' and no control characters.
 // When allowNewline is true, '\n' is permitted and still separates adjacent '|' characters.
 func SafeWowString(s string, allowNewline bool) bool {
+	table := &safeWowByte
+	if allowNewline {
+		table = &safeWowNewlineByte
+	}
 	for i := 0; i < len(s); {
 		c := s[i]
-		if c < utf8.RuneSelf {
-			if c == '|' {
-				if i+1 >= len(s) || s[i+1] != '|' {
-					return false
-				}
-				i += 2
-				continue
-			}
-			if (c < 0x20 && !(allowNewline && c == '\n')) || c == 0x7f {
-				return false
-			}
+		if table[c] {
 			i++
 			continue
+		}
+		if c == '|' {
+			if i+1 >= len(s) || s[i+1] != '|' {
+				return false
+			}
+			i += 2
+			continue
+		}
+		if c < utf8.RuneSelf {
+			return false
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if unicode.IsControl(r) {

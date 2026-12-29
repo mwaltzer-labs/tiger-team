@@ -31,6 +31,39 @@ func EnsureSyncSlots(client string, placeholder []byte) error {
 	return writeCouriers(client, placeholder, true, false, syncFiles)
 }
 
+func readUpTo(f *os.File, maxBytes int64) ([]byte, bool, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	size := info.Size()
+	if size > maxBytes {
+		return nil, true, nil
+	}
+	if size <= 0 {
+		data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+		return data, int64(len(data)) > maxBytes, err
+	}
+	buf := make([]byte, size+1)
+	n, err := io.ReadFull(f, buf)
+	if err == nil {
+		rem := maxBytes - int64(n) + 1
+		if rem <= 0 {
+			return nil, true, nil
+		}
+		tail, rerr := io.ReadAll(io.LimitReader(f, rem))
+		if rerr != nil {
+			return nil, false, rerr
+		}
+		buf = append(buf, tail...)
+		return buf, int64(len(buf)) > maxBytes, nil
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return buf[:n], false, nil
+	}
+	return nil, false, err
+}
+
 func readGenerated(path string) ([]byte, error) {
 	if err := checkFile(path); err != nil {
 		return nil, err
@@ -43,8 +76,8 @@ func readGenerated(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxCourier+1))
-	if len(data) > maxCourier {
+	data, tooLarge, err := readUpTo(f, maxCourier)
+	if tooLarge {
 		return nil, errors.New("the courier file is too large")
 	}
 	return data, err

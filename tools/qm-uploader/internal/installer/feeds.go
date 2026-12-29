@@ -3,7 +3,6 @@ package installer
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -122,10 +121,8 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 		if name == "calendar" && bytes.Equal(raw, []byte("null")) {
 			continue
 		}
-		var value map[string]any
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.UseNumber()
-		if decoder.Decode(&value) != nil || value == nil {
+		value, err := lua.DecodeJSONObject(raw)
+		if err != nil {
 			return out, fmt.Errorf("invalid %s slice", name)
 		}
 		if err := checkFeedText(name, value); err != nil {
@@ -143,12 +140,12 @@ func renderBundle(b *api.Bundle, now time.Time) (feedExport, error) {
 			// Only prepareFeedCalendar can add the calendar to a slot.
 			continue
 		case "ledger":
-			if err := ledgerdata.Validate(raw); err != nil {
+			if err := ledgerdata.ValidateValue(value); err != nil {
 				return out, err
 			}
 			value["generated_at"] = now.Unix()
 		case "strategies":
-			if err := strategydata.Validate(raw); err != nil {
+			if err := strategydata.ValidateValue(value); err != nil {
 				return out, err
 			}
 			value["generated_at"] = now.Unix()

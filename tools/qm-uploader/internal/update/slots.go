@@ -3,7 +3,6 @@ package update
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -51,9 +50,9 @@ func ReadSlotData(client string, maxBytes int64, fn func([]byte)) {
 		if err != nil {
 			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+		data, tooLarge, err := readUpTo(f, maxBytes)
 		_ = f.Close()
-		if err == nil && int64(len(data)) <= maxBytes {
+		if err == nil && !tooLarge {
 			fn(data)
 		}
 	}

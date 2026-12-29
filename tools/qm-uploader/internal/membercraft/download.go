@@ -1,7 +1,6 @@
 package membercraft
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"tigerteam.gg/qm-uploader/internal/api"
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
 
@@ -97,10 +97,8 @@ func Render(raw json.RawMessage) ([]byte, error) {
 	if len(raw) > api.MaxCraftBody || !utf8.Valid(raw) {
 		return nil, errCraftState
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var value map[string]any
-	if err := dec.Decode(&value); err != nil || len(bytes.TrimSpace(raw[dec.InputOffset():])) != 0 {
+	value, err := lua.DecodeJSONObject(raw)
+	if err != nil {
 		return nil, errCraftState
 	}
 	v, _ := jsonInt(value["v"])
@@ -175,7 +173,7 @@ func checkRow(value any, complete bool, dictionary []recipe) ([2]string, bool) {
 	if bookAt == 0 {
 		return key, bookHash == "" && (refs == "" || refs == "-")
 	}
-	if !validTime(bookAt) || bookAt <= removedAt || !hashText.MatchString(bookHash) {
+	if !validTime(bookAt) || bookAt <= removedAt || !ascii.LowerHex(bookHash, 8) {
 		return key, false
 	}
 	if refs == "-" {

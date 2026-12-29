@@ -6,18 +6,17 @@
 package ledgerdata
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
 
@@ -41,12 +40,6 @@ const (
 
 var (
 	errReply = errors.New("invalid loot lists reply")
-
-	revisionPattern = regexp.MustCompile(`^l1-[0-9a-f]{64}$`)
-	creditPattern   = regexp.MustCompile(`^(0|[+-][0-9]+(/[0-9]+)?)$`)
-	// The top level of the file has two spaces of indent, and no text can hold a line break.
-	revisionLine    = regexp.MustCompile(`(?m)^  \["revision"\] = "(l1-[0-9a-f]{64})",$`)
-	generatedAtLine = regexp.MustCompile(`(?m)^  \["generated_at"\] = ([0-9]{1,12}),$`)
 
 	ledgerNames = []string{"ordinary", "prized", "offspec"}
 	kinds       = map[string]bool{"need": true, "offspec": true, "prized": true, "assigned": true, "chain": true, "free": true}
@@ -142,7 +135,7 @@ func (c *checker) optional(value *string, maxBytes int) bool {
 
 // credit accepts an exact fraction of any length up to 80 characters. The sum of many 1/n grows past 9 digits.
 func credit(value string) bool {
-	return len(value) <= 80 && creditPattern.MatchString(value)
+	return len(value) <= 80 && ascii.Credit(value)
 }
 
 func inSet(value *string, set map[string]bool) bool {
@@ -155,7 +148,7 @@ func finite(value float64) bool {
 
 // The byte limits are twice the character limits of the server, because "|" can double.
 func (c *checker) valid(r *reply) bool {
-	if r.Schema != 1 || !revisionPattern.MatchString(r.Revision) || !c.optional(r.You, 64) || r.Awards == nil || len(r.Awards) > maxAwards ||
+	if r.Schema != 1 || !ascii.PrefixedLowerHex(r.Revision, "l1-", 64) || !c.optional(r.You, 64) || r.Awards == nil || len(r.Awards) > maxAwards ||
 		r.PrizedItems < 0 || r.PrizedItems > 100_000 || r.AwardsTotal < len(r.Awards) || r.AwardsTotal > 10_000_000 || len(r.Ledgers) != len(ledgerNames) {
 		return false
 	}
@@ -266,12 +259,8 @@ func parse(raw []byte) (reply, error) {
 		return reply{}, errReply
 	}
 	var r reply
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if err := decoder.Decode(&r); err != nil {
+	if err := json.Unmarshal(raw, &r); err != nil {
 		return reply{}, fmt.Errorf("%w: %v", errReply, err)
-	}
-	if decoder.More() {
-		return reply{}, errReply
 	}
 	var c checker
 	if !c.valid(&r) {
@@ -284,6 +273,227 @@ func parse(raw []byte) (reply, error) {
 func Validate(raw []byte) error {
 	_, err := parse(raw)
 	return err
+}
+
+func jsonInt64(v any) (int64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		n, err := strconv.ParseInt(string(x), 10, 64)
+		return n, err == nil
+	case int64:
+		return x, true
+	case int:
+		return int64(x), true
+	}
+	return 0, false
+}
+
+func jsonFloat64(v any) (float64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		f, err := strconv.ParseFloat(string(x), 64)
+		return f, err == nil
+	case float64:
+		return x, true
+	case int64:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	}
+	return 0, false
+}
+
+func optStr(m map[string]any, key string) (string, bool, bool) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return "", false, true
+	}
+	s, isStr := v.(string)
+	return s, true, isStr
+}
+
+func (c *checker) checkStr(s string, maxBytes int) bool {
+	c.strings++
+	if c.strings > maxStrings || len(s) > maxBytes {
+		return false
+	}
+	return !lua.HasLonePipe(s)
+}
+
+func (c *checker) checkOptStr(m map[string]any, key string, maxBytes int) bool {
+	s, present, ok := optStr(m, key)
+	if !ok {
+		return false
+	}
+	if !present {
+		return true
+	}
+	return c.checkStr(s, maxBytes)
+}
+
+func (c *checker) checkFieldStr(m map[string]any, key string, maxBytes int, nonEmpty bool) bool {
+	s, _, ok := optStr(m, key)
+	if !ok || (nonEmpty && s == "") {
+		return false
+	}
+	return c.checkStr(s, maxBytes)
+}
+
+func optInt64(m map[string]any, key string) (int64, bool, bool) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0, false, true
+	}
+	n, isInt := jsonInt64(v)
+	return n, true, isInt
+}
+
+// ValidateValue checks a decoded JSON object against the ledger contract without re-decoding raw bytes.
+func ValidateValue(value map[string]any) error {
+	var c checker
+	schema, _, ok := optInt64(value, "schema")
+	if !ok || schema != 1 {
+		return errReply
+	}
+	rev, _, ok := optStr(value, "revision")
+	if !ok || !ascii.PrefixedLowerHex(rev, "l1-", 64) {
+		return errReply
+	}
+	if !c.checkOptStr(value, "you", 64) {
+		return errReply
+	}
+	awards, ok := value["awards"].([]any)
+	if !ok || awards == nil || len(awards) > maxAwards {
+		return errReply
+	}
+	prizedItems, _, ok := optInt64(value, "prized_items")
+	if !ok || prizedItems < 0 || prizedItems > 100_000 {
+		return errReply
+	}
+	awardsTotal, _, ok := optInt64(value, "awards_total")
+	if !ok || awardsTotal < int64(len(awards)) || awardsTotal > 10_000_000 {
+		return errReply
+	}
+	ledgers, ok := value["ledgers"].(map[string]any)
+	if !ok || len(ledgers) != len(ledgerNames) {
+		return errReply
+	}
+	if seasonVal, present := value["season"]; present && seasonVal != nil {
+		seasonObj, ok := seasonVal.(map[string]any)
+		if !ok {
+			return errReply
+		}
+		if !c.checkFieldStr(seasonObj, "name", 320, true) {
+			return errReply
+		}
+	}
+	for _, ledger := range ledgerNames {
+		rawRows, found := ledgers[ledger]
+		if !found {
+			return errReply
+		}
+		rows, ok := rawRows.([]any)
+		if !ok || rows == nil || len(rows) > maxRows {
+			return errReply
+		}
+		for _, itemVal := range rows {
+			item, ok := itemVal.(map[string]any)
+			if !ok {
+				return errReply
+			}
+			if !c.checkFieldStr(item, "member_id", 64, true) || !c.checkFieldStr(item, "name", 160, true) ||
+				!c.checkFieldStr(item, "display_name", 320, false) || !c.checkOptStr(item, "class", 40) {
+				return errReply
+			}
+			pos, _, posOK := optInt64(item, "position")
+			turn, _, turnOK := optInt64(item, "turn")
+			wins, winsPresent, winsOK := optInt64(item, "wins")
+			cred, _, credOK := optStr(item, "credit")
+			credDecVal, credDecPresent := item["credit_dec"]
+			credDec, credDecOK := jsonFloat64(credDecVal)
+			_, qualOK := item["qualified"].(bool)
+			_, newOK := item["new"].(bool)
+			if !posOK || pos < 1 || pos > maxRows || !turnOK || turn < 1 || turn > maxRows ||
+				!winsPresent || !winsOK || wins < 0 || wins > 100_000 ||
+				!credOK || !credit(cred) || !credDecPresent || !credDecOK || !finite(credDec) || !qualOK || !newOK {
+				return errReply
+			}
+		}
+	}
+	for _, awardVal := range awards {
+		a, ok := awardVal.(map[string]any)
+		if !ok {
+			return errReply
+		}
+		id, _, idOK := optInt64(a, "id")
+		at, _, atOK := optInt64(a, "at")
+		if !idOK || id <= 0 || id > maxExact || !atOK || at < 0 || at > maxExact ||
+			!c.checkFieldStr(a, "raid", 640, false) || !c.checkFieldStr(a, "boss", 320, false) ||
+			!c.checkFieldStr(a, "item_name", 640, true) {
+			return errReply
+		}
+		if itemID, present, ok := optInt64(a, "item_id"); !ok || (present && (itemID < 0 || itemID > maxExact)) {
+			return errReply
+		}
+		if quality, present, ok := optInt64(a, "quality"); !ok || (present && (quality < 0 || quality > 7)) {
+			return errReply
+		}
+		if !c.checkOptStr(a, "winner_id", 64) || !c.checkFieldStr(a, "winner", 160, false) || !c.checkOptStr(a, "winner_class", 40) {
+			return errReply
+		}
+		kind, _, kindOK := optStr(a, "kind")
+		if !kindOK || !kinds[kind] {
+			return errReply
+		}
+		if ledger, present, ok := optStr(a, "ledger"); !ok || (present && !ledgerSet[ledger]) {
+			return errReply
+		}
+		if group, present, ok := optStr(a, "group"); !ok || (present && !groups[group]) {
+			return errReply
+		}
+		n, _, nOK := optInt64(a, "n")
+		if !nOK || n < 0 || n > 1000 {
+			return errReply
+		}
+		if change, present, ok := optStr(a, "change"); !ok || (present && !credit(change)) {
+			return errReply
+		}
+		if cdVal, present := a["change_dec"]; present && cdVal != nil {
+			cd, ok := jsonFloat64(cdVal)
+			if !ok || !finite(cd) {
+				return errReply
+			}
+		}
+		if !c.checkFieldStr(a, "reason", 1200, false) {
+			return errReply
+		}
+		claimants, ok := a["claimants"].([]any)
+		if !ok || claimants == nil || len(claimants) > maxClaimants {
+			return errReply
+		}
+		for _, clVal := range claimants {
+			k, ok := clVal.(map[string]any)
+			if !ok {
+				return errReply
+			}
+			claim, _, claimOK := optStr(k, "claim")
+			_, inGroupOK := k["in_group"].(bool)
+			if !c.checkFieldStr(k, "member_id", 64, false) || !c.checkFieldStr(k, "name", 160, false) ||
+				!claimOK || !claims[claim] || !inGroupOK {
+				return errReply
+			}
+			if cb, present, ok := optStr(k, "credit_before"); !ok || (present && !credit(cb)) {
+				return errReply
+			}
+			if tb, present, ok := optInt64(k, "turn_before"); !ok || (present && (tb < 0 || tb > 1_000_000)) {
+				return errReply
+			}
+			if !c.checkFieldStr(k, "reason", 1200, false) {
+				return errReply
+			}
+		}
+	}
+	return nil
 }
 
 // Render checks the reply of the server and returns the revision and the text of LedgerData.lua. generated_at is
@@ -305,20 +515,24 @@ func Render(raw []byte, now time.Time) (revision string, file []byte, err error)
 
 // FileRevision is the revision that a written LedgerData.lua holds, or "" when it holds none.
 func FileRevision(file []byte) string {
-	match := revisionLine.FindSubmatch(file)
+	match := ascii.LineField(file, `  ["revision"] = "`, `",`, func(b []byte) bool {
+		return ascii.PrefixedLowerHex(string(b), "l1-", 64)
+	})
 	if match == nil {
 		return ""
 	}
-	return string(match[1])
+	return string(match)
 }
 
 // FileGeneratedAt is the time stamp of a written LedgerData.lua, or the zero time when it holds none.
 func FileGeneratedAt(file []byte) time.Time {
-	match := generatedAtLine.FindSubmatch(file)
+	match := ascii.LineField(file, `  ["generated_at"] = `, `,`, func(b []byte) bool {
+		return ascii.DigitsBytes(b, 1, 12)
+	})
 	if match == nil {
 		return time.Time{}
 	}
-	seconds, err := strconv.ParseInt(string(match[1]), 10, 64)
+	seconds, err := strconv.ParseInt(string(match), 10, 64)
 	if err != nil {
 		return time.Time{}
 	}

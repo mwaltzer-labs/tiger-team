@@ -4,19 +4,17 @@ package membercraft
 import (
 	"encoding/json"
 	"errors"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"tigerteam.gg/qm-uploader/internal/api"
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
 
 const guildName = "Tiger Team"
 
 var (
-	installID   = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,128}$`)
-	hashText    = regexp.MustCompile(`^[0-9a-f]{8}$`)
 	professions = map[string]bool{
 		"alchemy": true, "blacksmithing": true, "enchanting": true, "engineering": true,
 		"herbalism": true, "leatherworking": true, "mining": true, "skinning": true, "tailoring": true,
@@ -203,7 +201,7 @@ func Read(src []byte) (Source, error) {
 // Decode reads the source from the fields of TigerQuartermasterDB that lua.Root indexed.
 func Decode(root map[any]lua.Span) (Source, error) {
 	id, _ := root["install_id"].String()
-	if !installID.MatchString(id) {
+	if !ascii.Token(id, 16, 128, false) {
 		return Source{}, errors.New("the saved addon data has no valid install ID")
 	}
 	out := Source{InstallID: id}
@@ -297,7 +295,7 @@ func decodeObservation(owner, profession, op string, fields map[any]lua.Span, re
 	savedProfession, _ := fields["profession"].String()
 	savedOp, _ := fields["op"].String()
 	if !professions[profession] || savedProfession != profession || savedOp != op ||
-		!validText(character, 48) || fold(character) != owner || !validTime(at) || !hashText.MatchString(hash) {
+		!validText(character, 48) || fold(character) != owner || !validTime(at) || !ascii.LowerHex(hash, 8) {
 		return Observation{}, false
 	}
 

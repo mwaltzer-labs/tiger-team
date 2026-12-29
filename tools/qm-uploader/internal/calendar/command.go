@@ -11,12 +11,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
 
@@ -35,7 +35,7 @@ const (
 )
 
 // ValidCommandID reports whether id is a command id that the contract and the game file can carry.
-func ValidCommandID(id string) bool { return commandID.MatchString(id) }
+func ValidCommandID(id string) bool { return ascii.Token(id, 8, 120, true) }
 
 // Op is one kind of command.
 type Op string
@@ -51,12 +51,7 @@ const (
 	OpCancel     Op = "cancel"
 )
 
-var (
-	commandID = regexp.MustCompile(`^[A-Za-z0-9:_-]{8,120}$`)
-	eventID   = regexp.MustCompile(`^[a-f0-9]{16}$`)
-	bindingID = regexp.MustCompile(`^[a-f0-9]{32}$`)
-	clock     = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
-)
+func isEventID(id string) bool { return ascii.LowerHex(id, 16) }
 
 type kind int
 
@@ -208,7 +203,7 @@ func Decode(root map[any]lua.Span) (Outbox, error) {
 	if v, _ := table["v"].Integer(); v != Version {
 		return out, nil
 	}
-	if id, ok := table["binding_id"].String(); ok && bindingID.MatchString(id) {
+	if id, ok := table["binding_id"].String(); ok && ascii.LowerHex(id, 32) {
 		out.BindingID = id
 	}
 	queue := table["queue"]
@@ -244,7 +239,7 @@ func readCommand(fields map[any]lua.Span) Command {
 	command.ID, _ = fields["id"].String()
 	op, _ := fields["op"].String()
 	command.Op = Op(op)
-	if !commandID.MatchString(command.ID) {
+	if !ValidCommandID(command.ID) {
 		command.Problem = "invalid_command_id"
 		return command
 	}
@@ -306,7 +301,7 @@ func (f field) read(span lua.Span) (any, bool) {
 	switch f.kind {
 	case kindEvent:
 		value, ok := span.String()
-		return value, ok && eventID.MatchString(value)
+		return value, ok && isEventID(value)
 	case kindVersion:
 		value, ok := span.Integer()
 		return value, ok && value >= 1 && value <= 1<<31
@@ -327,7 +322,7 @@ func (f field) read(span lua.Span) (any, bool) {
 		return value, err == nil && len(value) == len(time.DateOnly)
 	case kindClock:
 		value, ok := span.String()
-		return value, ok && clock.MatchString(value)
+		return value, ok && ascii.Clock(value)
 	case kindEnum:
 		value, ok := span.String()
 		if slices.Contains(f.values, value) {

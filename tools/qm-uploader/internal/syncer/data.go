@@ -1,10 +1,10 @@
 package syncer
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/lua"
@@ -25,12 +25,8 @@ func RenderData(state json.RawMessage, synced map[string]int64) ([]byte, error) 
 }
 
 func renderOfficerData(state json.RawMessage, local config.State) ([]byte, error) {
-	dec := json.NewDecoder(bytes.NewReader(state))
-	dec.UseNumber()
-
-	var value any
-
-	if err := dec.Decode(&value); err != nil {
+	value, err := lua.DecodeJSON(state)
+	if err != nil {
 		return nil, fmt.Errorf("the state is not valid JSON: %w", err)
 	}
 
@@ -40,10 +36,10 @@ func renderOfficerData(state json.RawMessage, local config.State) ([]byte, error
 		return nil, errors.New("the state is not an object")
 	}
 
-	acked := map[string]any{}
+	acked := make(map[string]any, len(local.Acked))
 
 	for install, seq := range local.Acked {
-		acked[install] = json.Number(fmt.Sprint(seq))
+		acked[install] = json.Number(strconv.FormatInt(seq, 10))
 	}
 
 	if fromServer, ok := obj["acked"].(map[string]any); ok {

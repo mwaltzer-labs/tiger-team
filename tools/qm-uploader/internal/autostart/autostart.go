@@ -4,16 +4,23 @@ package autostart
 import (
 	"errors"
 	"fmt"
-	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"tigerteam.gg/qm-uploader/internal/config"
 	"time"
 
+	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/winlnk"
 	"tigerteam.gg/qm-uploader/internal/winpaths"
+)
+
+var xmlEscaper = strings.NewReplacer(
+	"&", "&amp;",
+	"<", "&lt;",
+	">", "&gt;",
+	`"`, "&#34;",
+	"'", "&#39;",
 )
 
 const (
@@ -148,7 +155,7 @@ func (t Target) plist(exe string) string {
 <dict>
   <key>Label</key><string>` + t.plistID() + `</string>
   <key>ProgramArguments</key>
-  <array><string>` + html.EscapeString(exe) + `</string><string>run</string><string>--background</string></array>
+  <array><string>` + xmlEscaper.Replace(exe) + `</string><string>run</string><string>--background</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>AbandonProcessGroup</key><true/>

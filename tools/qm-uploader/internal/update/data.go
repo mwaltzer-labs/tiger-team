@@ -65,8 +65,13 @@ func WriteAddonDataUnless(addonDir, name string, data []byte, skip func(old []by
 	if err := checkFile(target); err != nil {
 		return false, err
 	}
-	if old, err := os.ReadFile(target); err == nil && (bytes.Equal(old, data) || (skip != nil && skip(old))) {
+	if config.FileMatches(target, data) {
 		return false, nil
+	}
+	if skip != nil {
+		if old, err := os.ReadFile(target); err == nil && (bytes.Equal(old, data) || skip(old)) {
+			return false, nil
+		}
 	}
 	if err := config.WriteFileAtomic(target, data, 0o644); err != nil {
 		return false, err

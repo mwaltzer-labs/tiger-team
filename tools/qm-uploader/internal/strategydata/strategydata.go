@@ -10,10 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
+	"strconv"
 	"time"
 	"unicode/utf8"
 
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
 
@@ -28,11 +29,8 @@ const (
 var (
 	errReply = errors.New("invalid strategy reply")
 
-	revisionPattern = regexp.MustCompile(`^s1-[0-9a-f]{64}$`)
-	nightKeys       = map[string]bool{"wednesday": true, "sunday": true}
-	schools         = map[string]bool{"fire": true, "frost": true, "nature": true, "shadow": true, "arcane": true}
-	// generatedLine is the only line of the file that changes when the strategies do not.
-	generatedLine = regexp.MustCompile(`(?m)^  \["generated_at"\] = \d+,\n`)
+	nightKeys = map[string]bool{"wednesday": true, "sunday": true}
+	schools   = map[string]bool{"fire": true, "frost": true, "nature": true, "shadow": true, "arcane": true}
 )
 
 type night struct {
@@ -142,7 +140,7 @@ func (c *checker) optional(value *string, maxBytes int) bool {
 
 // The byte limits are twice the character limits of the server, because "|" can double.
 func (c *checker) valid(r *reply) bool {
-	if r.Schema != 1 || !revisionPattern.MatchString(r.Revision) || r.Nights == nil || r.MyNights == nil || r.Strategies == nil ||
+	if r.Schema != 1 || !ascii.PrefixedLowerHex(r.Revision, "s1-", 64) || r.Nights == nil || r.MyNights == nil || r.Strategies == nil ||
 		len(r.Nights) > 2 || len(r.MyNights) > 2 || len(r.Strategies) > 100 {
 		return false
 	}
@@ -250,12 +248,8 @@ func (r *reply) value(generatedAt int64) map[string]any {
 
 func parse(raw []byte) (reply, error) {
 	var r reply
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if err := decoder.Decode(&r); err != nil {
+	if err := json.Unmarshal(raw, &r); err != nil {
 		return reply{}, fmt.Errorf("%w: %v", errReply, err)
-	}
-	if decoder.More() {
-		return reply{}, errReply
 	}
 	var c checker
 	if !c.valid(&r) {
@@ -268,6 +262,210 @@ func parse(raw []byte) (reply, error) {
 func Validate(raw []byte) error {
 	_, err := parse(raw)
 	return err
+}
+
+func jsonInt64(v any) (int64, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		n, err := strconv.ParseInt(string(x), 10, 64)
+		return n, err == nil
+	case int64:
+		return x, true
+	case int:
+		return int64(x), true
+	}
+	return 0, false
+}
+
+func optStr(m map[string]any, key string) (string, bool, bool) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return "", false, true
+	}
+	s, isStr := v.(string)
+	return s, true, isStr
+}
+
+func optInt64(m map[string]any, key string) (int64, bool, bool) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0, false, true
+	}
+	n, isInt := jsonInt64(v)
+	return n, true, isInt
+}
+
+func (c *checker) checkList(v any, maxItems, maxBytes int) ([]any, bool) {
+	items, ok := v.([]any)
+	if !ok || items == nil || len(items) > maxItems {
+		return nil, false
+	}
+	for _, elem := range items {
+		s, isStr := elem.(string)
+		if !isStr || !c.text(s, maxBytes) {
+			return nil, false
+		}
+	}
+	return items, true
+}
+
+func (c *checker) checkOptStr(m map[string]any, key string, maxBytes int) bool {
+	s, present, ok := optStr(m, key)
+	if !ok {
+		return false
+	}
+	if !present {
+		return true
+	}
+	return c.text(s, maxBytes)
+}
+
+func (c *checker) checkFieldStr(m map[string]any, key string, maxBytes int, nonEmpty bool) bool {
+	s, _, ok := optStr(m, key)
+	if !ok || (nonEmpty && s == "") {
+		return false
+	}
+	return c.text(s, maxBytes)
+}
+
+// ValidateValue checks a decoded JSON object against the strategy contract without re-decoding raw bytes.
+func ValidateValue(value map[string]any) error {
+	var c checker
+	schema, _, ok := optInt64(value, "schema")
+	if !ok || schema != 1 {
+		return errReply
+	}
+	rev, _, ok := optStr(value, "revision")
+	if !ok || !ascii.PrefixedLowerHex(rev, "s1-", 64) {
+		return errReply
+	}
+	nights, ok := value["nights"].([]any)
+	if !ok || nights == nil || len(nights) > 2 {
+		return errReply
+	}
+	myNights, ok := value["my_nights"].([]any)
+	if !ok || myNights == nil || len(myNights) > 2 {
+		return errReply
+	}
+	strategies, ok := value["strategies"].([]any)
+	if !ok || strategies == nil || len(strategies) > 100 {
+		return errReply
+	}
+	for _, nv := range nights {
+		n, ok := nv.(map[string]any)
+		if !ok {
+			return errReply
+		}
+		key, _, keyOK := optStr(n, "key")
+		if !keyOK || !nightKeys[key] || !c.checkFieldStr(n, "label", 160, false) {
+			return errReply
+		}
+	}
+	for _, mv := range myNights {
+		key, ok := mv.(string)
+		if !ok || !nightKeys[key] {
+			return errReply
+		}
+	}
+	for _, sv := range strategies {
+		s, ok := sv.(map[string]any)
+		if !ok {
+			return errReply
+		}
+		id, _, idOK := optInt64(s, "id")
+		nightKey, _, nightOK := optStr(s, "night")
+		if !idOK || id <= 0 || !nightOK || !nightKeys[nightKey] ||
+			!c.checkFieldStr(s, "boss", 640, true) || !c.checkFieldStr(s, "boss_key", 640, true) ||
+			!c.checkOptStr(s, "summary", 1600) || !c.checkFieldStr(s, "confirmed_at", 64, false) {
+			return errReply
+		}
+		phases, ok := s["phases"].([]any)
+		if !ok || phases == nil || len(phases) > 8 {
+			return errReply
+		}
+		cooldowns, ok := s["cooldowns"].([]any)
+		if !ok || cooldowns == nil || len(cooldowns) > 40 {
+			return errReply
+		}
+		for _, pv := range phases {
+			p, ok := pv.(map[string]any)
+			if !ok {
+				return errReply
+			}
+			if !c.checkFieldStr(p, "name", 240, false) {
+				return errReply
+			}
+			if _, ok := c.checkList(p["lines"], 12, 800); !ok {
+				return errReply
+			}
+		}
+		for _, dv := range cooldowns {
+			d, ok := dv.(map[string]any)
+			if !ok {
+				return errReply
+			}
+			if !c.checkFieldStr(d, "when", 240, false) || !c.checkFieldStr(d, "player", 96, false) ||
+				!c.checkFieldStr(d, "ability", 240, false) || !c.checkOptStr(d, "note", 480) {
+				return errReply
+			}
+		}
+		check, ok := s["pull_check"].(map[string]any)
+		if !ok {
+			return errReply
+		}
+		if _, ok := c.checkList(check["buffs"], 20, 320); !ok {
+			return errReply
+		}
+		consumables, ok := c.checkList(check["consumables"], 20, 320)
+		if !ok {
+			return errReply
+		}
+		resistances, ok := check["resistances"].([]any)
+		if !ok || resistances == nil || len(resistances) > len(schools) {
+			return errReply
+		}
+		if rawIDs, present := check["consumable_ids"]; present && rawIDs != nil {
+			ids, ok := rawIDs.([]any)
+			if !ok || len(ids) > len(consumables) {
+				return errReply
+			}
+			if len(ids) > 0 {
+				known := make(map[string]bool, len(consumables))
+				for _, cv := range consumables {
+					known[cv.(string)] = true
+				}
+				for _, iv := range ids {
+					row, ok := iv.(map[string]any)
+					if !ok {
+						return errReply
+					}
+					name, _, nameOK := optStr(row, "name")
+					itemID, itemPresent, itemOK := optInt64(row, "item_id")
+					auraID, auraPresent, auraOK := optInt64(row, "aura_spell_id")
+					if !nameOK || !known[name] || !itemPresent || !itemOK || itemID < 1 || itemID > math.MaxInt32 ||
+						!auraOK || (auraPresent && (auraID < 1 || auraID > math.MaxInt32)) {
+						return errReply
+					}
+					delete(known, name)
+				}
+			}
+		}
+		for _, rv := range resistances {
+			item, ok := rv.(map[string]any)
+			if !ok {
+				return errReply
+			}
+			school, _, schoolOK := optStr(item, "school")
+			minRes, _, minOK := optInt64(item, "min")
+			if !schoolOK || !schools[school] || !minOK || minRes < 1 || minRes > 500 {
+				return errReply
+			}
+		}
+		if dur, present, ok := optInt64(check, "min_durability_pct"); !ok || (present && (dur < 1 || dur > 100)) {
+			return errReply
+		}
+	}
+	return nil
 }
 
 // Render checks the reply of the server and returns the text of StrategyData.lua.
@@ -286,8 +484,51 @@ func Render(raw []byte, now time.Time) ([]byte, error) {
 	return file, nil
 }
 
+func skipGeneratedLines(s []byte, i int) int {
+	const prefix = `  ["generated_at"] = `
+	for i < len(s) {
+		rem := s[i:]
+		if len(rem) < len(prefix)+3 || string(rem[:len(prefix)]) != prefix {
+			break
+		}
+		j := len(prefix)
+		for j < len(rem) && rem[j] >= '0' && rem[j] <= '9' {
+			j++
+		}
+		if j == len(prefix) || j+1 >= len(rem) || rem[j] != ',' || rem[j+1] != '\n' {
+			break
+		}
+		i += j + 2
+	}
+	return i
+}
+
 // SameStrategies reports whether two written files hold the same data. Only the download time may differ, so a file that
 // an older installer wrote without the consumable IDs does not pass for the current one.
 func SameStrategies(a, b []byte) bool {
-	return bytes.Equal(generatedLine.ReplaceAll(a, nil), generatedLine.ReplaceAll(b, nil))
+	ia, ib := 0, 0
+	for {
+		ia = skipGeneratedLines(a, ia)
+		ib = skipGeneratedLines(b, ib)
+		if ia == len(a) || ib == len(b) {
+			return ia == len(a) && ib == len(b)
+		}
+		na := bytes.IndexByte(a[ia:], '\n')
+		nb := bytes.IndexByte(b[ib:], '\n')
+		var endA, endB int
+		if na < 0 {
+			endA = len(a)
+		} else {
+			endA = ia + na + 1
+		}
+		if nb < 0 {
+			endB = len(b)
+		} else {
+			endB = ib + nb + 1
+		}
+		if !bytes.Equal(a[ia:endA], b[ib:endB]) {
+			return false
+		}
+		ia, ib = endA, endB
+	}
 }

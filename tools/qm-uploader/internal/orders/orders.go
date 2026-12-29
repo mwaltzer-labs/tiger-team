@@ -13,12 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
 
@@ -70,23 +70,18 @@ const (
 // Lists are the reads of one snapshot, in order.
 var Lists = []List{ListAvailable, ListMine, ListRequested}
 
-var (
-	installID  = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,128}$`)
-	commandID  = regexp.MustCompile(`^[A-Za-z0-9:_-]{8,120}$`)
-	requestKey = regexp.MustCompile(`^[A-Za-z0-9:_-]{8,120}$`)
-	orderID    = regexp.MustCompile(`^wo_[a-f0-9]{32}$`)
-	snowflake  = regexp.MustCompile(`^\d{17,20}$`)
-	profession = regexp.MustCompile(`^[a-z_]{1,64}$`)
-)
-
 // ValidInstallID reports whether id is the install ID of a save.
-func ValidInstallID(id string) bool { return installID.MatchString(id) }
+func ValidInstallID(id string) bool { return ascii.Token(id, 16, 128, false) }
 
 // ValidCommandID reports whether id is the local id of a queued command.
-func ValidCommandID(id string) bool { return commandID.MatchString(id) }
+func ValidCommandID(id string) bool { return ascii.Token(id, 8, 120, true) }
 
 // ValidOrderID reports whether id is an order ID of the server.
-func ValidOrderID(id string) bool { return orderID.MatchString(id) }
+func ValidOrderID(id string) bool { return ascii.PrefixedLowerHex(id, "wo_", 32) }
+
+func validRequestKey(s string) bool { return ascii.Token(s, 8, 120, true) }
+func validSnowflake(s string) bool  { return ascii.Digits(s, 17, 20) }
+func validProfession(s string) bool { return ascii.LowerSnake(s, 1, 64, false) }
 
 // Command is one queued request of a member.
 type Command struct {
@@ -134,9 +129,9 @@ func (c Command) CreateBody() (CreateBody, bool) {
 // receipt belongs to the command that it queued under an id.
 func (c Command) Subject() string {
 	switch {
-	case c.Op == OpCreate && requestKey.MatchString(c.RequestKey):
+	case c.Op == OpCreate && validRequestKey(c.RequestKey):
 		return c.RequestKey + ":" + c.contentHash()
-	case c.Op != OpCreate && orderID.MatchString(c.OrderID):
+	case c.Op != OpCreate && ValidOrderID(c.OrderID):
 		return c.OrderID
 	}
 	return ""
@@ -206,7 +201,7 @@ func Read(src []byte) (Outbox, error) {
 // a caller that decodes several parts of one save walks the file once.
 func Decode(root map[any]lua.Span) (Outbox, error) {
 	id, _ := root["install_id"].String()
-	if !installID.MatchString(id) {
+	if !ValidInstallID(id) {
 		return Outbox{}, errors.New("the saved addon data has no valid install ID")
 	}
 	out := Outbox{InstallID: id, Identity: readIdentity(root["identity"].Fields())}
@@ -350,7 +345,7 @@ func readCommand(fields map[any]lua.Span) Command {
 
 // problem names the reason a command cannot be sent, or "" when it can.
 func problem(c Command) string {
-	if !commandID.MatchString(c.ID) {
+	if !ValidCommandID(c.ID) {
 		return "invalid_command_id"
 	}
 	if c.malformed != "" {
@@ -358,7 +353,7 @@ func problem(c Command) string {
 	}
 	switch c.Op {
 	case OpCreate:
-		if !requestKey.MatchString(c.RequestKey) {
+		if !validRequestKey(c.RequestKey) {
 			return "invalid_request_key"
 		}
 		if !plain(c.Recipe, MaxRecipe) || strings.TrimSpace(c.Recipe) == "" {
@@ -370,14 +365,14 @@ func problem(c Command) string {
 		if !materials[c.Materials] {
 			return "invalid_materials"
 		}
-		if c.TargetMemberID != "" && !snowflake.MatchString(c.TargetMemberID) {
+		if c.TargetMemberID != "" && !validSnowflake(c.TargetMemberID) {
 			return "invalid_target"
 		}
 		if !plain(c.Note, MaxNote) {
 			return "invalid_note"
 		}
 	case OpClaim, OpReady, OpComplete, OpCancel, OpRelease:
-		if !orderID.MatchString(c.OrderID) {
+		if !ValidOrderID(c.OrderID) {
 			return "invalid_order_id"
 		}
 	default:
@@ -458,17 +453,17 @@ var states = map[string]bool{
 // Validate checks one order of a server reply at the boundary.
 func (o Order) Validate() error {
 	switch {
-	case !orderID.MatchString(o.ID):
+	case !ValidOrderID(o.ID):
 		return fmt.Errorf("the order id %q is not valid", o.ID)
 	case !states[o.State]:
 		return fmt.Errorf("the order state %q is not valid", o.State)
-	case !snowflake.MatchString(o.RequesterID):
+	case !validSnowflake(o.RequesterID):
 		return errors.New("the order has no valid requester")
-	case o.TargetMemberID != nil && !snowflake.MatchString(*o.TargetMemberID):
+	case o.TargetMemberID != nil && !validSnowflake(*o.TargetMemberID):
 		return errors.New("the order has a target that is not valid")
-	case o.CrafterID != nil && !snowflake.MatchString(*o.CrafterID):
+	case o.CrafterID != nil && !validSnowflake(*o.CrafterID):
 		return errors.New("the order has a crafter that is not valid")
-	case !profession.MatchString(o.Profession):
+	case !validProfession(o.Profession):
 		return errors.New("the order has no valid profession")
 	case !plain(o.RecipeKey, 256) || o.RecipeKey == "":
 		return errors.New("the order has no valid recipe key")
@@ -523,7 +518,7 @@ func (r Recipe) Ref() string { return r.Profession + ":" + r.RecipeKey }
 
 // Validate checks one candidate of a server reply at the boundary.
 func (r Recipe) Validate() error {
-	if !profession.MatchString(r.Profession) || !plain(r.RecipeKey, 256) || r.RecipeKey == "" ||
+	if !validProfession(r.Profession) || !plain(r.RecipeKey, 256) || r.RecipeKey == "" ||
 		!plain(r.RecipeName, MaxRecipe) || r.RecipeName == "" {
 		return errors.New("the recipe candidate is not valid")
 	}

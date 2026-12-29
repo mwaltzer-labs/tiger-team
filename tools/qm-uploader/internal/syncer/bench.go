@@ -7,16 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"time"
 
 	"tigerteam.gg/qm-uploader/internal/api"
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/calendar"
 	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
-
-var benchID = regexp.MustCompile("^[A-Za-z0-9_-]{1,80}$")
 
 type benchSpan struct {
 	ID        string `json:"command_id"`
@@ -26,36 +24,28 @@ type benchSpan struct {
 	To        int64  `json:"to_minute"`
 }
 
-func benchQueue(db *lua.Table) []benchSpan {
-	value, _ := db.Get("bench")
-	box, ok := value.(*lua.Table)
-	if !ok {
+func benchQueue(span lua.Span) []benchSpan {
+	box := span.Fields()
+	if len(box) == 0 {
 		return nil
 	}
-	version, _ := box.Get("v")
-	value, _ = box.Get("queue")
-	queue, ok := value.(*lua.Table)
-	if version != lua.Number("1") || !ok || len(queue.Entries) > calendar.MaxQueue {
+	version, _ := box["v"].Integer()
+	queue := box["queue"].Fields()
+	if version != 1 || len(queue) == 0 || len(queue) > calendar.MaxQueue {
 		return nil
 	}
 	var spans []benchSpan
 	seen := map[string]bool{}
-	for _, value := range queue.List() {
-		row, ok := value.(*lua.Table)
-		if !ok {
+	for _, entry := range lua.SortedEntries(queue) {
+		row := entry.Fields()
+		if len(row) == 0 {
 			continue
 		}
-		text := func(k string) string {
-			v, _ := row.Get(k)
-			s, _ := v.(string)
-			return s
-		}
-		id, name := text("command_id"), text("character_name")
-		start, _ := row.Get("from_minute")
-		end, _ := row.Get("to_minute")
-		from, startOK := toInt(start)
-		to, endOK := toInt(end)
-		if !benchID.MatchString(id) || !lua.RaidName(name) || !startOK || !endOK || from < 0 || from >= to || to > 600 {
+		id, _ := row["command_id"].String()
+		name, _ := row["character_name"].String()
+		from, startOK := row["from_minute"].Integer()
+		to, endOK := row["to_minute"].Integer()
+		if !ascii.Token(id, 1, 80, false) || !lua.RaidName(name) || !startOK || !endOK || from < 0 || from >= to || to > 600 {
 			continue
 		}
 		if seen[id] {
@@ -63,8 +53,8 @@ func benchQueue(db *lua.Table) []benchSpan {
 		}
 		seen[id] = true
 		span := benchSpan{ID: id, Character: name, From: from, To: to}
-		if raw, present := row.Get("raid_id"); present {
-			raid, ok := toInt(raw)
+		if raw := row["raid_id"]; !raw.IsNil() {
+			raid, ok := raw.Integer()
 			if !ok || raid < 1 || raid > calendar.MaxSeq {
 				continue
 			}

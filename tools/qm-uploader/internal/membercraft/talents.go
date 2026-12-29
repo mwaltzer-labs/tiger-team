@@ -4,9 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
@@ -18,13 +19,31 @@ const (
 	maxTalentRows   = 64
 )
 
-var (
-	talentClasses = map[string]bool{
-		"warrior": true, "paladin": true, "hunter": true, "rogue": true, "priest": true,
-		"shaman": true, "mage": true, "warlock": true, "druid": true,
+var talentClasses = map[string]bool{
+	"warrior": true, "paladin": true, "hunter": true, "rogue": true, "priest": true,
+	"shaman": true, "mage": true, "warlock": true, "druid": true,
+}
+
+func validTalentName(s string) bool {
+	if s == "" || !utf8.ValidString(s) {
+		return false
 	}
-	talentName = regexp.MustCompile(`^[\p{L}\p{M}][\p{L}\p{M} '\-]{0,31}$`)
-)
+	count := 0
+	for i, r := range s {
+		count++
+		if count > 32 {
+			return false
+		}
+		if unicode.IsLetter(r) || unicode.Is(unicode.M, r) {
+			continue
+		}
+		if i > 0 && (r == ' ' || r == '\'' || r == '-') {
+			continue
+		}
+		return false
+	}
+	return true
+}
 
 type talentTree struct {
 	Name   string `json:"name"`
@@ -130,7 +149,7 @@ func decodeTalents(owner string, fields map[any]lua.Span) (talentOperation, bool
 			tree := entries[lua.Number(strconv.Itoa(i))].Fields()
 			treeName, nameOK := tree["name"].String()
 			points, pointsOK := tree["points"].Integer()
-			if !nameOK || !talentName.MatchString(treeName) || seen[treeName] || !pointsOK || points < 0 || points > maxTalentPoints {
+			if !nameOK || !validTalentName(treeName) || seen[treeName] || !pointsOK || points < 0 || points > maxTalentPoints {
 				return op, false
 			}
 			seen[treeName] = true

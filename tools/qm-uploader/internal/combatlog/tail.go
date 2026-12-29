@@ -27,14 +27,15 @@ var burstBytes int64 = 32 << 20
 // Tail follows one combat log and keeps the newest pulls. It reads only the bytes that are new
 // since the last call. It is not safe for concurrent use.
 type Tail struct {
-	opts   Options
-	path   string
-	info   os.FileInfo
-	offset int64
-	head   []byte
-	parser *Parser
-	reader *bufio.Reader
-	pulls  []Pull
+	opts    Options
+	path    string
+	info    os.FileInfo
+	offset  int64
+	head    [headSize]byte
+	headLen int
+	parser  *Parser
+	lr      io.LimitedReader
+	pulls   []Pull
 }
 
 // NewTail makes a tail with no file yet.
@@ -132,7 +133,7 @@ func (t *Tail) Poll(path string, now time.Time) (int, error) {
 }
 
 func (t *Tail) reset() {
-	t.parser, t.info, t.offset, t.head = nil, nil, 0, nil
+	t.parser, t.info, t.offset, t.headLen = nil, nil, 0, 0
 }
 
 // read reads one burst from the offset. It moves the offset only past whole lines, or past the parts of a
@@ -142,14 +143,13 @@ func (t *Tail) read(f *os.File) (int64, error) {
 		return 0, err
 	}
 
-	lr := io.LimitReader(f, burstBytes)
-	if t.reader == nil {
-		t.reader = bufio.NewReaderSize(lr, lineBuffer)
-	} else {
-		t.reader.Reset(lr)
-	}
-
-	used, err := t.parser.Feed(t.reader, false)
+	t.lr = io.LimitedReader{R: f, N: burstBytes}
+	br := readerPool.Get().(*bufio.Reader)
+	br.Reset(&t.lr)
+	used, err := t.parser.Feed(br, false)
+	br.Reset(nil)
+	readerPool.Put(br)
+	t.lr.R = nil
 	t.offset += used
 
 	return used, err
@@ -157,29 +157,27 @@ func (t *Tail) read(f *os.File) (int64, error) {
 
 // sameStart is false when the first bytes of the file are not the bytes that Poll saw before.
 func (t *Tail) sameStart(f *os.File) bool {
-	if len(t.head) == 0 {
+	if t.headLen == 0 {
 		return true
 	}
 
 	var buf [headSize]byte
-	slice := buf[:len(t.head)]
+	slice := buf[:t.headLen]
 
 	if _, err := f.ReadAt(slice, 0); err != nil {
 		return false
 	}
 
-	return bytes.Equal(slice, t.head)
+	return bytes.Equal(slice, t.head[:t.headLen])
 }
 
 func (t *Tail) rememberStart(f *os.File) {
-	if len(t.head) != 0 {
+	if t.headLen != 0 {
 		return
 	}
 
-	buf := make([]byte, headSize)
-
-	if n, _ := f.ReadAt(buf, 0); n == headSize {
-		t.head = buf
+	if n, _ := f.ReadAt(t.head[:], 0); n == headSize {
+		t.headLen = headSize
 	}
 }
 

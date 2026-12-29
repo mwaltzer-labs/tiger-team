@@ -2,12 +2,12 @@ package installer
 
 import (
 	"encoding/hex"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/orders"
 )
@@ -24,12 +24,12 @@ const (
 	wireEnd     = "END\n"
 )
 
-var (
-	// wireReason is the reason of a receipt: lowercase snake case, or empty.
-	wireReason = regexp.MustCompile(`^[a-z0-9_]*$`)
-	// wireBindingID is the binding epoch: 32 lowercase hexadecimal characters.
-	wireBindingID = regexp.MustCompile(`^[a-f0-9]{32}$`)
-)
+type stringMatcher func(string) bool
+
+func (m stringMatcher) MatchString(s string) bool { return m(s) }
+
+// wireBindingID is the binding epoch: 32 lowercase hexadecimal characters.
+var wireBindingID = stringMatcher(func(s string) bool { return ascii.LowerHex(s, 32) })
 
 // pairingLine is the one line that bind prints.
 func pairingLine(installID, bindingID string) string {
@@ -210,7 +210,7 @@ func receiptRow(commandID string, receipt orders.Receipt) (string, bool) {
 	switch {
 	case !orders.ValidCommandID(commandID),
 		receipt.Outcome != orders.Applied && receipt.Outcome != orders.Refused && receipt.Outcome != orders.Unconfirmed,
-		!wireReason.MatchString(receipt.Reason),
+		!ascii.LowerSnake(receipt.Reason, 0, len(receipt.Reason), true),
 		receipt.OrderID != "" && !orders.ValidOrderID(receipt.OrderID):
 		return "", false
 	}

@@ -3,10 +3,12 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +16,29 @@ import (
 	"sync"
 	"time"
 )
+
+var (
+	ioBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 32*1024)
+			return &b
+		},
+	}
+	sha256Pool = sync.Pool{
+		New: func() any { return sha256.New() },
+	}
+)
+
+// GetIOBuf returns a pooled 32 KiB scratch buffer for streaming I/O.
+func GetIOBuf() *[]byte { return ioBufPool.Get().(*[]byte) }
+
+// PutIOBuf returns a buffer obtained from GetIOBuf to the pool.
+func PutIOBuf(bp *[]byte) {
+	if bp != nil && cap(*bp) == 32*1024 {
+		*bp = (*bp)[:32*1024]
+		ioBufPool.Put(bp)
+	}
+}
 
 // DefaultAPIBase is the Tiger Team site.
 const DefaultAPIBase = "https://tigerteam.gg"
@@ -201,7 +226,12 @@ func (s *Store) writeJSON(name string, v any) error {
 		return err
 	}
 
-	return WriteFileAtomic(s.path(name), data, 0o600)
+	target := s.path(name)
+	if FileMatchesMode(target, data, 0o600) {
+		return nil
+	}
+
+	return WriteFileAtomic(target, data, 0o600)
 }
 
 // WriteFileAtomic writes to a temporary file in the same folder, then renames it over the target.
@@ -260,12 +290,78 @@ func (s *Store) Notice(name, message string) {
 		_ = s.remove(name)
 		return
 	}
-	_ = WriteFileAtomic(s.path(name), []byte(message+"\n"), 0o600)
+	target := s.path(name)
+	data := []byte(message + "\n")
+	if FileMatchesMode(target, data, 0o600) {
+		return
+	}
+	_ = WriteFileAtomic(target, data, 0o600)
+}
+
+// ReaderMatches reports whether r yields exactly data followed by EOF, using a pooled streaming buffer.
+func ReaderMatches(r io.Reader, data []byte) bool {
+	bp := GetIOBuf()
+	buf := *bp
+	defer PutIOBuf(bp)
+
+	offset := 0
+	for offset < len(data) {
+		chunk := buf[:min(len(buf), len(data)-offset)]
+		n, err := io.ReadFull(r, chunk)
+		if err != nil || !bytes.Equal(chunk[:n], data[offset:offset+n]) {
+			return false
+		}
+		offset += n
+	}
+	var more [1]byte
+	n, err := io.ReadFull(r, more[:])
+	return n == 0 && errors.Is(err, io.EOF)
+}
+
+// FileMatches reports whether path is an existing regular file with contents equal to data,
+// using streaming comparison to avoid allocating a full-file copy.
+func FileMatches(path string, data []byte) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(data)) {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return ReaderMatches(f, data)
+}
+
+// FileMatchesMode is FileMatches plus a Unix permission check on non-Windows systems.
+func FileMatchesMode(path string, data []byte, mode os.FileMode) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(data)) ||
+		(runtime.GOOS != "windows" && info.Mode().Perm() != mode) {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return ReaderMatches(f, data)
 }
 
 // ReadExact reads exactly size bytes from r and verifies EOF immediately after.
 func ReadExact(r io.Reader, size int64, errChanged error) ([]byte, error) {
-	raw := make([]byte, size)
+	return ReadExactInto(r, size, nil, errChanged)
+}
+
+// ReadExactInto reads exactly size bytes from r into buf (reusing its capacity when large enough)
+// and verifies EOF immediately after.
+func ReadExactInto(r io.Reader, size int64, buf []byte, errChanged error) ([]byte, error) {
+	var raw []byte
+	if int64(cap(buf)) >= size {
+		raw = buf[:size]
+	} else {
+		raw = make([]byte, size)
+	}
 	if _, err := io.ReadFull(r, raw); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, errChanged
@@ -289,16 +385,41 @@ func ReadExact(r io.Reader, size int64, errChanged error) ([]byte, error) {
 // HashExact hashes exactly size bytes from r into SHA-256 using a reusable scratch buffer,
 // verifying EOF immediately after without allocating a full-file buffer.
 func HashExact(r io.Reader, size int64, scratch *[]byte, errChanged error) ([sha256.Size]byte, error) {
-	if len(*scratch) < 32*1024 {
-		*scratch = make([]byte, 32*1024)
+	var buf []byte
+	var pooled *[]byte
+	if scratch != nil {
+		if len(*scratch) < 32*1024 {
+			*scratch = make([]byte, 32*1024)
+		}
+		buf = *scratch
+	} else {
+		pooled = GetIOBuf()
+		buf = *pooled
+		defer PutIOBuf(pooled)
 	}
-	h := sha256.New()
-	written, err := io.CopyBuffer(h, io.LimitReader(r, size), *scratch)
-	if err != nil {
-		return [sha256.Size]byte{}, err
-	}
-	if written != size {
-		return [sha256.Size]byte{}, errChanged
+
+	h := sha256Pool.Get().(hash.Hash)
+	h.Reset()
+	defer sha256Pool.Put(h)
+
+	rem := size
+	for rem > 0 {
+		n, err := r.Read(buf[:min(int64(len(buf)), rem)])
+		if n > 0 {
+			_, _ = h.Write(buf[:n])
+			rem -= int64(n)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if rem == 0 {
+					var sum [sha256.Size]byte
+					h.Sum(sum[:0])
+					return sum, nil
+				}
+				return [sha256.Size]byte{}, errChanged
+			}
+			return [sha256.Size]byte{}, err
+		}
 	}
 	var more [1]byte
 	n, err := r.Read(more[:])

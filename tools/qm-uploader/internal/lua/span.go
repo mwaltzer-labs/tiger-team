@@ -1,7 +1,6 @@
 package lua
 
 import (
-	"bytes"
 	"cmp"
 	"slices"
 	"strconv"
@@ -56,12 +55,12 @@ func Root(src []byte, name string) (map[any]Span, error) {
 func (p *parser) skipValue() error {
 	switch c := byteAt(p.src, p.pos); {
 	case c == '{':
-		return p.walkTable(nil)
+		return p.skipTable()
 	case c == '"':
 		_, err := p.str(false)
 		return err
 	case c == '-' || isDigit(c):
-		_, err := p.number(false)
+		_, err := p.scanNumber()
 		return err
 	default:
 		_, err := p.value()
@@ -74,7 +73,8 @@ func (s Span) Fields() map[any]Span {
 	if byteAt(s.src, 0) != '{' {
 		return nil
 	}
-	p := parser{src: s.src, line: 1}
+	p := getParser(s.src)
+	defer putParser(p)
 	fields := map[any]Span{}
 	// Lookup has already checked the whole source.
 	_ = p.walkTable(func(key any, p *parser) error {
@@ -93,7 +93,8 @@ func (s Span) Table() *Table {
 	if byteAt(s.src, 0) != '{' {
 		return nil
 	}
-	p := parser{src: s.src, line: 1}
+	p := getParser(s.src)
+	defer putParser(p)
 	// Root has already checked the whole source.
 	t, _ := p.table()
 	return t
@@ -103,34 +104,66 @@ func (s Span) Table() *Table {
 func (s Span) IsTable() bool { return byteAt(s.src, 0) == '{' }
 
 // IsTrue reports whether the span is the literal true.
-func (s Span) IsTrue() bool { return bytes.Equal(s.src, []byte("true")) }
+func (s Span) IsTrue() bool { return string(s.src) == "true" }
 
 // IsFalse reports whether the span is the literal false.
-func (s Span) IsFalse() bool { return bytes.Equal(s.src, []byte("false")) }
+func (s Span) IsFalse() bool { return string(s.src) == "false" }
 
 // String decodes a selected string value.
 func (s Span) String() (string, bool) {
 	if byteAt(s.src, 0) != '"' {
 		return "", false
 	}
-	p := parser{src: s.src, line: 1}
+	src := s.src
+	pos := 1
+	for pos < len(src) && plainStrTable[src[pos]] {
+		pos++
+	}
+	if pos == len(src)-1 && src[pos] == '"' {
+		return string(src[1:pos]), true
+	}
+	p := getParser(src)
+	defer putParser(p)
 	value, err := p.str(true)
 	return value, err == nil
 }
 
 // Integer decodes a selected integer value.
 func (s Span) Integer() (int64, bool) {
-	c := byteAt(s.src, 0)
-	if c != '-' && !isDigit(c) {
+	b := s.src
+	if len(b) == 0 {
 		return 0, false
 	}
-	value, err := strconv.ParseInt(string(s.src), 10, 64)
+	neg := false
+	i := 0
+	if b[0] == '-' {
+		neg = true
+		i = 1
+		if i >= len(b) {
+			return 0, false
+		}
+	}
+	if len(b)-i <= 18 {
+		var n int64
+		for ; i < len(b); i++ {
+			c := b[i]
+			if c < '0' || c > '9' {
+				return 0, false
+			}
+			n = n*10 + int64(c-'0')
+		}
+		if neg {
+			n = -n
+		}
+		return n, true
+	}
+	value, err := strconv.ParseInt(string(b), 10, 64)
 	return value, err == nil
 }
 
 // IsNil reports if a field has no value.
 func (s Span) IsNil() bool {
-	return len(s.src) == 0 || bytes.Equal(s.src, []byte("nil"))
+	return len(s.src) == 0 || string(s.src) == "nil"
 }
 
 // SortedEntries returns list values in order of their positive integer keys.

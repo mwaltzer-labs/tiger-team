@@ -63,10 +63,11 @@ type ringEvent struct {
 }
 
 type player struct {
-	name  string
-	index int
-	taken int64
-	hits  []Hit // at most hitsPerPlayer, biggest first
+	name   string
+	index  int
+	taken  int64
+	hits   []Hit // at most hitsPerPlayer, biggest first
+	hitBuf [hitsPerPlayer]Hit
 
 	dealt    int64
 	healed   int64
@@ -126,6 +127,7 @@ func (a *acc) player(guid, name string) *player {
 	}
 
 	p := &player{name: name, index: len(a.order)}
+	p.hits = p.hitBuf[:0]
 	a.players[guid] = p
 	a.order = append(a.order, p)
 
@@ -193,12 +195,10 @@ func (p *player) addHit(h Hit) {
 	}
 }
 
-// damageTaken records damage on a player.
-func (a *acc) damageTaken(guid, name, source, spell string, amount, over, t int64) *player {
-	p := a.player(guid, name)
-
+// damageTakenPlayer records damage on a resolved player.
+func (a *acc) damageTakenPlayer(p *player, source, spell string, amount, over, t int64) {
 	if p == nil {
-		return nil
+		return
 	}
 
 	lost := effective(amount, over)
@@ -211,7 +211,7 @@ func (a *acc) damageTaken(guid, name, source, spell string, amount, over, t int6
 
 	if ab == nil {
 		if len(a.abilities) >= maxAbilities {
-			return p
+			return
 		}
 
 		ab = &ability{}
@@ -225,20 +225,16 @@ func (a *acc) damageTaken(guid, name, source, spell string, amount, over, t int6
 	if amount > ab.max {
 		ab.max = amount
 	}
-	return p
 }
 
-func (a *acc) damageDone(guid, name string, amount, over int64) *player {
-	p := a.player(guid, name)
-
+func (a *acc) damageDonePlayer(p *player, amount, over int64) {
 	if p == nil {
-		return nil
+		return
 	}
 
 	lost := effective(amount, over)
 	p.dealt += lost
 	a.raidDamage += lost
-	return p
 }
 
 // heal records a heal that a player gave. target is nil when the target is not a player.
@@ -325,12 +321,12 @@ func (a *acc) damageTrail(events []ringEvent, t int64) []Hit {
 	return hits
 }
 
-func (a *acc) died(guid string, p *player, t int64) {
+func (a *acc) diedBytes(guid []byte, p *player, t int64) {
 	if len(a.deaths) >= maxDeaths {
 		return
 	}
 
-	if at, ok := a.feign[guid]; ok && t-at < 2000 {
+	if at, ok := a.feign[string(guid)]; ok && t-at < 2000 {
 		return
 	}
 
@@ -528,11 +524,8 @@ func (a *acc) addParry(enemyGUID string, pe ParryEvent) {
 	}
 }
 
-func (a *acc) checkParrySwing(enemyGUID string, t int64) {
-	if len(a.lastParryBy) == 0 {
-		return
-	}
-	idx, ok := a.lastParryBy[enemyGUID]
+func (a *acc) checkParrySwingBytes(enemyGUID []byte, t int64) {
+	idx, ok := a.lastParryBy[string(enemyGUID)]
 	if !ok || idx >= len(a.parries) {
 		return
 	}
@@ -541,7 +534,7 @@ func (a *acc) checkParrySwing(enemyGUID string, t int64) {
 	if dt >= 0 && dt <= 800 && a.parries[idx].FastSwingMS == 0 {
 		a.parries[idx].FastSwingMS = dt
 	}
-	delete(a.lastParryBy, enemyGUID)
+	delete(a.lastParryBy, string(enemyGUID))
 }
 
 // enemySpell counts the casts of one enemy spell and keeps the first few of them.

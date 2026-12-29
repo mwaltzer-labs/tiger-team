@@ -3,16 +3,18 @@ package wow
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"tigerteam.gg/qm-uploader/internal/ascii"
 )
 
 // AddonName is the folder name of the addon.
@@ -215,8 +217,6 @@ func hasForeverMarker(path string) bool {
 	return err == nil && strings.Contains(string(data), "wow_classic_beta")
 }
 
-var interfaceLine = regexp.MustCompile(`(?i)^##\s*Interface\s*:\s*(.+)$`)
-
 // usesForeverInterface looks at the addon manifests of the client for Interface 16001.
 func usesForeverInterface(path string) bool {
 	tocs, _ := filepath.Glob(filepath.Join(path, "Interface", "AddOns", "*", "*.toc"))
@@ -236,9 +236,10 @@ func usesForeverInterface(path string) bool {
 		sc := bufio.NewScanner(f)
 
 		for n := 0; n < 40 && sc.Scan(); n++ {
-			if m := interfaceLine.FindStringSubmatch(strings.TrimSpace(strings.TrimPrefix(sc.Text(), "\xef\xbb\xbf"))); m != nil {
-				for _, v := range strings.Split(m[1], ",") {
-					if strings.TrimSpace(v) == ForeverInterface {
+			line := bytes.TrimSpace(bytes.TrimPrefix(sc.Bytes(), []byte("\xef\xbb\xbf")))
+			if val, ok := ascii.TOCDirective(line, "Interface", false); ok {
+				for _, v := range bytes.Split(val, []byte(",")) {
+					if string(bytes.TrimSpace(v)) == ForeverInterface {
 						found = true
 					}
 				}

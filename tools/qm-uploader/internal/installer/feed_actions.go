@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"tigerteam.gg/qm-uploader/internal/api"
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/calendar"
 	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/lua"
@@ -19,7 +19,7 @@ import (
 
 const bankPath = "/api/addon/guild-bank"
 
-var feedID = regexp.MustCompile("^[A-Za-z0-9_-]{1,80}$")
+func validFeedID(s string) bool { return ascii.Token(s, 1, 80, false) }
 
 type feedCommand struct {
 	id, binding, path         string
@@ -44,7 +44,7 @@ func feedCommands(root map[any]lua.Span) []feedCommand {
 		for _, entry := range lua.SortedEntries(queue) {
 			row := entry.Fields()
 			id, _ := row["id"].String()
-			if !feedID.MatchString(id) {
+			if !validFeedID(id) {
 				continue
 			}
 			if seen[id] {
@@ -85,7 +85,7 @@ func feedBody(domain, id string, row map[any]lua.Span) (string, []byte) {
 			body["goal"] = text("goal")
 		case "clear_goal":
 		case "claim_spot", "complete_run":
-			if !feedID.MatchString(text("run_id")) {
+			if !validFeedID(text("run_id")) {
 				return "", nil
 			}
 			body["run_id"] = text("run_id")
@@ -110,7 +110,7 @@ func feedBody(domain, id string, row map[any]lua.Span) (string, []byte) {
 	case "ledger":
 		path = "/api/addon/ledger/spec"
 		character, _ := row["character_id"].Integer()
-		if op != "set_my_character_spec" || character < 1 || character > calendar.MaxSeq || !feedID.MatchString(text("version")) || !label(text("spec")) {
+		if op != "set_my_character_spec" || character < 1 || character > calendar.MaxSeq || !validFeedID(text("version")) || !label(text("spec")) {
 			return "", nil
 		}
 		body["character_id"], body["version"], body["spec"] = character, text("version"), text("spec")

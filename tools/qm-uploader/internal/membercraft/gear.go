@@ -1,10 +1,10 @@
 package membercraft
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
 
@@ -16,8 +16,10 @@ const (
 	maxItemID      = 2147483647
 )
 
-// equipLocation is the equip location of an item, as the game names it ("INVTYPE_SHIELD"). The bot picks the enchant recipe from it.
-var equipLocation = regexp.MustCompile(`^INVTYPE_[A-Z0-9_]{1,30}$`)
+// validEquipLocation checks the equip location of an item, as the game names it ("INVTYPE_SHIELD"). The bot picks the enchant recipe from it.
+func validEquipLocation(s string) bool {
+	return strings.HasPrefix(s, "INVTYPE_") && ascii.UpperSnake(s[len("INVTYPE_"):], 1, 30)
+}
 
 type gearRow struct {
 	Slot           int64   `json:"slot"`
@@ -124,7 +126,7 @@ func decodeGearRow(fields map[any]lua.Span) (gearRow, bool) {
 	}
 	if loc := fields["equip_loc"]; !loc.IsNil() {
 		text, ok := loc.String()
-		if !ok || !equipLocation.MatchString(text) {
+		if !ok || !validEquipLocation(text) {
 			return row, false
 		}
 		row.EquipLoc = text

@@ -1,7 +1,6 @@
 package installer
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -79,8 +78,6 @@ type watcher struct {
 	// client is reused across watcher passes so HTTP connections and ETag caches persist.
 	client    *api.Client
 	clientKey string
-	// hashBuf is reused across idle save-hash checks so unchanged saves allocate no full-file buffer.
-	hashBuf []byte
 }
 
 // installRead is what one save held at one content hash. An empty id is a save
@@ -200,6 +197,10 @@ func hashSave(path string, stamp config.FileSignature, scratch *[]byte) ([sha256
 // so the read allocates once. A file that is shorter or longer than the stamp changed, and so does one that is
 // replaced during the read.
 func readSave(path string, stamp config.FileSignature) ([]byte, error) {
+	return readSaveInto(path, stamp, nil)
+}
+
+func readSaveInto(path string, stamp config.FileSignature, buf []byte) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -212,7 +213,7 @@ func readSave(path string, stamp config.FileSignature) ([]byte, error) {
 	if stamp.Size > lua.MaxSource {
 		return nil, errors.New("the saved addon file is too large")
 	}
-	raw, err := readSized(f, stamp.Size)
+	raw, err := config.ReadExactInto(f, stamp.Size, buf, errSaveChanged)
 	if err != nil {
 		return nil, err
 	}
@@ -369,9 +370,9 @@ func outputIdentity(path string, contents []byte) (config.FileIdentity, error) {
 		return config.FileIdentity{}, errors.New("craft data must be a regular file")
 	}
 	if contents != nil {
-		actual, err := io.ReadAll(io.LimitReader(f, int64(len(contents)+1)))
+		matched := info.Size() == int64(len(contents)) && config.ReaderMatches(f, contents)
 		after, statErr := os.Stat(path)
-		if err != nil || !bytes.Equal(actual, contents) || statErr != nil ||
+		if !matched || statErr != nil ||
 			signature(after) != signature(info) || !os.SameFile(info, after) {
 			return config.FileIdentity{}, errors.New("craft data changed during replacement")
 		}

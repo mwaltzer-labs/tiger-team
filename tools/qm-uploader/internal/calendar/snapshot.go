@@ -1,18 +1,17 @@
 package calendar
 
 import (
-	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"time"
 
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
 
@@ -39,17 +38,9 @@ var (
 	// ErrSeqExhausted reports that no strictly higher safe Lua integer remains above the persisted sequence floor.
 	ErrSeqExhausted = errors.New("calendar sequence number exhausted")
 	errInvalidSeq   = errors.New("invalid calendar sequence number")
-	revisionPattern = regexp.MustCompile(`^k1-[0-9a-f]{64}$`)
-	day             = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-	slug            = regexp.MustCompile(`^[A-Za-z0-9_-]{1,12}$`)
-	// The top level of the file has two spaces of indent, and no text can hold a line break.
-	revisionLine = regexp.MustCompile(`(?m)^  \["revision"\] = "(k1-[0-9a-f]{64})",$`)
-	receiptsLine = regexp.MustCompile(`(?m)^  \["receipts_revision"\] = "([0-9a-f]{16})",$`)
-	seqLine      = regexp.MustCompile(`(?m)^  \["seq"\] = ([1-9][0-9]{0,15}),$`)
-	eventStatus  = map[string]bool{"draft": true, "published": true, "cancelled": true}
-	signupStates = map[string]bool{"confirmed": true, "waiting": true}
-	classKey     = regexp.MustCompile(`^[a-z]{0,20}$`)
-	seats        = map[string]bool{"": true, "melee": true, "ranged": true}
+	eventStatus     = map[string]bool{"draft": true, "published": true, "cancelled": true}
+	signupStates    = map[string]bool{"confirmed": true, "waiting": true}
+	seats           = map[string]bool{"": true, "melee": true, "ranged": true}
 )
 
 // row is one line of a roster as the Discord card shows it. Class is a lowercase class key or empty. Seat is melee, ranged or empty.
@@ -157,7 +148,7 @@ func (c *checker) rows(values []row, names []string) bool {
 		return false
 	}
 	for i, value := range values {
-		if value.Name != names[i] || !c.text(value.Name, maxName) || value.Seq < 1 || value.Seq > 1_000_000_000 || !classKey.MatchString(value.Class) || !seats[value.Seat] {
+		if value.Name != names[i] || !c.text(value.Name, maxName) || value.Seq < 1 || value.Seq > 1_000_000_000 || !ascii.LowerAlpha(value.Class, 0, 20) || !seats[value.Seat] {
 			return false
 		}
 		if value.Group != nil && (*value.Group < 1 || *value.Group > 8) {
@@ -174,9 +165,9 @@ func (c *checker) limit(value *int) bool { return value == nil || (*value >= 1 &
 
 // valid checks the reply. The byte limits are twice the character limits of the server, because "|" can double.
 func (c *checker) valid(s *snapshot) bool {
-	if s.Schema != 1 || !revisionPattern.MatchString(s.Revision) || s.Viewer.CanCreate == nil || len(s.Viewer.CanCreate) > 4 ||
+	if s.Schema != 1 || !ascii.PrefixedLowerHex(s.Revision, "k1-", 64) || s.Viewer.CanCreate == nil || len(s.Viewer.CanCreate) > 4 ||
 		s.Away == nil || len(s.Away) > 10 || s.Events == nil || len(s.Events) > MaxEvents ||
-		!day.MatchString(s.CoversFrom) || !day.MatchString(s.CoversTo) || s.CoversFrom > s.CoversTo {
+		!ascii.Day(s.CoversFrom) || !ascii.Day(s.CoversTo) || s.CoversFrom > s.CoversTo {
 		return false
 	}
 	for _, kind := range s.Viewer.CanCreate {
@@ -185,21 +176,21 @@ func (c *checker) valid(s *snapshot) bool {
 		}
 	}
 	for _, a := range s.Away {
-		if !c.text(a.ID, 40) || a.ID == "" || !day.MatchString(a.From) || !day.MatchString(a.To) || !c.text(a.Reason, 16) {
+		if !c.text(a.ID, 40) || a.ID == "" || !ascii.Day(a.From) || !ascii.Day(a.To) || !c.text(a.Reason, 16) {
 			return false
 		}
 	}
 	for _, e := range s.Events {
-		if !eventID.MatchString(e.ID) || e.Version < 1 || !slices.Contains(kinds, e.Kind) || !eventStatus[e.Status] || !c.text(e.Title, 480) || e.Title == "" ||
-			!c.text(e.Notes, 1200) || e.StartsAt < 1 || e.EndsAt < e.StartsAt || e.SignupClosesAt < 0 || !day.MatchString(e.Day) ||
-			!day.MatchString(e.LocalDate) || !clock.MatchString(e.LocalTime) || !c.text(e.TimeZone, 64) || !c.limit(e.Capacity) || len(e.Options) == 0 || len(e.Options) > 4 {
+		if !isEventID(e.ID) || e.Version < 1 || !slices.Contains(kinds, e.Kind) || !eventStatus[e.Status] || !c.text(e.Title, 480) || e.Title == "" ||
+			!c.text(e.Notes, 1200) || e.StartsAt < 1 || e.EndsAt < e.StartsAt || e.SignupClosesAt < 0 || !ascii.Day(e.Day) ||
+			!ascii.Day(e.LocalDate) || !ascii.Clock(e.LocalTime) || !c.text(e.TimeZone, 64) || !c.limit(e.Capacity) || len(e.Options) == 0 || len(e.Options) > 4 {
 			return false
 		}
-		if e.Mine != nil && (!slug.MatchString(e.Mine.Option) || !signupStates[e.Mine.Status]) {
+		if e.Mine != nil && (!ascii.Token(e.Mine.Option, 1, 12, false) || !signupStates[e.Mine.Status]) {
 			return false
 		}
 		for _, o := range e.Options {
-			if !slug.MatchString(o.ID) || !c.text(o.Label, 240) || o.Label == "" || !c.limit(o.Capacity) || o.ConfirmedCount < 0 || o.WaitingCount < 0 ||
+			if !ascii.Token(o.ID, 1, 12, false) || !c.text(o.Label, 240) || o.Label == "" || !c.limit(o.Capacity) || o.ConfirmedCount < 0 || o.WaitingCount < 0 ||
 				!c.names(o.Confirmed, o.ConfirmedCount) || !c.names(o.Waiting, o.WaitingCount) ||
 				!c.rows(o.ConfirmedRows, o.Confirmed) || !c.rows(o.WaitingRows, o.Waiting) {
 				return false
@@ -343,19 +334,15 @@ type Prepared struct {
 // Prepare checks the server reply and receipts and prepares the Lua table without assigning seq or marshaling bytes.
 func Prepare(raw []byte, receipts []Export, now time.Time) (Prepared, error) {
 	var s snapshot
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if err := decoder.Decode(&s); err != nil {
+	if err := json.Unmarshal(raw, &s); err != nil {
 		return Prepared{}, fmt.Errorf("%w: %v", errSnapshot, err)
-	}
-	if decoder.More() {
-		return Prepared{}, errSnapshot
 	}
 	var c checker
 	if !c.valid(&s) {
 		return Prepared{}, errSnapshot
 	}
 	for _, r := range receipts {
-		if !commandID.MatchString(r.CommandID) || !gameText(r.Message, 800) {
+		if !ValidCommandID(r.CommandID) || !gameText(r.Message, 800) {
 			return Prepared{}, errSnapshot
 		}
 	}
@@ -405,11 +392,15 @@ func Render(raw []byte, receipts []Export, now time.Time, seq int64) (revision, 
 
 // FileRevisions are the server revision and the receipts revision that a written CalendarData.lua holds, or "" when it holds none.
 func FileRevisions(file []byte) (revision, receiptsRevision string) {
-	if match := revisionLine.FindSubmatch(file); match != nil {
-		revision = string(match[1])
+	if match := ascii.LineField(file, `  ["revision"] = "`, `",`, func(b []byte) bool {
+		return ascii.PrefixedLowerHex(string(b), "k1-", 64)
+	}); match != nil {
+		revision = string(match)
 	}
-	if match := receiptsLine.FindSubmatch(file); match != nil {
-		receiptsRevision = string(match[1])
+	if match := ascii.LineField(file, `  ["receipts_revision"] = "`, `",`, func(b []byte) bool {
+		return ascii.LowerHex(string(b), 16)
+	}); match != nil {
+		receiptsRevision = string(match)
 	}
 	return revision, receiptsRevision
 }
@@ -419,11 +410,13 @@ func FileSeq(file []byte) int64 {
 	if !lua.Whole(file) {
 		return 0
 	}
-	match := seqLine.FindSubmatch(file)
+	match := ascii.LineField(file, `  ["seq"] = `, `,`, func(b []byte) bool {
+		return len(b) >= 1 && len(b) <= 16 && b[0] >= '1' && b[0] <= '9' && ascii.DigitsBytes(b[1:], 0, 15)
+	})
 	if match == nil {
 		return 0
 	}
-	seq, err := strconv.ParseInt(string(match[1]), 10, 64)
+	seq, err := strconv.ParseInt(string(match), 10, 64)
 	if err != nil || seq < 1 || seq > MaxSeq {
 		return 0
 	}

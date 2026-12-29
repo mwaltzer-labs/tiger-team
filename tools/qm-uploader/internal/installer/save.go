@@ -2,6 +2,7 @@ package installer
 
 import (
 	"crypto/sha256"
+	"sync"
 
 	"tigerteam.gg/qm-uploader/internal/api"
 	"tigerteam.gg/qm-uploader/internal/calendar"
@@ -12,7 +13,12 @@ import (
 	"tigerteam.gg/qm-uploader/internal/orders"
 )
 
-const saveVariable = "TigerQuartermasterDB"
+const (
+	saveVariable  = "TigerQuartermasterDB"
+	maxPooledSave = 2 << 20
+)
+
+var saveBufPool = sync.Pool{}
 
 // save is what one pass took from one stable save: the work orders, the calendar, the craft observations and the
 // diagnostic reports. They come from one read and one walk of the file, and the bytes are dropped after it. Each
@@ -41,7 +47,7 @@ func (w *watcher) load(path string, stamp config.FileSignature, parse bool) (*sa
 	}
 	if !parse {
 		if prior, known := w.installSeen[path]; known {
-			digest, err := hashSave(path, stamp, &w.hashBuf)
+			digest, err := hashSave(path, stamp, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -55,10 +61,24 @@ func (w *watcher) load(path string, stamp config.FileSignature, parse bool) (*sa
 			}
 		}
 	}
-	raw, err := readSave(path, stamp)
+	var pooled []byte
+	if p, ok := saveBufPool.Get().(*[]byte); ok {
+		pooled = *p
+	}
+	raw, err := readSaveInto(path, stamp, pooled)
 	if err != nil {
+		if cap(pooled) > 0 && cap(pooled) <= maxPooledSave {
+			b := pooled[:0]
+			saveBufPool.Put(&b)
+		}
 		return nil, err
 	}
+	defer func() {
+		if cap(raw) > 0 && cap(raw) <= maxPooledSave {
+			b := raw[:0]
+			saveBufPool.Put(&b)
+		}
+	}()
 	s := &save{stamp: stamp, read: installRead{digest: sha256.Sum256(raw)}}
 	prior, known := w.installSeen[path]
 	same := known && prior.digest == s.read.digest
@@ -118,4 +138,7 @@ func (w *watcher) reports(stable map[string]config.FileSignature) func(string, i
 }
 
 // endPass drops what the pass took from the saves.
-func (w *watcher) endPass() { w.saves = nil }
+func (w *watcher) endPass() {
+	w.saves = nil
+	w.bound = nil
+}

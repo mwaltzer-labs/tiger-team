@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 
+	"tigerteam.gg/qm-uploader/internal/ascii"
 	"tigerteam.gg/qm-uploader/internal/config"
 	"tigerteam.gg/qm-uploader/internal/lua"
 )
@@ -22,10 +22,6 @@ const MaxBatchEvents = 500
 
 // MaxBatchBytes keeps a batch well under the 256 KB body limit of the server.
 const MaxBatchBytes = 200 * 1024
-
-var addonVersionPattern = regexp.MustCompile(`^[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}$`)
-
-var installIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 
 // Event is one outbox event as it will be sent.
 type Event struct {
@@ -114,80 +110,86 @@ func readSized(r io.Reader, size int64) ([]byte, error) {
 
 // ParseOutbox reads the saved variable text.
 func ParseOutbox(src []byte) (*Outbox, error) {
-	vars, err := lua.Parse(src)
+	root, err := lua.Root(src, "TigerQuartermasterDB")
 
 	if err != nil {
 		return nil, err
 	}
 
-	db, ok := vars["TigerQuartermasterDB"].(*lua.Table)
-
-	if !ok {
+	if root == nil {
 		return nil, errors.New("TigerQuartermasterDB is missing")
 	}
 
-	out := &Outbox{bench: benchQueue(db)}
+	out := &Outbox{bench: benchQueue(root["bench"])}
 
-	id, _ := db.Get("install_id")
-	out.InstallID, _ = id.(string)
+	out.InstallID, _ = root["install_id"].String()
 
-	if !installIDPattern.MatchString(out.InstallID) {
+	if !ascii.Token(out.InstallID, 16, 64, false) {
 		return nil, errors.New("install_id is missing or not valid")
 	}
 
-	if v, _ := db.Get("addon_version"); v != nil {
-		if version, ok := v.(string); ok && addonVersionPattern.MatchString(version) {
-			out.AddonVersion = version
-		}
+	if version, ok := root["addon_version"].String(); ok && ascii.DottedVersion(version, 8, false) {
+		out.AddonVersion = version
 	}
 
-	if v, ok := db.Get("acked_seq"); ok {
-		out.AckedSeq, _ = toInt(v)
+	if acked, ok := root["acked_seq"].Integer(); ok {
+		out.AckedSeq = acked
 	}
 
-	raw, ok := db.Get("outbox")
+	outboxSpan, ok := root["outbox"]
 
-	if !ok {
+	if !ok || outboxSpan.IsNil() {
 		return out, nil
 	}
 
-	list, ok := raw.(*lua.Table)
+	list := outboxSpan.Table()
 
-	if !ok {
+	if list == nil {
 		return nil, errors.New("outbox is not a table")
 	}
 
 	seen := map[int64]json.RawMessage{}
 
 	for _, item := range list.List() {
-		if tbl, ok := item.(*lua.Table); ok {
-			seqValue, _ := tbl.Get("seq")
-			if seq, ok := toInt(seqValue); ok && seq > 0 {
-				if value, jsonErr := lua.ToJSON(tbl); jsonErr == nil {
-					if rawBytes, marshalErr := json.Marshal(value); marshalErr == nil {
-						if prior, dup := seen[seq]; dup {
-							if !sameEventPayload(prior, rawBytes) {
-								return nil, fmt.Errorf("%w: seq %d", ErrConflictingSeq, seq)
-							}
+		tbl, ok := item.(*lua.Table)
+		if !ok {
+			out.Skipped++
+			continue
+		}
 
-							continue
+		seqValue, _ := tbl.Get("seq")
+		seq, hasSeq := toInt(seqValue)
+
+		var rawBytes json.RawMessage
+		if hasSeq && seq > 0 {
+			if value, jsonErr := lua.ToJSON(tbl); jsonErr == nil {
+				if encoded, marshalErr := json.Marshal(value); marshalErr == nil {
+					if prior, dup := seen[seq]; dup {
+						if !sameEventPayload(prior, encoded) {
+							return nil, fmt.Errorf("%w: seq %d", ErrConflictingSeq, seq)
 						}
-
-						seen[seq] = rawBytes
+						continue
 					}
+					seen[seq] = encoded
+					rawBytes = encoded
 				}
 			}
 		}
 
-		ev, err := toEvent(item)
-
-		if err != nil {
+		if !hasSeq || seq < 1 || rawBytes == nil {
 			out.Skipped++
-
+			continue
+		}
+		if kind, _ := tbl.Get("kind"); kind == nil {
+			out.Skipped++
+			continue
+		}
+		if at, _ := tbl.Get("at"); at == nil {
+			out.Skipped++
 			continue
 		}
 
-		out.Events = append(out.Events, ev)
+		out.Events = append(out.Events, Event{Seq: seq, Raw: rawBytes})
 	}
 
 	return out, nil
@@ -208,43 +210,6 @@ func toInt(v any) (int64, bool) {
 	}
 
 	return i, true
-}
-
-func toEvent(item any) (Event, error) {
-	table, ok := item.(*lua.Table)
-
-	if !ok {
-		return Event{}, errors.New("not a table")
-	}
-
-	seqValue, _ := table.Get("seq")
-	seq, ok := toInt(seqValue)
-
-	if !ok || seq < 1 {
-		return Event{}, errors.New("no seq")
-	}
-
-	if kind, _ := table.Get("kind"); kind == nil {
-		return Event{}, errors.New("no kind")
-	}
-
-	if at, _ := table.Get("at"); at == nil {
-		return Event{}, errors.New("no at")
-	}
-
-	value, err := lua.ToJSON(table)
-
-	if err != nil {
-		return Event{}, err
-	}
-
-	raw, err := json.Marshal(value)
-
-	if err != nil {
-		return Event{}, err
-	}
-
-	return Event{Seq: seq, Raw: raw}, nil
 }
 
 func sameEventPayload(a, b json.RawMessage) bool {
