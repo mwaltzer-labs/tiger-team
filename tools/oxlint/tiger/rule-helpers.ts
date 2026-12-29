@@ -6,7 +6,7 @@ const repoRoot = path.resolve(import.meta.dirname, "../../..");
 
 const workspacePathCache = new WeakMap<RegExp, Map<string, string>>();
 
-const dynamicImportPattern = /\bimport(?:\s+|\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*\(/u;
+const dynamicImportPattern = /\bimport(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*\(/u;
 
 const surfaceConstructorNames = new Set([
   "HttpApi",

@@ -34,6 +34,7 @@ import effectTestsPlugin from "./oxlint-plugin-effect-tests.ts";
 import noCommentsPlugin from "./oxlint-plugin-no-comments.ts";
 import patternsPlugin from "./oxlint-plugin-patterns.ts";
 import promiseEntryPlugin from "./promise-entry.ts";
+import { hasDynamicImportCandidate } from "./rule-helpers.ts";
 import testOutcomesPlugin from "./test-outcomes.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
@@ -7133,4 +7134,15 @@ test("check-suppressions detects 100% renames into go/sh/tsconfig, Go backtick e
     ),
     [],
   );
+});
+
+test("hasDynamicImportCandidate avoids exponential backtracking on spaced static imports", () => {
+  const spacedStatic = `import${" ".repeat(26)}{ Effect } from "effect";`;
+  const startedAt = performance.now();
+  const matched = hasDynamicImportCandidate(spacedStatic);
+  const elapsedMs = performance.now() - startedAt;
+
+  assert.equal(matched, false);
+  assert.ok(elapsedMs < 100, `expected linear-time precheck (<100ms), took ${elapsedMs.toFixed(1)}ms`);
+  assert.equal(hasDynamicImportCandidate('import // line comment\n/* block */ ("zod")'), true);
 });
