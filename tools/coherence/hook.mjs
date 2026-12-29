@@ -1,20 +1,14 @@
 import { relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DEFAULT_CONTRIBUTORS, readStdinJson, runHook } from "@posthog/coherence/hooks";
-import { runAntigravityHook } from "./node_modules/@posthog/coherence/dist/lifecycle/antigravity.js";
 import { writtenPaths } from "./node_modules/@posthog/coherence/dist/lifecycle/hook.js";
 import { owner, related, relatedChecks, repo } from "./related.mjs";
-
-const [, , host, event] = process.argv;
-
-const input = await readStdinJson(process.stdin);
-
-const base = input?.cwd ? resolve(input.cwd) : process.cwd();
 
 const checks = new Set(["spec-at-edit", "edit-chokepoints", "boundaries", "mirror-alarm"]);
 
 const contributors = DEFAULT_CONTRIBUTORS.filter(item => checks.has(item.id));
 
-function edited() {
+function edited(host, event, input, base) {
   if (event !== "PostToolUse" || host === "hook-antigravity" || !input) return [];
 
   return writtenPaths(input, base)
@@ -22,7 +16,7 @@ function edited() {
     .filter(path => path && !path.startsWith(".."));
 }
 
-function patchByProject() {
+function patchByProject(input, base) {
   const data = input.tool_input;
 
   const patch = [data, data?.patch, data?.input, data?.command].find(value => value?.startsWith?.("*** Begin Patch"));
@@ -54,7 +48,7 @@ function context(result) {
   }
 }
 
-function combine(results, extra) {
+function combine(event, results, extra) {
   const blocks = new Set([...results.map(context), extra ?? ""].flatMap(text => text.split("\n\n")).filter(Boolean));
 
   const stdout = blocks.size
@@ -69,30 +63,42 @@ function combine(results, extra) {
   };
 }
 
-async function answer() {
-  const paths = edited();
+export async function answerHook(host, event, input, cwd = process.cwd()) {
+  const base = input?.cwd ? resolve(input.cwd) : cwd;
+
+  const paths = edited(host, event, input, base);
 
   const owners = new Set(paths.map(owner));
 
   if (owners.size === 0 || (owners.size === 1 && !owners.has(undefined))) {
-    const runner = host === "hook-antigravity" ? runAntigravityHook : runHook;
+    if (host === "hook-antigravity") {
+      const { runAntigravityHook } = await import("./node_modules/@posthog/coherence/dist/lifecycle/antigravity.js");
 
-    return runner(event, input, process.cwd(), { contributors: [...contributors, related] });
+      return runAntigravityHook(event, input, cwd, { contributors: [...contributors, related] });
+    }
+
+    return runHook(event, input, cwd, { contributors: [...contributors, related] });
   }
 
   const results = [];
 
-  for (const part of patchByProject()) results.push(await runHook(event, { ...input, tool_input: part }, process.cwd(), { contributors }));
+  for (const part of patchByProject(input, base)) results.push(await runHook(event, { ...input, tool_input: part }, cwd, { contributors }));
 
-  return combine(results, relatedChecks(paths));
+  return combine(event, results, relatedChecks(paths));
 }
 
-const result = await answer();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [, , host, event] = process.argv;
 
-if (result.stderr) process.stderr.write(result.stderr);
+  const input = await readStdinJson(process.stdin);
 
-process.stdout.write(result.stdout, error => {
-  if (!error) result.commit?.();
-});
+  const result = await answerHook(host, event, input, process.cwd());
 
-process.exitCode = result.exit;
+  if (result.stderr) process.stderr.write(result.stderr);
+
+  process.stdout.write(result.stdout, error => {
+    if (!error) result.commit?.();
+  });
+
+  process.exitCode = result.exit;
+}

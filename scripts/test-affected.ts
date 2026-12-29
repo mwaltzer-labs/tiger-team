@@ -1,11 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readRepo, type Repo } from "./repo.ts";
 
 type Runner = "node" | "vitest" | "tear";
+
+export type CoherencePlan =
+  | { readonly mode: "none"; readonly runHooksTest: boolean }
+  | { readonly mode: "projects"; readonly projects: readonly string[]; readonly runHooksTest: boolean }
+  | { readonly mode: "full"; readonly runHooksTest: true };
 
 const VITEST_TEST = /^(?:apps|packages)\/[^/]+\/test\/effect\/.+\.effect\.test\.ts$/u;
 
@@ -28,6 +33,12 @@ const CATALOG_PATH = /^(?:apps\/bot\/src\/capabilities\/|apps\/bot\/src\/cartrid
 const CATALOG_PIN = /TOOLS_HASH|agentToolDefinitions/u;
 
 const EVERYTHING_PATH = /^(?:package-lock\.json|tools\/vitest\.effect\.config\.ts)$/u;
+
+const COHERENCE_FULL_PATH = /^(?:package-lock\.json|tools\/vitest\.effect\.config\.ts|coherence\.config\.json|tools\/coherence\/|verify\/tsconfig\.[^/]+\.json$)/u;
+
+const HOOK_PATH = /^(?:\.claude\/|\.codex\/|\.opencode\/|\.pi\/|\.agents\/|scripts\/install-hooks\.ts$)/u;
+
+const WORKFLOW_PYTHON_PATH = /^\.github\//u;
 
 const WORKSPACE = /^apps\/(?:agent|site)(?=\/)/u;
 
@@ -129,10 +140,7 @@ export function importers(repo: Repo, changed: readonly string[] = []): Map<stri
   return result;
 }
 
-export function affectedTests(repo: Repo, changed: readonly string[]): string[] {
-  const tests = repo.files.filter((file) => runnerOf(file) !== null);
-
-  if (changed.some((file) => EVERYTHING_PATH.test(file))) return tests;
+function reachedFiles(repo: Repo, changed: readonly string[], tests: readonly string[]): Set<string> {
   const reached = new Set(changed);
   const queue = [...changed];
   const by = importers(repo, changed);
@@ -159,7 +167,87 @@ export function affectedTests(repo: Repo, changed: readonly string[]): string[] 
     for (const test of tests) if (test.startsWith(suite.tests)) reached.add(test);
   }
 
+  return reached;
+}
+
+export function affectedTests(repo: Repo, changed: readonly string[]): string[] {
+  if (changed.length === 0) return [];
+
+  const tests = repo.files.filter((file) => runnerOf(file) !== null);
+
+  if (changed.some((file) => EVERYTHING_PATH.test(file))) return tests;
+  const reached = reachedFiles(repo, changed, tests);
+
   return tests.filter((file) => reached.has(file)).sort();
+}
+
+export function shouldRunWorkflowTests(changed: readonly string[], full = false): boolean {
+  return full || changed.some((file) => WORKFLOW_PYTHON_PATH.test(file));
+}
+
+function configReferencesReached(repo: Repo, project: string, reached: ReadonlySet<string>): boolean {
+  const configText = repo.text.get(`${project}/coherence.config.json`);
+
+  if (configText === undefined) return false;
+
+  for (const match of configText.matchAll(/"([^"\n]+)"/gu)) {
+    const raw = match[1] ?? "";
+
+    if (!raw.includes("/") && !raw.includes(".")) continue;
+    const fromProject = posix.normalize(posix.join(project, raw));
+    const fromRoot = posix.normalize(raw);
+
+    if (reached.has(fromProject) || reached.has(fromRoot)) return true;
+  }
+
+  return false;
+}
+
+export function coherencePlan(repo: Repo, changed: readonly string[], projects: readonly string[], full = false): CoherencePlan {
+  if (full || changed.some((file) => COHERENCE_FULL_PATH.test(file))) {
+    return { mode: "full", runHooksTest: true };
+  }
+
+  const runHooksTest = changed.some((file) => HOOK_PATH.test(file));
+
+  if (changed.length === 0) return { mode: "none", runHooksTest: false };
+
+  const tests = repo.files.filter((file) => runnerOf(file) !== null);
+  const reached = reachedFiles(repo, changed, tests);
+  const selected = new Set<string>();
+
+  for (const project of projects) {
+    const prefix = `${project}/`;
+
+    for (const file of reached) {
+      if (file === project || file.startsWith(prefix)) {
+        selected.add(project);
+        break;
+      }
+    }
+
+    if (!selected.has(project) && configReferencesReached(repo, project, reached)) {
+      selected.add(project);
+    }
+  }
+
+  if (selected.size === 0) return { mode: "none", runHooksTest };
+
+  return { mode: "projects", projects: [...selected].sort(), runHooksTest };
+}
+
+function readCoherenceProjects(root: string): string[] {
+  const configPath = join(root, "coherence.config.json");
+
+  if (!existsSync(configPath)) return [];
+
+  try {
+    const parsed: { projects?: readonly string[] } = JSON.parse(readFileSync(configPath, "utf8"));
+
+    return Array.isArray(parsed.projects) ? [...parsed.projects] : [];
+  } catch {
+    return [];
+  }
 }
 
 function batches(files: readonly string[]): string[][] {
@@ -223,9 +311,17 @@ function main(argv: readonly string[]): number {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const baseAt = argv.indexOf("--base");
   const base = baseAt === -1 ? BASE : (argv[baseAt + 1] ?? BASE);
+  const full = argv.includes("--full");
   const changed = changedFiles(root, base);
-  const repo = readRepo(root, file => SOURCE_FILE.test(file) || /^packages\/[^/]+\/package\.json$/u.test(file));
+
+  const repo: Repo = changed.length === 0
+    ? { files: [], text: new Map() }
+    : readRepo(root, file => SOURCE_FILE.test(file) || /^packages\/[^/]+\/package\.json$/u.test(file) || /(?:^|\/)coherence\.config\.json$/u.test(file));
+
   const chosen = affectedTests(repo, changed);
+  const projects = readCoherenceProjects(root);
+  const coherence = coherencePlan(repo, changed, projects, full);
+  const runWorkflowTests = shouldRunWorkflowTests(changed, full);
   const vitest = chosen.filter((file) => runnerOf(file) === "vitest");
 
   console.log(`${changed.length} files changed since ${base}. ${chosen.length} affected test files:`);
@@ -239,9 +335,17 @@ function main(argv: readonly string[]): number {
   if (!existsSync(join(root, COHERENCE_CLI))) {
     console.error("\nCoherence is not installed. Run npm run setup inside nix develop, then run this command again.");
     failed.push("coherence (not installed)");
-  } else if (!run(root, "coherence", ["npm", "run", "check:coherence"])) failed.push("coherence");
+  } else if (coherence.mode === "full") {
+    if (!run(root, "coherence", ["npm", "run", "check:coherence"])) failed.push("coherence");
+  } else {
+    if (coherence.runHooksTest && !run(root, "coherence hooks", ["sh", "tools/coherence/hooks.test.sh"])) failed.push("coherence hooks");
 
-  if (!run(root, "workflow scripts", ["python3", "-m", "unittest", "discover", "-s", ".github/scripts", "-p", "test_*.py"])) failed.push("workflow scripts");
+    if (coherence.mode === "projects" && !run(root, `coherence (${coherence.projects.join(", ")})`, ["sh", "tools/coherence/check.sh", "--projects", ...coherence.projects])) {
+      failed.push("coherence");
+    }
+  }
+
+  if (runWorkflowTests && !run(root, "workflow scripts", ["python3", "-m", "unittest", "discover", "-s", ".github/scripts", "-p", "test_*.py"])) failed.push("workflow scripts");
 
   if (needsAgentTypes(chosen) && !run(root, "agent types", ["npm", "run", "types", "--workspace", "@tiger/agent"])) failed.push("agent types");
 

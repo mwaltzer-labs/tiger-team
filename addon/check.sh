@@ -2,15 +2,39 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-# On the hosted runner, each long suite runs beside the short source checks.
-# The package check runs both ZIP clients in its own temporary directory. The
-# other suites only read the source checkout.
+# Each long suite runs beside the short source checks unless ADDON_CHECK_JOBS=1
+# requests sequential execution. The package check runs both ZIP clients in its
+# own temporary directory. The other suites only read the source checkout.
+jobs=${ADDON_CHECK_JOBS:-auto}
+case "$jobs" in
+    auto)
+        parallel=true
+        max_jobs=6
+        ;;
+    1)
+        parallel=false
+        max_jobs=1
+        ;;
+    ''|*[!0-9]*|0)
+        printf 'ADDON_CHECK_JOBS must be a positive integer or auto (got: %s)\n' "$jobs" >&2
+        exit 2
+        ;;
+    *)
+        parallel=true
+        max_jobs=$jobs
+        ;;
+esac
+
 failed=0
 run() {
     "$@" || {
         status=$?
-        if [ "${GITHUB_ACTIONS:-}" != true ]; then exit "$status"; fi
-        printf '::error::Failed (%s) %s\n' "$status" "$*" >&2
+        if [ "$parallel" != true ] && [ "${GITHUB_ACTIONS:-}" != true ]; then exit "$status"; fi
+        if [ "${GITHUB_ACTIONS:-}" = true ]; then
+            printf '::error::Failed (%s) %s\n' "$status" "$*" >&2
+        else
+            printf 'Failed (%s) %s\n' "$status" "$*" >&2
+        fi
         failed=1
     }
 }
@@ -38,13 +62,35 @@ loot_simulation() {
 
 suites='package_checks raid_simulation client_suite stress_suite loot_simulation'
 pids=
-if [ "${GITHUB_ACTIONS:-}" = true ]; then
+running=0
+pending_suites=
+
+launch_suite() {
+    ( "$1"; exit "$failed" ) >"$logs/$1" 2>&1 &
+    pids="$pids $!"
+    running=$((running + 1))
+}
+
+reap_one() {
+    set -- $pids
+    first_pid=$1
+    shift
+    pids="$*"
+    running=$((running - 1))
+    wait "$first_pid" || failed=1
+}
+
+if [ "$parallel" = true ]; then
     logs=$(mktemp -d)
     trap 'rm -rf "$logs"' EXIT
     trap 'kill $pids 2>/dev/null || true; exit 1' HUP INT TERM
+    bg_slots=$((max_jobs - 1))
     for suite in $suites; do
-        ( "$suite"; exit "$failed" ) >"$logs/$suite" 2>&1 &
-        pids="$pids $!"
+        if [ "$running" -lt "$bg_slots" ]; then
+            launch_suite "$suite"
+        else
+            pending_suites="$pending_suites $suite"
+        fi
     done
 fi
 
@@ -82,17 +128,27 @@ run lua addon/test/syncbus.test.lua --old-reader
 run lua addon/test/design-source.test.lua
 run node scripts/build-loot-guide.ts --check
 
-if [ -z "$pids" ]; then
+if [ "$parallel" != true ]; then
     for suite in $suites; do "$suite"; done
 else
-    set -- $pids
+    for suite in $pending_suites; do
+        while [ "$running" -ge "$max_jobs" ]; do
+            reap_one
+        done
+        launch_suite "$suite"
+    done
+    while [ "$running" -gt 0 ]; do
+        reap_one
+    done
     for suite in $suites; do
-        wait "$1" || failed=1
-        shift
-        pids="$*"
-        echo "::group::$suite"
-        cat "$logs/$suite"
-        echo "::endgroup::"
+        if [ "${GITHUB_ACTIONS:-}" = true ]; then
+            echo "::group::$suite"
+            cat "$logs/$suite"
+            echo "::endgroup::"
+        else
+            echo "== $suite =="
+            cat "$logs/$suite"
+        fi
     done
     trap - HUP INT TERM
 fi

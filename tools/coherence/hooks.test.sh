@@ -182,7 +182,10 @@ for broken in missing failing; do
     gone=$(mktemp -d)
     mkdir -p "$gone/tools/coherence"
     cp "$source/tools/coherence/advice.mjs" "$gone/tools/coherence/"
-    test "$broken" = missing || printf 'exit 3\n' > "$gone/tools/coherence/hook.sh"
+    if [ "$broken" = failing ]; then
+        ln -s "$source/tools/coherence/node_modules" "$gone/tools/coherence/node_modules"
+        printf 'export async function answerHook() { throw new Error("boom"); }\n' > "$gone/tools/coherence/hook.mjs"
+    fi
     node "$gone/tools/coherence/advice.mjs" "$gone/Example.spec.md" | grep -q "npm run setup"
     rm -rf "$gone"
 done
