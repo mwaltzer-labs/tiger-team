@@ -38,7 +38,7 @@ Run each command from the repository root inside `nix develop`.
 
 | Command | What it does |
 | --- | --- |
-| `npm run test:affected` | Runs the Coherence check, then each test file that imports a changed file. Run it before every push. |
+| `npm run test:affected` | Checks that Coherence is installed, runs affected Coherence and workflow checks, then runs each test file that imports a changed file. Run it before every push. |
 | `npm run lint -- --deny-warnings <file>...` | Lints the named files and compares them with the lint baseline. |
 | `npm run typecheck` | Type checks the root project. Use `--workspace @tiger/site` or `--workspace @tiger/agent` for a workspace. |
 | `npm run check:docs` | Lints the Markdown docs: layout, paths, links, `npm run` names and addon versions. |

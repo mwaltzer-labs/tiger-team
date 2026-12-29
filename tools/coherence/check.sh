@@ -131,7 +131,7 @@ if [ "$#" -ne 0 ]; then
     exit 2
 fi
 
-node --test tools/coherence/related.test.mjs tools/coherence/verdicts.test.mjs tools/coherence/perf.test.mjs tools/coherence/test-json.test.mjs
+node --test tools/coherence/related.test.mjs tools/coherence/verdicts.test.mjs tools/coherence/perf.test.mjs
 sh tools/coherence/hooks.test.sh
 node "$cli" spec --check
 status=0

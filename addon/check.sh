@@ -137,7 +137,6 @@ cancel_workers() {
 }
 
 if [ "$parallel" = true ]; then
-    set -m 2>/dev/null || true
     logs=$(mktemp -d)
     trap 'rm -rf "$logs"' EXIT
     trap 'cancel_workers HUP' HUP

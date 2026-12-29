@@ -13,7 +13,7 @@ echo "${0##*/} $*" >> calls
 case "$*" in
     addon/test/package.test.sh)
         echo package-output
-        if [ "$fault" = cancel ]; then
+        if [ "$fault" = cancel ] || [ "$fault" = ctrlc ]; then
             sleep 30 &
             child_pid=$!
             printf '%s %s\n' "$$" "$child_pid" > cancel-pids
@@ -38,6 +38,11 @@ case "$*" in
         touch source-done ;;
     addon/test/manifest.test.lua*)
         touch source-started
+        if [ "$fault" = ctrlc ]; then
+            touch source-blocking
+            sleep 30
+            exit 0
+        fi
         if [ "$expect_parallel" = true ]; then
             for i in $(seq 1 100); do
                 [ -e package-started ] && break
@@ -118,6 +123,81 @@ fi
 if kill -0 "$child_pid" 2>/dev/null; then
     echo "child process $child_pid remained alive after SIGTERM" >&2
     exit 1
+fi
+
+# Interactive Ctrl-C in a bash pseudo-terminal during a foreground source check exits 130,
+# stops later source checks, and terminates running background workers and descendants.
+if command -v bash >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    rm -f calls source-started source-blocking package-started source-done cancel-ready cancel-pids
+    TMP_DIR="$tmp" python3 - <<'PY'
+import os, pty, select, subprocess, sys, time
+
+tmp = os.environ["TMP_DIR"]
+master, slave = pty.openpty()
+env = dict(os.environ)
+env["PATH"] = f"{tmp}/bin:{env.get('PATH', '')}"
+env["GITHUB_ACTIONS"] = "false"
+env["fault"] = "ctrlc"
+env["expect_parallel"] = "false"
+env["ADDON_CHECK_JOBS"] = "2"
+
+proc = subprocess.Popen(
+    ["bash", "addon/check.sh"],
+    cwd=tmp,
+    env=env,
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    start_new_session=True,
+    close_fds=True,
+)
+os.close(slave)
+
+try:
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if os.path.exists(os.path.join(tmp, "cancel-ready")) and os.path.exists(os.path.join(tmp, "source-blocking")):
+            break
+        time.sleep(0.02)
+    else:
+        proc.kill()
+        sys.exit("timed out waiting for worker and foreground source check")
+
+    time.sleep(0.05)
+    os.write(master, b"\x03")
+
+    wait_deadline = time.monotonic() + 5.0
+    while time.monotonic() < wait_deadline:
+        r, _, _ = select.select([master], [], [], 0.05)
+        if r:
+            try:
+                os.read(master, 4096)
+            except OSError:
+                pass
+        if proc.poll() is not None:
+            break
+    else:
+        proc.kill()
+        sys.exit("bash addon/check.sh did not exit after terminal Ctrl-C")
+
+    if proc.returncode != 130:
+        sys.exit(f"expected exit 130 on Ctrl-C, got {proc.returncode}")
+    if os.path.exists(os.path.join(tmp, "source-done")):
+        sys.exit("remaining source checks ran after terminal Ctrl-C")
+    with open(os.path.join(tmp, "cancel-pids"), encoding="utf-8") as fh:
+        worker_pid, child_pid = (int(tok) for tok in fh.read().split())
+    time.sleep(0.05)
+    for label, pid in (("worker", worker_pid), ("child", child_pid)):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass
+        sys.exit(f"{label} process {pid} remained alive after terminal Ctrl-C")
+finally:
+    os.close(master)
+PY
 fi
 
 # CI mode preserves parallel execution, ::group:: output, and fail-closed faults.

@@ -8,7 +8,7 @@ npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no
 
 Start a new session. Review the project hooks if your host asks. Codex, Claude, Antigravity, OpenCode and Pi give advice after file edits. Antigravity delivers advice on the next model call. OpenCode ([`.opencode/plugins/coherence.ts`](../../.opencode/plugins/coherence.ts)) and Pi ([`.pi/extensions/coherence.ts`](../../.pi/extensions/coherence.ts), loaded after Pi trusts the project) add the advice to the result of the `edit` and `write` tools through [`advice.mjs`](advice.mjs). OpenCode `apply_patch` edits are not covered. Without the tool, or when a host cannot find the hook wrapper, every host tells the agent to run `npm run setup`, and the edit goes ahead.
 
-A shell edit starts no hook. `npm run test:affected` always runs the check below, and that is the gate before a push. To print the advice by hand, run `node tools/coherence/related.mjs <path>...`.
+A shell edit starts no hook. `npm run test:affected` checks that Coherence is installed and runs the affected Coherence checks (use `--full` or `npm run check:coherence` for every project), and that is the gate before a push. To print the advice by hand, run `node tools/coherence/related.mjs <path>...`.
 
 ## Quick check
 
@@ -56,7 +56,7 @@ Run the same check as CI from the repository root inside `nix develop`. It needs
 sh tools/coherence/check.sh
 ```
 
-`npm run check:coherence` runs the same command, and `npm run test:affected` runs it every time.
+`npm run check:coherence` runs the full command, and `npm run test:affected` runs the affected project, helper and hook checks (or the full check with `--full`).
 
 The check runs the Node tests in this folder, sends sample edits through the configured host commands, and runs every rule across the project specs. A pass shows that the commands can deliver advice. Only a live session can confirm that its host trusts the hooks and runs them.
 
