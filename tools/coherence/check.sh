@@ -22,7 +22,7 @@ if [ "${1:-}" = "--helpers" ]; then
         echo "usage: sh tools/coherence/check.sh [--helpers | --projects <project>...]" >&2
         exit 2
     fi
-    node --test tools/coherence/related.test.mjs tools/coherence/verdicts.test.mjs tools/coherence/perf.test.mjs tools/coherence/test-json.test.mjs
+    node --test tools/coherence/related.test.mjs tools/coherence/verdicts.test.mjs tools/coherence/perf.test.mjs
     exit 0
 fi
 

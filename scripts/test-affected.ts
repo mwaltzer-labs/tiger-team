@@ -189,15 +189,21 @@ export function affectedTests(repo: Repo, changed: readonly string[]): string[] 
   return tests.filter((file) => reached.has(file)).sort();
 }
 
-export function shouldRunWorkflowTests(changed: readonly string[], full = false, repo?: Repo): boolean {
-  if (full || changed.some((file) => WORKFLOW_PYTHON_PATH.test(file))) return true;
-
-  if (repo === undefined) return false;
+export function shouldRunWorkflowTests(
+  changed: readonly string[],
+  full = false,
+  repo?: Repo,
+  deleted?: ReadonlySet<string>,
+  diffTouchesDocRef = false,
+): boolean {
+  if (full || diffTouchesDocRef || changed.some((file) => WORKFLOW_PYTHON_PATH.test(file))) return true;
 
   return changed.some((file) => {
     if (!WORKFLOW_DOC_SCAN_SOURCE.test(file) || !WORKFLOW_DOC_SCAN_KIND.test(file)) return false;
 
-    return WORKFLOW_DOC_REF.test(repo.text.get(file) ?? "");
+    if (deleted?.has(file)) return true;
+
+    return WORKFLOW_DOC_REF.test(repo?.text.get(file) ?? "");
   });
 }
 
@@ -219,14 +225,22 @@ function configReferencesReached(repo: Repo, project: string, reached: ReadonlyS
   return false;
 }
 
-export function coherencePlan(repo: Repo, changed: readonly string[], projects: readonly string[], full = false): CoherencePlan {
+export function coherencePlan(
+  repo: Repo,
+  changed: readonly string[],
+  projects: readonly string[],
+  full = false,
+  deleted?: ReadonlySet<string>,
+): CoherencePlan {
   if (full || changed.some((file) => COHERENCE_FULL_PATH.test(file))) {
     return { mode: "full", runHooksTest: true, runHelperTests: true };
   }
 
   const runHooksTest = changed.some((file) => HOOK_PATH.test(file));
 
-  const runHelperTests = changed.some((file) => COHERENCE_HELPER_PATH.test(file));
+  const runHelperTests =
+    (deleted !== undefined && deleted.size > 0) ||
+    changed.some((file) => COHERENCE_HELPER_PATH.test(file));
 
   if (changed.length === 0) return { mode: "none", runHooksTest: false, runHelperTests: false };
 
@@ -297,8 +311,47 @@ export function changedPaths(summary: string): string[] {
   return paths;
 }
 
-function changedFiles(root: string, base: string): string[] {
-  return changedPaths(execFileSync("jj", ["diff", "--summary", "-r", `${base}..@`], { cwd: root, encoding: "utf8" }));
+export function deletedPaths(summary: string): Set<string> {
+  const removed = new Set<string>();
+
+  for (const line of summary.split("\n")) {
+    if (line === "") continue;
+    const status = line[0];
+    const entry = line.slice(2);
+
+    if (status === "D") {
+      removed.add(entry);
+      continue;
+    }
+
+    if (status !== "R") continue;
+    const moved = /^(.*)\{(.*) => (.*)\}(.*)$/u.exec(entry);
+
+    if (moved === null) continue;
+    const [, head = "", from = "", , tail = ""] = moved;
+
+    removed.add(`${head}${from}${tail}`.replace(/\/{2,}/gu, "/").replace(/^\//u, ""));
+  }
+
+  return removed;
+}
+
+function diffSummary(root: string, base: string): string {
+  return execFileSync("jj", ["--no-pager", "diff", "--summary", "-r", `${base}..@`], { cwd: root, encoding: "utf8" });
+}
+
+function diffTouchesWorkflowDocRef(root: string, base: string, files: readonly string[]): boolean {
+  if (files.length === 0) return false;
+
+  const result = spawnSync("jj", ["--no-pager", "diff", "--git", "-r", `${base}..@`, "--", ...files], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+
+  if (result.status !== 0) return true;
+
+  return WORKFLOW_DOC_REF.test(result.stdout ?? "");
 }
 
 function run(cwd: string, label: string, command: readonly string[]): boolean {
@@ -330,7 +383,9 @@ function main(argv: readonly string[]): number {
   const baseAt = argv.indexOf("--base");
   const base = baseAt === -1 ? BASE : (argv[baseAt + 1] ?? BASE);
   const full = argv.includes("--full");
-  const changed = changedFiles(root, base);
+  const summary = diffSummary(root, base);
+  const changed = changedPaths(summary);
+  const deleted = deletedPaths(summary);
 
   const repo: Repo = changed.length === 0
     ? { files: [], text: new Map() }
@@ -338,8 +393,14 @@ function main(argv: readonly string[]): number {
 
   const chosen = affectedTests(repo, changed);
   const projects = readCoherenceProjects(root);
-  const coherence = coherencePlan(repo, changed, projects, full);
-  const runWorkflowTests = shouldRunWorkflowTests(changed, full, repo);
+  const coherence = coherencePlan(repo, changed, projects, full, deleted);
+  const alreadyRunsWorkflow = shouldRunWorkflowTests(changed, full, repo, deleted);
+
+  const docScanCandidates = alreadyRunsWorkflow
+    ? []
+    : changed.filter((file) => WORKFLOW_DOC_SCAN_SOURCE.test(file) && WORKFLOW_DOC_SCAN_KIND.test(file) && !deleted.has(file));
+
+  const runWorkflowTests = alreadyRunsWorkflow || diffTouchesWorkflowDocRef(root, base, docScanCandidates);
   const vitest = chosen.filter((file) => runnerOf(file) === "vitest");
 
   console.log(`${changed.length} files changed since ${base}. ${chosen.length} affected test files:`);

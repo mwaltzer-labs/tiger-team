@@ -19,13 +19,13 @@ case "$jobs" in
         parallel=false
         max_jobs=1
         ;;
-    ''|0*|*[!0-9]*)
-        printf 'ADDON_CHECK_JOBS must be a positive integer without leading zeros or auto (got: %s)\n' "$jobs" >&2
-        exit 2
-        ;;
-    *)
+    [1-9]|[1-9][0-9]|[1-9][0-9][0-9])
         parallel=true
         max_jobs=$jobs
+        ;;
+    *)
+        printf 'ADDON_CHECK_JOBS must be a positive integer (1-999) without leading zeros or auto (got: %s)\n' "$jobs" >&2
+        exit 2
         ;;
 esac
 
@@ -94,19 +94,19 @@ descendants_of() {
 }
 
 signal_workers() {
-    sig=$1
+    worker_sig=$1
     for pid in $pids; do
-        if ! kill "-$sig" "-$pid" 2>/dev/null; then
+        if ! kill "-$worker_sig" "-$pid" 2>/dev/null; then
             for child in $(descendants_of "$pid"); do
-                kill "-$sig" "$child" 2>/dev/null || true
+                kill "-$worker_sig" "$child" 2>/dev/null || true
             done
-            kill "-$sig" "$pid" 2>/dev/null || true
+            kill "-$worker_sig" "$pid" 2>/dev/null || true
         fi
     done
 }
 
 cancel_workers() {
-    sig=$1
+    cancel_sig=$1
     trap '' HUP INT TERM
     signal_workers TERM
     waited=0
@@ -128,7 +128,7 @@ cancel_workers() {
     done
     rm -rf "$logs"
     trap - EXIT HUP INT TERM
-    case "$sig" in
+    case "$cancel_sig" in
         HUP) exit 129 ;;
         INT) exit 130 ;;
         TERM) exit 143 ;;

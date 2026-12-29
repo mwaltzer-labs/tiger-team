@@ -88,13 +88,13 @@ for valid_jobs in auto 2; do
 done
 
 # Invalid ADDON_CHECK_JOBS values fail closed with exit 2.
-for bad_jobs in "" 0 00 08 -1 abc; do
+for bad_jobs in "" 0 00 08 -1 abc 1000 999999999999999999999999999999999999; do
     bad_status=0
     run_checks false none false "$bad_jobs" || bad_status=$?
     [ "$bad_status" = 2 ]
 done
 
-# Cancelling addon/check.sh with SIGTERM terminates both worker subshells and their child processes.
+# Cancelling addon/check.sh with SIGTERM returns 143 and terminates both worker subshells and their child processes.
 rm -f calls source-started package-started source-done cancel-ready cancel-pids
 PATH="$tmp/bin:$PATH" GITHUB_ACTIONS=false fault=cancel expect_parallel=false ADDON_CHECK_JOBS=2 /bin/sh addon/check.sh > log 2>&1 &
 runner_pid=$!
@@ -108,11 +108,17 @@ sleep 0.05
 kill -TERM "$runner_pid"
 cancel_status=0
 wait "$runner_pid" || cancel_status=$?
-[ "$cancel_status" != 0 ]
+[ "$cancel_status" = 143 ]
 read -r worker_pid child_pid < cancel-pids
 sleep 0.05
-! kill -0 "$worker_pid" 2>/dev/null
-! kill -0 "$child_pid" 2>/dev/null
+if kill -0 "$worker_pid" 2>/dev/null; then
+    echo "worker process $worker_pid remained alive after SIGTERM" >&2
+    exit 1
+fi
+if kill -0 "$child_pid" 2>/dev/null; then
+    echo "child process $child_pid remained alive after SIGTERM" >&2
+    exit 1
+fi
 
 # CI mode preserves parallel execution, ::group:: output, and fail-closed faults.
 for fault in none package source simulator client stress loot; do

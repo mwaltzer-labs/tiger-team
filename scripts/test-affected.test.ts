@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Repo } from "./repo.ts";
-import { affectedTests, byWorkspace, changedPaths, coherencePlan, needsAgentTypes, runnerOf, shouldRunWorkflowTests } from "./test-affected.ts";
+import { affectedTests, byWorkspace, changedPaths, coherencePlan, deletedPaths, needsAgentTypes, runnerOf, shouldRunWorkflowTests } from "./test-affected.ts";
 
 const CORE_PACKAGE = JSON.stringify({
   name: "@tiger/core",
@@ -401,4 +401,39 @@ test("changing a tracked source file selects only its affected Coherence project
     runHooksTest: false,
     runHelperTests: false,
   });
+});
+
+test("deleting files or removing doc references triggers Coherence helper and workflow tests", () => {
+  const repo = repoWith({
+    "apps/bot/src/rank.ts": "export const rank = 1;\n",
+    "scripts/garden-check.test.ts": "export const ok = true;\n",
+  });
+
+  assert.deepEqual(
+    [...deletedPaths("D apps/bot/test/raid-hold.test.ts\nR apps/bot/test/{old => new}.test.ts\nM apps/bot/src/rank.ts\n")],
+    ["apps/bot/test/raid-hold.test.ts", "apps/bot/test/old.test.ts"],
+  );
+
+  assert.deepEqual(
+    coherencePlan(repo, ["apps/bot/test/raid-hold.test.ts"], COHERENCE_PROJECTS, false, new Set(["apps/bot/test/raid-hold.test.ts"])),
+    {
+      mode: "projects",
+      projects: ["apps/bot"],
+      runHooksTest: false,
+      runHelperTests: true,
+    },
+  );
+
+  assert.equal(
+    shouldRunWorkflowTests(["scripts/garden-check.test.ts"], false, repo, new Set(["scripts/garden-check.test.ts"])),
+    true,
+  );
+  assert.equal(
+    shouldRunWorkflowTests(["scripts/garden-check.test.ts"], false, repo, new Set(), true),
+    true,
+  );
+  assert.equal(
+    shouldRunWorkflowTests(["scripts/garden-check.test.ts"], false, repo, new Set(), false),
+    false,
+  );
 });
