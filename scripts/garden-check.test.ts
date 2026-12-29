@@ -10,6 +10,7 @@ import {
   checkZeroDebtBaseline,
   DEFAULT_GARDEN_CHECKS,
   formatGardenReport,
+  runCli,
   runCommandCheck,
   runGardenChecks,
 } from "./garden-check.ts";
@@ -18,11 +19,11 @@ const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
 const HAS_NODE_MODULES = existsSync(join(REPO_ROOT, "node_modules"));
 
-function withTempDir(run: (dir: string) => void): void {
+async function withTempDir(run: (dir: string) => void | Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "tiger-garden-check-"));
 
   try {
-    run(dir);
+    await run(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -35,8 +36,8 @@ function writeBaseline(dir: string, content: string): void {
   writeFileSync(join(baselineDir, "baseline.json"), content, "utf8");
 }
 
-test("checkZeroDebtBaseline passes when every rule has empty entries or zero counts", () => {
-  withTempDir((dir) => {
+test("checkZeroDebtBaseline passes when every rule has empty entries or zero counts", async () => {
+  await withTempDir((dir) => {
     writeBaseline(
       dir,
       JSON.stringify({
@@ -55,8 +56,8 @@ test("checkZeroDebtBaseline passes when every rule has empty entries or zero cou
   });
 });
 
-test("checkZeroDebtBaseline fails when any rule carries a non-zero count", () => {
-  withTempDir((dir) => {
+test("checkZeroDebtBaseline fails when any rule carries a non-zero count", async () => {
+  await withTempDir((dir) => {
     writeBaseline(
       dir,
       JSON.stringify({
@@ -76,8 +77,8 @@ test("checkZeroDebtBaseline fails when any rule carries a non-zero count", () =>
   });
 });
 
-test("checkZeroDebtBaseline fails on malformed JSON or missing baseline file", () => {
-  withTempDir((dir) => {
+test("checkZeroDebtBaseline fails on malformed JSON or missing baseline file", async () => {
+  await withTempDir((dir) => {
     const missing = checkZeroDebtBaseline(dir);
 
     assert.equal(missing.ok, false);
@@ -91,18 +92,18 @@ test("checkZeroDebtBaseline fails on malformed JSON or missing baseline file", (
   });
 });
 
-test("checkAgentToolAccessFreshness passes when byte-identical and fails on drift", () => {
-  withTempDir((dir) => {
+test("checkAgentToolAccessFreshness passes when byte-identical and fails on drift", async () => {
+  await withTempDir(async (dir) => {
     const docsDir = join(dir, "docs");
 
     mkdirSync(docsDir, { recursive: true });
     writeFileSync(join(docsDir, "agent-tool-access.md"), "# Table\n| a | b |\n", "utf8");
 
-    const clean = checkAgentToolAccessFreshness(dir, Buffer.from("# Table\n| a | b |\n", "utf8"));
+    const clean = await checkAgentToolAccessFreshness(dir, Buffer.from("# Table\n| a | b |\n", "utf8"));
 
     assert.equal(clean.ok, true, clean.detail);
 
-    const stale = checkAgentToolAccessFreshness(dir, Buffer.from("# Table\n| a | c |\n", "utf8"));
+    const stale = await checkAgentToolAccessFreshness(dir, Buffer.from("# Table\n| a | c |\n", "utf8"));
 
     assert.equal(stale.ok, false);
     assert.match(stale.detail, /out of date/u);
@@ -110,8 +111,8 @@ test("checkAgentToolAccessFreshness passes when byte-identical and fails on drif
   });
 });
 
-test("runGardenChecks runs every check and reports clear per-check status when a check fails", () => {
-  const report = runGardenChecks(REPO_ROOT, [
+test("runGardenChecks runs every check and reports clear per-check status when a check fails", async () => {
+  const report = await runGardenChecks(REPO_ROOT, [
     { id: "alpha", run: () => ({ ok: true, detail: "alpha clean" }) },
     { id: "beta", run: () => ({ ok: false, detail: "beta drifted" }) },
     { id: "gamma", run: () => ({ ok: true, detail: "gamma clean" }) },
@@ -136,24 +137,86 @@ test("runGardenChecks runs every check and reports clear per-check status when a
   assert.match(formatted, /1\/3 checks failed/u);
 });
 
-test("runCommandCheck records spawn ENOENT errors cleanly without aborting subsequent checks", () => {
-  withTempDir((dir) => {
+test("runGardenChecks executes independent checks concurrently while preserving report order", async () => {
+  let releaseFirst: (() => void) | undefined;
+  let secondStarted = false;
+
+  const firstCanFinish = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const report = await runGardenChecks(REPO_ROOT, [
+    {
+      id: "first",
+      run: async () => {
+        const raced = await Promise.race([
+          firstCanFinish.then(() => "concurrent"),
+          new Promise<string>((resolve) => {
+            setTimeout(() => resolve("timed-out"), 1_000);
+          }),
+        ]);
+
+        return raced === "concurrent"
+          ? { ok: true, detail: "unblocked by second check" }
+          : { ok: false, detail: "checks executed sequentially instead of concurrently" };
+      },
+    },
+    {
+      id: "second",
+      run: () => {
+        secondStarted = true;
+        releaseFirst?.();
+
+        return { ok: true, detail: "signaled first check" };
+      },
+    },
+  ]);
+
+  assert.equal(secondStarted, true);
+  assert.equal(report.ok, true, formatGardenReport(report));
+  assert.deepEqual(
+    report.results.map((item) => item.id),
+    ["first", "second"],
+  );
+});
+
+test("runCommandCheck reports passing and failing child commands cleanly without aborting siblings", async () => {
+  await withTempDir(async (dir) => {
     const missingBinary = join(dir, "definitely-missing-command");
 
-    const report = runGardenChecks(dir, [
-      { id: "missing-bin", run: (root) => runCommandCheck(root, missingBinary, ["--version"]) },
-      { id: "after-missing", run: () => ({ ok: true, detail: "still ran" }) },
+    const report = await runGardenChecks(dir, [
+      {
+        id: "passing-cmd",
+        run: (root) => runCommandCheck(root, process.execPath, ["-e", "console.log('line-1'); console.log('child-ok')"]),
+      },
+      {
+        id: "failing-cmd",
+        run: (root) => runCommandCheck(root, process.execPath, ["-e", "console.error('bad-twin-failure'); process.exit(1)"]),
+      },
+      {
+        id: "missing-bin",
+        run: (root) => runCommandCheck(root, missingBinary, ["--version"]),
+      },
     ]);
 
     assert.equal(report.ok, false);
     assert.deepEqual(
       report.results.map((item) => ({ id: item.id, ok: item.ok })),
       [
+        { id: "passing-cmd", ok: true },
+        { id: "failing-cmd", ok: false },
         { id: "missing-bin", ok: false },
-        { id: "after-missing", ok: true },
       ],
     );
-    assert.match(report.results[0]?.detail ?? "", /failed to start:/u);
+    assert.equal(report.results[0]?.detail, "child-ok");
+    assert.match(report.results[1]?.detail ?? "", /bad-twin-failure/u);
+    assert.match(report.results[2]?.detail ?? "", /failed to start:/u);
+
+    const exitCode = await runCli(dir, [
+      { id: "bad-twin", run: (root) => runCommandCheck(root, process.execPath, ["-e", "process.exit(1)"]) },
+    ]);
+
+    assert.equal(exitCode, 1);
   });
 });
 
@@ -172,7 +235,7 @@ test("DEFAULT_GARDEN_CHECKS includes all seven structural hygiene audits", () =>
   );
 });
 
-test("live repository baseline is zero-debt and docs/garden.md exists", () => {
+test("live repository baseline is zero-debt and docs/garden.md references maintenance workflow", () => {
   const baseline = checkZeroDebtBaseline(REPO_ROOT);
 
   assert.equal(baseline.ok, true, baseline.detail);
@@ -180,6 +243,7 @@ test("live repository baseline is zero-debt and docs/garden.md exists", () => {
   const playbook = readFileSync(join(REPO_ROOT, "docs/garden.md"), "utf8");
 
   assert.match(playbook, /npm run garden:check/u);
+  assert.match(playbook, /\.github\/workflows\/maintenance\.yml/u);
 });
 
 test("garden:check passes on the live repository", { skip: !HAS_NODE_MODULES }, () => {

@@ -34,7 +34,7 @@ import sys
 NAMES = ("check", "addon", "e2e", "nix")
 
 DOCS = {
-    "README.md", "AGENTS.md", "CLAUDE.md", ".github/SECURITY.md", "CONTRIBUTING.md", "LICENSE", "LICENSE.md",
+    "README.md", "AGENTS.md", "CLAUDE.md", ".github/SECURITY.md", "LICENSE",
     "SPEC.md",
 }
 
@@ -47,15 +47,17 @@ EXACT = {
     # The addon checks compare the generated guide with its source.
     "apps/bot/src/loot-guide-data.ts": switches(check=True, addon=True, e2e=True),
     "docs/discord-loot-guide-pin.md": switches(check=True, addon=True),
+    "scripts/build-loot-guide.ts": switches(check=True, addon=True),
     "docs/agent-tool-access.md": switches(check=True),
     "docs/garden.md": switches(check=True),
     "docs/legendary-chains-design.md": switches(check=True),
     ".agents/hooks.json": switches(check=True),
     ".claude/settings.json": switches(check=True),
     ".codex/hooks.json": switches(check=True),
-    "verify/coherence.verify.json": switches(check=True),
-    "verify/lifecycle-models.verify.json": switches(check=True),
-    "verify/tsconfig.lifecycle-models.json": switches(check=True),
+    ".github/dependabot.yml": switches(check=True),
+    ".github/reviewed-install-scripts.txt": switches(check=True),
+    "oxlint.config.ts": switches(check=True),
+    "tsconfig.json": switches(check=True),
     "tools/vitest.effect.config.ts": switches(check=True),
     # The dev shell and the pinned toolchain. Node comes from flake.lock, so
     # a new lock can change every job.
@@ -75,6 +77,15 @@ PREFIXES = (
     (".github/scripts/", switches(check=True, addon=True, e2e=True, nix=True)),
     ("apps/site/", switches(check=True)),
     ("spec/", switches(check=True)),
+    ("scripts/", switches(check=True)),
+    ("verify/", switches(check=True)),
+    (".opencode/", switches(check=True)),
+    (".pi/", switches(check=True)),
+    ("packages/capability/", switches(check=True)),
+    ("tools/oxlint/", switches(check=True)),
+    ("tools/architecture/", switches(check=True)),
+    ("tools/infra-contract/", switches(check=True)),
+    ("tools/capabilities/", switches(check=True)),
     ("tools/lifecycle-models/", switches(check=True)),
     ("tools/conformance/", switches(check=True)),
     ("tools/coherence/", switches(check=True)),

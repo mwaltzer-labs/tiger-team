@@ -7,7 +7,7 @@ Usage:
                                             [--top-hotspots N]
 
 Exit codes:
-  0 when docs, architecture, Go vet, and baseline checks pass.
+  0 when garden, cartridge removal, Go vet, and baseline checks pass.
   1 when any of those checks fail.
 """
 from __future__ import annotations
@@ -29,7 +29,6 @@ MAX_SUPPRESSION_ROWS = 40
 MAX_LINE_LENGTH = 200
 
 IGNORED_DIRS = frozenset({
-    ".agent",
     ".agents",
     ".alchemy",
     ".astro",
@@ -39,6 +38,7 @@ IGNORED_DIRS = frozenset({
     ".coherence",
     ".git",
     ".jj",
+    ".opencode",
     ".pi",
     "__pycache__",
     "dist",
@@ -120,8 +120,8 @@ class Hotspot:
 
 @dataclass(frozen=True)
 class MaintenanceReport:
-    docs: CheckResult
-    architecture: CheckResult
+    garden: CheckResult
+    cartridge_removal: CheckResult
     go_vet: CheckResult
     suppressions: SuppressionReport
     hotspots: tuple[Hotspot, ...]
@@ -370,8 +370,12 @@ def run_maintenance(
     command_runner: CommandRunner | None = None,
 ) -> MaintenanceReport:
     runner = command_runner or run_command_check
-    docs = runner("Documentation health", ["npm", "run", "check:docs"], repo_root)
-    architecture = runner("Architecture fence", ["node", "tools/architecture/check.ts"], repo_root)
+    garden = runner("Garden checks", ["npm", "run", "garden:check"], repo_root)
+    cartridge_removal = runner(
+        "Cartridge removal proofs",
+        ["node", "--test", "apps/bot/test/cartridge-removal.test.ts"],
+        repo_root,
+    )
     go_vet = runner("Go vet", ["go", "-C", "tools/qm-uploader", "vet", "./..."], repo_root)
     suppressions = collect_suppressions(repo_root)
     hotspots, commits_scanned, hotspot_error = detect_hotspots(
@@ -380,10 +384,10 @@ def run_maintenance(
         min_hits=min_hotspot_hits,
         limit=top_hotspots,
     )
-    ok = docs.ok and architecture.ok and go_vet.ok and suppressions.ok
+    ok = garden.ok and cartridge_removal.ok and go_vet.ok and suppressions.ok
     return MaintenanceReport(
-        docs=docs,
-        architecture=architecture,
+        garden=garden,
+        cartridge_removal=cartridge_removal,
         go_vet=go_vet,
         suppressions=suppressions,
         hotspots=hotspots,
@@ -405,8 +409,8 @@ def render_markdown(report: MaintenanceReport) -> str:
         "",
         "| Check | Status | Summary |",
         "| --- | --- | --- |",
-        f"| Documentation health | {'PASS' if report.docs.ok else 'FAIL'} | {escape_cell(report.docs.summary)} |",
-        f"| Architecture fence | {'PASS' if report.architecture.ok else 'FAIL'} | {escape_cell(report.architecture.summary)} |",
+        f"| Garden checks | {'PASS' if report.garden.ok else 'FAIL'} | {escape_cell(report.garden.summary)} |",
+        f"| Cartridge removal proofs | {'PASS' if report.cartridge_removal.ok else 'FAIL'} | {escape_cell(report.cartridge_removal.summary)} |",
         f"| Go vet | {'PASS' if report.go_vet.ok else 'FAIL'} | {escape_cell(report.go_vet.summary)} |",
     ]
 
@@ -436,7 +440,7 @@ def render_markdown(report: MaintenanceReport) -> str:
         )
     lines.append(f"| Recent fix/revert hotspots | INFO | {hotspot_summary} |")
 
-    for check in (report.docs, report.architecture, report.go_vet):
+    for check in (report.garden, report.cartridge_removal, report.go_vet):
         if not check.ok:
             lines.extend(["", f"## {check.name} failure", ""])
             if check.details:

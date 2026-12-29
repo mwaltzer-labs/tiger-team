@@ -14,4 +14,4 @@ Run `nix develop --command npm run garden:check` to verify the structural hygien
 
 ## Scheduled audit
 
-`.github/workflows/garden.yml` runs on a daily schedule on `main` and supports manual dispatch. It runs `npm run garden:check` and the cartridge removal proofs in `apps/bot/test/cartridge-removal.test.ts` inside `nix develop`. Fix any failure at its source rather than relaxing a gate or adding a baseline exception.
+`.github/workflows/maintenance.yml` runs on a daily schedule on `main` and supports manual dispatch. It runs `.github/scripts/maintenance.py` inside `nix develop`, which runs `npm run garden:check`, the cartridge removal proofs in `apps/bot/test/cartridge-removal.test.ts`, Go vet, baseline and suppression checks, and hotspot reporting. Fix any failure at its source rather than relaxing a gate or adding a baseline exception.

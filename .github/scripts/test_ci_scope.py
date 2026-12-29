@@ -93,7 +93,7 @@ NO_NIX = result(True, True, True, False)
 class ScopeTests(unittest.TestCase):
     def test_documentation_needs_no_run(self):
         for paths in (["README.md"], ["docs/setup.md", "docs/images/a.png"],
-                      ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "LICENSE", "LICENSE.md", ".github/SECURITY.md"],
+                      ["AGENTS.md", "CLAUDE.md", "LICENSE", ".github/SECURITY.md"],
                       ["README.md", "docs/recovery.md"], ["SPEC.md"]):
             with self.subTest(paths=paths):
                 self.assertEqual(classify(paths), result())
@@ -201,8 +201,65 @@ class ScopeTests(unittest.TestCase):
 
     def test_the_generated_loot_guide_is_checked_by_the_addon_job(self):
         self.assertEqual(classify(["docs/discord-loot-guide-pin.md"]), result(check=True, addon=True))
+        self.assertEqual(classify(["scripts/build-loot-guide.ts"]), result(check=True, addon=True))
         self.assertEqual(classify(["apps/bot/src/loot-guide-data.ts"]), result(check=True, addon=True, e2e=True))
         self.assertEqual(classify(["apps/bot/src/loot-guide-data.tsx"]), result(check=True, e2e=True))
+
+    def test_check_verify_and_tooling_paths_run_checks_without_bot_stage_addon_or_nix(self):
+        for path in [
+            "oxlint.config.ts",
+            "tsconfig.json",
+            ".github/dependabot.yml",
+            ".github/reviewed-install-scripts.txt",
+            "scripts/check-docs.ts",
+            "scripts/garden-check.ts",
+            "scripts/public-hygiene.ts",
+            "scripts/test-affected.ts",
+            "scripts/safe-worktree-cleanup.sh",
+            "tools/oxlint/tiger/ratchet.ts",
+            "tools/oxlint/anti-slop/index.ts",
+            "tools/architecture/check.ts",
+            "tools/infra-contract/check.ts",
+            "tools/capabilities/capabilities.ts",
+            "verify/run.sh",
+            "verify/ci-performance.verify.json",
+            "verify/tsconfig.events.json",
+            ".opencode/plugins/coherence.ts",
+            ".pi/extensions/vcs-command-policy.ts",
+            "packages/capability/src/to-toolkit.ts",
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(classify([path]), result(check=True))
+                self.assertEqual(classify([path, "README.md"]), result(check=True))
+                self.assertEqual(classify([path, "apps/bot/src/index.ts"]), result(check=True, e2e=True))
+                self.assertEqual(classify([path], push=True), FULL)
+
+    def test_tracked_check_and_verify_files_do_not_fall_through_to_e2e(self):
+        root = SCRIPT.resolve().parents[2]
+        tracked = subprocess.check_output(
+            ["git", "-C", str(root), "ls-files"],
+            text=True,
+        ).splitlines()
+        check_only_prefixes = (
+            "tools/oxlint/",
+            "tools/architecture/",
+            "tools/infra-contract/",
+            "tools/capabilities/",
+            "verify/",
+            ".opencode/",
+            ".pi/",
+            "packages/capability/",
+        )
+        check_only_files = [
+            path for path in tracked
+            if path.startswith(check_only_prefixes)
+            or (path.startswith("scripts/") and path != "scripts/build-loot-guide.ts")
+            or path in ("oxlint.config.ts", "tsconfig.json", ".github/dependabot.yml", ".github/reviewed-install-scripts.txt")
+        ]
+        self.assertGreater(len(check_only_files), 400)
+        for path in check_only_files:
+            with self.subTest(path=path):
+                self.assertEqual(classify([path]), result(check=True))
 
     def test_the_generated_agent_tool_access_reference_runs_check(self):
         self.assertEqual(classify(["docs/agent-tool-access.md"]), result(check=True))
@@ -256,9 +313,9 @@ class ScopeTests(unittest.TestCase):
             self.assertEqual(discover_checked_docs(root), ["docs/direct.md", "docs/joined.md"])
 
     def test_unknown_paths_run_the_full_check_but_not_nix(self):
-        for path in ["new-tool.conf", "file\nname", "scripts/build-loot-guide.ts", "tsconfig.json", "oxlint.config.ts",
-                     ".github/CODEOWNERS", ".gitignore", "verify/run.sh", "apps/new-app/src/a.ts", "apps/sitefoo/a.ts",
-                     "addons/x.lua", "tools/other/main.go", "./README.md", "src/a.ts"]:
+        for path in ["new-tool.conf", "file\nname", "CONTRIBUTING.md", "LICENSE.md",
+                     ".github/CODEOWNERS", ".gitignore", "apps/new-app/src/a.ts", "apps/sitefoo/a.ts",
+                     "addons/x.lua", "tools/other/main.go", "packages/new-pkg/src/a.ts", "./README.md", "src/a.ts"]:
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), NO_NIX)
                 self.assertEqual(classify(["README.md", path]), NO_NIX)
