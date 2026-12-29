@@ -48,17 +48,25 @@ test("a page with no tab list gives null, and the tab list has a limit", () => {
   assert.equal(parseSheetTabs(many)?.tabs.length, 50);
 });
 
-test("rows and columns of a CSV tab count quoted line breaks and ignore empty trailing columns", () => {
-  assert.deepEqual(csvSize(""), { rows: 0, columns: 0 });
-  assert.deepEqual(csvSize("a,b\n1,2"), { rows: 2, columns: 2 });
-  assert.deepEqual(csvSize("a,\"b\nc\"\n1,2,3"), { rows: 2, columns: 3 });
-  assert.deepEqual(csvSize(",,,\n,,x,,,\n\"\",\"\",\"\""), { rows: 3, columns: 3 });
-  assert.deepEqual(csvSize("\"say \"\"hi\"\", ok\",2"), { rows: 1, columns: 2 });
+test("rows and columns of a CSV tab count quoted line breaks and ignore empty trailing columns", async () => {
+  assert.deepEqual(await csvSize(""), { rows: 0, columns: 0 });
+  assert.deepEqual(await csvSize("a,b\n1,2"), { rows: 2, columns: 2 });
+  assert.deepEqual(await csvSize("a,\"b\nc\"\n1,2,3"), { rows: 2, columns: 3 });
+  assert.deepEqual(await csvSize(",,,\n,,x,,,\n\"\",\"\",\"\""), { rows: 3, columns: 3 });
+  assert.deepEqual(await csvSize("\"say \"\"hi\"\", ok\",2"), { rows: 1, columns: 2 });
 
-  const sample = csvSize(SAMPLE_CSV.trim());
+  const sample = await csvSize(SAMPLE_CSV.trim());
   assert.deepEqual(sample, { rows: SAMPLE_CSV.trim().split("\n").length, columns: 6 });
-  const calculator = csvSize(CALCULATOR_CSV.trim());
+  const calculator = await csvSize(CALCULATOR_CSV.trim());
   assert.deepEqual(calculator, { rows: 55, columns: 33 });
+});
+
+test("csvSize handles RFC 4180 CRLF, CR, BOM, quoted fields with CRLF and mid-quote truncation", async () => {
+  assert.deepEqual(await csvSize("\uFEFFa,b\r\n1,2\r\n"), { rows: 2, columns: 2 });
+  assert.deepEqual(await csvSize("a,b\r1,2"), { rows: 2, columns: 2 });
+  assert.deepEqual(await csvSize("\"a,b\",\"c\"\"d\"\r\n\"line1\r\nline2\",,x\r\n"), { rows: 2, columns: 3 });
+  assert.deepEqual(await csvSize(",\r\n,,\r\n"), { rows: 2, columns: 0 });
+  assert.deepEqual(await csvSize("a,b\n1,\"truncated without closing quote"), { rows: 2, columns: 2 });
 });
 
 const restoLink = { id: RESTO_ID, gid: undefined } as const;
@@ -72,7 +80,8 @@ test("a link with a gid reads that tab, and the result names the tab and lists t
   assert.deepEqual(read.tabs?.map(tab => tab.name), RESTO_TABS);
   assert.equal(read.file.truncated, false);
   assert.ok(read.file.text.includes("Settings"));
-  assert.deepEqual([read.rows, read.columns], [csvSize(read.file.text).rows, csvSize(read.file.text).columns]);
+  const size = await csvSize(read.file.text);
+  assert.deepEqual([read.rows, read.columns], [size.rows, size.columns]);
   assert.deepEqual(docsPaths(google), [`${RESTO_ID}/export?format=csv&gid=${CALCULATOR_GID}`, `${RESTO_ID}/htmlview`], "one tab read, started with the one list read, and no preview");
 });
 

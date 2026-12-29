@@ -1,3 +1,5 @@
+import { Csv } from "effect/encoding";
+import * as Stream from "effect/Stream";
 import { decodeText, fetchGoogleBytes, fetchGoogleExport, fileLabel, unescapeXml, type FileText } from "./file-reader.ts";
 
 export interface SheetTab {
@@ -61,39 +63,34 @@ export interface TabSize {
   readonly columns: number;
 }
 
-export function csvSize(text: string): TabSize {
+export async function csvSize(text: string): Promise<TabSize> {
+  if (text === "") return { rows: 0, columns: 0 };
+
   let rows = 0;
   let columns = 0;
-  let column = 0;
-  let filled = 0;
-  let quoted = false;
-  let full = false;
 
-  const endRow = (): void => {
-    if (full) filled = column + 1;
-    rows++;
-    columns = Math.max(columns, filled);
-    column = 0;
-    filled = 0;
-    full = false;
-  };
+  const csvChunks = Stream.make(text).pipe(
+    Stream.pipeThroughChannel(Csv.decodeString({ maxRecordSize: Infinity })),
+    Stream.chunks,
+  );
 
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at];
+  try {
+    for await (const chunk of Stream.toAsyncIterable(csvChunks)) {
+      for (const cells of chunk) {
+        let filled = 0;
 
-    if (quoted) {
-      if (char !== "\"") full = true;
-      else if (text[at + 1] === "\"") { full = true; at++; } else quoted = false;
-    } else if (char === "\"") quoted = true;
-    else if (char === ",") {
-      if (full) filled = column + 1;
-      column++;
-      full = false;
-    } else if (char === "\n") endRow();
-    else full = true;
+        for (let index = 0; index < cells.length; index++) {
+          if ((cells[index] ?? "") !== "") filled = index + 1;
+        }
+
+        rows += 1;
+        columns = Math.max(columns, filled);
+      }
+    }
+  } catch (error) {
+    if (!Csv.isCsvError(error)) throw error;
+    rows += 1;
   }
-
-  if (text !== "") endRow();
 
   return { rows, columns };
 }
@@ -164,7 +161,7 @@ async function choose(transport: typeof fetch, id: string, listing: SheetListing
 async function readTab(transport: typeof fetch, id: string, gid: string | undefined): Promise<{ readonly kind: "text"; readonly file: FileText; readonly rows: number; readonly columns: number } | { readonly kind: "private" | "failed" }> {
   const result = await fetchGoogleExport(transport, { kind: "sheet", url: exportUrl(id, gid) });
 
-  return result.kind === "text" ? { kind: "text", file: result.file, ...csvSize(result.file.text) } : result;
+  return result.kind === "text" ? { kind: "text", file: result.file, ...await csvSize(result.file.text) } : result;
 }
 
 export async function readGoogleSheet(transport: typeof fetch, ref: { readonly id: string; readonly gid: string | undefined }, wanted: string | undefined): Promise<SheetRead> {

@@ -14,8 +14,8 @@ import { toolDefinition } from "../src/capabilities/agent.ts";
 import type { ResolvedRecipe } from "../src/capabilities/auction.ts";
 import { strictFields } from "../src/capabilities/contract.ts";
 import { GameLookup, RecipeLookup, gameLookup, gameLookupContract, recipeMaterials, recipeMaterialsContract } from "../src/capabilities/game-lookup.ts";
-import { createGameLookupCache, foreverUseSpell, gameLookupTool, parseReagents, recipeMaterialsTool, resolveRecipe } from "../src/game-lookup.ts";
-import { run as runEffect, runCapability as run, runPure } from "./run-effect.ts";
+import { createGameLookupCache, foreverUseSpell, gameLookupTool, lookupCacheSize, parseReagents, recipeMaterialsTool, resolveRecipe } from "../src/game-lookup.ts";
+import { run as runEffect, runCapability as run, runPure, runSyncPure } from "./run-effect.ts";
 import { effectTools } from "./bound-tools.ts";
 
 const NO_DB: D1Database = { prepare: () => { throw new Error("no db"); } };
@@ -407,14 +407,14 @@ test("game_lookup treats malformed Wowhead responses as unavailable without cach
     const bad = Schema.decodeUnknownSync(resultSchema)(JSON.parse(await runPure(gameLookupTool(transport, cache).run('{"name":"Pain Suppression","kind":"spell"}'))));
     assert.deepEqual(bad.matches, [], label);
     assert.match(bad.error ?? "", /unavailable.*nothing about whether the name exists/u, label);
-    assert.equal(cache.answers.size, 0, `${label}: answers cache stays empty`);
-    assert.equal(cache.results.size, 0, `${label}: results cache stays empty`);
+    assert.deepEqual(runSyncPure(lookupCacheSize(cache)), { answers: 0, results: 0 }, `${label}: caches stay empty`);
 
     recovered = true;
     const good = Schema.decodeUnknownSync(resultSchema)(JSON.parse(await runPure(gameLookupTool(transport, cache).run('{"name":"Pain Suppression","kind":"spell"}'))));
     assert.equal(good.matches[0]?.name, "Pain Suppression", `${label}: retry after malformed response succeeds`);
-    assert.ok(cache.answers.size > 0, `${label}: valid response populates answers cache`);
-    assert.ok(cache.results.size > 0, `${label}: valid response populates results cache`);
+    const populated = runSyncPure(lookupCacheSize(cache));
+    assert.ok(populated.answers > 0, `${label}: valid response populates answers cache`);
+    assert.ok(populated.results > 0, `${label}: valid response populates results cache`);
   }
 
   const emptyCache = createGameLookupCache();
@@ -430,8 +430,7 @@ test("game_lookup treats malformed Wowhead responses as unavailable without cach
   assert.deepEqual(miss.matches, []);
   assert.match(miss.error ?? "", /no Forever spell named No Such Spell/u);
   assert.equal(emptyCalls, 1);
-  assert.equal(emptyCache.answers.size, 1);
-  assert.equal(emptyCache.results.size, 1);
+  assert.deepEqual(runSyncPure(lookupCacheSize(emptyCache)), { answers: 1, results: 1 });
 
   const cachedMiss = Schema.decodeUnknownSync(resultSchema)(JSON.parse(await runPure(gameLookupTool(async () => new Response(null, { status: 503 }), emptyCache).run('{"name":"No Such Spell","kind":"spell"}'))));
   assert.equal(cachedMiss.error, miss.error);

@@ -130,6 +130,15 @@ test("a sheet and a string table of unclosed tags are read in linear time", asyn
   assert.ok(performance.now() - started < 1_000, "a crafted file must not use the CPU of the Worker");
 });
 
+test("an .xlsx reader quotes bare carriage returns and leading BOMs in CSV output", async () => {
+  const strings = `<sst><si><t>line1&#13;line2</t></si><si><t>&#xfeff;Header</t></si></sst>`;
+  const sheet = `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row></sheetData></worksheet>`;
+  const book = await readWorkbook(await zip({ "xl/workbook.xml": WORKBOOK, "xl/_rels/workbook.xml.rels": RELATIONS, "xl/sharedStrings.xml": strings, "xl/worksheets/sheet1.xml": sheet }), undefined);
+
+  assert.equal(book?.sheet, "Loot & Gold");
+  assert.equal(book?.text, `"line1\rline2","\uFEFFHeader"`);
+});
+
 test("a Google Sheets link becomes the CSV export address, with its tab", () => {
   const id = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd";
   assert.deepEqual(googleExport(`https://docs.google.com/spreadsheets/d/${id}/edit?gid=77`), { kind: "sheet", url: `https://docs.google.com/spreadsheets/d/${id}/export?format=csv&gid=77` });

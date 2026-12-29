@@ -1,6 +1,8 @@
 import { findLeaseLost } from "./capabilities/lease.ts";
 import { publicUrl } from "./link-reader.ts";
+import { Csv } from "effect/encoding";
 import * as Match from "effect/Match";
+import * as Stream from "effect/Stream";
 
 export const FILE_BYTE_CAP = 200 * 1024;
 
@@ -295,56 +297,65 @@ function columnOf(ref: string): number {
 
 const COLUMN_LIMIT = 200;
 
-function csvField(value: string): string {
-  return /[",\n]/u.test(value) ? `"${value.replaceAll("\"", "\"\"")}"` : value;
-}
-
-function sheetCsv(xml: string, strings: readonly string[], limit: number): FileText {
+async function sheetCsv(xml: string, strings: readonly string[], limit: number): Promise<FileText> {
   const lines: string[] = [];
   let length = 0;
   let truncated = false;
   let last = 0;
 
-  for (const row of elements(xml, "row")) {
-    const number = Number(attributes(row.attrs).get("r")) || last + 1;
-    const cells: string[] = [];
+  function* sheetRows(): Generator<readonly string[]> {
+    for (const row of elements(xml, "row")) {
+      const number = Number(attributes(row.attrs).get("r")) || last + 1;
+      const cells: string[] = [];
 
-    for (const cell of elements(row.body ?? "", "c")) {
-      const attrs = attributes(cell.attrs);
-      const body = cell.body ?? "";
-      const column = columnOf(attrs.get("r") ?? "");
-      const raw = elements(body, "v").next().value?.body ?? undefined;
-      const type = attrs.get("t");
+      for (const cell of elements(row.body ?? "", "c")) {
+        const attrs = attributes(cell.attrs);
+        const body = cell.body ?? "";
+        const column = columnOf(attrs.get("r") ?? "");
+        const raw = elements(body, "v").next().value?.body ?? undefined;
+        const type = attrs.get("t");
 
-      const value = Match.value(type).pipe(
-        Match.when("s", () => strings[Number(unescapeXml(raw ?? ""))] ?? ""),
-        Match.when("inlineStr", () => itemText(body)),
-        Match.when("b", () => (raw === "1" ? "TRUE" : "FALSE")),
-        Match.orElse(() => unescapeXml(raw ?? "")),
-      );
+        const value = Match.value(type).pipe(
+          Match.when("s", () => strings[Number(unescapeXml(raw ?? ""))] ?? ""),
+          Match.when("inlineStr", () => itemText(body)),
+          Match.when("b", () => (raw === "1" ? "TRUE" : "FALSE")),
+          Match.orElse(() => unescapeXml(raw ?? "")),
+        );
 
-      if (column === 0 || value === "") continue;
+        if (column === 0 || value === "") continue;
 
-      if (column > COLUMN_LIMIT) {
-        truncated = true;
-        continue;
+        if (column > COLUMN_LIMIT) {
+          truncated = true;
+          continue;
+        }
+
+        while (cells.length < column - 1) cells.push("");
+        cells[column - 1] = value;
       }
 
-      while (cells.length < column - 1) cells.push("");
-      cells[column - 1] = csvField(value);
+      for (let gap = last + 1; gap < Math.min(number, last + 4); gap++) yield [];
+      last = number;
+      yield cells;
     }
+  }
 
-    for (let gap = last + 1; gap < Math.min(number, last + 4); gap++) lines.push("");
-    last = number;
-    const line = cells.join(",").replace(/,+$/u, "");
-    length += line.length + 1;
+  const encodedChunks = Stream.fromIterable(sheetRows(), { chunkSize: 64 }).pipe(
+    Stream.pipeThroughChannel(Csv.encodeString({ newline: "\n" })),
+    Stream.chunks,
+  );
 
-    if (length > limit) {
-      truncated = true;
-      break;
+  for await (const chunk of Stream.toAsyncIterable(encodedChunks)) {
+    for (const encoded of chunk) {
+      length += encoded.length;
+
+      if (length > limit) {
+        truncated = true;
+
+        return { text: lines.join("\n").trim(), truncated };
+      }
+
+      lines.push(encoded.endsWith("\n") ? encoded.slice(0, -1) : encoded);
     }
-
-    lines.push(line);
   }
 
   return { text: lines.join("\n").trim(), truncated };
@@ -391,7 +402,7 @@ export async function readWorkbook(bytes: Uint8Array, which: string | undefined,
   const xml = await unpack(bytes, entries, chosen.target);
 
   if (xml === null) return null;
-  const table = sheetCsv(xml, strings, limit);
+  const table = await sheetCsv(xml, strings, limit);
 
   return { sheets: sheets.map(sheet => sheet.name), sheet: chosen.name, text: table.text, truncated: table.truncated };
 }
