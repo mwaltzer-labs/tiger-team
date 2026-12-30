@@ -16,7 +16,7 @@
 .roster-picker-list { container-type: inline-size; overflow-y: auto; scrollbar-width: thin; }
 .roster-picker-list h3 { margin: var(--space-3) 0 var(--space-1); color: var(--stone-dim); font-size: var(--text-note); }
 .roster-picker-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
-.events-app .roster-picker-tile { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%; min-width: 0; min-height: 2.6rem; padding: var(--space-1) var(--space-2); background: var(--stone-panel); border: 1px solid var(--stone-bevel); text-align: left; font-size: var(--text-small); }
+.events-app .roster-picker-tile { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%; min-width: 0; min-height: 2.6rem; padding: var(--space-1) var(--space-2); background: var(--stone-panel); border: 1px solid var(--stone-edge); text-align: left; font-size: var(--text-small); }
 .events-app .roster-picker-tile:hover { border-color: var(--line-link); }
 .roster-class-icon { width: 1.4rem; height: 1.4rem; flex: none; border-radius: 3px; }
 .roster-picker-spec { margin-left: auto; color: var(--stone-dim); font-size: var(--text-note); white-space: nowrap; }

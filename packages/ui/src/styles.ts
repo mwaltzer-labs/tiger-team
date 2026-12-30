@@ -307,6 +307,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .field label { font-weight: 500; }
   .field .help { color: var(--dim); font-size: var(--text-small); line-height: 1.5; }
   .field input[type="text"], .field input[type="url"], .field select, .field textarea { font: inherit; color: var(--text); background: transparent; border: 0; border-bottom: 1px solid var(--line-strong); border-radius: 0; padding: var(--space-2) 0; width: 100%; }
+  .field input::placeholder, .field textarea::placeholder { color: var(--placeholder); opacity: 1; }
   .field textarea { min-height: 7.5rem; resize: vertical; line-height: 1.5; }
   .field textarea[rows="2"], .field textarea[rows="3"] { min-height: 4.25rem; }
   .field select { appearance: none; -webkit-appearance: none; padding-right: var(--space-6); background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'><path d='M1 1l5 5 5-5' fill='none' stroke='%23b8b4ab' stroke-width='1.2'/></svg>") right center / 12px 8px no-repeat; }
@@ -321,7 +322,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .stage .bar .fill { height: 100%; width: 0; background: var(--accent); transition: width 400ms ease; }
   .stage-top { display: flex; justify-content: space-between; align-items: center; width: 100%; max-width: var(--max); margin-inline: auto; padding: var(--space-6) var(--gutter) 0; position: relative; z-index: 2; }
   .stage-top .wm { width: 9.34rem; }
-  .stage-print { position: absolute; top: -4vh; right: 0; width: min(44%, 720px); aspect-ratio: 1000 / 1035; opacity: 0.6; pointer-events: none; background: var(--pageprint) right top / contain no-repeat; -webkit-mask-image: linear-gradient(to left, #000 45%, transparent 100%), linear-gradient(to bottom, #000 60%, transparent 100%); -webkit-mask-composite: source-in; mask-image: linear-gradient(to left, #000 45%, transparent 100%), linear-gradient(to bottom, #000 60%, transparent 100%); mask-composite: intersect; }
+  .stage-print { position: absolute; top: 6.5rem; right: 0; width: min(max(0px, 100% - var(--edge) - 45rem), 720px); aspect-ratio: 1000 / 1035; opacity: 0.6; pointer-events: none; background: var(--pageprint) right top / contain no-repeat; -webkit-mask-image: linear-gradient(to left, #000 45%, transparent 100%), linear-gradient(to bottom, #000 60%, transparent 100%); -webkit-mask-composite: source-in; mask-image: linear-gradient(to left, #000 45%, transparent 100%), linear-gradient(to bottom, #000 60%, transparent 100%); mask-composite: intersect; }
   /* The question column starts on the page's left edge, under the wordmark; the print keeps the right side. */
   .stage-wrap { flex: 1; display: flex; align-items: center; width: 100%; max-width: var(--max); margin-inline: auto; padding: var(--space-8) var(--gutter) var(--space-24); position: relative; z-index: 1; }
   .screen { width: 100%; max-width: 44rem; }
@@ -344,7 +345,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .screen input.line { max-width: 20rem; resize: none; }
   .screen input.line[type="number"] { max-width: 8rem; appearance: textfield; }
   .screen input.line::-webkit-inner-spin-button, .screen input.line::-webkit-outer-spin-button { appearance: none; margin: 0; }
-  .screen textarea::placeholder, .screen input.line::placeholder { color: var(--placeholder); }
+  .screen textarea::placeholder, .screen input.line::placeholder { color: var(--placeholder); opacity: 1; }
   .screen textarea:focus, .screen input.line:focus { background-image: var(--cut-accent); }
   .screen textarea:focus-visible, .screen input.line:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 4px; }
   .screen .hint { color: var(--dim); font-size: var(--text-note); }

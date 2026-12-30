@@ -1,6 +1,6 @@
 import { escapeHtml } from "./escape-html.ts";
 
-export const SITE_CSS_HASH = "2c52ab73";
+export const SITE_CSS_HASH = "8b23e21c";
 
 export const siteCssHref = `/styles/site.${SITE_CSS_HASH}.css`;
 

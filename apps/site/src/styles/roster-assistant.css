@@ -108,7 +108,7 @@ body:has(.assistant-open) { --assistant-width: clamp(18rem, 21vw, 25rem); }
 [data-assistant] [data-assistant-toggle] { display: none; }
 .events-app [data-assistant-dock] textarea { padding: var(--space-2) 0; line-height: 1.5; }
 .events-app [data-roster-body] :focus { scroll-margin-bottom: 5rem; }
-[data-assistant-dock] textarea::placeholder { color: var(--stone-dim); opacity: 1; }
+[data-assistant-form] textarea::placeholder { color: var(--stone-dim); opacity: 1; }
 .events-app [data-rosters]:has([data-assistant-dock]:not([hidden]):not(:empty)) [data-roster-notice]:not(:empty) { bottom: calc(5rem + var(--events-safe-bottom)); }
 [data-assistant-form]:has(textarea:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 [data-assistant-form]:has(textarea:focus):not(:has(textarea:focus-visible)) { border-color: var(--focus-ring); }

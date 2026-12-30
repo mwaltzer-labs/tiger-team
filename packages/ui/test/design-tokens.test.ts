@@ -50,6 +50,7 @@ test("Carved Stone surface tokens are defined in tokens.ts and astra.css introdu
 
   assert.equal(siteCss.includes(".loot-date"), false, "unused .loot-date selector stays removed");
   assert.equal(siteCss.includes(".table-scroll.is-soon"), false, "readable loot table does not dim to 0.4 opacity");
+  assert.equal((await readFile(new URL("../../../apps/site/src/pages/loot.astro", import.meta.url), "utf8")).includes("is-soon"), false, "loot.astro removes unused is-soon class");
   assert.ok(
     siteCss.indexOf(".page-wide .m .table-scroll.loot-scroll { max-width: none; }") > siteCss.indexOf(".page-wide .m .table-scroll { max-width: 64rem; }"),
     "full-width loot table override follows and beats the 64rem table-scroll rule",
@@ -93,6 +94,8 @@ test("shared site CSS normalizes Worker nav links, portal headings, focus rings,
   assert.match(siteCss, /details\.more\s*\{[^}]*border-top:\s*1px solid var\(--line\)/u, "details.more retains its disclosure top border");
   assert.match(siteCss, /\.prized-btn\s*\{[^}]*min-height:\s*44px/u, "prized buttons enforce 44px height on desktop and mobile");
   assert.match(siteCss, /\.prized-select\s*\{[^}]*min-height:\s*44px/u, "prized selects enforce 44px height to match prized buttons");
+  assert.match(siteCss, /\.field input::placeholder,\s*\.field textarea::placeholder\s*\{[^}]*color:\s*var\(--placeholder\);[^}]*opacity:\s*1/u, "shared .field placeholders use --placeholder at full opacity");
+  assert.match(siteCss, /\.screen textarea::placeholder,\s*\.screen input\.line::placeholder\s*\{[^}]*color:\s*var\(--placeholder\);[^}]*opacity:\s*1/u, "apply screen placeholders use --placeholder at full opacity");
 });
 
 type Rgb = readonly [number, number, number];
@@ -204,4 +207,12 @@ test("accent fills, rules, and outlines never colour text across site and portal
   }
 
   assert.doesNotMatch(siteCss, /%23c9782f|%238f8d88/iu, "inline SVGs in siteCss use updated AAA colors");
+
+  const assistantCss = await readFile(new URL("../../../apps/site/src/styles/roster-assistant.css", import.meta.url), "utf8");
+  const raidPickerCss = await readFile(new URL("../../../apps/site/src/styles/raid-picker.css", import.meta.url), "utf8");
+  const eventsAstro = await readFile(new URL("../../../apps/site/src/components/EventsApp.astro", import.meta.url), "utf8");
+
+  assert.match(assistantCss, /\[data-assistant-form\] textarea::placeholder\s*\{[^}]*color:\s*var\(--stone-dim\);[^}]*opacity:\s*1/u, "assistant form placeholder covers both dock and open drawer");
+  assert.match(raidPickerCss, /\.events-app \.roster-picker-tile\s*\{[^}]*border:\s*1px solid var\(--stone-edge\)/u, "roster picker tiles meet WCAG 1.4.11 boundary contrast");
+  assert.match(eventsAstro, /\.events-app button\.events-mine-run\s*\{[^}]*border:\s*1px solid var\(--stone-edge\)/u, "events-mine-run buttons meet WCAG 1.4.11 boundary contrast");
 });

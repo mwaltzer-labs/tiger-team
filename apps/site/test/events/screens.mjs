@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { renderPage } from "@tiger/ui";
+import { renderApplyReview, renderApplyScreen } from "@tiger/ui/apply";
 import sharp from "sharp";
 
 const [, , executablePath, driver, mode] = process.argv;
@@ -69,6 +71,80 @@ const upcoming = Array.from({ length: 6 }, (_, index) => ({
   ...dungeon, creatorId: "1", id: String(index + 20), title: "Practice " + index,
   startsAt: `2030-06-${11 + index}T18:30:00Z`, endsAt: `2030-06-${11 + index}T19:51:00Z`,
 }));
+
+const prizedFixtureHtml = renderPage({
+  id: "officer-prized",
+  title: "Prized loot",
+  lede: "Review new drops and keep the prized list.",
+  name: "Tiger Team",
+  back: "Back to the site",
+  wide: true,
+  portal: true,
+  bodyHtml: `<div class="prized-wrap"><section class="prized-sec"><form class="prized-form"><div class="prized-form-inline"><div class="field"><label for="add-prized-item">Item name or ID</label><input id="add-prized-item" name="item" type="text" required maxlength="120" placeholder="Item name or ID"></div><button class="prized-btn prized-btn-primary" type="submit">Add to prized</button></div></form></section></div>`,
+});
+
+const applyChrome = { title: "Apply to Tiger Team", name: "Tiger Team", back: "Back" };
+
+const applyQuestionFixtureHtml = renderApplyScreen({
+  chrome: applyChrome,
+  screen: 1,
+  total: 10,
+  progressLabel: "1 of 10",
+  question: "What is your character name?",
+  help: "Use the character you plan to raid on.",
+  field: { kind: "line", name: "answer", inputType: "text", characterCap: 80, placeholder: "First Last" },
+  answer: "",
+  action: { url: "/apply/q/1", label: "Continue" },
+  navigation: { label: "Question navigation", previousLabel: "Previous", nextLabel: "Next" },
+  enterHint: { key: "Enter", text: "press" },
+});
+
+const applyTextFixtureHtml = renderApplyScreen({
+  chrome: applyChrome,
+  screen: 2,
+  total: 10,
+  progressLabel: "2 of 10",
+  question: "What draws you to Tiger Team?",
+  help: "Share what you want out of a guild and a raid night.",
+  field: {
+    kind: "text",
+    name: "answer",
+    maxWords: 200,
+    characterCap: 1200,
+    placeholder: "Type your answer here",
+    lineBreakHint: { key: "Shift + Enter", text: "for a new line" },
+  },
+  answer: "",
+  action: { url: "/apply/q/2", label: "Continue" },
+  navigation: { label: "Question navigation", previousLabel: "Previous", nextLabel: "Next", previousUrl: "/apply/q/1" },
+  enterHint: { key: "Enter", text: "press" },
+});
+
+const applyReviewFixtureHtml = renderApplyReview(
+  [
+    { question: "Character name", answer: "Alder Stone" },
+    { question: "Why Tiger Team?", answer: "Looking for a steady raid group that clears together and keeps drama out of raid night." },
+  ],
+  [
+    { url: "/apply/q/1", label: "Edit 1" },
+    { url: "/apply/q/2", label: "Edit 2" },
+  ],
+  "I confirm these answers",
+  {
+    chrome: applyChrome,
+    url: "/apply/review",
+    label: "Continue with Discord",
+    question: "Check your answers",
+    help: "Review everything before sending.",
+    progressLabel: "Review application",
+    consentLabel: "I agree to store my application.",
+    lootPolicyAgreementLabel: "I read the loot policy.",
+    lootPolicyLinks: [{ url: "/loot-system", label: "Loot system" }],
+    addonExplanation: "Quartermaster tracks loot.",
+    addonAgreementLabel: "I will install Quartermaster.",
+    navigation: { label: "Question navigation", previousLabel: "Previous", nextLabel: "Next", previousUrl: "/apply/review?back=1" },
+  },
+);
 
 async function fixtures(page) {
   let reads = 0;
@@ -154,6 +230,14 @@ async function fixtures(page) {
         return route.fulfill({ path: fileURLToPath(new URL("loot-system/rules.html", dist)) });
       case "/report":
         return route.fulfill({ path: fileURLToPath(new URL("report.html", dist)) });
+      case "/officers/prized":
+        return route.fulfill({ contentType: "text/html", body: prizedFixtureHtml });
+      case "/apply/question":
+        return route.fulfill({ contentType: "text/html", body: applyQuestionFixtureHtml });
+      case "/apply/question-text":
+        return route.fulfill({ contentType: "text/html", body: applyTextFixtureHtml });
+      case "/apply/review":
+        return route.fulfill({ contentType: "text/html", body: applyReviewFixtureHtml });
       case "/events/api/reports/1234567890123456":
         return route.fulfill({
           json: {
@@ -853,15 +937,8 @@ async function assertTextContrast(page, scope, label) {
       .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
 
     const found = new Set();
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 
-    while (walker.nextNode()) {
-      const el = walker.currentNode.parentElement;
-
-      if (!walker.currentNode.textContent.trim() || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
-
-      if (el.closest(":disabled, [aria-disabled='true'], [aria-hidden='true'], option")) continue;
-
+    const backdropOf = el => {
       const chain = [];
 
       for (let node = el; node; node = node.parentElement) chain.unshift(node);
@@ -876,6 +953,19 @@ async function assertTextContrast(page, scope, label) {
         bg = over(rgba(style.backgroundColor), bg);
       }
 
+      return { bg, opacity };
+    };
+
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+
+    while (walker.nextNode()) {
+      const el = walker.currentNode.parentElement;
+
+      if (!walker.currentNode.textContent.trim() || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+
+      if (el.closest(":disabled, [aria-disabled='true'], [aria-hidden='true'], option")) continue;
+
+      const { bg, opacity } = backdropOf(el);
       const style = getComputedStyle(el);
       const color = rgba(style.color);
       const fg = over([color[0], color[1], color[2], color[3] * opacity], bg);
@@ -888,10 +978,118 @@ async function assertTextContrast(page, scope, label) {
       if (ratio < minimum) found.add(`${ratio.toFixed(2)} < ${minimum} ${el.tagName.toLowerCase()}.${el.className} "${walker.currentNode.textContent.trim().slice(0, 32)}"`);
     }
 
+    for (const el of root.querySelectorAll("input[placeholder], textarea[placeholder]")) {
+      const text = el.getAttribute("placeholder")?.trim() ?? "";
+
+      if (!text || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+
+      if (el.closest(":disabled, [aria-disabled='true'], [aria-hidden='true']")) continue;
+
+      const { bg, opacity } = backdropOf(el);
+      const style = getComputedStyle(el, "::placeholder");
+      const color = rgba(style.color);
+      const alpha = color[3] * opacity * Number(style.opacity);
+      const fg = over([color[0], color[1], color[2], alpha], bg);
+      const [light, dark] = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
+      const ratio = (light + 0.05) / (dark + 0.05);
+
+      if (ratio < 7) found.add(`${ratio.toFixed(2)} < 7 ${el.tagName.toLowerCase()}.${el.className}::placeholder "${text.slice(0, 32)}"`);
+    }
+
     return [...found];
   });
 
   assert.deepEqual(failures, [], `${label} text meets WCAG AAA`);
+}
+
+async function assertStagePixelContrast(page, path, widths) {
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(origin + path);
+    await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(() => Promise.all(Array.from(document.images, image => image.decode())));
+
+    const targets = await page.evaluate(() => {
+      const boxes = [];
+      const back = document.querySelector(".stage-top a.close");
+
+      if (back) {
+        const rect = back.getBoundingClientRect();
+
+        boxes.push({ label: "Back", rect: { x: rect.x, y: rect.y, w: rect.width, h: rect.height }, color: getComputedStyle(back).color });
+      }
+
+      const screen = document.querySelector(".screen");
+
+      if (screen) {
+        const walker = document.createTreeWalker(screen, NodeFilter.SHOW_TEXT);
+
+        while (walker.nextNode()) {
+          const text = walker.currentNode.textContent.trim();
+          const el = walker.currentNode.parentElement;
+
+          if (!text || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+
+          if (el.closest(".ok, .nav-btn, .opt .key, .sr, .visually-hidden")) continue;
+
+          const range = document.createRange();
+
+          range.selectNodeContents(walker.currentNode);
+          const rect = range.getBoundingClientRect();
+
+          if (rect.width === 0 || rect.height === 0) continue;
+
+          boxes.push({
+            label: `${el.tagName.toLowerCase()}.${el.className} "${text.slice(0, 24)}"`,
+            rect: { x: rect.x, y: rect.y, w: rect.width, h: rect.height },
+            color: getComputedStyle(el).color,
+          });
+        }
+      }
+
+      const hide = document.createElement("style");
+
+      hide.textContent = ".stage-top a.close, .screen, .screen * { color: transparent !important; text-decoration-color: transparent !important; }";
+      document.head.appendChild(hide);
+
+      return boxes;
+    });
+
+    const png = await page.screenshot({ animations: "disabled", fullPage: true });
+    const { data, info } = await pixels(png);
+    const bad = [];
+
+    for (const target of targets) {
+      const x0 = Math.max(0, Math.floor(target.rect.x));
+      const y0 = Math.max(0, Math.floor(target.rect.y));
+      const x1 = Math.min(info.width - 1, Math.ceil(target.rect.x + target.rect.w));
+      const y1 = Math.min(info.height - 1, Math.ceil(target.rect.y + target.rect.h));
+      let minRatio = Infinity;
+      let worstPixel = "";
+      let belowCount = 0;
+
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const offset = (y * info.width + x) * 4;
+          const bg = `rgb(${data[offset]}, ${data[offset + 1]}, ${data[offset + 2]})`;
+          const ratio = contrastRatio(target.color, bg);
+
+          if (ratio < 7) {
+            belowCount++;
+
+            if (ratio < minRatio) {
+              minRatio = ratio;
+              worstPixel = bg;
+            }
+          }
+        }
+      }
+
+      if (belowCount > 0) bad.push(`${path}@${width}px ${target.label}: ${minRatio.toFixed(2)}:1 (${belowCount} px < 7, worst ${worstPixel})`);
+    }
+
+    assert.deepEqual(bad, [], `${path} at ${width}px clears 7:1 over rendered pixels`);
+  }
 }
 
 async function verifyNormalization(browser) {
@@ -942,6 +1140,22 @@ async function verifyNormalization(browser) {
   }
 
   await desktop.setViewportSize({ width: 1280, height: 720 });
+
+  const mineBorder = await desktop.evaluate(() => {
+    const btn = document.querySelector(".events-mine-run");
+    const panel = document.querySelector(".events-mine");
+
+    return {
+      border: btn ? getComputedStyle(btn).borderTopColor : "",
+      buttonBg: btn ? getComputedStyle(btn).backgroundColor : "",
+      panelBg: panel ? getComputedStyle(panel).backgroundColor : "",
+    };
+  });
+
+  const mineRatio = Math.min(
+    contrastRatio(mineBorder.border, mineBorder.buttonBg),
+    contrastRatio(mineBorder.border, mineBorder.panelBg),
+  );
 
   const headerHeights = await desktop.evaluate(() => ({
     rosters: document.querySelector("[data-rosters-open]")?.getBoundingClientRect().height ?? 0,
@@ -998,6 +1212,22 @@ async function verifyNormalization(browser) {
   await desktop.locator("[data-rosters-open]").click();
   await desktop.locator('[data-group="1"] [data-player="1"]').waitFor();
   await assertTextContrast(desktop, "[data-rosters]", "roster board");
+
+  const tileBorder = await desktop.evaluate(() => {
+    const tile = document.querySelector(".roster-picker-tile");
+
+    return {
+      border: tile ? getComputedStyle(tile).borderTopColor : "",
+      tileBg: tile ? getComputedStyle(tile).backgroundColor : "",
+      pageBg: getComputedStyle(document.body).backgroundColor,
+    };
+  });
+
+  const tileRatio = Math.min(
+    contrastRatio(tileBorder.border, tileBorder.tileBg),
+    contrastRatio(tileBorder.border, tileBorder.pageBg),
+  );
+
   await desktop.locator(".roster-picker-tile").first().focus();
 
   const rosterChecks = await desktop.evaluate(() => ({
@@ -1031,6 +1261,8 @@ async function verifyNormalization(browser) {
   await desktop.locator("[data-assistant-toggle]").click();
   await desktop.locator("[data-assistant][open]").waitFor();
   await assertTextContrast(desktop, "[data-assistant][open]", "roster assistant drawer");
+  assert.ok(mineRatio >= 3, `.events-mine-run outline meets WCAG 1.4.11 >= 3:1 (got ${mineRatio.toFixed(2)}:1)`);
+  assert.ok(tileRatio >= 3, `.roster-picker-tile outline meets WCAG 1.4.11 >= 3:1 (got ${tileRatio.toFixed(2)}:1)`);
   await desktop.locator("[data-assistant-starters] button").first().focus();
   await desktop.keyboard.press("Shift+Tab");
   await desktop.keyboard.press("Tab");
@@ -1095,6 +1327,25 @@ async function verifyNormalization(browser) {
   await desktop.locator(".error a.secondary").waitFor();
   await assertTextContrast(desktop, "main", "report error page");
   assert.equal(await desktop.locator(".error a.secondary").evaluate(el => getComputedStyle(el).fontWeight), "500", "report error secondary link uses 500 weight");
+
+  await desktop.goto(origin + "/officers/prized");
+  await desktop.locator("#add-prized-item").waitFor();
+  await assertTextContrast(desktop, "main", "officer prized page");
+
+  const prizedPlaceholder = await desktop.locator("#add-prized-item").evaluate(el => getComputedStyle(el, "::placeholder").color);
+
+  assert.equal(prizedPlaceholder, "rgb(168, 164, 156)", "/officers/prized placeholder computes #a8a49c");
+
+  for (const applyPath of ["/apply/question", "/apply/question-text", "/apply/review"]) {
+    await desktop.goto(origin + applyPath);
+    await desktop.locator(".screen").waitFor();
+    await assertTextContrast(desktop, "main", `apply ${applyPath}`);
+  }
+
+  for (const applyPath of ["/apply/question", "/apply/review"]) {
+    await assertStagePixelContrast(desktop, applyPath, [390, 768, 1024, 1280, 1440, 1920]);
+  }
+
   await desktop.close();
 
   const phone = await browser.newPage({

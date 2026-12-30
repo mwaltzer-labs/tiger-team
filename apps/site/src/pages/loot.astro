@@ -26,7 +26,7 @@ const kindLabel = {
 <Section id="loot" title={text(copy, 'loot.title')} lede={text(copy, 'loot.lede')} wide rail={false}>
   {isSoon && <p class="soon-banner"><span class="soon-sign">{text(copy, 'ui.soon')}</span>{text(copy, 'loot.soon')}</p>}
   {isSoon
-    ? <div class="table-scroll loot-scroll is-soon" role="region" aria-label={text(copy, 'loot.title')} tabindex="0">
+    ? <div class="table-scroll loot-scroll" role="region" aria-label={text(copy, 'loot.title')} tabindex="0">
         <div class="table-scroll-inner">
           <table class="loot-table">
             <thead><tr>{columns.map(column => <th scope="col">{column}</th>)}</tr></thead>
