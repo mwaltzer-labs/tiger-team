@@ -299,7 +299,7 @@ report and posts one analysis of each boss pull in the forum post of that night.
 
 ## Risks
 
-- A script that computes for a long time blocks only its own request. The interrupt budget ends it, and the model gets an error. Keep the budget below the 30-second CPU limit of a Durable Object. Above that limit, Cloudflare resets the object and the run repeats the same script.
+- A script that computes for a long time blocks only its own request. The interrupt budget ends it, and the model gets an error. Keep the budget below the 30-second CPU limit of a Durable Object, measured with a loop that reads the clock and not with an empty loop. Above that limit, Cloudflare resets the object and the run repeats the same script.
 - The bot has Administrator on the guild. No tool hands it out, and the simulator checks every write for the bit.
 - A failure of both models gives the fixed "brain connection" reply.
 - Reminders, files and sheets: each tool works on the caller's own data only. File and page text is untrusted data.

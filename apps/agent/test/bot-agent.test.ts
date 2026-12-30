@@ -281,8 +281,14 @@ test("an agent run offers one codemode tool, runs its script's tool calls togeth
   }
 });
 
-test("a script that computes without end fails inside the CPU limit of its object, and the run still answers", { timeout: 60000 }, async (t) => {
-  const PACKAGE_DOCUMENTED_CLOUDFLARE_SECONDS_PER_POLL = 10 / 100_000;
+const PACKAGE_DOCUMENTED_CLOUDFLARE_SECONDS_PER_POLL = 10 / 100_000;
+
+const RUNAWAY_SCRIPTS = [
+  { name: "computes", code: "while (true) {}", measuredCpuPerPollVersusEmptyLoop: 1 },
+  { name: "waits on the clock", code: "const end = Date.now() + 48000; while (Date.now() < end) {}", measuredCpuPerPollVersusEmptyLoop: 55 },
+] as const;
+
+for (const { name, code, measuredCpuPerPollVersusEmptyLoop } of RUNAWAY_SCRIPTS) test(`a script that ${name} without end fails inside the CPU limit of its object, and the run still answers`, { timeout: 60000 }, async (t) => {
   const DURABLE_OBJECT_CPU_LIMIT_SECONDS = 30;
   const directory = await mkdtemp(join(tmpdir(), "tiger-pi-runaway-"));
   const toolResults: string[] = [];
@@ -298,7 +304,7 @@ test("a script that computes without end fails inside the CPU limit of its objec
 
         if (results.length > 0) return sseReply({ role: "assistant", content: "That took too long to work out." }, "stop");
 
-        return sseReply({ role: "assistant", tool_calls: [{ index: 0, id: "script-runaway", type: "function", function: { name: "codemode", arguments: JSON.stringify({ code: "while (true) {}" }) } }] }, "tool_calls");
+        return sseReply({ role: "assistant", tool_calls: [{ index: 0, id: "script-runaway", type: "function", function: { name: "codemode", arguments: JSON.stringify({ code }) } }] }, "tool_calls");
       } },
       outboundService: async () => { throw new Error("Public model access is closed."); },
     }, botCaller],
@@ -323,7 +329,7 @@ test("a script that computes without end fails inside the CPU limit of its objec
   }
 
   const polls = Number(/exceeded its interrupt budget of (\d+)/u.exec(toolResults.join(" "))?.[1]);
-  assert.ok(polls * PACKAGE_DOCUMENTED_CLOUDFLARE_SECONDS_PER_POLL < DURABLE_OBJECT_CPU_LIMIT_SECONDS, `${polls} polls end the script before the object is reset`);
+  assert.ok(polls * measuredCpuPerPollVersusEmptyLoop * PACKAGE_DOCUMENTED_CLOUDFLARE_SECONDS_PER_POLL < DURABLE_OBJECT_CPU_LIMIT_SECONDS, `${polls} polls end the script before the object is reset`);
   assert.deepEqual(state, { status: "done", text: "That took too long to work out." });
 });
 

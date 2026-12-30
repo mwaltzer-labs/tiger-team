@@ -59,7 +59,7 @@ const first = JSON.parse(await tools.read_channel_messages({ channelId: rules.id
 return first.messages.map(m => ({ id: m.id, author: m.author, text: m.text, pinned: m.pinned }));
 ```
 
-A read can fail with `rateLimited: true`. Discord limited the bot. The read did not run, so it says nothing about the server. Wait the `retryAfterSeconds` it gives, then call it again. Do not report a failed change or an unverified result before you have tried again.
+A read can fail with `rateLimited: true`. Discord limited the bot. The read did not run, so it says nothing about the server. A script cannot wait: it has no timer and its clock stands still, so never loop until a time. End the script, do other work, then call it again in a later script after the `retryAfterSeconds` it gives. Do not report a failed change or an unverified result before you have tried again. If the limit is still on, say what you could not read and when to ask again.
 
 ## After a change (every `discord-` change skill)
 {{evidence: discord-change}}

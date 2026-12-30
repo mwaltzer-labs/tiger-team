@@ -54,6 +54,8 @@ const thinkingOf = (request: BotRunRequest): ModelThinkingLevel => request.think
 
 const CODEMODE_TIMEOUT_MS = 300_000;
 
+const CODEMODE_INTERRUPT_BUDGET = 2_500;
+
 const TOOL_API_TIMEOUT_MS = 120_000;
 
 export abstract class BotRun extends DurableObject<Env> {
@@ -437,7 +439,7 @@ export abstract class BotRun extends DurableObject<Env> {
 
     try {
       const { createInlineCodemodeSandbox } = await import("@earendil-works/pi-codemode/cloudflare");
-      const sandbox = createInlineCodemodeSandbox({ timeoutMs: CODEMODE_TIMEOUT_MS });
+      const sandbox = createInlineCodemodeSandbox({ timeoutMs: CODEMODE_TIMEOUT_MS, interruptBudget: CODEMODE_INTERRUPT_BUDGET });
       this.registry.install(createCodemodeExtension({ sandbox, models: false, globals: [skillSearch(request.skills ?? [])] }));
       this.codemodeReady = true;
 

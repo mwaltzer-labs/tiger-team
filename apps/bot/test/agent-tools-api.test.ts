@@ -612,6 +612,11 @@ test("a rate limit that is too long gives the model a clear result and not an em
   assert.match(write.note, /Nothing was changed/u);
   assert.doesNotMatch(write.note, /partly|Read the live state/u);
   assert.equal(run.stack.sim.channels.some(channel => channel.name === "limited"), false, "nothing was made while the read failed");
+
+  for (const { note } of [result, write]) {
+    assert.match(note, /A script cannot wait.*Never loop until a time.*later script/u);
+    assert.doesNotMatch(note, /\bWait\b/u);
+  }
 });
 
 test("a fault of the bot is not reported as a fact about the server, and the log keeps the wait of a rate limit", async t => {
@@ -942,6 +947,8 @@ test("a rate limit that escapes after the steps were saved says that the change 
   assert.equal(result.rateLimited, true);
   assert.match(result.note, /after this change started/u);
   assert.match(result.note, /Read the live state/u);
+  assert.match(result.note, /A script cannot wait.*could not check the result yet/u);
+  assert.doesNotMatch(result.note, /\bWait\b/u);
   assert.equal(run.stack.sim.messages.find(message => message.id === ids[0])?.pinned, true, "the pin was applied");
 });
 
@@ -2304,6 +2311,8 @@ test("a rate limit on a poll without a change journal does not repeat the write"
   assert.equal(answer.isError, true);
   assert.match(answer.text, /no change journal/u);
   assert.match(answer.text, /Do not repeat the change/u);
+  assert.match(answer.text, /A script cannot wait.*only read the current state.*could not check the result yet/u);
+  assert.doesNotMatch(answer.text, /\bWait\b/u);
 });
 
 test("a work order lookup failure tells the caller that no order started", async t => {
