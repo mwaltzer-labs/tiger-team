@@ -1074,7 +1074,7 @@ export function startEvents(
 
     if (problem !== null) {
       patch({ editorInvalid: [...problem.invalid], editorDiscard: false });
-      say("editorNotice", problem.message, true);
+      say("editorNotice", problem.message, problem.message !== "");
       focus(problem.focus);
 
       return;

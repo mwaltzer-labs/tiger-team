@@ -1521,4 +1521,10 @@ test("Astra review: /addon mobile and desktop pages emit zero inline script tags
 
   assert.ok(existsSync(new URL("../../site/public/scripts/addon-copy.js", import.meta.url)), "addon-copy.js static asset exists");
   assert.ok(existsSync(new URL("../../site/src/pages/scripts/addon-features.js.ts", import.meta.url)), "addon-features.js static route exists");
+
+  const officerDesktop = await f.web("/officers/addon", { headers: { Cookie: `tt_event_session=${SESSION_OFFICER}`, "User-Agent": desktopUa } });
+  const officerHtml = await officerDesktop?.text() ?? "";
+
+  assert.match(desktopHtml, /\.m \.body \.addon-card p,[^}]*margin:0/u, "member addon card resets p margin above .m .body p + p specificity");
+  assert.match(officerHtml, /\.m \.body \.addon-card p,[^}]*margin:0/u, "officer addon card resets p margin above .m .body p + p specificity");
 });

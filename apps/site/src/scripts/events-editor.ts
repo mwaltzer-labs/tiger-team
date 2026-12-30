@@ -210,12 +210,7 @@ export function validateEditor(
               ? [touchedField]
               : [...RAID_ROLE_FIELDS];
 
-        const summary =
-          badRoles.length === 0 && Number.isFinite(total)
-            ? `${total} places for a ${size}-player raid. ${total > size ? `Take away ${total - size}.` : `Add ${size - total}.`}`
-            : `The tank, healer and damage places must add up to ${size}.`;
-
-        return { message: summary, invalid: offending, focus: offending[0] ?? "raidTank" };
+        return { message: "", invalid: offending, focus: offending[0] ?? "raidTank" };
       }
     }
   }

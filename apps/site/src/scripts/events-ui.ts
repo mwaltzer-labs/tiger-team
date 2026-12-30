@@ -489,7 +489,7 @@ function scheduleView(h: Tags, data: Schedule, working: boolean) {
   );
 }
 
-type Detail = { event: GuildEvent; state: ReturnType<typeof eventStateLabel>; memberId: string | null; closed: boolean; withdrawn: boolean };
+type Detail = { event: GuildEvent; state: ReturnType<typeof eventStateLabel>; memberId: string | null; closed: boolean; withdrawn: boolean; now: string };
 
 const range = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
@@ -510,11 +510,18 @@ function signupBanner(
   own: Attendee | undefined,
   closed: boolean,
   withdrawn: boolean,
+  now: string,
 ) {
   const optionName = event.options.find((o) => o.id === own?.optionId)?.label;
   const subject = event.kind !== "general" ? "run" : "event";
   const hasRoles = eventHasRoles(event);
+  const bg = event.kind === "battleground";
   const countLine = event.capacity === null ? `${confirmedCount} in.` : `${confirmedCount} of ${event.capacity} in.`;
+  const inHeadline = `You're in${hasRoles && optionName ? ` as ${roleArticle(optionName)}` : ""}`;
+  const waitTitle = "You're on the waiting list";
+  const closedNote = "Signups are closed.";
+  const waitFor = `waiting for ${optionName ?? "a place"}`;
+  const waitDetail = bg ? "On the waiting list." : `W${waitFor.slice(1)}.`;
 
   if (withdrawn) {
     return {
@@ -525,21 +532,25 @@ function signupBanner(
   }
 
   if (closed) {
-    const headline =
-      event.status === "cancelled"
-        ? `This ${subject} was cancelled`
-        : Date.parse(event.endsAt) <= Date.now()
-          ? `This ${subject} has ended`
-          : "Signups are closed";
+    if (event.status === "cancelled" || Date.parse(event.endsAt) <= Date.parse(now)) {
+      const headline = `This ${subject} ${event.status === "cancelled" ? "was cancelled" : "has ended"}`;
+      let ownNote = "";
 
-    let ownNote = "";
+      if (own) {
+        if (own.status === "waiting") ownNote = `You were ${bg ? "on the waiting list" : waitFor}. `;
+        else ownNote = `You were in${optionName && hasRoles ? ` as ${roleArticle(optionName)}` : ""}. `;
+      }
 
-    if (own) {
-      if (own.status === "waiting") ownNote = `You were waiting for ${optionName ?? "a place"}. `;
-      else ownNote = optionName && hasRoles ? `You were in as ${roleArticle(optionName)}. ` : "You were in. ";
+      return { headline, detail: `${ownNote}${closedNote}`, signedIn: false };
     }
 
-    return { headline, detail: `${ownNote}Signups are closed.`, signedIn: false };
+    if (!own) return { headline: "Signups are closed", detail: countLine, signedIn: false };
+
+    if (own.status === "waiting") {
+      return { headline: waitTitle, detail: bg ? closedNote : `${waitDetail} ${closedNote}`, signedIn: false };
+    }
+
+    return { headline: inHeadline, detail: closedNote, signedIn: true };
   }
 
   const needed = roster.filter((r) => r.open !== null && r.open > 0).map((r) => `${r.open} ${r.label.toLowerCase()}`);
@@ -547,13 +558,13 @@ function signupBanner(
 
   if (own) {
     if (own.status === "waiting") {
-      return { headline: "You're on the waiting list", detail: `Waiting for ${optionName ?? "a place"}.`, signedIn: false };
+      return { headline: waitTitle, detail: waitDetail, signedIn: false };
     }
 
     const needLine = hasRoles ? (needed.length ? `Still needs ${needed.join(" and ")}.` : "Group is full.") : "";
 
     return {
-      headline: hasRoles && optionName ? `You're in as ${roleArticle(optionName)}` : "You're in",
+      headline: inHeadline,
       detail: needLine ? `${countLine} ${needLine}` : countLine,
       signedIn: true,
     };
@@ -571,7 +582,7 @@ function signupBanner(
     };
   }
 
-  if (event.kind === "battleground") {
+  if (bg) {
     const open = event.capacity === null ? null : Math.max(0, event.capacity - confirmedCount);
     let headline = "Open group";
 
@@ -669,7 +680,7 @@ function attendeeItems(h: Tags, event: GuildEvent, attendees: readonly Attendee[
   );
 }
 
-function detailView(h: Tags, { event, state, closed, memberId, withdrawn }: Detail, working: boolean) {
+function detailView(h: Tags, { event, state, closed, memberId, withdrawn, now }: Detail, working: boolean) {
   const memberGroup = event.kind === "raid" && event.unofficial;
   const organizer = organizerName(event);
   const own = event.attendees.find((attendee) => attendee.memberId === memberId);
@@ -683,7 +694,7 @@ function detailView(h: Tags, { event, state, closed, memberId, withdrawn }: Deta
   const hasRoles = eventHasRoles(event);
   const battleground = event.kind === "battleground";
   const full = event.capacity !== null && confirmed.length >= event.capacity;
-  const banner = signupBanner(event, roster, confirmed.length, own, closed, withdrawn);
+  const banner = signupBanner(event, roster, confirmed.length, own, closed, withdrawn, now);
   const bgOption = battleground ? event.options[0] : undefined;
 
   return h.div(
@@ -1200,7 +1211,7 @@ function dialog(h: Tags, m: Model, event: GuildEvent) {
       h.div
         .class("events-detail-body")
         .attr("data-run-details", "")
-        .children(detailView(h, { event, closed, state, withdrawn, memberId: m.session?.memberId ?? null }, working)),
+        .children(detailView(h, { event, closed, state, withdrawn, now: detailTime, memberId: m.session?.memberId ?? null }, working)),
       h.footer.class("events-detail-footer").children(
         management(h, m, event),
         h.p

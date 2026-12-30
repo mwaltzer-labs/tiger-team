@@ -37,13 +37,13 @@
 .astra-events-nav { width: min(100% - 2 * var(--gutter), var(--max) - 2 * var(--gutter)); margin: auto; }
 .events-app[data-surface='website'] .events-header { border: 0; padding: 0; }
 .events-app[data-surface='website'] .events-heading { position: relative; isolation: isolate; align-items: center; padding: var(--space-4) 0 var(--space-4); }
-.events-app[data-surface='website'] .events-heading::before { content: ''; position: absolute; z-index: -1; inset: 0 calc(-1 * var(--gutter)); background: url('/images/astra/hyjal-ink.webp') center / cover; opacity: .3; mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, var(--bg) 0%, transparent 100%); }
+.events-app[data-surface='website'] .events-heading::before { content: ''; position: absolute; z-index: -1; inset: 0 calc(-1 * min(var(--gutter), var(--space-6))); background: url('/images/astra/hyjal-ink.webp') center / cover; opacity: .3; mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, var(--bg) 0%, transparent 100%); }
 .events-app[data-surface='website'] .events-heading p { max-width: var(--measure-narrow); }
 .events-app[data-surface='website'] .events-row { background: var(--stone-panel); border-color: var(--stone-bevel); }
 .events-app[data-surface='website'] .events-row[data-official='true'] { background: var(--stone-control); border-color: var(--stone-edge); }
 .events-app[data-surface='website'] .events-row[data-mine='true'] { border-color: var(--accent); }
 .events-app[data-surface='website'] .events-row[data-state='cancelled'] { background: transparent; border-style: dashed; border-color: var(--stone-bevel); }
-.events-app[data-surface='website'] .events-calendar { background: var(--stone-bevel); }
+.events-app[data-surface='website'] .events-calendar { background: transparent; }
 .events-app[data-surface='website'] .events-day { background: var(--bg); }
 .events-app[data-surface='website'] .events-day[data-outside='true'] { background: var(--stone-panel); }
 .events-app[data-surface='website'] .events-dialog { background: var(--bg); color: var(--text); border-color: var(--stone-edge); }

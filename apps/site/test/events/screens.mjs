@@ -267,6 +267,8 @@ async function exercise(browser, width) {
   assert.ok(await open.evaluate(button => button === document.activeElement));
   await page.locator('[data-agenda] [data-open-event="13"]').click();
   await page.locator("[data-signup-options] button").waitFor();
+  await page.getByText("On the waiting list.").waitFor();
+  assert.equal(await page.getByText("Waiting for Group.").count(), 0);
   await page.locator("[data-close-detail]").click();
   await page.locator('[data-view="calendar"]').click();
   await page.locator(".events-day").first().waitFor();
@@ -469,6 +471,7 @@ async function exercise(browser, width) {
   await page.locator(".events-inline-error").filter({ hasText: "24 places for a 20-player raid. Take away 4." }).waitFor();
   await page.locator("[data-save]").click();
   await page.locator('[name="raidHealer"]:focus').waitFor();
+  assert.equal(await page.getByText("24 places for a 20-player raid. Take away 4.").count(), 1, "Invalid raid place count renders once");
   await page.locator("[data-raid-size]").selectOption("10");
   await page.getByText("10 of 10 places are assigned.").waitFor();
   await page.locator("[data-repeat-weekly]").check();
@@ -585,6 +588,26 @@ async function verifyRegressions(browser) {
       true,
       "Resizing to 390px before lazy roster opens keeps the assistant modal",
     );
+    await page.close();
+  }
+
+  for (const width of [1200, 1280, 1328]) {
+    const page = await browser.newPage({
+      viewport: { width, height: 900 }, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
+    });
+
+    page.setDefaultTimeout(5000);
+    await page.clock.setFixedTime(new Date("2030-06-10T12:00:00Z"));
+    await fixtures(page);
+    await page.goto(origin + "/events?state=list");
+    await page.locator(".events-row").first().waitFor();
+
+    const overflow = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollWidth,
+      inner: window.innerWidth,
+    }));
+
+    assert.ok(overflow.scroll <= overflow.inner, `events list overflows horizontally at ${width}px (${overflow.scroll} > ${overflow.inner})`);
     await page.close();
   }
 

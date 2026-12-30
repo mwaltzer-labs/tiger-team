@@ -538,7 +538,7 @@ test("invalid raid place totals mark offending fields invalid and focus the firs
   const model = harness.getModel();
   assert.notEqual(model.editor, null, "invalid form stays open");
   assert.deepEqual(model.editorInvalid, ["raidHealer"]);
-  assert.equal(model.editorNotice.failed, true);
-  assert.equal(model.editorNotice.message, "24 places for a 20-player raid. Take away 4.");
+  assert.equal(model.editorNotice.failed, false, "inline raid place total error is not duplicated in the footer notice");
+  assert.equal(model.editorNotice.message, "", "inline raid place total error is not duplicated in the footer notice");
   assert.equal(harness.focused.at(-1), "raidHealer", "focus moves to the first invalid field");
 });

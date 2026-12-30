@@ -194,3 +194,118 @@ it.effect("renders proposal 2 day headings with distinct tags, proposal 3 switch
     assert.match(loadingHtml, /class="events-skeleton"/u);
   }),
 );
+
+it.effect("future unposted official raids use present tense with single Signups are closed text, past and cancelled use past tense, and waiting battleground players avoid Group", () =>
+  Effect.gen(function* () {
+    const officialRaid = Schema.decodeUnknownSync(guildEventSchema)({
+      id: "14",
+      creatorId: "2",
+      title: "Hyjal Summit",
+      description: "Main raid",
+      kind: "raid",
+      unofficial: false,
+      optional: false,
+      cardPosted: false,
+      startsAt: "2030-06-15T20:00:00Z",
+      endsAt: "2030-06-15T22:00:00Z",
+      timeZone: "UTC",
+      channelId: "3",
+      version: 1,
+      status: "published",
+      capacity: 20,
+      options: [
+        { id: "tank", label: "Tank", capacity: 2 },
+        { id: "healer", label: "Healer", capacity: 5 },
+        { id: "dps", label: "Damage", capacity: 13 },
+      ],
+      attendees: [],
+      repeat: null,
+      reminderMinutes: [15],
+    });
+
+    const tankAttendee = {
+      memberId: "1",
+      displayName: "Test member",
+      optionId: "tank",
+      status: "confirmed" as const,
+      joinedAt: "2030-06-10T10:00:00Z",
+      sequence: 1,
+    };
+
+    const healerWaiting = {
+      memberId: "1",
+      displayName: "Test member",
+      optionId: "healer",
+      status: "waiting" as const,
+      joinedAt: "2030-06-10T10:00:00Z",
+      sequence: 2,
+    };
+
+    const confirmedHtml = yield* render({
+      selected: { ...officialRaid, attendees: [tankAttendee] },
+      detailTime: "2030-06-10T12:00:00Z",
+    });
+
+    assert.match(confirmedHtml, /<h3[^>]*id="signup-title"[^>]*>You're in as a tank<\/h3>/u);
+    assert.match(confirmedHtml, /data-signed-in="true"/u);
+    assert.doesNotMatch(confirmedHtml, /You were in/u);
+    assert.equal(confirmedHtml.match(/Signups are closed/gu)?.length ?? 0, 1);
+
+    const waitingHtml = yield* render({
+      selected: { ...officialRaid, attendees: [healerWaiting] },
+      detailTime: "2030-06-10T12:00:00Z",
+    });
+
+    assert.match(waitingHtml, /<h3[^>]*id="signup-title"[^>]*>You're on the waiting list<\/h3>/u);
+    assert.match(waitingHtml, /Waiting for Healer\. Signups are closed\./u);
+    assert.doesNotMatch(waitingHtml, /You were waiting/u);
+    assert.equal(waitingHtml.match(/Signups are closed/gu)?.length ?? 0, 1);
+
+    const unsignedHtml = yield* render({
+      selected: officialRaid,
+      detailTime: "2030-06-10T12:00:00Z",
+    });
+
+    assert.match(unsignedHtml, /<h3[^>]*id="signup-title"[^>]*>Signups are closed<\/h3>/u);
+    assert.equal(unsignedHtml.match(/Signups are closed/gu)?.length ?? 0, 1);
+
+    const endedHtml = yield* render({
+      selected: { ...officialRaid, attendees: [tankAttendee] },
+      detailTime: "2030-06-15T23:00:00Z",
+    });
+
+    assert.match(endedHtml, /This run has ended/u);
+    assert.match(endedHtml, /You were in as a tank\. Signups are closed\./u);
+
+    const cancelledHtml = yield* render({
+      selected: { ...officialRaid, status: "cancelled", attendees: [healerWaiting] },
+      detailTime: "2030-06-10T12:00:00Z",
+    });
+
+    assert.match(cancelledHtml, /This run was cancelled/u);
+    assert.match(cancelledHtml, /You were waiting for Healer\. Signups are closed\./u);
+
+    const waitingBg = Schema.decodeUnknownSync(guildEventSchema)({
+      ...officialRaid,
+      id: "15",
+      kind: "battleground",
+      title: "Warsong Gulch",
+      cardPosted: true,
+      capacity: 1,
+      options: [{ id: "group", label: "Group", capacity: 1 }],
+      attendees: [
+        { memberId: "2", displayName: "Leader", optionId: "group", status: "confirmed", joinedAt: "2030-06-10T09:00:00Z", sequence: 1 },
+        { memberId: "1", displayName: "Test member", optionId: "group", status: "waiting", joinedAt: "2030-06-10T10:00:00Z", sequence: 2 },
+      ],
+    });
+
+    const waitingBgHtml = yield* render({
+      selected: waitingBg,
+      detailTime: "2030-06-10T12:00:00Z",
+    });
+
+    assert.match(waitingBgHtml, /<h3[^>]*id="signup-title"[^>]*>You're on the waiting list<\/h3>/u);
+    assert.match(waitingBgHtml, /data-my-signup[^>]*>On the waiting list\.<\/p>/u);
+    assert.doesNotMatch(waitingBgHtml, /Waiting for Group/u);
+  }),
+);

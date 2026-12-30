@@ -31,4 +31,8 @@
 @media (max-width: 48.999rem), (pointer: coarse) {
   .roster-picker-classes { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .events-app .roster-picker-classes button { min-height: 2.75rem; padding: var(--space-1); }
+  .events-app .roster-picker input[type="search"],
+  .events-app [data-rosters] .roster-picker-filters select { min-height: 2.75rem; }
+  .roster-picker-toggle { min-height: 2.75rem; }
+  .events-app .roster-picker-tile { min-height: 2.75rem; }
 }

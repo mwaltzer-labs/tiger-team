@@ -226,7 +226,7 @@ const ADDON_PORTAL_STYLES = `
 .addon-card-rail{background:var(--stone-rail)}
 .addon-card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:var(--space-2) var(--space-4)}
 .addon-card h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.1;letter-spacing:0}
-.addon-card .addon-copy,.addon-card .addon-get-note,.addon-card .addon-download-primary,.addon-card .addon-other-systems{margin:0}
+.m .body .addon-card p,.addon-card .addon-copy,.addon-card .addon-get-note,.addon-card .addon-download-primary,.addon-card .addon-other-systems{margin:0}
 .addon-card .addon-version-tag{color:var(--stone-dim);font-size:var(--text-note);font-variant-numeric:tabular-nums}
 .addon-card .addon-get-note{color:var(--stone-dim);font-size:var(--text-note);line-height:1.5}
 .addon-card .addon-download-primary a,.addon-card .addon-download-primary button,.addon-btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);min-height:44px;padding:var(--space-3) var(--space-5);background:var(--accent);color:var(--bg);border:1px solid var(--accent);font-weight:600;font-size:var(--text-body);text-decoration:none;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease,transform 120ms var(--ease-out)}
@@ -243,7 +243,7 @@ const ADDON_PORTAL_STYLES = `
 .addon-details summary{cursor:pointer;min-height:46px;padding:var(--space-3) var(--space-4);font-weight:600;font-size:var(--text-small);color:var(--text);line-height:1.4}
 .addon-details summary::marker{color:var(--accent)}
 .addon-details-body{padding:0 var(--space-4) var(--space-4);font-size:var(--text-small);color:var(--stone-dim);line-height:1.6;display:grid;gap:var(--space-2);overflow-wrap:anywhere}
-.addon-details-body p{margin:0}.addon-details-body strong,.addon-details-body a{color:var(--text)}
+.m .body .addon-details-body p,.addon-details-body p{margin:0}.addon-details-body strong,.addon-details-body a{color:var(--text)}
 .addon-details-body .addon-topic-list{margin:0;padding-left:var(--space-5);display:grid;gap:var(--space-2)}
 .addon-link-row{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4);align-items:center}
 .addon-link-row a{display:inline-flex;align-items:center;min-height:44px;color:var(--text)}
@@ -282,7 +282,7 @@ const ADDON_PORTAL_STYLES = `
 .addon-confirm-wrap .addon-download-primary{margin:var(--space-1) 0 0}
 .addon-state-card{border:1px solid var(--stone-edge);background:var(--stone-panel);padding:var(--space-6);display:grid;gap:var(--space-3);justify-items:start;max-width:42rem}
 .addon-state-card h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.1;color:var(--text)}
-.addon-state-card p{color:var(--stone-dim);max-width:var(--measure-narrow);margin:0}
+.m .body .addon-state-card p,.addon-state-card p{color:var(--stone-dim);max-width:var(--measure-narrow);margin:0}
 .addon-actions{display:flex;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-1)}
 @media(max-width:860px){.addon-hero-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){

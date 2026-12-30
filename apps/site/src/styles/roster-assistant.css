@@ -106,8 +106,10 @@ body:has(.assistant-open) { --assistant-width: clamp(18rem, 21vw, 25rem); }
 .events-app [data-roster-body] :focus { scroll-margin-bottom: 5rem; }
 [data-assistant-dock] textarea::placeholder { color: var(--stone-dim); opacity: 1; }
 .events-app [data-rosters]:has([data-assistant-dock]:not([hidden]):not(:empty)) [data-roster-notice]:not(:empty) { bottom: calc(5rem + var(--events-safe-bottom)); }
-[data-assistant-form]:focus-within { border-color: var(--focus-ring); }
+[data-assistant-form]:has(textarea:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
+[data-assistant-form]:has(textarea:focus):not(:has(textarea:focus-visible)) { border-color: var(--focus-ring); }
 .events-app [data-assistant-form] textarea { flex: 1; min-width: 0; min-height: 2.5rem; max-height: 8em; resize: none; color: var(--text); font: inherit; background: transparent; border: 0; outline: none; padding: var(--space-1); }
+.events-app [data-assistant-form] textarea:focus-visible { outline: none; }
 .events-app [data-assistant-form] :is([data-assistant-send],[data-assistant-stop]) { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; padding: 0; border-radius: 0; }
 .events-app [data-assistant-form] [data-assistant-send]:disabled { background: var(--stone-panel); border-color: var(--stone-bevel); color: var(--stone-dim); }
 :is([data-assistant-send],[data-assistant-stop]) svg { width: 1.35rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
