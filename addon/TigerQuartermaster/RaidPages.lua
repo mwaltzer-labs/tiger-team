@@ -64,7 +64,7 @@ function Pages.Summons(s, add)
             s:flush()
             return true, s.summon and "Waiting for chat." or "Whisper sent."
         end
-        add(m.name, m.zone, "Copy Target", function() return s:copy("/target " .. m.name) end, false, m.index, {
+        add(m.name, m.zone, "Copy target", function() return s:copy("/target " .. m.name) end, false, m.index, {
             kind = "person",
             class = m.class,
             action2 = {caption = "Whisper", action = whisper_action},
@@ -423,7 +423,9 @@ function Pages.Bench(s, add)
         })
 
     if s.db.bench and s.db.bench.queue and #s.db.bench.queue > 0 then
-        add(#s.db.bench.queue .. " spans queued", "Last reply · " .. (s.db.bench.last_result or "None"), nil, nil, false, nil, {kind = "notice"})
+        local bench_n = #s.db.bench.queue
+        add(bench_n == 1 and "1 bench time not sent yet" or (bench_n .. " bench times not sent yet"),
+            "Last reply · " .. (s.db.bench.last_result or "None"), nil, nil, false, nil, {kind = "notice"})
     end
 
     if #active_bench > 0 then
@@ -589,7 +591,7 @@ function Pages.Closeout(s, add)
         done = done4,
     })
 
-    add("Log Out to Upload Now", "Log out to upload tonight's records.", "Log out · Copy",
+    add("Log out to upload now", "Paste /logout in chat to upload tonight's records.", "Copy /logout",
         function() return s:copy("/logout") end, false, nil, {
             kind = "checklist",
             step = 5,

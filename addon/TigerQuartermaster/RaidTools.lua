@@ -571,7 +571,7 @@ end
 local function unscored_reason(rules, answer)
     if (rules.id or 0) ~= answer.id then return "Other copy", "Their copy of the strategy is older or newer than yours." end
     if #answer.bmask ~= #rules.buffs or #answer.cmask ~= #rules.consumables or #answer.res ~= #rules.resistances then
-        return "Bad answer", "The pull check answer did not fit the rules."
+        return "Bad answer", "Their answer does not match the boss rules. Run the check again."
     end
     if answer.dur == nil then return "Unknown", "No durability reading." end
 end
@@ -8430,7 +8430,7 @@ local function create_groups_panel(api, parent, ctx, actions)
                 if ctx.menu() then ctx.menu():toggle(self, items, CELL_W) end
             end)
             Client.method(cell.button, "SetScript", "OnEnter", function(self)
-                if cell.duplicate then tooltip(api, self, "Fix", "This totem is assigned twice in this group.")
+                if cell.duplicate then tooltip(api, self, "Same totem twice", "This totem is assigned twice in this group.")
                 elseif cell.full then tooltip(api, self, cell.full) end
             end)
             Client.method(cell.button, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
@@ -9841,7 +9841,7 @@ local function create_checks_panel(api, parent, ctx, actions)
     local ahdr = Client.safe_color_texture(addons_box, "BORDER", unpack(C.rail))
     Client.method(ahdr, "SetPoint", "TOPLEFT", addons_box, "TOPLEFT", 1, -1)
     Client.method(ahdr, "SetSize", K.PAGE.W - 2, 20)
-    local acols = {{"", 22}, {"Player", 200}, {"Tiger Team", 90}, {"Strategy", 90}, {"Modules turned off", K.PAGE.W - 418}}
+    local acols = {{"", 22}, {"Player", 200}, {"Tiger Team", 90}, {"Strategy", 90}, {"Tools turned off", K.PAGE.W - 418}}
     local ax = 8
     for _, c in ipairs(acols) do
         local fs = K.make_font(api, addons_box, "GameFontDisableSmall", "LEFT")
@@ -9857,7 +9857,7 @@ local function create_checks_panel(api, parent, ctx, actions)
     local addons_footer = K.make_font(api, addons, "GameFontDisableSmall", "LEFT")
     Client.method(addons_footer, "SetPoint", "BOTTOMLEFT", panel, "BOTTOMLEFT", 0, K.PAGE.FOOT)
     Client.method(addons_footer, "SetWidth", K.PAGE.W)
-    Client.method(addons_footer, "SetText", "Each raider's addon reports its version, strategy copy and modules.")
+    Client.method(addons_footer, "SetText", "Each raider's addon reports its version, strategy and tools turned off.")
     local MAX_ADDON_ROWS = math.floor((ADDONS_FULL - 22) / 20)
     local addons_bar = K.make_scrollbar(api, addons_box, 22, ADDONS_FULL - 22)
     local addon_rows = {}
@@ -12417,7 +12417,7 @@ function RaidTools.install(api, ctx)
             elseif p.log_on == false then
                 state.status = "Combat log was off"
                 if prefs().auto_combat_log ~= true and not ctx.demo() then
-                    state.enable_log = {label = "Auto-log", tip = "Automatically turns WoW combat logging on in raid zones so Fight Recap has full logs."}
+                    state.enable_log = {label = "Auto-log", tip = "Turns on the combat log in raid zones, so the fight recap is complete."}
                 end
             else state.status = "No full log for this pull" end
         end
@@ -12468,7 +12468,7 @@ function RaidTools.install(api, ctx)
             enable_auto_log = function()
                 prefs().auto_combat_log = true
                 rt:update_logging()
-                ctx.message("Auto combat logging ON for raid zones.")
+                ctx.message("Auto combat log is on for raid zones.")
             end,
             open_strategy = function(p)
                 local item = strategy_for(p.boss)

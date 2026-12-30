@@ -23,7 +23,7 @@
 
 ### Find a guild crafter
 - Open each of your profession windows to scan its recipes. Gathering ranks can appear when you open a different profession window.
-- Click Crafts or enter `/qm crafts <recipe or profession>`. Use the profession buttons to filter the results.
+- Open Professions or enter `/qm crafts <recipe or profession>`. Use the profession buttons to filter the results.
 - If you see "Syncing guild crafts," you can search the scans that are already available.
 - Log out or reload the WoW interface to save your scans. The raider installer sends eligible shared scans and downloads guild crafts.
 - After the download, log in or reload the interface to find offline crafters. Ask the Discord bot to search the same shared recipes.
@@ -42,7 +42,7 @@
 
 ### Legendary lists
 - Each Legendary uses the current season's opening Prized Main Spec order, fixed for the season (original draw in Season 1, inherited closing order after that). Qualified members come first; late enrollees join the back.
-- Opt in with `/me legendary`. The addon offers a copy to the first eligible member whose main was in the raid at loot open. List awards change no credit, turn, or priority for another Legendary.
+- Opt in with `/me legendary`. The addon offers a copy to the first eligible member whose main was in the raid at loot open. List awards change no credit, Queue place, or priority for another Legendary.
 - You have 60 seconds to pass that copy. Select Pass this copy and Confirm pass in the addon or whisper PASS and the offer code to the loot master. Do nothing to keep it. If the loot master changes, pass again when it reopens.
 - If nobody on the list can take the copy, it uses prized loot rules. Anyone who passed on that copy, has the item, or has an open award cannot claim it.
 - If a precursor belongs to a closed season, send it to the officers. There is no automatic offer or award.
@@ -60,7 +60,7 @@
 
 ### Hub shortcuts
 - Open Drops and Standings tabs with `/qm drops` (or `/qm loot`), `/qm catalog`, `/qm closeout` (officers), `/qm records` (officers), and `/qm simulator`.
-- Open Profile and Guild tabs with `/qm profile` (or `/qm passport`), `/qm coach`, `/qm directory`, `/qm market`, `/qm bank` (or `/qm stock`), `/qm lockouts`, and `/qm bounties`.
+- Open Profile and Guild tabs with `/qm profile`, `/qm coach`, `/qm directory`, `/qm market`, `/qm bank` (or `/qm stock`), `/qm lockouts`, and `/qm bounties`.
 - Open Raid tabs with `/qm duties`, `/qm summons`, `/qm bench` (officers), `/qm autopsy`, and `/qm survival`.
 - `/qm news` opens addon patch notes, and `/qm strategy` toggles the floating strategy window.
 
@@ -90,9 +90,9 @@
 - If a player disconnects or cannot answer, click Proxy claim during the 30-second window. Select the item in the small window or click Proxy here on the Drops page. Then select the player’s claim.
 
 ### Offline winners and handoff
-- Offline winners keep their win while other ledgers continue. At raid end, click Raid ended: reassign or run `/qm endraid`.
-- Wrong deliveries log an officer incident without changing ledgers.
-- An officer with the uploader can select Take over loot and Confirm transfer, or take Master Looter, to continue.
+- Offline winners keep their win while other lists continue. At raid end, click Raid ended: reassign or run `/qm endraid`.
+- Wrong deliveries log an officer incident without changing the lists.
+- An officer with the uploader can select Take over loot and Take over, or take Master Looter, to continue.
 - Log out after the raid to upload the records. To remove the uploader later, run `qm-uploader uninstall --forget`.
 
 ## Officers
@@ -119,7 +119,7 @@
 
 ### Seasons and incidents
 - Open a season with `/officer loot season name:<new name>` once no awards or uploads are pending.
-- Closing order becomes new turns, credit resets to zero, and old ledgers stay fixed.
+- Closing order becomes new Queue places, credit resets to zero, and old lists stay fixed.
 - Legendary lists follow the new season's opening Prized Main Spec order (no new draw), and existing Legendary ownership and chain progress stay intact.
 - Map new drops to a season at https://tigerteam.gg/officers/prized. Full rules: https://tigerteam.gg/loot-system.
 - Log issues with `/officer loot incident`, resolve with `/officer loot resolve`, and view via `/officer loot incidents` or `/qm records` (Drops, Records).
@@ -180,7 +180,7 @@
 - Official records live in Tiger Team's Cloudflare D1 database.
 - https://tigerteam.gg/loot publishes date, boss, item, winner, award kind, and reason (no bank, disenchant, undelivered, optional-run, or incident rows).
 - https://tigerteam.gg/loot-system publishes the prized list and loot rules.
-- Every member sees the three loot lists (credit, turn, contested wins) and the season's awards in the addon, in #loot-standings, and with `/loot standings` and `/loot history`.
+- Every member sees the three loot lists (credit, Queue, contested wins) and the season's awards in the addon, in #loot-standings, and with `/loot standings` and `/loot history`.
 - Members see their own attendance and incidents via `/loot me` and `/loot incidents`.
 - Officers and the Guild Master see full claim logs, attendance, bench marks, incidents, and sync status.
 
@@ -214,6 +214,6 @@
 - If you disconnect but stay in the group, your sent claim counts and the item waits for you. If you leave or are not back by raid end, the item goes to the next claimant and your credit does not change.
 
 ### Free drops and recruit priority?
-- Uncontested drops cost no credit or turn.
+- Uncontested drops change no credit or Queue place.
 - Recruits gain prized priority after 6 credited raids (60+ minutes in raid or on bench).
 - Full rules: https://tigerteam.gg/loot-system.

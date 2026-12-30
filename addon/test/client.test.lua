@@ -1241,7 +1241,7 @@ test("compact choices and ordered delivery", function()
     assert(a.item.action.enabled and not b.item.action.enabled)
     assert(a.result.text:find("Need", 1, true))
     assert(a.icon_box:IsShown())
-    assert(not a.result.text:find("Earlier turn", 1, true))
+    assert(not a.result.text:find("Queue tie", 1, true))
     assert(not v.timer:IsShown() and not v.track:IsShown())
     assert(a.action.button.scripts.OnEnter and b.action.button.scripts.OnEnter)
     local rec = a.item.record
@@ -1436,7 +1436,7 @@ test("one-click Give to <Name>, short reason, Details pass toggle, queue advance
     assert(h:give_button("Alder Stone"))
     equal(rows[1].action.label.text, "Give")
     equal(rows[1].claim.text, "Need")
-    assert(rows[1].standing.text:find("Earlier turn", 1, true))
+    assert(rows[1].standing.text:find("Queue tie", 1, true))
     equal(rows[1].action.bg.color[1], 222/255)
     assert(rows[2].action.bg.color[1] ~= 222/255)
     assert(text:find("Saved. Uploads after you log out.", 1, true), "missing quiet sync footer")
@@ -1445,7 +1445,7 @@ test("one-click Give to <Name>, short reason, Details pass toggle, queue advance
     assert(not text:find("Diag", 1, true), "must not show Diag button in normal view")
 
     -- Confirm a pass for Alder Stone.
-    assert(h:visible_text():find("Record a factual pass only.", 1, true))
+    assert(h:visible_text():find("Record a pass only if the player passed.", 1, true))
     local first_claimant = h.ns.app.view.claimant_rows[1]
     assert(first_claimant.turn.text:lower():find("queue", 1, true), "the queue position is its own slot")
     if first_claimant.button.scripts.OnClick then first_claimant.button.scripts.OnClick() end
@@ -1535,9 +1535,9 @@ test("one-click Give to <Name>, short reason, Details pass toggle, queue advance
 end)
 
 local function take_over(officer)
-    officer:click_matching("Take over loot")
+    local trigger = officer:click_matching("Take over loot")
     assert(officer.ns.app.state.can_take_over, "the first click only requests confirmation")
-    officer:click_matching("Confirm transfer")
+    officer:click_matching("Take over", trigger.qmDecision.cover)
 end
 
 test("stand-in officer gets Take over loot button when loot master is not in the raid", function()
@@ -1569,7 +1569,7 @@ test("stand-in officer gets Take over loot button when loot master is not in the
     assert(officer.ns.app.loot_master:is_shown() and not officer:main_frame())
     assert(officer:visible_text():find("Loot master is not in the raid.", 1, true))
     assert(officer:has_button("Take over loot"))
-    assert(officer:visible_text():find("Pending drops", 1, true))
+    assert(officer:visible_text():find("Drops not given:", 1, true))
     for _, frame in ipairs(officer.api.frames) do
         if frame.kind == "Button" and frame.fonts[1] and frame.fonts[1].text == "Take over loot" then
             equal(frame.width, 240); equal(frame.height, 36); equal(frame.point[1], "TOP")
@@ -2192,7 +2192,7 @@ test("wrong recipient shows warning and keeps window open on LOOT_CLOSED", funct
     assert(h:main_frame():IsShown(), "window stays open after wrong-recipient warning")
     app.state.active_batch[1].status = "error"
     app.view:render(app.state, {})
-    equal(app.view.queue_buttons[1].subtitle.text, "Decision error")
+    equal(app.view.queue_buttons[1].subtitle.text, "No winner picked")
 end)
 
 test("self loot message, trade observation, window drag position save, and minimap toggle work", function()
@@ -2557,6 +2557,8 @@ test("defect 5 + two-copies rule: single-slot excludes copy 1 winner; multi_slot
         end
     end
     assert(found_copy_excl, "copy 1 winner must be excluded with 'already won copy in batch' on single-slot copy 2")
+    assert(single:visible_text():find("Already won a copy from this drop.", 1, true),
+        "claim drawer translates stored batch exclusion reason for display")
 
     -- Part B: multi_slot ring (INVTYPE_FINGER) -> copy 1 main winner Alder stays eligible on copy 2, and both givens within 5s record.
     local ring = boot({
@@ -3252,7 +3254,7 @@ test("Rule 14: Details shows factual pass help and blocks post-close Need-to-Off
     equal(lm.ns.app.state.night_by_slot["Creature-0-1:1"].winner, "Alder Stone")
 
     local txt = lm:visible_text()
-    assert(txt:find("Record a factual pass only.", 1, true), "Details must show factual pass help")
+    assert(txt:find("Record a pass only if the player passed.", 1, true), "Details must show factual pass help")
     -- Confirming a factual pass keeps both claims records.
     for _, claimant in ipairs(lm.ns.app.view.claimant_rows) do if claimant.claimant_name == "Alder Stone" and claimant.button:IsShown() then claimant.pass_btn.button.scripts.OnClick() break end end
     lm:click_matching("Confirm")
@@ -3475,7 +3477,7 @@ test("Rule 24: optional Data.lua records show read-only in UI, hide when absent 
     absent_h:command()
     assert(not absent_h:has_button("Records"), "Records button must stay hidden when absent")
     absent_h:command("records")
-    assert(table.concat(absent_h.api.messages, "\n"):find("No officer records synced.", 1, true))
+    assert(table.concat(absent_h.api.messages, "\n"):find("No officer records yet.", 1, true))
 
     -- 2. Empty records table -> no Records button.
     local empty_data = sample_synced_data()
@@ -4951,8 +4953,9 @@ test("Settings saves preferences and returns to the active claim window", functi
     equal(db.ui.minimap.hide, true)
     equal(h:minimap_frame():IsShown(), false)
     h:click_matching("Windows & HUD", frame)
-    h:click_matching("Reset positions", frame)
-    h:click_matching("Confirm", frame)
+    local reset_pos = h:click_matching("Reset positions", frame)
+    assert(h:has_button("Keep positions", reset_pos.qmDecision.cover), "Reset positions confirm shows Keep positions")
+    h:click_matching("Reset positions", reset_pos.qmDecision.cover)
     equal(db.ui.point, "CENTER")
     equal(db.ui.x, 0)
     equal(db.ui.y, 0)
@@ -4968,7 +4971,7 @@ test("Settings saves preferences and returns to the active claim window", functi
     h:command("settings")
     assert(h:has_button("Advanced", frame))
     h:click_matching("Advanced", frame)
-    assert(h:has_button("Try raider popup", frame))
+    assert(h:has_button("Try raider window", frame))
     h:command("settings")
     assert(h:has_button("Advanced", frame))
     h:command("settings")
@@ -5067,7 +5070,7 @@ test("minimap button is the LibDBIcon button: crest, tooltip, alert tint, and th
     mm:update(state)
     equal(mm.alert_state, "warn")
     equal(obj.text, "Warning")
-    equal(tooltip(), "Tiger Quartermaster|Upload waiting|Loot: 2 open|Warning. Check the addon window.|Left-click: open or close.|Right-click: settings.")
+    equal(tooltip(), "Tiger Quartermaster|Upload waiting|Loot: 2 open|A drop or guild data has a problem. Open Quartermaster.|Left-click: open or close.|Right-click: settings.")
     equal(tint(btn.border), "0.92,0.34,0.3")
     equal(btn.icon.vertex[1], 0.92)
 
@@ -5628,9 +5631,9 @@ test("Legendary offer UI and whisper use a copy code and Give observes the game 
     writer:click_matching("Cancel", writer:main_frame())
     writer:command("settings")
     writer:click_matching("Raid Tools", writer:main_frame())
-    writer:click_matching("End raid", writer:main_frame())
+    local end_btn = writer:click_matching("End raid", writer:main_frame())
     equal(count_saved_events(writer, "raid_end"), 0)
-    writer:click_matching("Confirm end", writer:main_frame())
+    writer:click_matching("End raid", end_btn.qmDecision.cover)
     equal(count_saved_events(writer, "raid_end"), 1)
     equal(writer.ns.app.last_error, "none")
 end)
@@ -6568,7 +6571,7 @@ test("Orders passes pasted text to the account import parser", function()
     paste:SetText("QMWO1\tB\t" .. account.install_id .. "\t" .. binding .. "\n")
     h:click_matching("Import")
     equal(account.orders.binding_id, binding)
-    assert(h:visible_text():find("Import complete", 1, true))
+    assert(h:visible_text():find("Orders imported. Check the list.", 1, true))
     local id = "wo_" .. string.rep("1", 32)
     local function hex(value) return (value:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
     local function snapshot(receipt, state, stamp, scope)
@@ -6593,7 +6596,7 @@ test("Orders passes pasted text to the account import parser", function()
     local hint
     for _, frame in ipairs(h.api.frames) do
         for _, label in ipairs(frame.fonts) do
-            if label.text == "1 change queued." and label.visible ~= false then hint = label end
+            if label.text == "1 change not sent yet." and label.visible ~= false then hint = label end
         end
     end
     assert(hint and hint.w >= #hint.text * 6 and hint.point[5] < -490, "the complete send instruction fits below the board")
@@ -6622,11 +6625,12 @@ test("Orders passes pasted text to the account import parser", function()
     import_snapshot(snapshot(nil, "claimed", 3, "mine"))
     h:click_matching("My claims")
     assert(h:has_button("Release"))
-    h:click_matching("Release")
+    local rel_btn = h:click_matching("Release")
     equal(#account.orders.queue, 0, "the first release click must not queue")
+    assert(h:has_button("Keep it", rel_btn.qmDecision.cover), "order release confirm uses Keep it")
     h:click_matching("Release")
     equal(#account.orders.queue, 0)
-    h:click_matching("Confirm release")
+    h:click_matching("Release order", rel_btn.qmDecision.cover)
     equal(account.orders.queue[1].op, "release")
     local release_id = account.orders.queue[1].id
     import_snapshot(snapshot("R\t" .. release_id .. "\trefused\twrong_state\t" .. id .. "\trelease\t" .. id .. "\n", "ready", 4, "mine"))
@@ -6638,8 +6642,9 @@ test("Orders passes pasted text to the account import parser", function()
     h:click_matching("My requests")
     local complete = check_action("complete", "Complete")
     import_snapshot(snapshot(complete, "open", 7, "requested"))
-    h:click_matching("Cancel")
-    check_action("cancel", "Confirm cancel")
+    local cancel_btn = h:click_matching("Cancel")
+    assert(h:has_button("Keep it", cancel_btn.qmDecision.cover), "order cancel confirm uses Keep it")
+    check_action("cancel", "Cancel order")
 
     h:fire("TRADE_SKILL_SHOW")
     h:tick(1)
@@ -6792,7 +6797,7 @@ test("Orders reloads queued actions and defers during combat", function()
     account.orders.queue = {}
     h.api.ReloadUI = nil
     h.ns.app.handle_action("orders_queue", {op = "claim", order_id = "wo_" .. string.rep("3", 32)})
-    assert(h:visible_text():find("1 change queued.", 1, true))
+    assert(h:visible_text():find("1 change not sent yet.", 1, true))
 end)
 
 test("Orders waits for raids and instances before reload", function()
@@ -13375,7 +13380,7 @@ test("three signups and one work order share a single guarded reload", function(
     h.api.mock.in_combat = false
     h:fire("PLAYER_REGEN_ENABLED")
     equal(reloads, 0)
-    h:click_matching("Reload and send (4 queued)")
+    h:click_matching("Reload and send (4 to send)")
     equal(reloads, 1)
     equal(app.orders_reload_pending, false)
     assert(not app.send_button.button:IsShown())
@@ -13499,7 +13504,7 @@ test("calendar: a change for the same event is refused while one waits, and an a
     h.ns.app.handle_action("calendar_signup", 2)
     h.ns.app.handle_action("calendar_signup", 1)
     equal(#h.api.TigerQuartermasterDB.calendar.queue, 1)
-    assert(h:visible_text():find("Wait for the previous change to this event to sync.", 1, true))
+    assert(h:visible_text():find("Your last change to this event is still waiting. Try again after it shows.", 1, true))
 end)
 
 test("calendar: the receipt of the installer settles the command in the next session, and the result shows", function()
@@ -13742,7 +13747,7 @@ test("calendar: a new link drops the commands of the old link, and the closed si
     cal_link(closed)
     closed:click_matching("Events")
     assert(not closed:has_button("DPS"), "the game clock is past the cutoff")
-    assert(closed:visible_text():find("Signups are closed.", 1, true))
+    assert(closed:visible_text():find("Sign-ups are closed.", 1, true))
 end)
 
 test("calendar: a link that changes after the load drops the commands of the old link when the tab opens", function()
@@ -14336,7 +14341,7 @@ test("settings: a switch for the notice after a pull follows /qm lastpull and th
     local db = h.api.TigerQuartermasterDB.ui
     h:command("settings")
     h:click_matching("Raid Tools")
-    local row = assert(button_with(h, "Show recap notices", nil, true), "the switch is in Settings")
+    local row = assert(button_with(h, "Show last pull notice", nil, true), "the switch is in Settings")
     local fight = assert(button_with(h, "Show the fight time", nil, true))
     assert(row.point[4] + row.width < fight.point[4], "notice and timer controls use separate columns")
     assert(-row.point[5] + row.height <= h.ns.UI.raid_card_height())
@@ -14357,7 +14362,7 @@ test("settings: a switch for the notice after a pull follows /qm lastpull and th
     raider:ready()
     raider:command("settings")
     raider:click_matching("Raid Tools")
-    local rrow = button_with(raider, "Show recap notices", nil, true)
+    local rrow = button_with(raider, "Show last pull notice", nil, true)
     equal(state(rrow), "Off", "a raider has the notice off by default")
     rrow.scripts.OnClick(rrow)
     equal(raider.api.TigerQuartermasterDB.ui.last_pull_notice, true)
@@ -15079,7 +15084,7 @@ test("Settings keeps small text legible at the game UI scale, caps hub scale at 
     equal(frame:GetScale(), 1)
     h:click_matching("Raid Tools", panel)
     assert(h:has_button("Auto-log", panel))
-    h:click_matching("Setup", panel)
+    h:click_matching("Groups", panel)
     assert(h.ns.app.view.groups_open)
     equal(h.ns.app.raid_tools.groups.mode, "now")
 end)
@@ -15623,7 +15628,7 @@ test("Standings with no own row: members count, no bar, and a tooltip that says 
         equal(page.cells[index].name_fs.text, name)
     end
     equal(page.cells[1].rank_fs.text, "10 members"); equal(page.cells[2].rank_fs.text, "5 members"); equal(page.cells[3].rank_fs.text, "3 members")
-    equal(page.cells[1].meta_fs.text, "No row for this character.")
+    equal(page.cells[1].meta_fs.text, "Not in the standings.")
     equal(page.cells[1].credit:IsShown(), false); equal(page.cells[1].turn_name:IsShown(), false)
     assert(color_is(page.cells[1].meta_fs, C_DIM))
     for _, row in ipairs(shown_rows(page)) do
@@ -15631,7 +15636,7 @@ test("Standings with no own row: members count, no bar, and a tooltip that says 
     end
     local lines = capture_tooltip(h)
     page.cells[1].button.scripts.OnEnter(page.cells[1].button)
-    equal(lines[1], "Ordinary main-spec ledger")
+    equal(lines[1], "Ordinary main spec list")
     equal(lines[2], "Contested main-spec items that are not prized.")
     equal(lines[3], "This character is not on this season's roster. Use your main or an approved alt.")
     h:command("history")
@@ -15640,7 +15645,7 @@ test("Standings with no own row: members count, no bar, and a tooltip that says 
     equal(hp.me.button.alpha, 0.45)
     lines = capture_tooltip(h)
     hp.me.button.scripts.OnEnter(hp.me.button)
-    equal(lines[1], "No row for this character.")
+    equal(lines[1], "Not in the standings.")
 end)
 
 test("the own row is the same on any character, and an own cell shows the exact credit in its tooltip", function()
@@ -15656,7 +15661,7 @@ test("the own row is the same on any character, and an own cell shows the exact 
     page.cells[1].button.scripts.OnEnter(page.cells[1].button)
     equal(lines[3], "Exact credit +1/2. 0 contested wins.")
     page.cells[2].button.scripts.OnEnter(page.cells[2].button)
-    equal(lines[1], "Prized main-spec ledger"); equal(lines[2], "Contested main-spec items on the prized list.")
+    equal(lines[1], "Prized main spec list"); equal(lines[2], "Contested main-spec items on the prized list.")
     page.cells[3].button.scripts.OnEnter(page.cells[3].button)
     equal(lines[2], "All contested offspec awards.")
 end)
@@ -15851,10 +15856,10 @@ test("History rows: tooltips of the row, of the item and of the headers", functi
     row.frame.scripts.OnEnter(row.frame)
     equal(lines[1], "Blackwing Lair"); equal(lines[2], "Broodlord Lashlayer")
     assert(lines[3]:find("%d"), "the date and the time")
-    equal(lines[4], "Main-spec award on the Prized ledger")
+    equal(lines[4], "Main spec win on the Prized list")
     local free = shown_rows(page)[6]
     free.frame.scripts.OnEnter(free.frame)
-    equal(lines[4], "No ledger. No credit or turn change.")
+    equal(lines[4], "No list. No credit or Queue change.")
     h.api.GameTooltip.SetHyperlink = function(_, link) lines.link = link end
     row.zone.scripts.OnEnter(row.zone)
     equal(lines.link, "item:16964", "the item tooltip over the icon and the name")
@@ -15911,7 +15916,7 @@ test("History filters: Me, search text and the loot menu work alone and together
     equal(page.season_name.text, "Season 1  1 of 6 awards")
     pick_ledger(h, page, "Prized")
     equal(page.season_name.text, "Season 1  0 of 6 awards")
-    assert(h:visible_text(page.panel):find("No award matches.", 1, true))
+    assert(h:visible_text(page.panel):find("No awards match.", 1, true))
     equal(page.clear_all.button:IsShown(), true); equal(page.clear_all.button.width, 104); equal(page.clear_all.button.height, 24)
     page.clear_all.button.scripts.OnClick(page.clear_all.button)
     equal(page.season_name.text, "Season 1  6 awards"); equal(page.box.text, ""); equal(view.history_me, false); equal(view.history_ledger, "all")
@@ -15975,9 +15980,9 @@ test("the drawer shows the claimants, opens and closes by click, and shortens th
     equal(page.d_group_name.text, "Group"); equal(page.d_group.text, "Qualified main spec")
     equal(page.d_claims_name.text, "Claims"); equal(page.d_claims.text, "3")
     equal(page.d_list:IsShown(), true); equal(page.d_claims:IsShown(), true)
-    equal(page.d_tip[1].text, "Prized main-spec ledger")
+    equal(page.d_tip[1].text, "Prized main spec list")
     local d = page.drawer_rows
-    equal(d[1].name.text, "Solwyn"); equal(d[1].claim.text, "Need"); equal(d[1].credit.text, "credit +0.75"); equal(d[1].turn.text, "turn 2")
+    equal(d[1].name.text, "Solwyn"); equal(d[1].claim.text, "Need"); equal(d[1].credit.text, "credit +0.75"); equal(d[1].turn.text, "Queue 2")
     equal(d[1].result.text, "Won: highest credit"); equal(d[1].bar:IsShown(), true, "the winner has the bar")
     assert(color_is(d[1].result, C_TITLE))
     equal(d[2].name.text, "Thistlewick"); equal(d[2].result.text, "+0.33", "the gain is 1/n"); equal(d[2].bar:IsShown(), false)
@@ -16015,7 +16020,7 @@ test("the drawer of each kind of award", function()
         return page.d_summary.text, page.drawer_rows
     end
     local summary, rows = open(2)
-    equal(summary, "One claimant. No credit or turn change."); equal(rows[1].result.text, "Won: only eligible claim"); equal(rows[2].frame:IsShown(), false)
+    equal(summary, "One claimant. No credit or Queue change."); equal(rows[1].result.text, "Won: only eligible claim"); equal(rows[2].frame:IsShown(), false)
     equal(page.d_list:IsShown(), false, "a sentence hides the facts"); equal(page.d_claims_name:IsShown(), false)
     summary, rows = open(3)
     equal(summary, ""); equal(page.d_list.text, "Offspec"); assert(color_is(page.d_list, {145/255, 202/255, 1}))
@@ -16026,7 +16031,7 @@ test("the drawer of each kind of award", function()
     summary, rows = open(5)
     equal(summary, "Assigned by the officers before the raid. No claims, no credit change."); equal(rows[1].frame:IsShown(), false)
     summary, rows = open(6)
-    equal(summary, "Free roll. No credit or turn change."); equal(rows[1].frame:IsShown(), false)
+    equal(summary, "Free roll. No credit or Queue change."); equal(rows[1].frame:IsShown(), false)
     summary, rows = open(4)
     equal(summary, ""); equal(page.d_list.text, "Ordinary main spec"); assert(color_is(page.d_list, {170/255, 211/255, 114/255}))
     equal(page.d_group.text, "Main spec"); equal(page.d_claims.text, "3")
@@ -19788,7 +19793,7 @@ test("reset preserves unsent loot events and requires armed confirmation", funct
     equal(h.ns.app.pending_ml, old_pending_ml)
     assert(h.ns.app.qa_sharing and h.ns.ClientAdapter.qa_running(), "refused reset must not clear QA state")
     local warn = h.api.messages[#h.api.messages]
-    local expected_prefix = "Upload not confirmed for " .. old_unacked .. (old_unacked == 1 and " event." or " events.")
+    local expected_prefix = "Upload not confirmed for " .. old_unacked .. (old_unacked == 1 and " record." or " records.")
     assert(warn:find(expected_prefix, 1, true), warn)
     assert(warn:find("may have uploaded already.", 1, true), warn)
     assert(not warn:find("unsent", 1, true), warn)
@@ -19823,7 +19828,7 @@ test("T3041: reset warns for each queue outside the outbox", function()
         h:command("reset")
         equal(h.api.TigerQuartermasterDB, db, label .. ": a queued change must survive a plain reset")
         local warn = h.api.messages[#h.api.messages]
-        assert(warn:find("Upload not confirmed for 1 queued change.", 1, true), label .. ": " .. warn)
+        assert(warn:find("Upload not confirmed for 1 unsent change.", 1, true), label .. ": " .. warn)
         assert(warn:find("/qm reset confirm", 1, true), warn)
         h:command("reset confirm")
         assert(h.api.TigerQuartermasterDB ~= db, label .. ": the armed confirmation clears the save")
@@ -19868,7 +19873,7 @@ test("reset confirmation rejects expired window, clock rollback, and new unsent 
     h:command("reset confirm")
     equal(h.api.TigerQuartermasterDB, old_db, "stale reset confirmation after new unconfirmed event must be rejected")
     local stale_msg = h.api.messages[#h.api.messages]
-    assert(stale_msg:find("Upload not confirmed for " .. after .. " events.", 1, true), stale_msg)
+    assert(stale_msg:find("Upload not confirmed for " .. after .. " records.", 1, true), stale_msg)
 
     h:command("reset")
     h:command("reset confirm")
@@ -19894,7 +19899,7 @@ test("reset honors per-install ack semantics and unsynced escape hatch", functio
     h_partial:command("reset")
     equal(h_partial.api.TigerQuartermasterDB, partial_db, "partial ack must still protect unacked event")
     local partial_msg = h_partial.api.messages[#h_partial.api.messages]
-    assert(partial_msg:find("Upload not confirmed for 1 event.", 1, true), partial_msg)
+    assert(partial_msg:find("Upload not confirmed for 1 record.", 1, true), partial_msg)
     assert(partial_msg:find("It may have uploaded already.", 1, true), partial_msg)
 
     local full_data = sample_synced_data()
@@ -22698,6 +22703,35 @@ test("Windows & HUD: demo mode isolates opacity, font, outline, and scale edits 
     equal(rt.bar.frame:GetScale(), 1.1)
     equal(rt.bar.frame.textures[1].color[4], h.ns.UI.hud_bg_alpha(80))
     equal(rt.timers.frame.textures[1].color[4], h.ns.UI.hud_bg_alpha(50))
+end)
+
+test("microcopy contracts: Legendary offer warns before passing, non-order confirms keep Cancel, and /qm passport is retired", function()
+    local F = dofile("addon/test/legendary-fixture.lua")
+    local roster = {{name = F.ML, rank = 2, online = true, is_ml = true}, {name = F.A, online = true}}
+    local writer = boot({data = F.package(), player = F.ML, roster = roster, now = F.NOW,
+        loot = {{item_id = F.ITEM, name = "Twisted Bough of the World Tree", quality = 4, guid = "Creature-offer-copy"}}})
+    local raider = boot({player = F.A, roster = roster, now = F.NOW})
+    writer:ready(); raider:ready()
+    writer:fire("LOOT_OPENED")
+    writer:tick(1)
+    raider:relay_from(writer, F.ML .. "-Forever", 1)
+    local offer_frame = assert(raider.ns.app.chain_view and raider.ns.app.chain_view.frame, "Legendary offer frame shown")
+    assert(offer_frame:IsShown(), "Legendary offer shown to candidate")
+    local offer_txt = raider:visible_text(offer_frame)
+    assert(offer_txt:find("You cannot undo a pass.", 1, true), "offer warns before pass: " .. offer_txt)
+    assert(offer_txt:find("No credit or Queue change.", 1, true), "offer uses Queue wording: " .. offer_txt)
+
+    writer:command("loot")
+    local end_btn = writer:click_matching("End raid", writer:main_frame())
+    assert(writer:has_button("Cancel", end_btn.qmDecision.cover), "End raid confirm keeps Cancel")
+    assert(writer:has_button("End raid", end_btn.qmDecision.cover), "End raid confirm names End raid")
+    writer:click_matching("Cancel", end_btn.qmDecision.cover)
+
+    local before_msgs = #writer.api.messages
+    writer:command("passport")
+    assert(#writer.api.messages > before_msgs)
+    local help_msg = writer.api.messages[#writer.api.messages]
+    assert(help_msg:find("profile", 1, true) and not help_msg:find("passport", 1, true), help_msg)
 end)
 
 if selected then assert(count == 1, "Expected one client test named " .. selected) end

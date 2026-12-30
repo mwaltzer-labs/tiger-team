@@ -40,7 +40,7 @@ end
 local function receipt(db, key, add, pinned)
     local q = db[key]
     if q and q.binding_id == Courier.binding(db) and q.queue and #q.queue > 0 then
-        add(#q.queue .. " queued", "Last reply · " .. (q.last_result or "None"), nil, nil, false, nil,
+        add(#q.queue .. " not sent yet", "Last reply · " .. (q.last_result or "None"), nil, nil, false, nil,
             pinned and {kind = "notice", pinned = true} or {kind = "notice"})
     end
 end
@@ -71,7 +71,7 @@ function Pages.Settings(s, add)
     add("Announce loot wins in guild chat", "Only the active loot master sends a message.", db.guild_wins == false and "Off" or "On",
         function() db.guild_wins = db.guild_wins == false end)
     if s.officer then
-        add("Designate this guild bank", "Share stock only when you click Send stock.", db.bank_owner == s.me and "On" or "Off",
+        add("Use as guild bank", "Share stock only when you click Send stock.", db.bank_owner == s.me and "On" or "Off",
             function() if s:roster() and s.officer then db.bank_owner = db.bank_owner ~= s.me and s.me or nil end end)
     end
 end
@@ -347,7 +347,7 @@ function Pages.Duties(s, add)
         local copy_action = valid_macro and function() return s:copy(macro) end or nil
         add(d.boss .. " · " .. tostring(d.position or ""),
             tostring(d.text or "") .. (role_note ~= "" and ("  " .. role_note) or ""),
-            d.marked_ready and "Ready" or "Mark Ready",
+            d.marked_ready and "Ready" or "Mark ready",
             ready_action,
             false, nil, {
                 kind = "duty",
@@ -440,7 +440,7 @@ function Pages.Bounties(s, add)
         end or nil
         local is_primary = not primary_used
         primary_used = true
-        add(run.label, table.concat(run.goals or {}, ", "), "Invite Run", invite_action, false, nil, {
+        add(run.label, table.concat(run.goals or {}, ", "), "Invite run", invite_action, false, nil, {
             kind = "bounty_card",
             run_title = run.label,
             goal = table.concat(run.goals or {}, ", "),
@@ -511,7 +511,7 @@ function Pages.Passport(s, add)
                     if not locked(s.api) and s.ledger.you_profile == p then
                         return s:push("ledger", {op = "set_my_character_spec", character_id = p.character_id, version = p.version, spec = p.active_spec})
                     end
-                    return nil, "Check the raid lock and refresh the profile."
+                    return nil, "Spec not changed. If specs are not locked yet, click Refresh and try again."
                 end, true, nil, {
                     kind = "passport_alert",
                     headline = "You play " .. p.active_spec .. ". Your profile says " .. value(p.spec) .. ".",

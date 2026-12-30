@@ -93,7 +93,7 @@ assert(not slot(1, {news = {}}) and loaded.TigerTeamSyncSlot4)
 contains(page(s, "News"), "Your class")
 contains(page(s, "Market"), "Save 11c")
 contains(page(s, "Market"), "Weapon 33c")
-assert(action("Duties", "Mark Ready")())
+assert(action("Duties", "Mark ready")())
 local ready = db.strategies.queue[1]
 eq(ready.op, "mark_boss_ready")
 eq(ready.raid_id, 512)
@@ -103,7 +103,7 @@ assert(slot(4, {bounties = {runs = {{label = "Run", run_id = "r", my_role = "tan
     participants = {{name = "Birch", role = "recruit"}, {name = "Outsider", role = "recruit"}}}}}}, {[ready.id] = "refused"}))
 eq(#db.strategies.queue, 0)
 eq(db.strategies.last_result, "refused")
-assert(action("Bounties", "Invite Run")())
+assert(action("Bounties", "Invite run")())
 eq(api.invited, "Birch")
 for _, caption in ipairs({"Claim healer", "Complete run", "Clear goal"}) do assert(action("Bounties", caption)()) end
 eq(db.bounties.queue[1].role, "healer")
@@ -116,7 +116,7 @@ contains(page(s, "Passport"), "Bench 65 min")
 contains(page(s, "Passport"), "Stone")
 contains(page(s, "Directory"), "Mining")
 contains(page(s, "Catalog"), "Worn by Birch")
-contains(page(s, "Catalog"), "0 drops in 11 settled kills")
+contains(page(s, "Catalog"), "No drops in 11 kills.")
 contains(page(s, "Simulator"), "rank #2")
 s.delta = 2
 contains(page(s, "Simulator"), "rank #1")
@@ -234,7 +234,7 @@ eq(api.subgroup[2], 1)
 eq(db.bench.queue[1].character_name, "Birch")
 assert(db.bench.queue[1].command_id and not db.bench.queue[1].id)
 assert(db.standby.Alder and not db.standby.Birch)
-contains(page(s, "Closeout"), "Log Out")
+contains(page(s, "Closeout"), "Log out to upload now")
 local receipt = {[db.install_id] = {[db.bench.queue[1].command_id] = "applied"}}
 h.ns.Courier.new(api, db, function() end, {bench_receipts = receipt})
 eq(#db.bench.queue, 0)
@@ -422,7 +422,7 @@ end
 check("Summons copies a target command without secure support", function()
     api.TargetUnit = function() api.targeted = true end
     s:hub(s.app.view, "Summons")
-    h:click_matching("Target", s.desk.frame)
+    h:click_matching("Copy target", s.desk.frame)
     assert(not api.targeted, "insecure TargetUnit")
     eq(box:GetText(), "/target Alder")
 end)
@@ -430,10 +430,10 @@ end)
 check("Closeout copies the logout command", function()
     api.Logout = function() api.logged_out = true end
     s:hub(s.app.view, "Closeout")
-    h:click_matching("Log out", s.desk.frame)
+    h:click_matching("Copy /logout", s.desk.frame)
     assert(not api.logged_out, "insecure Logout")
     eq(box:GetText(), "/logout")
-    contains(page(s, "Closeout"), "Log out to upload tonight's records.")
+    contains(page(s, "Closeout"), "Paste /logout in chat to upload tonight's records.")
 end)
 
 check("Summons binds a secure raid unit outside combat", function()
@@ -1944,7 +1944,7 @@ check("Unified IA: every one of the 16 folded pages has exactly one canonical ro
         Catalog = {page = "loot", key = "catalog", word = "catalog", officer = false},
         Closeout = {page = "loot", key = "closeout", word = "closeout", officer = true},
         Simulator = {page = "standings", key = "simulator", word = "simulator", officer = false},
-        Passport = {page = "passport", key = "passport", word = "passport", officer = false},
+        Passport = {page = "passport", key = "passport", word = "profile", officer = false},
         Coach = {page = "passport", key = "coach", word = "coach", officer = false},
         Duties = {page = "strategy", key = "duties", word = "duties", officer = false},
         Summons = {page = "checks", key = "summons", word = "summons", officer = false},
@@ -1980,6 +1980,7 @@ check("Unified IA: every one of the 16 folded pages has exactly one canonical ro
     eq(total, 16)
     eq(UI.ROUTE_BY_WORD.stock and UI.ROUTE_BY_WORD.stock.tab.view, "Bank")
     eq(UI.ROUTE_BY_WORD.profile and UI.ROUTE_BY_WORD.profile.tab.view, "Passport")
+    eq(UI.ROUTE_BY_WORD.passport, nil, "/qm passport retired from UI.ROUTE_BY_WORD")
     eq(UI.ROUTE_BY_WORD.news, nil, "/qm news must not be bound in UI.ROUTE_BY_WORD")
 end)
 
@@ -2109,7 +2110,7 @@ check("Unified IA: every new /qm word routes accurately, keeps /qm news and /qm 
         {"catalog", "loot", "Catalog"},
         {"closeout", "loot", "Closeout"},
         {"simulator", "standings", "Simulator"},
-        {"passport", "passport", "Passport"},
+        {"profile", "passport", "Passport"},
         {"coach", "passport", "Coach"},
         {"duties", "strategy", "Duties"},
         {"summons", "checks", "Summons"},
@@ -3210,7 +3211,7 @@ check("Round 4 Astra #1: Queued work order skips unchanged RAID_ROSTER_UPDATE re
     eq(app.orders_reload_pending, true, "work order queued with reload pending")
     local send = assert(app.send_button, "floating send prompt created")
     assert(send.button:IsShown() and not send.button:IsEnabled(), "send prompt disabled while in raid")
-    assert(send.label.text:find("Leave the raid to send (1 queued)", 1, true), "send prompt shows raid block reason")
+    assert(send.label.text:find("Leave the raid to send (1 to send)", 1, true), "send prompt shows raid block reason")
 
     ui_ops, renders = 0, 0
     counting = true
@@ -3241,7 +3242,7 @@ check("Round 4 Astra #1: Queued work order skips unchanged RAID_ROSTER_UPDATE re
     eq(renders, 1, "leaving raid with queued order refreshes once on RAID_ROSTER_UPDATE")
     assert(ui_ops > 0, "leaving raid updates floating send prompt UI")
     assert(send.button:IsEnabled(), "send prompt enables when raid ends")
-    assert(send.label.text:find("Reload and send (1 queued)", 1, true), "send prompt updates label to Reload and send")
+    assert(send.label.text:find("Reload and send (1 to send)", 1, true), "send prompt updates label to Reload and send")
 
     ui_ops, renders = 0, 0
     counting = true
@@ -3253,7 +3254,7 @@ check("Round 4 Astra #1: Queued work order skips unchanged RAID_ROSTER_UPDATE re
     api.mock.in_combat = true
     h:fire("PLAYER_REGEN_DISABLED")
     assert(not send.button:IsEnabled(), "entering combat disables send prompt")
-    assert(send.label.text:find("Wait for combat to end (1 queued)", 1, true), "entering combat updates send prompt label")
+    assert(send.label.text:find("Wait for combat to end (1 to send)", 1, true), "entering combat updates send prompt label")
 
     ui_ops, renders, protected_violations = 0, 0, 0
     counting = true
@@ -3266,7 +3267,7 @@ check("Round 4 Astra #1: Queued work order skips unchanged RAID_ROSTER_UPDATE re
     api.mock.in_combat = false
     h:fire("PLAYER_REGEN_ENABLED")
     assert(send.button:IsEnabled(), "leaving combat re-enables send prompt")
-    assert(send.label.text:find("Reload and send (1 queued)", 1, true), "leaving combat restores Reload and send label")
+    assert(send.label.text:find("Reload and send (1 to send)", 1, true), "leaving combat restores Reload and send label")
 end)
 
 check("Round 4 Astra #2: Cross-realm same-name raid leader does not grant local player officer tabs when UnitIsGroupLeader is restricted", function()
@@ -3909,13 +3910,13 @@ check("Opus Polish C1-C10: header icons, Professions alignment, Groups title, ta
     open_folded(h, "Closeout")
     local logout_btn
     for _, sl in ipairs(s.desk.slots) do
-        if sl.frame:IsShown() and sl.btn1.button:IsShown() and sl.btn1.label.text:find("Log out", 1, true) then
+        if sl.frame:IsShown() and sl.btn1.button:IsShown() and sl.btn1.label.text == "Copy /logout" then
             logout_btn = sl.btn1; break
         end
     end
-    assert(logout_btn, "Closeout Log out · Copy button visible")
+    assert(logout_btn, "Closeout Copy /logout button visible")
     assert((logout_btn.label.weight or 0) >= T.type.action.weight,
-        "Log out · Copy uses bold action weight, got " .. tostring(logout_btn.label.weight))
+        "Copy /logout uses bold action weight, got " .. tostring(logout_btn.label.weight))
 
     -- C6: Empty state card has no extra 24u top offset.
     eq(s.desk.empty_card.frame.point[5], 0, "empty state card sits at top y = 0")
@@ -3937,7 +3938,7 @@ check("Opus Polish C1-C10: header icons, Professions alignment, Groups title, ta
     -- C8: Closeout copy replaces flush SavedVariables.
     local close_txt = page(s, "Closeout")
     assert(not close_txt:find("flush SavedVariables", 1, true), "Closeout drops SavedVariables jargon")
-    contains(close_txt, "Log out to upload tonight's records.")
+    contains(close_txt, "Paste /logout in chat to upload tonight's records.")
 
     -- C9: Guide footer URL renders in muted grey (no orange brand color escape).
     app.handle_action("open_guide")
@@ -5178,17 +5179,21 @@ check("Four-section rail (Me, Loot, Raid, Guild), Profile tabs, and folded Drops
 
     eq(sb.passport.label.text, "Profile", "Profile label under Me")
     eq(sb.loot.label.text, "Drops", "Drops label under Loot")
-    for _, cmd in ipairs({"passport", "profile"}) do
-        app.handle_action("open_loot")
-        h:command(cmd)
-        eq(v.active_page, "passport", "/qm " .. cmd .. " activates Profile")
-        eq(v.sub, "Passport", "/qm " .. cmd .. " opens Character view")
-        local tab_labels = {}
-        for _, tb in ipairs(v.strip.buttons) do
-            if tb.button:IsShown() then tab_labels[#tab_labels + 1] = tb.label.text end
-        end
-        eq(table.concat(tab_labels, "|"), "Character|Coach", "/qm " .. cmd .. " shows Character | Coach tabs")
+    app.handle_action("open_loot")
+    h:command("profile")
+    eq(v.active_page, "passport", "/qm profile activates Profile")
+    eq(v.sub, "Passport", "/qm profile opens Character view")
+    local tab_labels = {}
+    for _, tb in ipairs(v.strip.buttons) do
+        if tb.button:IsShown() then tab_labels[#tab_labels + 1] = tb.label.text end
     end
+    eq(table.concat(tab_labels, "|"), "Character|Coach", "/qm profile shows Character | Coach tabs")
+    app.handle_action("open_loot")
+    local before_passport_msgs = #api.messages
+    h:command("passport")
+    eq(v.active_page, "loot", "/qm passport is retired and does not open Profile")
+    assert(#api.messages > before_passport_msgs and not api.messages[#api.messages]:find("passport", 1, true),
+        "/qm usage help omits retired passport command")
     h:command("coach")
     eq(v.active_page, "passport", "/qm coach activates Profile")
     eq(v.sub, "Coach", "/qm coach opens Coach view")
@@ -5210,7 +5215,7 @@ check("Four-section rail (Me, Loot, Raid, Guild), Profile tabs, and folded Drops
     local msg_before = #api.messages
     h:command("records")
     eq(v.records_open, false, "/qm records stays closed when records are empty")
-    assert(#api.messages > msg_before and api.messages[#api.messages]:find("No officer records synced.", 1, true),
+    assert(#api.messages > msg_before and api.messages[#api.messages]:find("No officer records yet.", 1, true),
         "/qm records prints calm notice when empty")
 
     local recs = {}
@@ -5281,5 +5286,64 @@ check("Four-section rail (Me, Loot, Raid, Guild), Profile tabs, and folded Drops
         app.set_module(mod, true)
     end
     h:command("demo off")
+end)
+
+check("Microcopy rewrite 1.07x real TTF width fit across buttons, confirm pairs, and settings toggles", function()
+    local h, api = boot_measured()
+    local UI = h.ns.UI
+    local T = UI.kit.tokens
+    h:command("settings")
+    local sp = h.ns.app.view.settings.panel
+
+    local button_specs = {
+        {"Take over", 106},
+        {"End raid", 106},
+        {"Keep it", 106},
+        {"Cancel order", 106},
+        {"Release order", 106},
+        {"Keep positions", 128},
+        {"Reset positions", 128},
+        {"Groups", 126},
+        {"Choose cooldowns", 122},
+        {"Try raider window", 127},
+        {"Hold item", 84},
+        {"Held", 68},
+        {"Copy target", 96},
+        {"Mark ready", 96},
+        {"Invite run", 96},
+    }
+    for _, spec in ipairs(button_specs) do
+        local live_w = measure_ttf_width("QuartermasterSans-SemiBold.ttf", spec[1], T.type.action.size) * 1.07
+        assert(live_w <= spec[2] - 12,
+            string.format("Button '%s' 1.07x width %.1f exceeds inner box %d", spec[1], live_w, spec[2] - 12))
+    end
+
+    local toggle_specs = {
+        {"Auto-open boss strategy", 262 - 40},
+        {"Show interrupts", 134 - 40},
+        {"Use as guild bank", 262 - 40},
+        {"Show last pull notice", 262 - 40},
+        {"Pull check on ready check", 262 - 40},
+    }
+    for _, spec in ipairs(toggle_specs) do
+        local live_w = measure_ttf_width("QuartermasterSans-Regular.ttf", spec[1], T.type.body.size) * 1.07
+        assert(live_w <= spec[2],
+            string.format("Toggle '%s' 1.07x width %.1f exceeds label width %d", spec[1], live_w, spec[2]))
+    end
+
+    h:click_matching("Raid Tools", sp)
+    local found_int, found_groups = false, false
+    for _, f in ipairs(api.frames) do
+        if f.kind == "Button" and f:IsVisible() and f.fonts[1] then
+            if f.fonts[1].text == "Show interrupts" then
+                found_int = true
+                assert(f.fonts[1].w >= 94, "Show interrupts label width >= 94, got " .. tostring(f.fonts[1].w))
+            elseif f.fonts[1].text == "Groups" and f.parent and f.parent ~= h.ns.app.view.sidebar_frame then
+                found_groups = true
+            end
+        end
+    end
+    assert(found_int, "Show interrupts toggle rendered in Raid Tools")
+    assert(found_groups, "Groups action button rendered in Raid Tools")
 end)
 assert(failed == 0, failed .. " companion regressions")

@@ -90,7 +90,7 @@ Several officers can install the addon and uploader ahead of time.
 | `/qm`, `/tigerqm`, `/tigerteam` | Open or close the main window, or reopen a hidden claim. Use `/tt` if it is free. Disable it in **Settings > General**. |
 | `/qm loot` | Open the Loot panel. |
 | `/qm catalog`, `/qm closeout`, `/qm simulator` | Open the Catalog, Closeout (officers), or Simulator hub tab. |
-| `/qm passport`, `/qm coach`, `/qm directory` | Open Passport, Coach, or Directory in the hub. |
+| `/qm profile`, `/qm coach`, `/qm directory` | Open Profile, Coach, or Directory in the hub. |
 | `/qm duties`, `/qm summons`, `/qm bench`, `/qm autopsy`, `/qm survival` | Open the folded Raid Tools tab (Bench is for officers and raid leads). |
 | `/qm professions`, `/qm profs`, `/qm crafts` | Open guild professions. Add words to search recipes, items, categories, professions, or crafters. |
 | `/qm market`, `/qm bank`, `/qm stock`, `/qm lockouts`, `/qm bounties` | Open the folded Guild tab in Professions or Events. |

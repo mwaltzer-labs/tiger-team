@@ -1463,7 +1463,7 @@ function Main.install(api, name)
         if not app.loot_open or app.loot_state ~= app.state then return "Open the loot window first." end
         for _, pending in pairs(app.pending_ml) do
             if pending.state == app.state and now - pending.at <= DELIVERY_CONFIRM_SECONDS then
-                return pending.game_error or "Waiting for delivery confirmation."
+                return pending.game_error or "Waiting for the game to confirm the item."
             end
         end
     end
@@ -1544,7 +1544,7 @@ function Main.install(api, name)
                 end)
                 local label = reason == "raid" and "Leave the raid to send" or reason == "instance" and "Leave the instance to send"
                     or reason and "Wait for combat to end" or "Reload and send"
-                Client.method(app.send_button.label, "SetText", label .. " (" .. count .. " queued)")
+                Client.method(app.send_button.label, "SetText", label .. " (" .. count .. " to send)")
                 Client.method(app.send_button.button, reason and "Disable" or "Enable")
                 Client.method(app.send_button.button, "Show")
             elseif app.send_button then Client.method(app.send_button.button, "Hide") end
@@ -2360,7 +2360,7 @@ function Main.install(api, name)
             events = Calendar.events(), has_data = Calendar.revision() ~= nil, generated_at = Calendar.generated_at(), now = now,
             linked = Calendar.linked(db), can_create = Calendar.viewer().can_create, pending = pending, pending_count = Calendar.pending_count(db),
             signup_open = signup_open, away = Calendar.away(), pending_away = pending_away, coverage = Calendar.coverage(), hint = app.calendar_hint, form_hint = app.calendar_form_hint,
-            reload_wait = app.calendar_reload_pending and "Queued. Reload once to send all changes." or nil,
+            reload_wait = app.calendar_reload_pending and "Saved. Reload once to send all changes." or nil,
             poll_notice = Calendar.poll_notice(app.calendar_poll, Calendar.pending_count(db)), can_check = Calendar.can_check(app.calendar_poll, Calendar.pending_count(db)),
             result = newest and {id = newest.id, text = Calendar.result_text(newest)} or nil,
         }
@@ -2418,8 +2418,8 @@ function Main.install(api, name)
 
     local CALENDAR_REFUSALS = {
         not_linked = "The Tiger app is still linking your account. Try again after your next reload.",
-        queue_full = "The queue is full. Type /reload, then try again.",
-        pending = "Wait for the previous change to this event to sync.",
+        queue_full = "Too many changes are waiting. Type /reload, then try again.",
+        pending = "Your last change to this event is still waiting. Try again after it shows.",
         invalid_command = "Check the details and try again.",
         sequence_exhausted = "The queue cannot accept more changes.",
     }
@@ -2617,7 +2617,7 @@ function Main.install(api, name)
                 local option = event.options[a]
                 -- A button that the page drew before the cutoff can still be on screen.
                 if option and not Calendar.signup_open(event, Client.now(api)) then
-                    app.calendar_hint = "Signups are closed."
+                    app.calendar_hint = "Sign-ups are closed."
                     refresh_ui()
                     return
                 end
@@ -2655,7 +2655,7 @@ function Main.install(api, name)
 
     local function open_crafts(query)
         if app.run_mode ~= "live" and not offline_demo_active() then
-            Client.message(api, "Crafts is available in live mode.")
+            Client.message(api, "Exit demo or practice mode to open Professions.")
             return
         end
         if not offline_demo_active() then current_crafts() end
@@ -3225,7 +3225,7 @@ function Main.install(api, name)
 
         local gave_ok = Client.give_master_loot(api, slot, cand_idx)
         if not gave_ok then
-            app.action_hint = "Could not give item. Use the loot window."
+            app.action_hint = "Could not give the item. Use the loot window."
             refresh_ui()
             return
         end
@@ -3241,7 +3241,7 @@ function Main.install(api, name)
             at = now,
             state = app.state,
         }
-        app.action_hint = "Waiting for delivery confirmation."
+        app.action_hint = "Waiting for the game to confirm the item."
         refresh_ui()
     end
 
@@ -3371,15 +3371,15 @@ function Main.install(api, name)
                 if not folded then return false, "Boss strategy is off. Turn it on in Settings, Raid Tools." end
             elseif page == "checks" and not (module_enabled("pull_check") or module_enabled("gear_check")) then
                 folded = UI.first_folded_tab(route, live_now, officer_now)
-                if not folded then return false, "Pull check and gear check are off." end
+                if not folded then return false, "Pull check and gear check are off. Turn them on in Settings, Raid Tools." end
             elseif page == "groups" and not module_enabled("groups") then
                 folded = UI.first_folded_tab(route, live_now, officer_now)
-                if not folded then return false, "Raid groups are unavailable." end
+                if not folded then return false, "Raid groups are off. Turn them on in Settings, Raid Tools." end
             elseif page == "groups" and not groups_view() and officer_now then
                 folded = UI.first_folded_tab(route, live_now, officer_now)
             elseif page == "recap" and not module_enabled("recap") then
                 folded = UI.first_folded_tab(route, live_now, officer_now)
-                if not folded then return false, "Fight recap is off." end
+                if not folded then return false, "Fight recap is off. Turn it on in Settings, Raid Tools." end
             end
         end
 
@@ -3412,7 +3412,7 @@ function Main.install(api, name)
         -- Native page / native tab routing.
         if page == "loot" then
             if tab == "records" then
-                if #(app.state.records or {}) == 0 then return false, "No officer records synced." end
+                if #(app.state.records or {}) == 0 then return false, "No officer records yet." end
                 open_window()
                 if not app.view then return false end
                 if not app.view.records_open then app.view.records_return_page = current_page() end
@@ -3480,7 +3480,7 @@ function Main.install(api, name)
             remember_page()
             return true
         elseif page == "checks" then
-            if not (module_enabled("pull_check") or module_enabled("gear_check")) then return false, "Checks are off." end
+            if not (module_enabled("pull_check") or module_enabled("gear_check")) then return false, "Checks are off. Turn them on in Settings, Raid Tools." end
             if not app.view or not app.view:is_shown() then open_window() end
             if not app.view or not app.raid_tools then return false end
             close_auxiliary_panels()
@@ -3499,7 +3499,7 @@ function Main.install(api, name)
             remember_page()
             return true
         elseif page == "groups" then
-            if not module_enabled("groups") then return false, "Raid groups are unavailable." end
+            if not module_enabled("groups") then return false, "Raid groups are off. Turn them on in Settings, Raid Tools." end
             if not app.view or not app.view:is_shown() then open_window() end
             if not app.view or not app.raid_tools then return false end
             close_auxiliary_panels()
@@ -3516,7 +3516,7 @@ function Main.install(api, name)
             remember_page()
             return true
         elseif page == "recap" then
-            if not module_enabled("recap") then return false, "Fight recap is off." end
+            if not module_enabled("recap") then return false, "Fight recap is off. Turn it on in Settings, Raid Tools." end
             if not app.view or not app.view:is_shown() then open_window() end
             if not app.view or not app.raid_tools then return false end
             close_auxiliary_panels()
@@ -3864,12 +3864,12 @@ function Main.install(api, name)
                     apply_orders_inbox()
                     app.view.order_scope, app.view.order_offset, app.view.order_selected = "requested", 0, nil
                 end
-                local reasons = {order_pending = "A change to this order is waiting for sync.", queue_full = "The queue is full.",
+                local reasons = {order_pending = "A change to this order is waiting for sync.", queue_full = "Too many changes are waiting. Type /reload, then try again.",
                     not_paired = "The Tiger app is still linking your account.", invalid_command = "Check the order details and try again.",
                     pending_full = "Three orders are waiting for your account to link. Try again after they sync.",
                     sequence_exhausted = "The queue cannot accept more changes."}
                 if not saved then
-                    app.orders_hint = not command and ("Action refused. " .. (reasons[reason] or "Check the order and try again.")) or nil
+                    app.orders_hint = not command and ("Not done. " .. (reasons[reason] or "Check the order and try again.")) or nil
                 end
                 if command then send_order_notice(command) end
                 if command then
@@ -3887,9 +3887,9 @@ function Main.install(api, name)
                     end
                     local reasons = {invalid_header = "The text does not match this account.", invalid_payload = "The text is not valid.",
                         invalid_pairing = "The link text is not valid.", stale_pairing = "The link text is out of date."}
-                    app.orders_hint = ok and "Import complete. Review the latest snapshot." or ("Import refused. " .. (reasons[reason] or "Check the text and try again."))
+                    app.orders_hint = ok and "Orders imported. Check the list." or ("Import refused. " .. (reasons[reason] or "Check the text and try again."))
                 else
-                    app.orders_hint = "Orders are not available in this build."
+                    app.orders_hint = "This addon version does not support orders."
                 end
                 refresh_ui()
             elseif kind == "open_crafts" then
@@ -4985,7 +4985,7 @@ function Main.install(api, name)
         local cw = app.state.claim_window
         if app.loot_master and app.loot_master:is_shown() and ((cw and cw.status == "open")
             or app.loot_master.blocked ~= delivery_block(now)) then
-            if app.action_hint == "Waiting for delivery confirmation." and not delivery_block(now) then
+            if app.action_hint == "Waiting for the game to confirm the item." and not delivery_block(now) then
                 app.action_hint = ""
             end
             app.loot_master:render(app.state, now, app.run_mode, app.action_hint, delivery_block(now))
@@ -5211,8 +5211,8 @@ function Main.install(api, name)
             return true
         end
         local parts = {}
-        if unacked > 0 then parts[#parts + 1] = unacked .. (unacked == 1 and " event" or " events") end
-        if #queued > 0 then parts[#parts + 1] = #queued .. (#queued == 1 and " queued change" or " queued changes") end
+        if unacked > 0 then parts[#parts + 1] = unacked .. (unacked == 1 and " record" or " records") end
+        if #queued > 0 then parts[#parts + 1] = #queued .. (#queued == 1 and " unsent change" or " unsent changes") end
         local summary = "Upload not confirmed for " .. table.concat(parts, " and ") .. "."
         if confirmed then
             app.reset_confirm = nil
@@ -5234,7 +5234,7 @@ function Main.install(api, name)
                 at = now,
             }
             local maybe_uploaded = unacked + #queued == 1 and " It may have uploaded already." or " They may have uploaded already."
-            Client.message(api, summary .. maybe_uploaded .. " Log out or reload, run the uploader, and reload again before you reset. To discard local data, run /qm reset confirm within " .. Main.RESET_CONFIRM_SECONDS .. " seconds.")
+            Client.message(api, summary .. maybe_uploaded .. " Log out or reload, run the uploader, and reload again before you reset. To delete the saved data anyway, type /qm reset confirm within " .. Main.RESET_CONFIRM_SECONDS .. " seconds. You cannot undo this.")
         end
         return false
     end
@@ -5435,7 +5435,7 @@ function Main.install(api, name)
             elseif cmd == "" or cmd == "show" then
                 toggle_window()
             else
-                Client.message(api, "Use /qm (or /tigerteam) with loot, drops, catalog, closeout, standings, history, simulator, profile, passport, coach, strategy, duties, pullcheck, gearcheck, addoncheck, summons, bench, autopsy, survival, professions, crafts, market, bank, stock, lockouts, bounties, directory, modules, pull, break, timer, stop, settings, advanced, guide, news, records, demo (on or off), demo raider, test, practice, endraid, diag, diagnostics (off, on or status), qa (start, share, stop, status or reset), or reset.")
+                Client.message(api, "Use /qm (or /tigerteam) with loot, drops, catalog, closeout, standings, history, simulator, profile, coach, strategy, duties, pullcheck, gearcheck, addoncheck, summons, bench, autopsy, survival, professions, crafts, market, bank, stock, lockouts, bounties, directory, modules, pull, break, timer, stop, settings, advanced, guide, news, records, demo (on or off), demo raider, test, practice, endraid, diag, diagnostics (off, on or status), qa (start, share, stop, status or reset), or reset.")
             end
         end, family_of(type(message) == "string" and message:lower():match("^%s*(%S*)") or nil))
     end
@@ -5746,7 +5746,7 @@ function Main.install(api, name)
             elseif app.state.sync_status == "invalid_data" then
                 status = app.state.data_error_message or "Guild data is damaged."
             elseif app.state.mode == "raider" and app.state.role ~= "deciding" then
-                status = "Raider mode active."
+                status = "Ready."
             else
                 status = "Not synced yet."
             end

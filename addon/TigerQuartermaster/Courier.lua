@@ -16,7 +16,7 @@ end
 
 local function queue(db, domain)
     local binding = domain ~= "bench" and Courier.binding(db) or nil
-    if not binding and domain ~= "bench" then return nil, "Link Work Orders first." end
+    if not binding and domain ~= "bench" then return nil, "Link Work Orders in the Tiger app first." end
     local epoch = binding and db.orders.binding_epoch
     local q = db[domain]
     if not q or (q.v == 1 and type(q.queue) == "table" and not next(q.queue)
@@ -43,7 +43,7 @@ function Courier.push(db, domain, row)
             end
         end
     end
-    if #rows >= 16 then return nil, "Queue full. Log out to sync." end
+    if #rows >= 16 then return nil, "Too many changes are waiting. Log out to send them." end
     if domain == "bench" then row.command_id = "bench_" .. Orders.nonce()
     elseif domain ~= "lockouts" then row.id = domain .. "_" .. Orders.nonce() end
     rows[#rows + 1] = row
@@ -170,14 +170,14 @@ function Courier.read(bus, kind)
     local ring = bus[kind]
     if not integer(ring.next_slot, 1, ring.limit) then ring.next_slot = 1 end
     local apply = kind == "recap" and recap or sync
-    local note = "All slots used. Type /reload to read the saved files."
+    local note = "Type /reload to get more updates."
     for offset = 0, ring.limit - 1 do
         local n = (ring.next_slot + offset - 1) % ring.limit + 1
         if not ring.used[n] then
             local value, consumed = Client.courier_slot(bus.api, kind, n)
-            if not consumed then return false, "No update slot available." end
+            if not consumed then return false, "Could not read a new update. Type /reload, then try again." end
             local seq = sequence(value)
-            note = "No newer data. If the slot has loaded, type /reload."
+            note = "No newer data. If the Tiger app just updated, type /reload."
             if seq == 0 then return false, note end
             if kind == "sync" then ring.used[n] = true end
             if seq > ring.seq then

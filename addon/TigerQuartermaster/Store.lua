@@ -7,6 +7,7 @@ local Rule = (type(ns) == "table" and ns.Rule) or assert(dofile("addon/TigerQuar
 local Crafts = (type(ns) == "table" and ns.Crafts) or assert(dofile("addon/TigerQuartermaster/Crafts.lua"))
 local Talents = (type(ns) == "table" and ns.Talents) or assert(dofile("addon/TigerQuartermaster/Talents.lua"))
 local Gear = (type(ns) == "table" and ns.Gear) or assert(dofile("addon/TigerQuartermaster/Gear.lua"))
+local Ledger = (type(ns) == "table" and ns.Ledger) or assert(dofile("addon/TigerQuartermaster/Ledger.lua"))
 
 local Store = {}
 local type, pairs, ipairs, math_max, math_ceil = type, pairs, ipairs, math.max, math.ceil
@@ -2431,7 +2432,7 @@ function Store.chain_notice(state, message)
     state.chain_notice_pending = true
 end
 
-Store.CHAIN_LOST_TEXT = "Hand-off lost the Bough walk. An officer must resolve it."
+Store.CHAIN_LOST_TEXT = "The loot master change lost the Bough list. An officer must fix it."
 Store.CHAIN_END_HOLD_TEXT = "The raid ended while the Bough waited for an earlier item. An officer must resolve it."
 
 -- The status belongs to the old writer. The next writer saves the exact evidence it used.
@@ -6389,11 +6390,11 @@ function Store.chain_view(state, now)
             local active = copy.offers and copy.offers[#copy.offers] or offers[copy.copy_key]
             local winner = copy.winner or winners[copy.winner_member_id]
             local outcome = copy.state == "open" and active and ("Offer to " .. active.main)
-                or copy.custody and copy.state == "awarded" and winner and ("In custody for " .. winner)
+                or copy.custody and copy.state == "awarded" and winner and ("Held for " .. winner)
                 or copy.state == "awarded" and winner and ("Give to " .. winner)
                 or copy.state == "delivered" and ("Given to " .. (copy.recipient or winner or "recipient"))
                 or copy.state == "held" and "On hold"
-                or copy.state == "seen" and "Queued"
+                or copy.state == "seen" and "Waiting"
                 or fallback_claims_closed(copy) and "Waiting for earlier item"
                 or copy.state == "exhausted" and "Prized claim"
                 or copy.state == "unclaimed" and "No claims"
@@ -7148,27 +7149,27 @@ local function loot_outcome(state, rec, now, options)
         item.outcome = "Assigned to " .. winner
     elseif status == "give_to" and winner then
         item.outcome = "Give to " .. winner
-        if rec.short_reason and rec.short_reason ~= "" then item.reason = "Winner: " .. rec.short_reason end
+        if rec.short_reason and rec.short_reason ~= "" then item.reason = "Winner: " .. Ledger.display_reason(rec.short_reason) end
         if can_act then
             local copy = Store.chain_copy(state, rec.slot_key)
             local offline = rec.winner_online == false
             action.kind = copy and (copy.custody or offline) and "custody" or "give"
-            action.label = action.kind == "give" and "Give" or copy.custody and "In custody" or "Take custody"
+            action.label = action.kind == "give" and "Give" or copy.custody and "Held" or "Hold item"
             action.enabled = (copy ~= nil or not offline) and Store.chain_give_allowed(state, rec)
             item.can_reassign = not copy and not action.enabled
             if copy and copy.custody then item.hint = "Trade to " .. winner .. " when they return."
             elseif not action.enabled then item.hint = "Wait for the winner to reconnect." end
         end
     elseif status == "chain_pending" then
-        item.outcome = rec.short_reason or "Legendary list"
+        item.outcome = Ledger.display_reason(rec.short_reason) or "Legendary list"
     elseif status == "waiting" then
         item.outcome = "Waiting for earlier item."
     elseif rec.closed_season then
-        item.outcome, item.reason = "Season closed. An officer must record this item.", rec.short_reason or ""
+        item.outcome, item.reason = "Season closed. An officer must record this item.", Ledger.display_reason(rec.short_reason) or ""
     elseif status == "no_claims" and rec.unclaimed ~= false then
         item.outcome = rec.reported_to and ("Given to " .. rec.reported_to) or "Bank / DE"
         if rec.reported_to then
-            item.reason = "No credit or turn change."
+            item.reason = "No credit or Queue change."
         elseif can_act then
             local names = {}
             if state.role == "demo" then
@@ -7182,15 +7183,15 @@ local function loot_outcome(state, rec, now, options)
             end
         end
     elseif done then
-        item.outcome, item.reason = "Given to " .. (winner or "") .. ".", rec.short_reason or ""
+        item.outcome, item.reason = "Given to " .. (winner or "") .. ".", Ledger.display_reason(rec.short_reason) or ""
     elseif status == "wrong_recipient" then
         item.outcome = "Given to " .. (rec.actual_recipient or "someone else") .. ". Rule picked " .. (winner or "nobody") .. "."
     elseif status == "undelivered" then
         item.outcome = "Not delivered before deadline."
     elseif status == "error" then
-        item.outcome = rec.error_message or "Cannot decide drop."
+        item.outcome = rec.error_message or "Cannot pick a winner."
     else
-        item.outcome = "Waiting for decision."
+        item.outcome = "Waiting for a winner."
     end
     item.winner = rec.reported_to or winner
     return item
@@ -7271,10 +7272,10 @@ function Store.loot_master_view(state, now, options)
         for i, c in ipairs(rec.ui_claimants or {}) do
             local factual = Store.has_factual_pass(rec, c.name)
             local meta, turn
-            if c.excluded then meta = c.reason or "Not eligible for loot."
+            if c.excluded then meta = Ledger.display_reason(c.reason) or "Not eligible for loot."
             elseif c.passed then meta = factual and "Passed by loot master" or "Passed on this item"
             elseif c.included or c.is_winner then meta, turn = c.credit_text or "0", c.turn or "-"
-            else meta = c.reason or c.group or "outside" end
+            else meta = Ledger.display_reason(c.reason) or c.group or "outside" end
             details.claimants[i] = {name = c.name, meta = meta, turn = turn, online = c.online, passed = c.passed, source = c,
                 can_pass = details.can_pass and not c.excluded and (not c.passed or factual)}
         end

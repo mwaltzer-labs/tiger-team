@@ -285,7 +285,7 @@ test("a refusal shows its reason, and a receipt with other values is not the com
     equal(Calendar.result_text(results[2]), "Not done. Signups are closed.")
     equal(results[1].outcome, "unconfirmed")
     equal(results[1].reason, "command_changed")
-    assert(Calendar.result_text(results[1]):find("changed after", 1, true))
+    assert(Calendar.result_text(results[1]):find("altered before it was sent", 1, true))
 end)
 
 test("a receipt of a command that is not queued, or with a bad field, changes nothing", function()

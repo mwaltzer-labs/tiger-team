@@ -151,7 +151,7 @@ end
 function UI.claim_label(rec)
     if not rec.winner or rec.status == "wrong_recipient" or rec.status == "error" then return "" end
     local kind = (rec.winner_claim == "offspec" or rec.ledger == "offspec") and "Offspec" or "Need"
-    return kind .. ((rec.short_reason or ""):find(", next turn.", 1, true) and "  Earlier turn" or "")
+    return kind .. ((rec.short_reason or ""):find(", next turn.", 1, true) and "  Queue tie" or "")
 end
 C.focus, C.selection, C.disabled, C.busy, C.done, C.refused = C.info, C.sel, C.mut, C.mut, C.ok, C.fail
 C.page, C.well, C.own, C.accent = {Client.channels(C.base, 0)}, C.base, C.mine, C.brandHover
@@ -215,7 +215,7 @@ UI.RAIL_SECTIONS = {
 -- page = rail row id. view = page function in MemberPages (nil for native tabs).
 UI.ROUTES = {
     {page = "passport", label = "Profile", icon = "passport", group = "Me", live_only = true, tabs = {
-        {key = "passport", label = "Character", view = "Passport", word = "passport", aliases = {"profile"}},
+        {key = "passport", label = "Character", view = "Passport", word = "profile"},
         {key = "coach", label = "Coach", view = "Coach", word = "coach"},
     }},
     {page = "loot", label = "Drops", icon = "loot", group = "Loot", tabs = {
@@ -1466,7 +1466,7 @@ local function make_confirm(api, ui_button, perform, opts)
     function handle.refresh()
         if armed and target ~= current() then handle.reset() end
     end
-    local cancel = make_button(api, cover, w, 24, "Cancel", nil, handle.reset)
+    local cancel = make_button(api, cover, w, 24, opts.keep or "Cancel", nil, handle.reset)
     local yes = make_button(api, cover, w, 24, opts.text or "Confirm", nil, function()
         local valid = armed and pressed and target == current() and Client.method(btn, "IsEnabled") ~= false
         pressed = nil
@@ -1514,7 +1514,7 @@ function UI.takeover_button(api, parent, on_action)
     local button = make_button(api, parent, UI.LOOT_ACTION_W, 36, "Take over loot", "GameFontNormalLarge", nil)
     UI.set_primary(button)
     local target
-    local confirm = confirm_in_place(api, button, function() on_action("take_over") end, "Confirm transfer", function() return target end)
+    local confirm = confirm_in_place(api, button, function() on_action("take_over") end, "Take over", function() return target end)
     function button:refresh(state, now)
         local writer = state.authorized_writer or state.active_lm or state.last_known_ml or state.last_known_rl
         local raid = state.data and state.data.raid
@@ -1526,14 +1526,14 @@ function UI.takeover_button(api, parent, on_action)
         for _, drop in ipairs(state.active_batch or {}) do
             if drop.status ~= "given" and drop.status ~= "confirmed" and drop.status ~= "no_claims" then pending = pending + 1 end
         end
-        return (age and ("Last reply " .. LP.age_text(age):gsub("^Updated ", "") .. "   ") or "") .. "Pending drops " .. pending
+        return (age and ("Last reply " .. LP.age_text(age):gsub("^Updated ", "") .. "   ") or "") .. "Drops not given: " .. pending
     end
     return button
 end
 
 function UI.confirm_raid_end(api, button, on_action, gap)
     local confirm = make_confirm(api, button, function() on_action("end_raid") end, {
-        text = "Confirm end", key = function() return button.raid end,
+        text = "End raid", key = function() return button.raid end,
     })
     local cover = confirm.cover
     Client.method(cover, "ClearAllPoints")
@@ -1780,7 +1780,7 @@ function UI.minimap_status(state)
     end
     if warn then
         text, kind = "Warning", "warn"
-        lines[#lines + 1] = "Warning. Check the addon window."
+        lines[#lines + 1] = "A drop or guild data has a problem. Open Quartermaster."
     end
     return { kind = kind, text = text, lines = lines }
 end
@@ -2681,8 +2681,14 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     section_title(layout_card, "Layout and scale")
     action_button("Move frames", "move_frames", 8, 32, 128, layout_card)
     w.lock_all_btn = action_button("Unlock all", "toggle_lock_all", 142, 32, 128, layout_card)
-    local reset_all_btn = action_button("Reset positions", "reset_all_pos", 8, 60, 130, layout_card)
-    make_confirm(api, reset_all_btn, function() on_action("reset_all_pos") end, {right = true, btn_w = 62, gap = 4})
+    local reset_all_btn = action_button("Reset positions", "reset_all_pos", 8, 60, 128, layout_card)
+    local reset_all_confirm = make_confirm(api, reset_all_btn, function() on_action("reset_all_pos") end,
+        {btn_w = 128, gap = 6, keep = "Keep positions", text = "Reset positions"})
+    Client.method(reset_all_confirm.cover, "ClearAllPoints")
+    Client.method(reset_all_confirm.cover, "SetPoint", "LEFT", reset_all_btn.button, "LEFT", 0, 0)
+    Client.method(reset_all_confirm.cover, "EnableMouse", true)
+    local reset_cover_bg = Client.safe_color_texture(reset_all_confirm.cover, "BACKGROUND", unpack(C.well))
+    if reset_cover_bg then Client.method(reset_cover_bg, "SetAllPoints", reset_all_confirm.cover) end
 
     w.hub_scale = UI.make_slider(api, layout_card, {
         label = "Hub scale", x = 8, y = 94, width = 262, level = base_level + 2,
@@ -2843,8 +2849,8 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     section_title(raid_card, "Raid tools")
     local module_hint = make_font(api, raid_card, "GameFontDisableSmall", "RIGHT")
     Client.method(module_hint, "SetPoint", "TOPRIGHT", raid_card, "TOPRIGHT", -12, -10)
-    Client.method(module_hint, "SetWidth", 128)
-    Client.method(module_hint, "SetText", "Select modules")
+    Client.method(module_hint, "SetWidth", 148)
+    Client.method(module_hint, "SetText", "Turn raid tools on or off")
     Client.safe_text_color(module_hint, unpack(C.mut))
     w.module_rows = {}
     for i, module in ipairs(Store.MODULES) do
@@ -2858,13 +2864,13 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     end
     local options_y = 36
     section_title(behavior_card, "Behavior")
-    w.strategy_auto = toggle_row("Open boss strategy", "strategy_auto", options_y, nil, 294, 262)
+    w.strategy_auto = toggle_row("Auto-open boss strategy", "strategy_auto", options_y, nil, 294, 262)
     w.fight_time = toggle_row("Show the fight time", "fight_time", options_y + 32, nil, 294, 262)
     w.combat_log = toggle_row("Auto-log", "combat_log", options_y + 64, nil, 294, 262)
-    w.cd_interrupts = toggle_row("Interrupts", "cd_interrupts", options_y + 96, nil, 294, 126)
-    action_button("Choose cooldowns", "choose_cooldowns", 428, options_y + 98, 128)
+    w.cd_interrupts = toggle_row("Show interrupts", "cd_interrupts", options_y + 96, nil, 294, 134)
+    action_button("Choose cooldowns", "choose_cooldowns", 434, options_y + 98, 122)
     w.accept_inv = toggle_row("Accept guild invites", "accept_invites", options_y + 128, nil, 294, 262)
-    w.setup = action_button("Setup", "open_setup", 294, options_y + 164, 126)
+    w.setup = action_button("Groups", "open_setup", 294, options_y + 164, 126)
     w.finish = action_button("End raid", "end_raid", 430, options_y + 164, 126)
     UI.confirm_raid_end(api, w.finish, on_action)
     local windows_link = make_flat_button(api, target, 262, 24, "Window layout and opacity", function()
@@ -2876,9 +2882,9 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     windows_link.rest = C.brandHover
 
     section_title(check_card, "Pull checks and notices")
-    w.check_on_ready = toggle_row("Check on ready check", "check_on_ready", check_y + 32)
+    w.check_on_ready = toggle_row("Pull check on ready check", "check_on_ready", check_y + 32)
     w.check_popup = toggle_row("Show pull check", "check_popup", check_y + 64)
-    w.last_pull_notice = toggle_row("Show recap notices", "last_pull_notice", check_y + 96)
+    w.last_pull_notice = toggle_row("Show last pull notice", "last_pull_notice", check_y + 96)
     w.show_totem = toggle_row("Show totem window", "show_totem_box", check_y + 128)
 
     target = page_adv
@@ -2887,7 +2893,7 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     Client.method(hint, "SetWidth", 240)
     Client.method(hint, "SetText", "Most members never need these.")
     Client.safe_text_color(hint, unpack(C.mut))
-    local link_card = card(30, 158)
+    local link_card = card(30, 170)
     local link_title = section_title(link_card, "Link by hand")
     Client.method(link_title, "SetWidth", 262)
     w.link_status = make_font(api, link_card, "GameFontHighlightSmall", "LEFT")
@@ -2926,9 +2932,9 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     Client.method(manual_steps, "SetPoint", "TOPLEFT", link_card, "TOPLEFT", 8, -82)
     Client.method(manual_steps, "SetWidth", 262)
     Client.method(manual_steps, "SetWordWrap", true)
-    Client.method(manual_steps, "SetText", "On your PC: run qm-installer orders bind, paste the Install ID, then paste its output in Link by hand.")
+    Client.method(manual_steps, "SetText", "On your PC, run qm-installer orders bind and paste the Install ID. Then select Link by hand and paste the result.")
     Client.safe_text_color(manual_steps, unpack(C.mut))
-    w.manual = action_button("Link by hand", "orders_manual", 8, 154, 154)
+    w.manual = action_button("Link by hand", "orders_manual", 8, 162, 154)
 
     -- Card 2: Practice and testing
     local test_card = card(30, 170, 286)
@@ -2939,7 +2945,7 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     Client.safe_text_color(w.practice_hint, unpack(C.mut))
 
     local half_w = 127
-    action_button("Try raider popup", "demo_raider", 294, 62, half_w)
+    action_button("Try raider window", "demo_raider", 294, 62, half_w)
     action_button("Loot master demo", "demo_lm", 294 + half_w + 8, 62, half_w)
     w.dry_run = action_button("Raid dry run", "live_test", 294, 94, half_w)
     w.dry_run_hint = make_font(api, test_card, "GameFontHighlightSmall", "LEFT")
@@ -2997,7 +3003,7 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
         local orders, live = extra.orders, extra.run_mode == "live"
         local linked = orders and orders.binding_id
         local demo = extra.run_mode == "demo_lm" or extra.run_mode == "demo_raider"
-        local status = demo and "Exit demo to link work orders." or not orders and "Work orders are not available in this build." or not live and "Exit practice to use work orders." or linked and (extra.orders_auto and "Linked by the Tiger app. Nothing to do here." or "Linked by hand.") or "Linking with the Tiger app. This finishes by itself after your next login or reload."
+        local status = demo and "Exit demo to link work orders." or not orders and "This addon version does not support work orders." or not live and "Exit practice to use work orders." or linked and (extra.orders_auto and "Linked by the Tiger app. Nothing to do here." or "Linked by hand.") or "Linking with the Tiger app. This finishes by itself after your next login or reload."
         Client.method(w.link_status, "SetText", status)
         if not orders or not live then Client.safe_text_color(w.link_status, unpack(C.mut))
         elseif not linked then Client.safe_text_color(w.link_status, unpack(C.warn))
@@ -3112,7 +3118,7 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
             Client.method(w.bank_owner.button, "SetAlpha", 1)
         end
         style_toggle(w.practice, extra.practice_loot and "On" or "Off")
-        Client.method(w.practice_hint, "SetText", demo and "Exit demo to use practice and testing." or extra.live_loot_busy or "Never changes real ledgers or saved data.")
+        Client.method(w.practice_hint, "SetText", demo and "Exit demo to use practice and testing." or extra.live_loot_busy or "Never changes real standings or saved data.")
         if demo then
             for _, row in ipairs(w.demo_rows) do style_toggle(row, "Off in demo") end
             for _, control in ipairs(w.demo_controls) do
@@ -4075,7 +4081,7 @@ local function render_craft_list(api, view, panel, items, mode, known, syncing)
         status_txt = syncing and "Syncing guild crafts" or "Open any profession window to share your recipes automatically"
         page_txt = ""
     elseif count == 0 then
-        status_txt = view.craft_online_only and "No online guild crafters match these filters" or "No matching shared scan"
+        status_txt = view.craft_online_only and "No online guild crafters match these filters" or "No shared recipes match"
         page_txt = "0 results"
     else
         -- The profession, the category and Online are in the filter bar above, so the line holds the count only.
@@ -4483,7 +4489,7 @@ local function render_crafts(api, view, session, now, characters, _demo, menus_o
                 if has_recipes then
                     Client.method(card.sub, "SetText", fact(rcount, "recipe", "recipes") .. "  " .. cn)
                 else
-                    local tail = RANK_ONLY_PROFESSION[entry.code] and "Rank only" or "No scan yet"
+                    local tail = RANK_ONLY_PROFESSION[entry.code] and "Rank only" or "Not scanned yet"
                     Client.method(card.sub, "SetText", cn .. "   " .. LP.CODE.muted .. tail .. "|r")
                 end
                 if st.online > 0 then
@@ -4690,7 +4696,7 @@ local function render_crafts(api, view, session, now, characters, _demo, menus_o
             local window = active_prof.profession == "mining" and "Smelting" or prof_label
             Client.method(panel.detail_empty, "ClearAllPoints")
             Client.method(panel.detail_empty, "SetPoint", "TOP", panel.detail_pane, "TOP", 0, -(rows_start_y + 34))
-            Client.method(panel.detail_empty, "SetText", RANK_ONLY_PROFESSION[active_prof.profession] and "Rank only profession."
+            Client.method(panel.detail_empty, "SetText", RANK_ONLY_PROFESSION[active_prof.profession] and "Only skill level is shared. No recipes."
                 or ("Open " .. window .. " to scan recipes."))
             Client.method(panel.detail_empty, "Show")
         end
@@ -5937,7 +5943,7 @@ local function render_calendar_panel(api, cp, view, extra)
         if not coverage.to and #events >= Calendar.MAX_EVENTS then
             coverage = {to = calendar_local_day(api, events[#events]), more = true}
         end
-        local note = coverage.to and view.calendar_month > coverage.to:sub(1, 7) and "This month is outside the loaded data. Later events are on the website." or #events == 0 and "No events are planned." or coverage.more and ("Later events are on the website. Loaded to " .. (coverage.to or "the last event") .. ".") or "All upcoming events are here. Times are in your time."
+        local note = coverage.to and view.calendar_month > coverage.to:sub(1, 7) and "The addon does not have this month. See later events on the website." or #events == 0 and "No events are planned." or coverage.more and ("Later events are on the website. Loaded to " .. (coverage.to or "the last event") .. ".") or "All upcoming events are here. Times are in your time."
         Client.method(cp.month_note, "SetText", note)
         Client.method(cp.today.button, view.calendar_month == today:sub(1, 7) and "Disable" or "Enable")
         Client.method(cp.prev_month.button, view.calendar_month <= today:sub(1, 7) and "Disable" or "Enable")
@@ -6138,7 +6144,7 @@ local function render_calendar_panel(api, cp, view, extra)
             end
         end
     elseif not signup_open then
-        state = "Signups are closed."
+        state = "Sign-ups are closed."
     end
 
     local function place(widget, x, y)
@@ -6610,7 +6616,7 @@ function LP.render_standings(page, api, view, state, extra, page_h)
         else
             Client.method(cell.rank_fs, "SetText", model.ledgers[name].total == 1 and "1 member" or string.format("%d members", model.ledgers[name].total))
             lp_paint(cell.rank_fs, C.head_text)
-            Client.method(cell.meta_fs, "SetText", "No row for this character.")
+            Client.method(cell.meta_fs, "SetText", "Not in the standings.")
             lp_paint(cell.meta_fs, cell_mut)
         end
         for _, widget in ipairs(cell.facts) do Client.method(widget, row and "Show" or "Hide") end
@@ -6711,7 +6717,7 @@ function LP.build_history(api, parent, content_x, inner_w, ctx)
     Client.method(page.me.button, "SetPoint", "TOPLEFT", page.filters, "TOPLEFT", 78, 0)
     LP.hover(api, page.me.button, function()
         if page.model and page.model.own_name then return nil end
-        return {{text = "No row for this character.", tone = "body"}}
+        return {{text = "Not in the standings.", tone = "body"}}
     end)
     Client.method(page.me.button, "SetMotionScriptsWhileDisabled", true)
 
@@ -6780,7 +6786,7 @@ function LP.build_history(api, parent, content_x, inner_w, ctx)
         LP.header_label(api, well.frame, "Boss", 432, 122, "LEFT"),
     }
     page.head_zones = {}
-    for _, spec in ipairs({{340, 40, "Claimants in the group that the rule selected."}, {380, 42, "Credit change of the winner."}}) do
+    for _, spec in ipairs({{340, 40, "Claims in the winning group."}, {380, 42, "Credit change of the winner."}}) do
         local zone = Client.create_frame(api, "Frame", nil, well.frame)
         Client.method(zone, "SetPoint", "TOPLEFT", well.frame, "TOPLEFT", spec[1], -1)
         lp_size(zone, spec[2], LP.HEAD_H)
@@ -6841,7 +6847,7 @@ function LP.build_history(api, parent, content_x, inner_w, ctx)
     page.empty = LP.make_note(api, well.frame, 60)
     page.empty_sub = LP.make_note(api, well.frame, 80)
     page.no_match = LP.make_note(api, well.frame, 60, "GameFontHighlight", C.muted)
-    Client.method(page.no_match, "SetText", "No award matches.")
+    Client.method(page.no_match, "SetText", "No awards match.")
     page.clear_all = make_button(api, well.frame, 104, UI.PAGE.ACTION_H, "Clear filters", "GameFontNormal", function() ctx.clear_filters() end)
     Client.method(page.clear_all.button, "SetPoint", "TOP", well.frame, "TOP", 0, -(60 + 16 + 12))
     Client.method(page.clear_all.button, "Hide")
@@ -7475,7 +7481,7 @@ local function distribution(api, parent, width, on_action, trade)
             set_border_color(row.icon_border, qr, qg, qb, 1)
             local name = UI.player_name(item.winner)
             if rec.status == "wrong_recipient" then name = "Given to " .. (UI.player_name(rec.actual_recipient) or "someone else")
-            elseif rec.status == "error" then name = "Decision error" end
+            elseif rec.status == "error" then name = "No winner picked" end
             Client.method(row.subtitle, "SetText", name or (rec.status == "waiting" and "Waiting" or "Unclaimed"))
             if item.winner then lp_paint_class(api, row.subtitle, UI.winner_class(state, ledger, item.winner))
             else lp_paint(row.subtitle, C.mut) end
@@ -7484,7 +7490,7 @@ local function distribution(api, parent, width, on_action, trade)
             for _, c in ipairs(rec.ui_claimants or {}) do
                 if c.is_winner then standing = c.credit_text or ""; break end
             end
-            if claim:find("Earlier turn", 1, true) then standing = standing .. "  Earlier turn" end
+            if claim:find("Queue tie", 1, true) then standing = standing .. "  Queue tie" end
             Client.method(row.claim, "SetText", claim:match("^%S+") or "")
             Client.method(row.standing, "SetText", standing)
             local drop = Client.icon_drop(row.frame, 2)
@@ -8241,7 +8247,7 @@ function UI.create_main(api, ui_prefs, on_action)
         local takeover_note = make_font(api, takeover_panel, "GameFontHighlightSmall", "CENTER")
         Client.method(takeover_note, "SetPoint", "TOP", takeover_panel, "TOP", 0, -90)
         Client.method(takeover_note, "SetWidth", inner_w)
-        Client.method(takeover_note, "SetText", "Keep the current ledgers and loot order.")
+        Client.method(takeover_note, "SetText", "Standings and loot order do not change.")
         Client.safe_text_color(takeover_note, unpack(C.mut))
 
         -- 2. Empty / waiting panel (no active loot): the loot of tonight, or a short empty state with two buttons.
@@ -9258,7 +9264,8 @@ function UI.create_main(api, ui_prefs, on_action)
                 end
                 local b = make_button(api, order_card, 112, UI.PAGE.ACTION_H, label, "GameFontNormalSmall", send)
                 if action == "cancel" or action == "release" then
-                    make_confirm(api, b, send, {right = true, text = "Confirm " .. action,
+                    make_confirm(api, b, send, {right = true, keep = "Keep it",
+                        text = action == "cancel" and "Cancel order" or "Release order",
                         key = order_target})
                 end
                 Client.method(b.button, "SetPoint", (op == "cancel" or op == "release") and "BOTTOMLEFT" or "BOTTOMRIGHT", order_card, (op == "cancel" or op == "release") and "BOTTOMLEFT" or "BOTTOMRIGHT", (op == "cancel" or op == "release") and 12 or -12, 30)
@@ -9764,7 +9771,7 @@ function UI.create_main(api, ui_prefs, on_action)
                 elseif snapshot.from_guild then status = "From guild (not yet synced)"
                 elseif age then status, stale = LP.age_text(age)
                 else status = "Orders loaded" end
-                local sync_hint = pending > 0 and (pending .. (pending == 1 and " change queued." or " changes queued.")) or ""
+                local sync_hint = pending > 0 and (pending .. (pending == 1 and " change not sent yet." or " changes not sent yet.")) or ""
                 if sync_hint == "" and extra.reload_hint then sync_hint = extra.reload_hint end
                 if sync_hint == "" and snapshot and snapshot.partial then sync_hint = "Partial list." end
                 local creating = self.order_create
@@ -10027,7 +10034,7 @@ function UI.create_main(api, ui_prefs, on_action)
                                 if row.order_id == receipt.order_id then name = row.item_name and row.item_name ~= "" and row.item_name or row.recipe_name end
                             end
                         end
-                        local reasons = {not_paired="account is not linked", queue_full="queue is full", invalid_command="order details are invalid", order_pending="a change is waiting for sync", sequence_exhausted="queue cannot accept more changes", wrong_state=receipt.op == "release" and "order is no longer claimed" or "order state changed", key_conflict="request conflicts with an earlier request", command_changed="request changed before sync", expired="order expired", not_member="member is not in the guild", not_a_member="member is not in the guild", target_not_a_member="crafter is not in the guild", cannot_target_self="you cannot select yourself", recipe_not_found="recipe was not found", recipe_ambiguous="recipe is not unique", unknown_order="order was not found", not_visible="order is not available", stale="order is out of date", already_claimed="order was already claimed", cannot_claim_own="you cannot claim your own order", not_the_crafter="you are not the crafter", not_the_requester="you are not the customer", not_owned="order belongs to another member", binding_changed="account link changed"}
+                        local reasons = {not_paired="account is not linked", queue_full="too many changes are waiting", invalid_command="order details are invalid", order_pending="a change is waiting for sync", sequence_exhausted="queue cannot accept more changes", wrong_state=receipt.op == "release" and "order is no longer claimed" or "order state changed", key_conflict="request conflicts with an earlier request", command_changed="request changed before sync", expired="order expired", not_member="member is not in the guild", not_a_member="member is not in the guild", target_not_a_member="crafter is not in the guild", cannot_target_self="you cannot select yourself", recipe_not_found="recipe was not found", recipe_ambiguous="recipe is not unique", unknown_order="order was not found", not_visible="order is not available", stale="order is out of date", already_claimed="order was already claimed", cannot_claim_own="you cannot claim your own order", not_the_crafter="you are not the crafter", not_the_requester="you are not the customer", not_owned="order belongs to another member", binding_changed="account link changed"}
                         local action = ({create="Create", claim="Claim", ready="Mark ready", complete="Complete", cancel="Cancel", release="Release"})[receipt.op] or "Order"
                         local outcome = receipt.outcome == "applied" and "accepted" or receipt.outcome == "refused" and "refused" or "not confirmed"
                         feedback = action .. " " .. outcome .. ": " .. tostring(name):gsub("|", "||")
@@ -10281,7 +10288,7 @@ function UI.create_main(api, ui_prefs, on_action)
                 if wf > 0 then
                     Client.method(cb.wait_fs, "SetText", "Waiting for " .. tostring(wf) .. (wf == 1 and " answer" or " answers"))
                 else
-                    Client.method(cb.wait_fs, "SetText", "All addon answers in.")
+                    Client.method(cb.wait_fs, "SetText", "All addon answers are in.")
                 end
                 UI.burn(cb.bar_fill, inner_w - 16, rem / 30, UI.loot_tone(rem))
 
@@ -10557,7 +10564,7 @@ function UI.create_main(api, ui_prefs, on_action)
                 if self.details_scroll > max_scroll then self.details_scroll = max_scroll end
                 local scrollable = (max_scroll > 0)
 
-                local base_help = can_pass and "Record a factual pass only." or ""
+                local base_help = can_pass and "Record a pass only if the player passed." or ""
                 if scrollable then
                     local first_i = self.details_scroll + 1
                     local last_i = math.min(#claimants, self.details_scroll + UI.DETAILS_MAX)
@@ -10607,7 +10614,7 @@ function UI.create_main(api, ui_prefs, on_action)
                         Client.method(row.mark, c.is_winner and "Show" or "Hide")
                         local meta
                         if c.excluded then
-                            meta = short_text((type(c.reason) == "string" and c.reason ~= "") and c.reason or "Not eligible for loot.", 26)
+                            meta = short_text((type(c.reason) == "string" and c.reason ~= "") and Ledger.display_reason(c.reason) or "Not eligible for loot.", 38)
                             Client.safe_text_color(row.name, unpack(C.mut))
                             Client.safe_text_color(row.meta, unpack(C.brandHover))
                         elseif c.passed then
@@ -10623,7 +10630,7 @@ function UI.create_main(api, ui_prefs, on_action)
                             Client.safe_text_color(row.name, unpack(C.ink))
                             Client.safe_text_color(row.meta, unpack(C.mut))
                         else
-                            meta = short_text((type(c.reason) == "string" and c.reason ~= "") and c.reason or (c.group or "outside"), 26)
+                            meta = short_text((type(c.reason) == "string" and c.reason ~= "") and Ledger.display_reason(c.reason) or (c.group or "outside"), 38)
                             Client.safe_text_color(row.name, unpack(C.mut))
                             Client.safe_text_color(row.meta, unpack(C.mut))
                         end
@@ -11004,7 +11011,7 @@ function UI.create_standings(api)
         self.scroll = math.max(0, math.min(#rows - #self.rows, self.scroll))
         Client.method(self.heading, "SetText", Ledger.LABELS[self.list])
         local age, stale = Ledger.age(now, model.generated_at)
-        local note = #rows == 0 and "Standings unavailable" or model.updating and "Updating standings" or stale and "Last known standings"
+        local note = #rows == 0 and "No standings yet" or model.updating and "Updating standings" or stale and "Last known standings"
         Client.method(self.note, "SetText", note or "")
         self.age = age
         local top = note and 70 or 48
@@ -11215,7 +11222,7 @@ function UI.create_loot_master(api, on_action)
         view.drawer_scroll = math.max(0, math.min(#players - limit, view.drawer_scroll))
         update_scrollbar(drawer_bar, view.drawer_scroll, visible, #players, 23, visible * step)
         Client.method(heading, "SetText", collecting and ("Proxy claim for " .. model.selected.name)
-            or model.details.can_pass and "Record a factual pass only." or "Claimants for this drop.")
+            or model.details.can_pass and "Record a pass only if the player passed." or "Claimants for this drop.")
         local valid
         for i, r in ipairs(people) do
             local c = i <= visible and players[i + view.drawer_scroll] or nil
@@ -11233,6 +11240,7 @@ function UI.create_loot_master(api, on_action)
                 show(r.turn, c.turn)
                 show(r.pass.button, c.can_pass)
                 if not collecting then
+                    Client.method(r.meta, "SetWidth", c.turn and 112 or (c.can_pass and 232 or 296))
                     Client.method(r.meta, "SetText", c.meta)
                     Client.method(r.turn, "SetText", c.turn and ("Queue " .. c.turn) or "")
                     Client.method(r.pass.label, "SetText", c.passed and "Undo" or "Pass")
@@ -12176,7 +12184,7 @@ function UI.create_chain_view(api, on_answer)
         end
         if item == Rule.BOUGH_ID then chain_name = "the Taldramir list" end
         local left = math.max(0, (offer.local_deadline or offer.deadline) - now)
-        local text = string.format("Auto-keep in %d:%02d. Pass this copy to give it to the next player.\nYou are next on %s. No credit, no turn.",
+        local text = string.format("You keep it in %d:%02d. If you pass, the next player gets it. You cannot undo a pass.\nYou are next on %s. No credit or Queue change.",
             math.floor(left / 60), left % 60, chain_name)
         text = text .. "\nTo pass by whisper, send PASS " .. offer.code .. " to the loot master."
         if offer.renewed then
@@ -12975,7 +12983,7 @@ function UI.create_strategy(api, prefs, source, send)
     for _, spec in ipairs({{edit.button, "Edit the strategy", "Opens the editor in the hub. Only the raid lead and assistants can edit."},
         {gear.button, "Window settings", "Open opacity, font, and layout settings."},
         {chip.button, "Lines to show", "Choose the lines that this window shows. The full plan stays in the hub."},
-        {done.button, "Lock the raid frames"}}) do
+        {done.button, "Lock all Quartermaster windows"}}) do
         Client.method(spec[1], "SetScript", "OnEnter", function(owner) Client.strategy_tooltip(api, owner, spec[2], spec[3]) end)
         Client.method(spec[1], "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
     end

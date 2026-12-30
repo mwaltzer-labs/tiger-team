@@ -3031,9 +3031,22 @@ test("loot master view covers idle, takeover, collecting, give, custody, trade a
     equal(Store.loot_master_view(st, now).items[1].action.kind, "give")
     rec.winner_online = false
     assert(Store.loot_master_view(st, now).items[1].can_reassign)
+    st.chain_by_key[rec.slot_key] = {custody = false}
+    local hold_action = Store.loot_master_view(st, now).items[1].action
+    equal(hold_action.kind, "custody"); equal(hold_action.label, "Hold item")
     st.chain_by_key[rec.slot_key] = {custody = true}
     local action = Store.loot_master_view(st, now).items[1].action
-    equal(action.kind, "custody"); equal(action.label, "In custody"); equal(action.enabled, false)
+    equal(action.kind, "custody"); equal(action.label, "Held"); equal(action.enabled, false)
+    rec.short_reason = "Main spec, next turn."
+    rec.ui_claimants = {
+        {name = "Blair", is_winner = true, included = true, credit_text = "+0.50", turn = 1},
+        {name = "Casey", excluded = true, reason = "already won copy in batch"},
+        {name = "Drew", included = false, reason = "Equal credit, later turn."},
+    }
+    local mapped_view = Store.loot_master_view(st, now)
+    equal(mapped_view.items[1].reason, "Winner: Main spec, lower Queue #.")
+    equal(mapped_view.details.claimants[2].meta, "Already won a copy from this drop.")
+    equal(mapped_view.details.claimants[3].meta, "Equal credit, higher Queue #.")
     local demo = Demo.build(now)
     local lm = assert(Store.init(nil, demo.data))
     Store.set_role(lm, "demo", demo.self_name, true)

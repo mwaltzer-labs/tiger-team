@@ -682,11 +682,11 @@ end
 
 -- A short, plain text for a refusal that the server named.
 local REFUSALS = {
-    key_conflict = "Another request used this ID.",
-    command_changed = "The command changed after it was queued. Nothing was sent.",
-    not_queued = "This request left the queue before the reply arrived.",
-    retry_expired = "The command could not be sent for a week. Try again.",
-    bad_request = "The guild calendar rejected this request.",
+    key_conflict = "This change clashed with another. Make it again.",
+    command_changed = "This change was altered before it was sent. Nothing was sent. Make it again.",
+    not_queued = "No reply for this change. Check the event before you try again.",
+    retry_expired = "This change was not sent for a week. Make it again.",
+    bad_request = "The guild calendar refused this change. Check the details.",
 }
 
 function Calendar.result_text(result)

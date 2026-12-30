@@ -1519,7 +1519,7 @@ local function paint_slot(api, slot, row, width, desk_render)
             call(slot.tag, "SetText", "Ready")
             Client.safe_text_color(slot.tag, unpack(C.ok))
         elseif row.action then
-            slot._act1 = place_btn(slot.btn1, width - 108, 10, 96, row.caption or "Mark Ready", row.action, m.primary, false)
+            slot._act1 = place_btn(slot.btn1, width - 108, 10, 96, row.caption or "Mark ready", row.action, m.primary, false)
         end
         if m.action2 and m.action2.action then
             slot._act2 = place_btn(slot.btn2, width - 108, 40, 96, m.action2.caption, m.action2.action, false, false)

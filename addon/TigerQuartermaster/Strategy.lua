@@ -750,7 +750,7 @@ function Strategy.parse_edit(text, identity)
                 if not when then return nil, err end
                 player, err = field(parts[2], L.player, "The player", row)
                 if not player then return nil, err end
-                if #player > MAX.player then return tag_error(row, "The name is more than " .. MAX.player .. " bytes. Use a shorter name.") end
+                if #player > MAX.player then return tag_error(row, "The player name is too long. Use a shorter name.") end
                 ability, err = field(parts[3], L.ability, "The ability", row)
                 if not ability then return nil, err end
                 if parts[4] and parts[4] ~= "" then

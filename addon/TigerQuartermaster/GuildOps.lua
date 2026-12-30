@@ -217,7 +217,7 @@ function Ops:lore(id, boss)
     end
     local kills = (self.ledger.boss_kills or {})[boss or self.sources[id]]
     if kills and kills > 0 and (self.ledger.awards_total or 0) <= #(self.ledger.awards or {}) then
-        return "0 drops in " .. kills .. " settled kills!"
+        return kills == 1 and "No drops in 1 kill." or ("No drops in " .. kills .. " kills.")
     end
 end
 
@@ -285,13 +285,13 @@ end
 
 function Ops:push(domain, row)
     if not self:roster() then return nil, "Wait for the guild roster." end
-    if (domain == "guild_bank" or domain == "bench") and not self.officer then return nil, "Officer access required." end
-    if domain == "bench" and not self.guild[row.character_name] then return nil, "Unknown character." end
+    if (domain == "guild_bank" or domain == "bench") and not self.officer then return nil, "Only officers and raid leads can do this." end
+    if domain == "bench" and not self.guild[row.character_name] then return nil, "That character is not in the guild." end
     if domain == "guild_bank" and (row.character ~= self.me or self.db.bank_owner ~= self.me) then
-        return nil, "Designate this bank character first."
+        return nil, "First turn on Use as guild bank in Settings."
     end
     local ok, err = Courier.push(self.db, domain, row)
-    return ok, err or "Queued. Log out or reload to sync."
+    return ok, err or "Saved. Log out or reload to send it."
 end
 
 function Ops:locks(share)
@@ -303,7 +303,7 @@ function Ops:locks(share)
     local locks = {}
     if share ~= false then
         locks = Client.instance_locks(self.api, Client.now(self.api))
-        if not locks then return nil, "Wait for saved instances." end
+        if not locks then return nil, "Your lockouts are still loading. Try again." end
     end
     local ok, err = self:push("lockouts", {character_name = self.me, realm = self.realm, shared = share ~= false, lockouts = locks})
     if ok then
@@ -343,7 +343,7 @@ for _, id in ipairs({
 }) do materials[id] = true end
 
 function Ops:stock()
-    if not self:roster() or not self.officer or self.db.bank_owner ~= self.me then return nil, "Bank access required." end
+    if not self:roster() or not self.officer or self.db.bank_owner ~= self.me then return nil, "Only the officer set as guild bank can send stock." end
     local counts = Client.container_counts(self.api, false)
     if not counts then return nil, "Wait for the bag scan." end
     local items, inputs = {}, {}
@@ -372,7 +372,7 @@ function Ops:minute()
 end
 
 local function close_bench(self, name, timer, minute)
-    if minute <= timer.from_minute then return nil, "Wait for one full minute." end
+    if minute <= timer.from_minute then return nil, "Wait one minute before you stop the timer." end
     local ok, err = self:push("bench", {character_name = name, raid_id = timer.raid_id,
         from_minute = timer.from_minute, to_minute = minute})
     if ok then self.db.standby[name], self.notices[name] = nil, nil end
@@ -380,20 +380,20 @@ local function close_bench(self, name, timer, minute)
 end
 
 function Ops:bench(name, stop)
-    if not self:roster() or not self.officer or not self.guild[name] then return nil, "Check officer access and the guild roster." end
+    if not self:roster() or not self.officer or not self.guild[name] then return nil, "Could not change the bench timer. Only officers and raid leads can time guild members." end
     local minute, raid = self:minute(), self:raid()
     if not minute then return nil, "No active raid." end
     self.db.standby = self.db.standby or {}
     local timers = self.db.standby
     local timer = timers[name]
-    if timer and timer.raid_id ~= raid.id then return nil, "The previous raid still has a pending timer." end
+    if timer and timer.raid_id ~= raid.id then return nil, "This player still has a timer from the last raid." end
     if stop then
-        if not timer then return nil, "No active timer." end
+        if not timer then return nil, "This player has no bench timer." end
         return close_bench(self, name, timer, minute)
     end
-    if timer then return false, "Timer already active." end
+    if timer then return false, "This player already has a bench timer." end
     if type(raid.ends_at) ~= "number" then return nil, "No scheduled raid end." end
-    if minute >= 600 or Client.now(self.api) >= raid.ends_at then return false, "The raid window has closed." end
+    if minute >= 600 or Client.now(self.api) >= raid.ends_at then return false, "The raid is over. You cannot start a bench timer." end
     timers[name] = {raid_id = raid.id, raid_start = raid.starts_at, raid_end = raid.ends_at, from_minute = minute}
     self.notices[name] = "B1|" .. Client.bench_clock(self.api)
     self:flush()
@@ -423,10 +423,10 @@ end
 
 function Ops:sub(name, outgoing)
     if not self:roster() or not self.officer or self.swap or not self.guild[name] or not self.guild[name].online
-        or not self.guild[outgoing] then return nil, "Select an outgoing member and an online substitute." end
+        or not self.guild[outgoing] then return nil, "Pick a raider to take out and an online bench player." end
     local timer = (self.db.standby or {})[name]
     if not timer or timer.raid_id ~= self:raid().id or (self:minute() or 0) <= timer.from_minute then
-        return nil, "Check the bench timer."
+        return nil, "Start this player's bench timer, then wait one minute."
     end
     for _, m in ipairs(self.members) do
         if m.name == outgoing and m.subgroup and Client.invite(self.api, name) then
@@ -434,7 +434,7 @@ function Ops:sub(name, outgoing)
             return true, "Invite sent. Waiting for the substitute."
         end
     end
-    return nil, "No invite sent."
+    return nil, "Could not send the invite. Check both players and try again."
 end
 
 function Ops:joined()
