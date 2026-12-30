@@ -224,7 +224,7 @@ export interface ReadOnlyTextTool<E = Error, R = never> {
 }
 
 export interface TextToolLoopOptions<E = never, R = never> {
-  readonly budget?: Pick<BotRunBudget, "modelRounds" | "toolCalls"> | undefined;
+  readonly budget?: (Pick<BotRunBudget, "modelRounds"> & { readonly toolCalls?: BotRunBudget["toolCalls"] | undefined }) | undefined;
   readonly reportUsage?: true;
   readonly privateModelOnly?: true;
   readonly onPartial?: ((text: string) => void) | undefined;

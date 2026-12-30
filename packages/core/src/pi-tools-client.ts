@@ -81,7 +81,13 @@ function runRequest<E, R>(requestId: string, actorId: string, input: TextInput, 
     toolApi: agent?.toolApi,
     ...agent?.skills !== undefined && { skills: agent.skills },
     initialTool: loop.initialTool,
-    budget: loop.budget === undefined ? undefined : { ...loop.budget, elapsedMs: Math.min(840_000, Math.max(1_000, loop.timeoutMs ?? 30_000)) },
+    budget: loop.budget === undefined
+      ? undefined
+      : {
+        modelRounds: loop.budget.modelRounds,
+        ...loop.budget.toolCalls !== undefined && { toolCalls: loop.budget.toolCalls },
+        elapsedMs: Math.min(840_000, Math.max(1_000, loop.timeoutMs ?? 30_000)),
+      },
     responseFormat: input.response_format ? { type: "json_schema", json_schema: { name: "tiger_plan", schema: claudeAnswerSchema(decodeJson(input.response_format.json_schema)) } } : undefined,
     tools: loop.tools.map(tool => ({ ...tool.definition.function, access: tool.access })),
   };

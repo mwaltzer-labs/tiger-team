@@ -75,7 +75,7 @@ has started is never replaced**, so a tool request is not made twice. No prompt,
 The agent requests streamed usage on each text round. A caller can request final usage with `reportUsage: true`.
 Pi adds provider counts from the completed model turns. A round with no usage adds zero tokens. The run also
 returns the model rounds, accepted bot tool calls, elapsed time, and outcome. A skill read counts as a bot tool call.
-Tool and skill searches run inside code mode. They do not use the bot tool limit. The default limits are 40 rounds, 200 bot tool calls, and two minutes.
+Tool and skill searches run inside code mode. They do not use the bot tool limit. The default limits are 40 rounds and two minutes, with no default tool-call limit.
 
 ## Build and deploy
 

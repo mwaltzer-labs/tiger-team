@@ -47,7 +47,7 @@
     "A failure reason needs a unique top choice and at least 0.5 probability. An uncertain, incomplete, invalid or timed-out verdict leaves the case unjudged.",
     "The judge request uses at most 16 KiB of serialized UTF-8. The reply uses at most 9 KiB and tool evidence uses at most 10 KiB. The judge marks a cut reply. Required reads get space first and can use more of the budget before other reads. The evidence marks cuts, tool errors and omission counts.",
     "Each eval judge attempt saves a usage row and a log entry, including when the call fails or the case has no reply. The usage row records the Jev model, elapsed time and any token counts. Jev tokens also count in daily AI usage. The comparison log contains the case ID, probabilities, saved reason, evidence size and omission counts.",
-    "Chat, live pulls and raid summaries share the same default round and tool backstops. Chat and live pulls retain their time limits.",
+    "Live pulls, raid summaries and evals share the default round backstop with no default tool-call limit. Chat and live pulls retain their time limits.",
     "A member or officer chat request keeps the 192,000-byte limit of the agent request, counted in UTF-8 bytes including usage reporting. Retries trim the saved history without replacing the original question or reply target. When history and channel context would pass it, the bot keeps the newest items of each list, then fewer, then none, and always keeps the question, the caller's rank, the system text and every tool. When the request is still too large, the reply says so and the agent runtime is not called."
   ],
   "checks": [

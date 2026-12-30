@@ -11,11 +11,11 @@ const botSkill = Schema.Struct({
   tools: Schema.Array(toolName).check(Schema.isMaxLength(64)),
 });
 
-export const BOT_RUN_BACKSTOP = { modelRounds: 40, toolCalls: 200 } as const;
+export const BOT_RUN_BACKSTOP = { modelRounds: 40 } as const;
 
 export const botRunBudget = Schema.Struct({
   modelRounds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(160)),
-  toolCalls: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(256)),
+  toolCalls: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   elapsedMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1_000), Schema.isLessThanOrEqualTo(840_000)),
 });
 
@@ -113,7 +113,7 @@ export const botToolCall = Schema.Struct({
   callId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
   name: toolName,
   arguments: Schema.String.check(Schema.isMaxLength(32000)),
-  index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(255)),
+  index: nonNegativeInt,
 });
 
 export const botRunUsage = Schema.Struct({
@@ -133,7 +133,7 @@ export type BotRunUsage = typeof botRunUsage.Type;
 export const BOT_RUN_ANSWER_CHARS = 64_000;
 
 export const botRunState = Schema.Union([
-  Schema.Struct({ status: Schema.Literal("running"), partial: Schema.optional(Schema.String.check(Schema.isMaxLength(12000))), calls: Schema.Array(botToolCall).check(Schema.isMaxLength(256)) }),
+  Schema.Struct({ status: Schema.Literal("running"), partial: Schema.optional(Schema.String.check(Schema.isMaxLength(12000))), calls: Schema.Array(botToolCall) }),
   Schema.Struct({ status: Schema.Literal("done"), text: Schema.String.check(Schema.isMaxLength(BOT_RUN_ANSWER_CHARS)), limit: Schema.optional(botRunLimit), usage: Schema.optional(botRunUsage) }),
   Schema.Struct({ status: Schema.Literal("unanswered"), limit: Schema.optional(botRunLimit), usage: Schema.optional(botRunUsage) }),
 ]);

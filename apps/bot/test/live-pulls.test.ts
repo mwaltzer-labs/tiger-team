@@ -173,7 +173,7 @@ test("the analysis is a system run: no requester, the Opus model, the shared bac
   assert.ok(request);
   assert.equal(request.model, BOT_RUN_MODEL);
   assert.equal(request.thinking, "medium", "a pull post needs less thinking than the night summary");
-  assert.deepEqual(request.budget, { modelRounds: 40, toolCalls: 200, elapsedMs: LIVE_PULL_TIMEOUT_MS });
+  assert.deepEqual(request.budget, { modelRounds: 40, elapsedMs: LIVE_PULL_TIMEOUT_MS });
   assert.equal(request.actorId, "live-pulls", "the actor is the system, not a member");
   assert.equal(request.mode, "agent", "code mode, served by the Worker: the model has no run token and no tool API");
   assert.equal(request.toolApi, undefined);

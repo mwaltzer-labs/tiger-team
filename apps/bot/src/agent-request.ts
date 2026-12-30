@@ -443,7 +443,7 @@ export function runAgent(env: RequestEnv, transport: DiscordFetch<BotOperation>,
 
     const options = () => ({
       ...loop, reportUsage: true as const, timeoutMs: Math.max(1, answerBy - 45_000 - Date.now()), model: route.model,
-      budget: { modelRounds: control.budget.modelRounds, toolCalls: control.budget.toolCalls },
+      budget: { modelRounds: control.budget.modelRounds, ...control.budget.toolCalls !== undefined && { toolCalls: control.budget.toolCalls } },
       agent: { thinking: Option.getOrElse(decodeThinking(env.BOT_AGENT_THINKING), (): typeof THINKING.Type => DEFAULT_THINKING), toolApi, skills, images: images.length === 0 ? undefined : images },
     });
 

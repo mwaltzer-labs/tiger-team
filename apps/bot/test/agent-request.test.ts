@@ -1137,3 +1137,26 @@ test("prompt preload in an officers channel records officer privacy while public
   generalLedger.knowPeople(["Sunpetal"]);
   assert.deepEqual(generalLedger.officerLeaks("Sunpetal"), []);
 });
+
+test("chat runs omit toolCalls from the agent request budget by default and forward explicit toolCalls overrides", async t => {
+  const pi = fakePi([], "Wednesday at 8 pm.");
+  const f = loopFixture({ pi: pi.service });
+  t.after(() => f.close());
+  f.startRequest();
+
+  await runEffect(f.env, runAgent(f.env, withDiscordGlobalLimit(f.transport, createDiscordGlobalLimit()), { message_id: REQUEST, requester_id: LOOP_MEMBER, channel_id: CHANNEL, created_at: NOW, request_text: "When is raid?", reference_id: null }, { start: Date.now(), budget: { modelRounds: 160, elapsedMs: 840_000 } }));
+
+  const first = decodeBotRunRequest(pi.started[0]);
+  assert.equal(first.budget?.modelRounds, 160);
+  assert.equal(first.budget?.toolCalls, undefined);
+  assert.equal(first.budget !== undefined && "toolCalls" in first.budget, false);
+
+  const secondRequest = "900000000000000999";
+  f.startRequest(secondRequest);
+
+  await runEffect(f.env, runAgent(f.env, withDiscordGlobalLimit(f.transport, createDiscordGlobalLimit()), { message_id: secondRequest, requester_id: LOOP_MEMBER, channel_id: CHANNEL, created_at: NOW, request_text: "When is raid?", reference_id: null }, { start: Date.now(), budget: { modelRounds: 160, toolCalls: 500, elapsedMs: 840_000 } }));
+
+  const second = decodeBotRunRequest(pi.started[1]);
+  assert.equal(second.budget?.modelRounds, 160);
+  assert.equal(second.budget?.toolCalls, 500);
+});

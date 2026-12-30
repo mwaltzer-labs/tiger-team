@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { setEventLeaseClock } from "./event-lease-clock.ts";
 import { botRunBudget } from "@tiger/core/pi-bot";
 import { openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
-import { DEFAULT_RUN_BUDGET, pinRun, runBudget } from "../src/bot-run-state.ts";
+import { DEFAULT_RUN_BUDGET, pinRun, runBudget, runBudgetOf } from "../src/bot-run-state.ts";
 import { RunStore, RUN_LEASE_MS } from "../src/stores/run-store.ts";
 import { run as runTestEffect } from "./run-effect.ts";
 
@@ -33,11 +33,24 @@ test("the run schema accepts 160 model rounds and refuses 161", () => {
   assert.equal(Option.isSome(decodeBotRunBudget({ ...DEFAULT_RUN_BUDGET, modelRounds: 161 })), false);
 });
 
-test("the budget has the plan's defaults, and a value that is not a whole number in range keeps the default", () => {
-  assert.deepEqual(runBudget({}), { modelRounds: 160, toolCalls: 200, elapsedMs: 840_000 });
+test("the budget has no default tool-call limit, accepts explicit overrides above 256, and parses legacy and new D1 rows", () => {
+  assert.equal(DEFAULT_RUN_BUDGET.toolCalls, undefined);
+  assert.equal("toolCalls" in DEFAULT_RUN_BUDGET, false);
+  assert.deepEqual(runBudget({}), { modelRounds: 160, elapsedMs: 840_000 });
   assert.deepEqual(runBudget({}), DEFAULT_RUN_BUDGET);
+  assert.equal("toolCalls" in runBudget({}), false);
+  assert.deepEqual(runBudget({ BOT_RUN_TOOL_CALLS: "500" }), { modelRounds: 160, toolCalls: 500, elapsedMs: 840_000 });
   assert.deepEqual(runBudget({ BOT_RUN_MODEL_ROUNDS: "8", BOT_RUN_TOOL_CALLS: "12", BOT_RUN_ELAPSED_MS: "90000" }), { modelRounds: 8, toolCalls: 12, elapsedMs: 90_000 });
   assert.deepEqual(runBudget({ BOT_RUN_MODEL_ROUNDS: "0", BOT_RUN_TOOL_CALLS: "many", BOT_RUN_ELAPSED_MS: "9999999" }), DEFAULT_RUN_BUDGET, "zero, text and over 14 minutes are refused");
+  assert.deepEqual(runBudget({ BOT_RUN_TOOL_CALLS: "0" }), DEFAULT_RUN_BUDGET);
+  assert.deepEqual(runBudget({ BOT_RUN_TOOL_CALLS: "-5" }), DEFAULT_RUN_BUDGET);
+  assert.deepEqual(runBudget({ BOT_RUN_TOOL_CALLS: "" }), DEFAULT_RUN_BUDGET);
+
+  assert.deepEqual(runBudgetOf({ budget: JSON.stringify({ modelRounds: 160, toolCalls: 200, elapsedMs: 840_000 }) }), { modelRounds: 160, toolCalls: 200, elapsedMs: 840_000 });
+  assert.deepEqual(runBudgetOf({ budget: JSON.stringify({ modelRounds: 160, elapsedMs: 840_000 }) }), { modelRounds: 160, elapsedMs: 840_000 });
+  assert.equal("toolCalls" in runBudgetOf({ budget: JSON.stringify({ modelRounds: 160, elapsedMs: 840_000 }) }), false);
+  assert.deepEqual(runBudgetOf({ budget: JSON.stringify({ modelRounds: 160, toolCalls: 500, elapsedMs: 840_000 }) }), { modelRounds: 160, toolCalls: 500, elapsedMs: 840_000 });
+  assert.deepEqual(runBudgetOf({ budget: null }), DEFAULT_RUN_BUDGET);
 });
 
 test("every new request gets a queued run of the agent loop, with no setting to read", async t => {

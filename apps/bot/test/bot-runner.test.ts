@@ -106,7 +106,7 @@ test("the hook saves the request and a start record, queues the run ID only, sig
   assert.equal(f.run()?.["owner"], "runner");
   assert.equal(f.run()?.["state"], "queued");
   assert.equal(f.run()?.["conversation_key"], `${CHANNEL}:${MEMBER}`);
-  assert.deepEqual(JSON.parse(String(f.run()?.["budget"])), { modelRounds: 160, toolCalls: 200, elapsedMs: 840_000 });
+  assert.deepEqual(JSON.parse(String(f.run()?.["budget"])), { modelRounds: 160, elapsedMs: 840_000 });
   assert.equal(f.request()?.["state"], "received");
   assert.equal(f.count("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'bot_request_run'"), 1);
 

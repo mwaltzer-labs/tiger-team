@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { strictFields } from "../../src/schema.ts";
 import { claudeAnswerSchema, PiRefusedError, piRequestBytes, runPiTools, withoutCodeFence } from "../../src/pi-tools-client.ts";
-import { BOT_RUN_REQUEST_BYTES, botRunRequest, botToolResult, boundedToolResult, TOOL_RESULT_BYTES } from "../../src/pi-bot.ts";
+import { BOT_RUN_BACKSTOP, BOT_RUN_REQUEST_BYTES, botRunRequest, botRunState, botToolCall, botToolResult, boundedToolResult, TOOL_RESULT_BYTES } from "../../src/pi-bot.ts";
 import type { BotRunRequest, BotToolResult, PiBotService } from "../../src/pi-bot.ts";
 
 const readArgs = Schema.Struct({ name: Schema.String });
@@ -1120,4 +1120,68 @@ it.live("a poll rejected by an older strict agent falls back to legacy polling w
   ]);
   const legacyDelayMs = (pollTimes[2] ?? 0) - (pollTimes[1] ?? 0);
   assert.ok(legacyDelayMs >= 80, `legacy idle poll waited ${legacyDelayMs}ms instead of ~100ms`);
+}));
+
+it.live("budgets omit toolCalls by default, accept legacy and uncapped toolCalls, and serve tool call indices at and past 256", () => Effect.gen(function* () {
+  const decodeBotToolCallOption = Schema.decodeUnknownOption(botToolCall, strictFields);
+  const decodeBotRunStateOption = Schema.decodeUnknownOption(botRunState, strictFields);
+  const base = { requestId: "request", actorId: "caller", system: "", prompt: "Help", tools: [] };
+
+  assert.deepEqual(BOT_RUN_BACKSTOP, { modelRounds: 40 });
+  assert.equal("toolCalls" in BOT_RUN_BACKSTOP, false);
+  assert.equal(isBotRunRequest({ ...base, budget: { modelRounds: 160, elapsedMs: 840_000 } }), true);
+  assert.equal(isBotRunRequest({ ...base, budget: { modelRounds: 160, toolCalls: 200, elapsedMs: 840_000 } }), true);
+  assert.equal(isBotRunRequest({ ...base, budget: { modelRounds: 160, toolCalls: 500, elapsedMs: 840_000 } }), true);
+  assert.equal(isBotRunRequest({ ...base, budget: { modelRounds: 160, toolCalls: 0, elapsedMs: 840_000 } }), false);
+  assert.equal(isBotRunRequest({ ...base, budget: { modelRounds: 161, elapsedMs: 840_000 } }), false);
+  assert.equal(isBotRunRequest({ ...base, budget: { modelRounds: 160, elapsedMs: 840_001 } }), false);
+
+  assert.equal(Option.isSome(decodeBotToolCallOption({ callId: "c-256", name: "read", arguments: "{}", index: 256 })), true);
+  assert.equal(Option.isSome(decodeBotToolCallOption({ callId: "c-300", name: "read", arguments: "{}", index: 300 })), true);
+  assert.equal(Option.isSome(decodeBotToolCallOption({ callId: "c-neg", name: "read", arguments: "{}", index: -1 })), false);
+
+  const burst = Array.from({ length: 301 }, (_, index) => ({ callId: `call-${index}`, name: "read", arguments: "{}", index }));
+  assert.equal(Option.isSome(decodeBotRunStateOption({ status: "running", calls: burst })), true);
+
+  const sentBudgets: BotRunRequest["budget"][] = [];
+  const completed: string[] = [];
+  const tracedIndices: number[] = [];
+
+  const service: PiBotService = {
+    async startBot(request) {
+      sentBudgets.push(request.budget);
+
+      return { status: "accepted" };
+    },
+    async pollBot() {
+      if (completed.length === burst.length) return { status: "done", text: "All 301 read." };
+
+      return { status: "running", calls: burst.filter(item => !completed.includes(item.callId)) };
+    },
+    async completeBotTool(input) {
+      completed.push(input.callId);
+
+      return { status: "accepted" };
+    },
+    async abortBot() { return true; },
+  };
+
+  const output = yield* runPiTools(service, "request-301", "caller-1", { messages: [] }, {
+    timeoutMs: 60_000,
+    budget: { modelRounds: 40 },
+    trace: (_round, _call, _result, index) => Effect.sync(() => {
+      if (index !== undefined) tracedIndices.push(index);
+    }),
+    tools: [{
+      definition: { type: "function", function: { name: "read", description: "read", parameters: {} } },
+      run: () => Effect.succeed("ok"),
+    }],
+  });
+
+  assert.equal(output.response, "All 301 read.");
+  assert.equal(completed.length, 301);
+  assert.equal(sentBudgets[0] !== undefined && "toolCalls" in sentBudgets[0], false);
+  assert.deepEqual(sentBudgets[0], { modelRounds: 40, elapsedMs: 60_000 });
+  assert.equal(tracedIndices.includes(256), true);
+  assert.equal(tracedIndices.includes(300), true);
 }));

@@ -954,3 +954,183 @@ test("BotRun long-poll wakes immediately on tool call and completion, clamps wai
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("BotRun executes more than 256 tool calls when budget.toolCalls is omitted while enforcing a legacy toolCalls budget during rolling deploy", { timeout: 60_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tiger-pi-uncapped-tools-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const roundsByTag = new Map<string, number>();
+  const apiCallsByTag = new Map<string, number>();
+  let legacyNoticeSeen = false;
+
+  const runtime = new Miniflare(convertV4MiniflareOptions({
+    resourcePersistencePath: directory,
+    workers: [{
+      ...agentWorker(),
+      bindings: { MODEL_ID: "claude-sonnet-5-6" },
+      serviceBindings: { MODEL_GATEWAY: async (request: Request) => {
+        const rawBody = decodeBudgetGateway(await request.json());
+        const serialized = JSON.stringify(rawBody.messages ?? []);
+
+        const tag = serialized.includes("legacy-rolling-run")
+          ? "legacy"
+          : serialized.includes("poll-burst-default-run")
+            ? "poll"
+            : "uncapped";
+
+        const round = (roundsByTag.get(tag) ?? 0) + 1;
+        roundsByTag.set(tag, round);
+
+        if (tag === "legacy") {
+          legacyNoticeSeen ||= serialized.includes("The tool limit of this run is reached (200 calls)");
+
+          if (round === 1) {
+            const batch = Array.from({ length: 205 }, (_, index) => ({
+              index,
+              id: `legacy-call-${index}`,
+              type: "function",
+              function: { name: "raid_schedule", arguments: "{}" },
+            }));
+
+            return sseReply({ role: "assistant", tool_calls: batch }, "tool_calls");
+          }
+
+          return sseReply({ role: "assistant", content: "Legacy capped reply." }, "stop");
+        }
+
+        if (tag === "poll") {
+          const burst = Array.from({ length: 260 }, (_, index) => ({
+            index,
+            id: `poll-call-${index}`,
+            type: "function",
+            function: { name: "raid_schedule", arguments: "{}" },
+          }));
+
+          return sseReply({ role: "assistant", tool_calls: burst }, "tool_calls");
+        }
+
+        if (round === 1) {
+          const firstBatch = Array.from({ length: 260 }, (_, index) => ({
+            index,
+            id: `uncapped-r1-${index}`,
+            type: "function",
+            function: { name: "raid_schedule", arguments: "{}" },
+          }));
+
+          return sseReply({ role: "assistant", tool_calls: firstBatch }, "tool_calls");
+        }
+
+        if (round === 2) {
+          const secondBatch = Array.from({ length: 10 }, (_, index) => ({
+            index,
+            id: `uncapped-r2-${index}`,
+            type: "function",
+            function: { name: "raid_schedule", arguments: "{}" },
+          }));
+
+          return sseReply({ role: "assistant", tool_calls: secondBatch }, "tool_calls");
+        }
+
+        return sseReply({ role: "assistant", content: "Completed 270 tool calls." }, "stop");
+      } },
+      outboundService: async (request: Request) => {
+        const tag = new URL(request.url).hostname.startsWith("legacy.") ? "legacy" : "uncapped";
+        apiCallsByTag.set(tag, (apiCallsByTag.get(tag) ?? 0) + 1);
+
+        return Response.json({ text: '[{"title":"Raid"}]', isError: false });
+      },
+    }, botCaller],
+  }));
+
+  const caller = await runtime.getWorker("caller");
+  const call = async (path: string, value: Schema.Json) => decodeJson(await (await caller.fetch(`https://test/${path}`, { method: "POST", body: JSON.stringify(value) })).json());
+  const tool = { name: "raid_schedule", description: "Read raids.", parameters: { type: "object", properties: {}, additionalProperties: false }, access: "read" };
+
+  const waitDone = async (requestId: string) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const state = decodeBotRunState(await call("poll", { requestId, waitMs: 1_000 }));
+
+      if (state.status !== "running") return state;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+
+    throw new Error(`Run ${requestId} did not finish.`);
+  };
+
+  try {
+    assert.equal(decodeReceipt(await call("start", {
+      requestId: "uncapped-run",
+      actorId: "member-1",
+      system: "Use the raid tool.",
+      prompt: "uncapped-default-run",
+      mode: "agent",
+      codemode: false,
+      reportUsage: true,
+      budget: { modelRounds: 160, elapsedMs: 60_000 },
+      toolApi: { url: "http://uncapped.bot.test/agent-tools", token: "run-token-uncapped" },
+      tools: [tool],
+    })).status, "accepted");
+
+    const uncapped = await waitDone("uncapped-run");
+    assert.equal(uncapped.status, "done");
+
+    if (uncapped.status !== "done") throw new Error("Expected done state.");
+    assert.equal(uncapped.text, "Completed 270 tool calls.");
+    assert.equal(uncapped.limit, undefined);
+    assert.equal(uncapped.usage?.toolCalls, 270);
+    assert.equal(uncapped.usage?.modelRounds, 3);
+    assert.equal(uncapped.usage?.outcome, "reply");
+    assert.equal(apiCallsByTag.get("uncapped"), 270);
+
+    assert.equal(decodeReceipt(await call("start", {
+      requestId: "poll-burst-run",
+      actorId: "member-1",
+      system: "Use the raid tool.",
+      prompt: "poll-burst-default-run",
+      mode: "agent",
+      codemode: false,
+      tools: [tool],
+    })).status, "accepted");
+
+    let burstState = decodeBotRunState(await call("poll", { requestId: "poll-burst-run", waitMs: 1_000 }));
+
+    for (let attempt = 0; attempt < 200 && (burstState.status !== "running" || burstState.calls.length < 260); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      burstState = decodeBotRunState(await call("poll", { requestId: "poll-burst-run" }));
+    }
+
+    assert.equal(burstState.status, "running");
+
+    if (burstState.status !== "running") throw new Error("Expected running state with pending calls.");
+    assert.equal(burstState.calls.length, 260);
+    assert.equal(burstState.calls[256]?.index, 256);
+    assert.equal(burstState.calls[259]?.index, 259);
+    await call("abort", { requestId: "poll-burst-run" });
+
+    assert.equal(decodeReceipt(await call("start", {
+      requestId: "legacy-run",
+      actorId: "member-1",
+      system: "Use the raid tool.",
+      prompt: "legacy-rolling-run",
+      mode: "agent",
+      codemode: false,
+      reportUsage: true,
+      budget: { modelRounds: 160, toolCalls: 200, elapsedMs: 840_000 },
+      toolApi: { url: "http://legacy.bot.test/agent-tools", token: "run-token-legacy" },
+      tools: [tool],
+    })).status, "accepted");
+
+    const legacy = await waitDone("legacy-run");
+    assert.equal(legacy.status, "done");
+
+    if (legacy.status !== "done") throw new Error("Expected done state.");
+    assert.equal(legacy.text, "Legacy capped reply.");
+    assert.equal(legacy.limit, "tools");
+    assert.equal(legacy.usage?.toolCalls, 200);
+    assert.equal(legacy.usage?.outcome, "budget");
+    assert.equal(apiCallsByTag.get("legacy"), 200);
+    assert.equal(legacyNoticeSeen, true);
+  } finally {
+    await runtime.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

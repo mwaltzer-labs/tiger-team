@@ -45,7 +45,8 @@ The one fallback model answers only when the private route is down before any an
 
 Default chat run budgets and Worker overrides (`BOT_RUN_MODEL_ROUNDS`, `BOT_RUN_TOOL_CALLS`, and `BOT_RUN_ELAPSED_MS`)
 are configured in `apps/bot/src/bot-run-state.ts` and `packages/core/src/pi-bot.ts`, and verified in
-`apps/bot/test/bot-run-state.test.ts`. The chat clock stays shorter than the queue consumer wall-time limit and the
+`apps/bot/test/bot-run-state.test.ts`. Runs set no default tool-call limit unless `BOT_RUN_TOOL_CALLS` supplies one.
+The chat clock stays shorter than the queue consumer wall-time limit and the
 signed tool-token expiry (`RUN_TOKEN_SECONDS` in `packages/core/src/run-token.ts`) to reserve time for reply delivery.
 Live pulls and raid summaries use the shared backstop and timeout in `apps/bot/src/live-pulls.ts` (tested in
 `apps/bot/test/live-pulls.test.ts`). When a caller supplies no budget, the agent applies its default time limit in

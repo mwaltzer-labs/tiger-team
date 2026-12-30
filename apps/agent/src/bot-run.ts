@@ -300,6 +300,7 @@ export abstract class BotRun extends DurableObject<Env> {
       outputLimits: { maxBytes: 131072 },
       execute: async (args, api, context) => {
         const key = `call:${api.callId}`;
+        const toolLimit = budgetOf(request).toolCalls;
 
         let createdFresh = false;
         let recoveredWrite = false;
@@ -318,7 +319,7 @@ export abstract class BotRun extends DurableObject<Env> {
 
           const count = await storage.get<number>("toolCalls") ?? (await storage.list({ prefix: "call:" })).size;
 
-          if (count >= budgetOf(request).toolCalls) {
+          if (toolLimit !== undefined && count >= toolLimit) {
             await storage.put("toolLimit", true);
 
             return undefined;
@@ -334,7 +335,7 @@ export abstract class BotRun extends DurableObject<Env> {
         if (createdFresh && call !== undefined) this.recordPendingCall(call);
         else if (recoveredWrite && call !== undefined) this.clearPendingCall(call.callId);
 
-        if (call === undefined) return { output: [{ type: "text" as const, text: toolLimitNotice(budgetOf(request).toolCalls) }], isError: true };
+        if (call === undefined) return { output: [{ type: "text" as const, text: toolLimitNotice(toolLimit ?? 0) }], isError: true };
 
         if (!call.result && request.toolApi !== undefined) {
           call = { ...call, result: await this.callToolApi(request.toolApi, budgetOf(request), tool, call, context.abortSignal) };

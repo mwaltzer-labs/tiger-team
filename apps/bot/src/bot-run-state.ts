@@ -2,7 +2,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { DiscordFetch } from "@tiger/core/discord";
-import { BOT_RUN_BACKSTOP, botRunBudget, type BotRunBudget } from "@tiger/core/pi-bot";
+import { botRunBudget, type BotRunBudget } from "@tiger/core/pi-bot";
+import { positiveInt } from "@tiger/core/schema";
 import { guardDiscordFetch } from "./discord-guard.ts";
 import { D1Failed } from "./stores/d1.ts";
 import { JobsStore, type JobRecord } from "./stores/jobs-store.ts";
@@ -20,15 +21,15 @@ import { JobRetryError } from "./job-retry.ts";
 
 const decodeBotRunBudget = Schema.decodeUnknownOption(botRunBudget, { onExcessProperty: "error" });
 
-const budgetFieldDecoders = {
-  modelRounds: Schema.decodeUnknownOption(botRunBudget.fields.modelRounds),
-  toolCalls: Schema.decodeUnknownOption(botRunBudget.fields.toolCalls),
-  elapsedMs: Schema.decodeUnknownOption(botRunBudget.fields.elapsedMs),
-} as const;
+const decodeModelRounds = Schema.decodeUnknownOption(botRunBudget.fields.modelRounds);
+
+const decodeToolCalls = Schema.decodeUnknownOption(positiveInt);
+
+const decodeElapsedMs = Schema.decodeUnknownOption(botRunBudget.fields.elapsedMs);
 
 export const HEARTBEAT_MS = 10_000;
 
-export const DEFAULT_RUN_BUDGET: BotRunBudget = { ...BOT_RUN_BACKSTOP, modelRounds: 160, elapsedMs: 840_000 };
+export const DEFAULT_RUN_BUDGET: BotRunBudget = { modelRounds: 160, elapsedMs: 840_000 };
 
 export interface RunnerEnv {
   readonly JOBS?: { send(message: { id: string }, options?: { delaySeconds: number }): Promise<void> };
@@ -38,13 +39,12 @@ export interface RunnerEnv {
 }
 
 export function runBudget(env: Pick<RunnerEnv, "BOT_RUN_MODEL_ROUNDS" | "BOT_RUN_TOOL_CALLS" | "BOT_RUN_ELAPSED_MS">): BotRunBudget {
-  const pick = (value: string | undefined, key: keyof BotRunBudget) => {
-    const parsed = budgetFieldDecoders[key](value === undefined ? undefined : Number(value));
+  const parseNumber = (value: string | undefined) => value === undefined || value.trim() === "" ? undefined : Number(value);
+  const modelRounds = Option.getOrElse(decodeModelRounds(parseNumber(env.BOT_RUN_MODEL_ROUNDS)), () => DEFAULT_RUN_BUDGET.modelRounds);
+  const toolCalls = Option.getOrUndefined(decodeToolCalls(parseNumber(env.BOT_RUN_TOOL_CALLS)));
+  const elapsedMs = Option.getOrElse(decodeElapsedMs(parseNumber(env.BOT_RUN_ELAPSED_MS)), () => DEFAULT_RUN_BUDGET.elapsedMs);
 
-    return Option.isSome(parsed) ? parsed.value : DEFAULT_RUN_BUDGET[key];
-  };
-
-  return { modelRounds: pick(env.BOT_RUN_MODEL_ROUNDS, "modelRounds"), toolCalls: pick(env.BOT_RUN_TOOL_CALLS, "toolCalls"), elapsedMs: pick(env.BOT_RUN_ELAPSED_MS, "elapsedMs") };
+  return { modelRounds, ...toolCalls !== undefined && { toolCalls }, elapsedMs };
 }
 
 export const pinRun = (
