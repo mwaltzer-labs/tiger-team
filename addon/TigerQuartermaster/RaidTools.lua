@@ -9197,7 +9197,7 @@ end
 -- Both lead views use the same filters, totals and rows.
 function RaidTools.check_columns(rules, resolve)
     resolve = resolve or RaidTools.rule_icon
-    local cols = {{key = "name", label = "Player", w = 96}, {key = "reply", label = "Reply", w = 60}}
+    local cols = {{key = "name", label = "Player", w = 116}, {key = "reply", label = "Reply", w = 68}}
     local hidden, index = {}, 0
     local function add_rules(kind, names)
         for i, name in ipairs(names or {}) do
@@ -9209,16 +9209,16 @@ function RaidTools.check_columns(rules, resolve)
     end
     add_rules("buff", rules.buffs)
     add_rules("cons", rules.consumables)
-    for _, spec in ipairs({{"fl", "Flask", 26}, {"elixirs", "Elixirs", 26}, {"fd", "Food", 26}, {"wpn", "Weapon buff", 44}}) do
+    for _, spec in ipairs({{"fl", "Flask", 36}, {"elixirs", "Elixirs", 36}, {"fd", "Food", 36}, {"wpn", "Weapon buff", 54}}) do
         cols[#cols + 1] = {key = spec[1], label = spec[2], w = spec[3], icon = resolve("cons", spec[2])}
     end
-    cols[#cols + 1] = {key = "dur", label = "Durability", w = 48}
+    cols[#cols + 1] = {key = "dur", label = "Durability", w = 68}
     for i, res in ipairs(rules.resistances or {}) do
         if i > 2 then break end
         local school = res.school:sub(1, 1):upper() .. res.school:sub(2)
-        cols[#cols + 1] = {key = "resist" .. i, index = i, w = 40, short = school, label = school .. " resistance"}
+        cols[#cols + 1] = {key = "resist" .. i, index = i, w = 48, short = school, label = school .. " resistance"}
     end
-    cols[#cols + 1] = {key = "addon", label = "Addon", w = 48}
+    cols[#cols + 1] = {key = "addon", label = "Addon", w = 60}
     if #hidden > 0 then cols[#cols + 1] = {key = "more", label = "More rules", hidden = hidden, w = 24} end
     return cols
 end
@@ -9333,7 +9333,7 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
     local start = detail and 40 or top + 30
     local bar = K.make_scrollbar(api, body, start, 400)
     local right = detail and 0 or 58
-    for _, label in ipairs(detail and {"Detail", "All", "Problems"} or {"All", "Problems"}) do
+    for _, label in ipairs({"All", "Problems"}) do
         local key = label:lower()
         local function pick()
             view.filter, view.scroll, view.order = key, 0, nil
@@ -9341,7 +9341,7 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
         end
         local button
         if detail then
-            button = K.add_hover(K.make_button(api, frame, key == "all" and 40 or key == "detail" and 52 or 70, 24, label, "GameFontHighlightSmall", pick))
+            button = K.add_hover(K.make_button(api, frame, key == "all" and 40 or 70, 24, label, "GameFontHighlightSmall", pick))
         else button = K.make_view_tab(api, frame, label, pick) end
         Client.method(button.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -right, detail and -4 or -6)
         view.buttons[key] = button
@@ -9353,16 +9353,14 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
             self.filter, self.scroll, self.order, self.check = "problems", 0, nil, check
             self.page, self.sort = 1, nil
         end
+        if self.filter == "detail" then self.filter = "all" end
         Client.method(body, "Show")
-        -- The rules of a boss give one table, so Detail is only for the check without a boss.
-        local two = detail and not (check and RaidTools.durability_only(check.rules))
-        if two and self.filter == "detail" then self.filter = "all" end
         if detail then
-            Client.method(self.buttons.all.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", two and 0 or -56, -4)
-            Client.method(self.buttons.problems.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", two and -44 or -100, -4)
+            Client.method(self.buttons.all.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", 0, -4)
+            Client.method(self.buttons.problems.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -44, -4)
         end
         for key, btn in pairs(self.buttons) do
-            Client.method(btn.button, visible and not (two and key == "detail") and "Show" or "Hide")
+            Client.method(btn.button, visible and "Show" or "Hide")
             K.style_choice_button(btn, detail and "tab" or "segment", key == self.filter)
         end
     end
@@ -9416,25 +9414,18 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
         return btn.button
     end
     -- The pages of a wide table. In the hub the buttons stand left of the two filters.
-    local prev, next_page = pager(detail and "<" or "Previous", -1, detail and -150 or -92), pager(detail and ">" or "Next", 1, detail and -122 or -14)
-    function view:columns(check, available, y, halves)
+    local prev, next_page = pager(detail and "<" or "Previous", -1, detail and -148 or -92), pager(detail and ">" or "Next", 1, detail and -120 or -14)
+    function view:columns(check, available, y)
         local rules = check.rules or {}
-        local specs
-        if halves then
-            specs = {}
-            for i = 1, #check.rows > 20 and 2 or 1 do
-                local left = (i - 1) * width / 2
-                specs[#specs + 1] = {key = "name", label = "Player", w = 126, x = left}
-                specs[#specs + 1] = {key = "reply", label = "Reply", w = 62, x = left + 126}
-                specs[#specs + 1] = {key = "dur", label = "Durability", w = 78, x = left + 188}
+        local specs = RaidTools.check_columns(rules, ctx and ctx.rule_icon)
+        -- Keep a crisp horizontal header when all labels fit; rotate only narrow iconless rules.
+        local head_h = detail and 22 or 28
+        if not detail then
+            for _, col in ipairs(specs) do
+                if not col.icon and (#col.label * 6 + 8) > col.w then
+                    head_h = math.max(head_h, #col.label > 10 and 128 or 72)
+                end
             end
-        else
-            specs = RaidTools.check_columns(rules, ctx and ctx.rule_icon)
-        end
-        -- Icons need a short head. A rule with no icon has its long name on its side.
-        local head_h = halves and 24 or detail and 22 or 72
-        if head_h == 72 then
-            for _, col in ipairs(specs) do if not col.icon and #col.label > 10 then head_h = 128 end end
         end
         local summary = RaidTools.check_summary(rules, check.rows, ctx and ctx.members and ctx.members(), ctx and ctx.specs and ctx.specs())
         local page, x = 1, 0
@@ -9457,13 +9448,9 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
             end
             col.w = h:bind({owner = check, id = col.key, revision = col.label, text = detail and col.short or col.label, icon = col.icon,
                 width = col.w, height = head_h, action = sort, selected = self.sort and self.sort.key == col.key})
-            if halves then
-                col.page = 0
-            else
-                if i > 3 and x + col.w > available then page, x = page + 1, specs[2].x + specs[2].w end
-                col.x, col.page = x, i > 2 and page or 0
-                x = x + col.w
-            end
+            if i > 3 and x + col.w > available then page, x = page + 1, specs[2].x + specs[2].w end
+            col.x, col.page = x, i > 2 and page or 0
+            x = x + col.w
         end
         self.page, self.pages = math.max(1, math.min(self.page or 1, page)), page
         Client.method(prev, self.page > 1 and "Show" or "Hide")
@@ -9472,7 +9459,7 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
         for i, h in ipairs(self.headers) do
             local col = specs[i]
             if col and (col.page == 0 or col.page == self.page) then
-                if not halves or i <= 3 then visible[#visible + 1] = col end
+                visible[#visible + 1] = col
                 Client.method(h.button, "ClearAllPoints")
                 Client.method(h.button, "SetPoint", "TOPLEFT", frame, "TOPLEFT", (detail and 8 or 12) + col.x, -y)
             else h:release() end
@@ -9495,13 +9482,12 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
             end
         end
         local rules = check.rules or {}
-        local halves = grid and self.filter == "detail" and RaidTools.durability_only(rules)
         local offset = detail and 40 or top + 24
         local columns, head_h
         if grid then
-            columns, head_h = self:columns(check, area, offset, halves)
+            columns, head_h = self:columns(check, area, offset)
             local last = columns[#columns]
-            if not detail then area = math.max(width - 24, last.x + last.w) end
+            if not detail then area = math.max(width - 24, last.x + last.w + 16) end
             set_width(area + 24)
             offset = offset + head_h
             if self.sort then
@@ -9544,10 +9530,8 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
             for i, entry in ipairs(list.rows) do self.order[entry.data.name] = i end
         end
         local n, used, shown = #list.rows, 0, 0
-        -- Two even columns when one column is not enough.
-        local fold = n > 20 and math.ceil(math.min(n, 40) / 2) or 20
-        local grid_h = (halves or detail) and 20 or 26
-        local fit = halves and 40 or grid and math.max(1, math.floor((detail and limit + 48 - offset or math.min(limit, 14 * 26)) / grid_h)) or 1
+        local grid_h = detail and 20 or 26
+        local fit = grid and math.max(1, math.floor((detail and limit + 48 - offset or math.min(limit, 14 * 26)) / grid_h)) or 1
         self.scroll = math.min(self.scroll, math.max(0, n - fit))
         local row_drop = Client.icon_drop(frame, 2.5)
         local group_icons = icons_for_drop(row_drop).groups
@@ -9580,7 +9564,7 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
                     local value, missing = RaidTools.check_value(r, col, entry.answer)
                     local absent = r.state == "none" and j >= 3
                     if absent and j == 3 then
-                        Client.method(fs, "SetWidth", (halves and width / 2 - 18 or area) - col.x)
+                        Client.method(fs, "SetWidth", area - col.x)
                         value = "No report"
                     elseif missing then
                         local mark = row.missing[j] or K.make_line(row.frame, "h", 2, K.C.fail, "ARTWORK")
@@ -9598,10 +9582,9 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
                 end
             elseif shown > 0 and used + height > limit then break end
             for j = (columns and #columns or 0) + 1, #row.cells do Client.method(row.cells[j], "Hide") end
-            if halves and shown == fold then used = 0 end
-            Client.method(row.frame, "SetWidth", halves and width / 2 - 18 or grid and area or width - 24)
+            Client.method(row.frame, "SetWidth", grid and area or width - 24)
             Client.method(row.frame, "ClearAllPoints")
-            Client.method(row.frame, "SetPoint", "TOPLEFT", frame, "TOPLEFT", halves and shown >= fold and (width / 2 + pad) or pad, -offset - used)
+            Client.method(row.frame, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -offset - used)
             Client.method(row.frame, "SetHeight", height)
             Client.method(row.frame, "Show")
             if row == self.hover then row:show_tip() end

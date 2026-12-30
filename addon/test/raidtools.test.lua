@@ -1642,7 +1642,7 @@ test("pull check: two resistances and nine rules fit in the wide grid", function
         width = width + c.w
         if c.kind then equal(c.w, 24) end
     end
-    equal(specs[1].key, "name"); equal(specs[1].w, 96)
+    equal(specs[1].key, "name"); equal(specs[1].w, 116)
     assert(width <= 886)
 end)
 

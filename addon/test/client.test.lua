@@ -9944,9 +9944,9 @@ test("Problems opens first in both raid views", function()
     equal(first.data.name, last.name)
     h.ns.app.handle_action("open_checks")
     local panel = h.ns.app.view.checks_panel
-    assert(h:has_button("Problems", panel) and h:has_button("All", panel) and h:has_button("Detail", panel))
+    assert(h:has_button("Problems", panel) and h:has_button("All", panel) and not h:has_button("Detail", panel))
     assert(h:visible_text(panel):find("Media\\fix", 1, true))
-    h:click_matching("Detail", panel)
+    h:click_matching("All", panel)
     assert(h:visible_text(panel):find("Durability", 1, true))
 end)
 
@@ -10137,7 +10137,7 @@ test("the ready check window waits for the game answers and says what the pull c
     assert(g.ns.app.view.checks_open, "the hub shows the check table")
     text = g:visible_text(g:main_frame())
     assert(text:find("Not ready", 1, true) and text:find("Media\\ready", 1, true), text)
-    g:click_matching("Detail", g.ns.app.view.checks_panel)
+    g:click_matching("All", g.ns.app.view.checks_panel)
     text = g:visible_text(g:main_frame())
     assert(text:find("Durability", 1, true), text)
     g.ns.app.handle_action("demo_exit")
@@ -12154,7 +12154,7 @@ test("Checks use the Groups roster and scroll to the last member of a full raid"
     local count = #rt.demo_groups
     rt.check.rules = {base = true, buffs = {}, consumables = {}, resistances = {}}
     view:render()
-    h:click_matching("Detail", view.panel)
+    h:click_matching("All", view.panel)
     local grid = view.problems
     equal(grid.headers[1].col.label, "Player")
     equal(#rt.check.rows, count)
@@ -12167,23 +12167,18 @@ test("Checks use the Groups roster and scroll to the last member of a full raid"
     rt.check.rules = {base = true, buffs = {}, consumables = {}, resistances = {}}
     view:render()
     equal(view.problems.filter, "problems")
-    h:click_matching("Detail", view.panel)
+    h:click_matching("All", view.panel)
     equal(#rt.check.rows, 40)
-    equal(#grid.rows, 40, "base Detail has two halves")
-    equal(grid.rows[1].frame.point[5], grid.rows[21].frame.point[5])
-    assert(grid.rows[1].frame.point[4] + grid.rows[1].frame.width < grid.rows[21].frame.point[4])
-    equal(grid.rows[20].frame.point[5], grid.rows[40].frame.point[5])
-    local last = grid.rows[40].frame
-    assert(-last.point[5] + last.height <= 519, "the last raider fits in the hub")
-    assert(grid.headers[6].col.x + grid.headers[6].col.w <= 564, "the second half fits")
-    equal(grid.headers[6].col.label, "Durability")
-    equal(grid.headers[6].button.height, 24)
+    assert(not button_with(h, "Detail", view.panel), "Pull check shows Problems and All only")
+    equal(grid.headers[7].col.label, "Durability")
+    equal(grid.headers[7].button.height, 22)
+    assert(grid.headers[8].col.x + grid.headers[8].col.w <= 546, "all 8 base columns fit on page 1 in the hub")
     local allocated = #h.api.frames
     view:render()
-    equal(#h.api.frames, allocated, "same check reuses both halves")
+    equal(#h.api.frames, allocated, "same check reuses grid rows")
     rt.check.rules = {buffs = {"Blessing of Salvation"}, consumables = {"Major Healing Potion"}, resistances = {}}
     view:render()
-    assert(grid.rows[23].frame:IsShown() and not grid.rows[24].frame:IsShown(), "multiple rules use one wide table")
+    assert(grid.rows[23].frame:IsShown() and not grid.rows[24], "multiple rules use one wide table with 23 visible rows")
     assert(not button_with(h, "Detail", view.panel), "the rules of a boss give one table")
     assert(-grid.rows[23].frame.point[5] + grid.rows[23].frame.height <= h.ns.UI.PAGE.BOX_END, "the last row is on the page")
     local seen = {}
@@ -12251,9 +12246,9 @@ test("the Checks page: action buttons, a compact table with no result, and boxes
     run.scripts.OnClick(run)
     assert(rt.check, "the check started")
     app.raid_tools:render_checks()
-    h:click_matching("Detail", view.panel)
+    h:click_matching("All", view.panel)
     assert(not view.box:IsShown() and not view.footer:IsShown())
-    equal(view.problems.headers[1].button.height, 24)
+    equal(view.problems.headers[1].button.height, 22)
     h.ns.app.handle_action("demo_exit")
 end)
 
@@ -21957,7 +21952,7 @@ test("Astra Round 2 MED #4: play_popup_enter and play_fade_in degrade cleanly wi
     equal(r_script.alpha, 1, "OnFinished brings alpha to 1.0 when SetToFinalAlpha is missing")
 end)
 
-test("Opus Round 2 #7: Checks Detail right-half rows align flush beneath right-half headers", function()
+test("Ready/Pull check All grid widens to 514u with crisp horizontal 28px header and no rotated Durability", function()
     local big_roster = {}
     for i = 1, 24 do
         big_roster[i] = {name = string.format("Raider%02d", i), rank = i == 1 and 2 or 0, class = "WARRIOR", online = true}
@@ -21971,26 +21966,18 @@ test("Opus Round 2 #7: Checks Detail right-half rows align flush beneath right-h
     app.handle_action("open_checks")
     rt:command("pullcheck")
     local problems = rt.checks.problems
-    problems.filter = "detail"
-    rt:render_checks()
-    local right_header_x
-    for _, hdr in ipairs(problems.headers or {}) do
-        if hdr.button and hdr.button.visible and hdr.button.point and (hdr.button.point[4] or 0) > 200 then
-            if not right_header_x or hdr.button.point[4] < right_header_x then
-                right_header_x = hdr.button.point[4]
-            end
-        end
-    end
-    assert(right_header_x, "right-half Player header exists for 24-player Detail view")
-    local right_row_x
-    for _, row in ipairs(problems.rows or {}) do
-        if row.frame and row.frame.visible and row.frame.point and (row.frame.point[4] or 0) > 200 then
-            right_row_x = row.frame.point[4]
-            break
-        end
-    end
-    assert(right_row_x, "right-half row exists for 24-player Detail view")
-    equal(right_row_x, right_header_x, "right-half rows align flush beneath right-half headers at width/2 + pad")
+    equal(button_with(h, "Detail", rt.checks.panel), nil, "no backwards Detail button in Hub Pull check")
+    h:click_matching("All", rt.checks.panel)
+    equal(problems.headers[7].col.label, "Durability")
+    equal(problems.headers[7].col.w, 68)
+    equal(problems.headers[7].button.height, 22, "Hub All header stays compact 22px")
+    -- Floating Ready/Pull check popup All view widens to 514u with 28px horizontal header.
+    local pop = rt.check_popup
+    pop:render(rt.check, h.api.time())
+    h:click_matching("All", pop.frame)
+    equal(pop.frame.width, 514, "floating All grid widens to 514u with scrollbar room")
+    equal(pop.headers[7].col.label, "Durability")
+    equal(pop.headers[7].button.height, 28, "floating All header stays 28px horizontal when labels fit")
 end)
 
 test("Opus Opt-5 pixel-perfect UI: uniform -4,-4 locks, ink selected label, header alignment, empty headers, Work Orders non-overlap, and Groups class cells", function()
