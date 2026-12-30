@@ -1932,7 +1932,7 @@ test("Rule 24: Data.lua optional records reader tolerates absent, empty, malform
     equal(st_arr.records[2].display_line, "[Bench] Blair: Sat on Ragnaros")
     equal(st_arr.records[3].category, "Correction")
     equal(st_arr.records[3].display_line, "[Correction] Casey: Fixed ordinary credit +1/2")
-    equal(st_arr.records[4].display_line, "[Note] code=C-12, delta=1")
+    equal(st_arr.records[4].display_line, "[Note] No details")
     equal(st_arr.records[5].display_line, "Manual officer note")
 
     -- 5. Categorized map sample table (incidents, bench_marks, corrections, extra key).
@@ -3605,6 +3605,43 @@ test("T3120: only a later revision of the same item changes a delivered award", 
     unchanged(band_award("f:2", "Blair", changed))
     changed.revision, changed.item_id, changed.name = 2, GIRDLE.item_id, GIRDLE.name
     unchanged(band_award("f:2", "Blair", changed))
+end)
+
+test("SavedVariables bounds cap chain_raids and chain_passes deterministically", function()
+    local db = {
+        schema = Store.DB_SCHEMA,
+        chain_raids = {
+            ["100"] = {snapshot_id = 1, copies = {}},
+            ["101"] = {snapshot_id = 2, copies = {}},
+            ["102"] = {snapshot_id = 3, copies = {}},
+            ["103"] = {snapshot_id = 4, copies = {}},
+            ["104"] = {snapshot_id = 5, copies = {}},
+        },
+        chain_passes = {},
+        chain_pass_order = {},
+    }
+    for i = 1, 80 do
+        local key = string.format("copy:%03d:AB12", i)
+        db.chain_passes[key] = "confirmed"
+        db.chain_pass_order[i] = key
+    end
+    local data = sample_data({})
+    data.raid.id = 100
+    local st = assert(Store.init(db, data))
+    local raid_count = 0
+    for _ in pairs(st.db.chain_raids) do raid_count = raid_count + 1 end
+    equal(raid_count, Store.MAX_CHAIN_RAIDS)
+    assert(st.db.chain_raids["100"] ~= nil, "active raid preserved")
+    assert(st.db.chain_raids["103"] ~= nil and st.db.chain_raids["104"] ~= nil, "newest raids preserved")
+    assert(st.db.chain_raids["101"] == nil and st.db.chain_raids["102"] == nil, "oldest non-active raids evicted")
+
+    local pass_count = 0
+    for _ in pairs(st.db.chain_passes) do pass_count = pass_count + 1 end
+    equal(pass_count, Store.MAX_CHAIN_PASSES)
+    equal(st.db.chain_passes["copy:001:AB12"], nil, "oldest pass evicted")
+    equal(st.db.chain_passes["copy:016:AB12"], nil, "16th oldest pass evicted")
+    equal(st.db.chain_passes["copy:017:AB12"], "confirmed", "17th pass retained")
+    equal(st.db.chain_passes["copy:080:AB12"], "confirmed", "newest pass retained")
 end)
 
 print(string.format("%d store tests passed", count))

@@ -37,9 +37,9 @@ Check that the receipt version matches the first release with receipt support.
 
 ## Forever demo check
 
-1. Enter `/qm demo raider`. Check the item icons, names, choices and timer. Check that a selection has an underline. Only a receipt can add a check mark.
+1. Enter `/qm demo raider`. Check the item icons, names, choices and timer. Check that a selection has a four-sided brand frame. Only a receipt can add a check mark.
 2. Check the winner and rank change for each item. Hide the results. Use `/qm` to restore them within ten minutes. Enter `/qm demo off`.
-3. Enter `/qm demo`. Check the 400 by 68 Lead bar. Check that the nine marker targets stay in place during a countdown. Do not use the markers.
+3. Enter `/qm demo`. Check the 400 by 64 Lead bar. Check that the nine marker targets stay in place during a countdown. Do not use the markers.
 4. Run a sample check. A player who passes must leave Problems even during hover. Check that 42% and the game reply can appear together. Point to each grid icon to read its name. Compare both groups of 20 on basic Detail. Check the last player on the wide table.
 5. Read a strategy and its assignments. Check that no strategy alert or phase control appears. Check the cooldown panel at its saved size.
 6. Open a menu over the hub. Press Esc once for the menu and again for the hub. Check chat and a game prompt separately. Check that cancelling an edit keeps the unsent text. Pressing Esc must never submit a claim or end the demo.

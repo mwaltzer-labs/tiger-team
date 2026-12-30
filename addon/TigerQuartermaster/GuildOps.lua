@@ -1,0 +1,550 @@
+local _, ns = ...
+local Client, Courier, Crafts = ns.ClientAdapter, ns.Courier, ns.Crafts
+local Ops = {}
+Ops.__index = Ops
+Ops.MAX_WIN_RECEIPTS = 200
+Ops.WIN_RECEIPT_TTL = 7 * 86400
+Ops.MAX_LOCAL_INVENTORY = 16
+Ops.LOCAL_INVENTORY_TTL = 30 * 86400
+Ops.STANDBY_TTL = 7 * 86400
+ns.GuildOps = Ops
+
+local function receipt_winner(entry)
+    return type(entry) == "table" and entry.winner or entry
+end
+
+local function prune_win_receipts(db, now, keep_slot, active_raid_id)
+    local receipts = db and db.guild_win_receipts
+    if type(receipts) ~= "table" then return end
+    local active_prefix = active_raid_id ~= nil and (tostring(active_raid_id) .. "/") or nil
+    local function protected_slot(k)
+        if k == keep_slot then return true end
+        return active_prefix ~= nil and type(k) == "string" and k:sub(1, #active_prefix) == active_prefix
+    end
+    local keys = {}
+    for k, v in pairs(receipts) do
+        local at = type(v) == "table" and tonumber(v.at) or nil
+        if not protected_slot(k) and now and at and now - at > Ops.WIN_RECEIPT_TTL then
+            receipts[k] = nil
+        else
+            keys[#keys + 1] = k
+        end
+    end
+    if #keys <= Ops.MAX_WIN_RECEIPTS then return end
+    table.sort(keys, function(a, b)
+        local va, vb = receipts[a], receipts[b]
+        local ta = type(va) == "table" and tonumber(va.at) or 0
+        local tb = type(vb) == "table" and tonumber(vb.at) or 0
+        if ta ~= tb then return ta < tb end
+        return tostring(a) < tostring(b)
+    end)
+    local remaining = #keys
+    for i = 1, #keys do
+        if remaining <= Ops.MAX_WIN_RECEIPTS then break end
+        local k = keys[i]
+        if not protected_slot(k) then
+            receipts[k] = nil
+            remaining = remaining - 1
+        end
+    end
+end
+
+local function prune_local_inventory(db, now, keep_me, guild)
+    local inv = db and db.local_inventory
+    if type(inv) ~= "table" then return end
+    local stamps = type(db.local_inventory_at) == "table" and db.local_inventory_at or nil
+    local keys = {}
+    for char, locs in pairs(inv) do
+        local at = stamps and tonumber(stamps[char]) or nil
+        local drop = type(locs) ~= "table"
+            or (char ~= keep_me and now and at and now - at > Ops.LOCAL_INVENTORY_TTL)
+            or (char ~= keep_me and guild and not guild[char])
+        if drop then
+            inv[char] = nil
+            if stamps then stamps[char] = nil end
+        else
+            keys[#keys + 1] = char
+        end
+    end
+    if #keys > Ops.MAX_LOCAL_INVENTORY then
+        table.sort(keys, function(a, b)
+            local ta = stamps and tonumber(stamps[a]) or 0
+            local tb = stamps and tonumber(stamps[b]) or 0
+            if ta ~= tb then return ta < tb end
+            return tostring(a) < tostring(b)
+        end)
+        local remaining = #keys
+        for i = 1, #keys do
+            if remaining <= Ops.MAX_LOCAL_INVENTORY then break end
+            local char = keys[i]
+            if char ~= keep_me then
+                inv[char] = nil
+                if stamps then stamps[char] = nil end
+                remaining = remaining - 1
+            end
+        end
+    end
+    if stamps then
+        for char in pairs(stamps) do
+            if inv[char] == nil then stamps[char] = nil end
+        end
+        if next(stamps) == nil then db.local_inventory_at = nil end
+    end
+end
+
+function Ops.new(api, app, calendar, refresh)
+    local db = app.live_state.db
+    local self = setmetatable({api = api, app = app, db = db, refresh = refresh,
+        courier = Courier.new(api, db, calendar, app.live_state.data), notices = {}, pending = {}, guild = {}}, Ops)
+    local active_raid_id = (app.live_state.data and app.live_state.data.raid or {}).id
+    prune_win_receipts(db, Client.now(api), nil, active_raid_id)
+    self:index()
+    Client.loot_tooltip(api, function(id)
+        if self:live() then return self:lore(id) end
+    end)
+    return self
+end
+
+function Ops:live()
+    return self.app.run_mode == "live" and self.app.state == self.app.live_state
+        and self.db == self.app.state.db and not Client.qa_running() and Client.is_active(self.api)
+end
+
+local function guild_roster_ready(self)
+    if not self:live() then
+        self.last_officer = false
+        return nil
+    end
+    if Client.reload_blocked(self.api) then return nil end
+    local key, _, realm = Client.craft_player(self.api)
+    local session = self.app.crafts
+    local roster = session and session.key == key and session.roster
+    if not ns.Store.is_confirmed_guild_roster(roster, key) or Client.guild_name(self.api) ~= roster.name then
+        self.last_officer = false
+        return nil
+    end
+    self.me, self.realm = Client.player_name(self.api), realm:gsub("%s+", "")
+    if self.source ~= roster then
+        self.source, self.guild = roster, {}
+        for k, member in pairs(roster.members) do
+            local name = Crafts.character_name(member.name)
+            if Crafts.identity(name, realm) == k then self.guild[name] = member end
+        end
+        prune_local_inventory(self.db, Client.now(self.api), self.me, self.guild)
+    end
+    if not self.guild[self.me] then
+        self.last_officer = false
+        return nil
+    end
+    return roster
+end
+
+function Ops:roster()
+    self.officer = false
+    local roster = guild_roster_ready(self)
+    if not roster then return false end
+    local _, members, info = Client.read_roster(self.api)
+    self.members, self.info = members, info
+    self.officer = roster.officer == true or (info.self_rank == 2 and info.in_raid)
+    self.last_officer = self.officer
+    return true
+end
+
+function Ops:is_officer()
+    if not self:live() then return false end
+    if Client.reload_blocked(self.api) then return self.last_officer == true end
+    local roster = guild_roster_ready(self)
+    if not roster then
+        self.officer = false
+        return false
+    end
+    self.officer = roster.officer == true or Client.is_raid_leader(self.api)
+    self.last_officer = self.officer
+    return self.officer
+end
+
+function Ops:rail_marks(out, is_officer)
+    out = out or {}
+    out.loot, out.strategy, out.passport = 0, 0, false
+    if not self:live() then return out end
+    if is_officer == nil then is_officer = self:is_officer() end
+    if is_officer then
+        local open = 0
+        local st = self.app and self.app.state
+        for _, r in ipairs(st and st.night_awards or {}) do
+            if r.winner and not (st.delivered_slots and st.delivered_slots[r.slot_key]) then open = open + 1 end
+        end
+        out.loot = open
+    end
+    local duties = (self.api.TigerQuartermasterStrategies or {}).duties
+    if type(duties) == "table" then
+        local open = 0
+        for _, d in ipairs(duties) do if not d.marked_ready then open = open + 1 end end
+        out.strategy = open
+    end
+    local p = self.ledger and self.ledger.you_profile
+    local me = self.me or Client.player_name(self.api)
+    out.passport = p ~= nil and me ~= "" and p.character == me and p.differs_from_me == true and p.active_spec ~= nil
+    return out
+end
+
+function Ops:index()
+    local raw = self.api.TigerQuartermasterLedgerData
+    if type(raw) ~= "table" then raw = {} end
+    self.ledger, self.drops, self.sources, self.mains = raw, {}, {}, {}
+    for _, row in ipairs(raw.main_alt or {}) do
+        if row.character and row.main then self.mains[row.character] = row.main end
+    end
+    for _, award in ipairs(type(raw.awards) == "table" and raw.awards or {}) do
+        local id = type(award) == "table" and award.item_id
+        if id then
+            local row = self.drops[id] or {count = 0, at = -1}
+            row.count = row.count + 1
+            if (award.at or 0) > row.at then
+                row.at, row.winner = award.at or 0, self.mains[award.winner] or award.winner
+            end
+            self.drops[id] = row
+        end
+    end
+    for _, item in ipairs(raw.bis_lists or {}) do if item.item_id then self.sources[item.item_id] = item.source end end
+end
+
+function Ops:lore(id, boss)
+    local row = self.drops[id]
+    if row then
+        return row.winner and ("Dropped " .. row.count .. "x · Last won by " .. row.winner)
+            or ("Dropped " .. row.count .. "x this season")
+    end
+    local kills = (self.ledger.boss_kills or {})[boss or self.sources[id]]
+    if kills and kills > 0 and (self.ledger.awards_total or 0) <= #(self.ledger.awards or {}) then
+        return "0 drops in " .. kills .. " settled kills!"
+    end
+end
+
+local tiers = {prized = "Prized", ordinary = "Need", offspec = "Offspec"}
+local function team(raid, profile)
+    local context = (raid.crew or raid.team or raid.title or ""):lower()
+    for _, tag in ipairs({"Onyx", "Amber"}) do
+        if context:find("%f[%a]" .. tag:lower() .. "%f[%A]") then return tag end
+    end
+    local crew = (profile.crew or ""):lower()
+    return crew == "onyx" and "Onyx" or crew == "amber" and "Amber" or "Raid"
+end
+
+function Ops:award(ev)
+    local state = self.app.state
+    if not self:live() or self.app.practice_loot or self.db.guild_wins == false or state.role ~= "deciding" or state.mode ~= "loot_master"
+        or not tiers[ev.ledger] or not ev.winner or not ev.name or not ev.slot_key then return end
+    local _, _, info = Client.read_roster(self.api)
+    if not self.app.is_active_writer(info) then return end
+    local raid = (state.data or {}).raid or {}
+    local slot = (ev.raid_id or raid.id or ev.batch_id or "") .. "/" .. ev.slot_key
+    self.db.guild_win_receipts = self.db.guild_win_receipts or {}
+    if receipt_winner(self.db.guild_win_receipts[slot]) == ev.winner then self.pending[slot] = nil; return end
+    if self.pending[slot] and self.pending[slot].winner == ev.winner then return end
+    local name = (ev.name:match("|h%[([^%]]+)%]|h") or ev.name):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("[|%c]", "")
+    self.pending[slot] = {winner = ev.winner, item = name, tier = tiers[ev.ledger], at = Client.now(self.api),
+        tag = team(raid, self.ledger.you_profile or {}), slot = ev.slot_key}
+    self.closeout_dirty = true
+    self:flush()
+end
+
+function Ops:flush()
+    if Client.reload_blocked(self.api) or Client.chat_lockdown(self.api) then return end
+    if not self:roster() then return end
+    local state, info = self.app.state, self.info
+    local request = self.summon
+    if request then
+        local name = request.name
+        if not self.guild[name] or not info.member_online[name:lower()] or Client.now(self.api) - request.at > 60
+            or Client.send_chain_whisper(self.api, "Ready for a summon to " .. request.zone .. "?", name) then
+            self.summon = nil
+        end
+    end
+    for slot, win in pairs(self.pending) do
+        local current = (state.night_by_slot or {})[win.slot]
+        if self.db.guild_wins == false or self.app.practice_loot or state.mode ~= "loot_master" or state.role ~= "deciding"
+            or not self.app.is_active_writer(info) or (current and current.winner ~= win.winner)
+            or Client.now(self.api) - win.at > 600 or not self.guild[win.winner] then
+            self.pending[slot] = nil
+        else
+            local line = string.format("[%s] Congrats, %s! %s (%s)", win.tag, win.winner, win.item, win.tier)
+            if Client.guild_win(self.api, line) then
+                local ts = Client.now(self.api)
+                self.db.guild_win_receipts[slot], self.pending[slot] = {winner = win.winner, at = ts}, nil
+                prune_win_receipts(self.db, ts, slot, self:raid().id)
+            end
+        end
+    end
+    for name, body in pairs(self.notices) do
+        if not self.officer or not self.guild[name] or Client.send_raid_tools_message(self.api, body, name) then
+            self.notices[name] = nil
+        end
+    end
+end
+
+function Ops:push(domain, row)
+    if not self:roster() then return nil, "Wait for the guild roster." end
+    if (domain == "guild_bank" or domain == "bench") and not self.officer then return nil, "Officer access required." end
+    if domain == "bench" and not self.guild[row.character_name] then return nil, "Unknown character." end
+    if domain == "guild_bank" and (row.character ~= self.me or self.db.bank_owner ~= self.me) then
+        return nil, "Designate this bank character first."
+    end
+    local ok, err = Courier.push(self.db, domain, row)
+    return ok, err or "Queued. Log out or reload to sync."
+end
+
+function Ops:locks(share)
+    if share == nil and not self.db.share_locks then return end
+    if not self:roster() then return nil, "Wait for the guild roster." end
+    local db = self.db
+    db.share_locks = db.share_locks or {}
+    if share == nil and (not Courier.binding(db) or db.share_locks[self.me] ~= Courier.binding(db)) then return end
+    local locks = {}
+    if share ~= false then
+        locks = Client.instance_locks(self.api, Client.now(self.api))
+        if not locks then return nil, "Wait for saved instances." end
+    end
+    local ok, err = self:push("lockouts", {character_name = self.me, realm = self.realm, shared = share ~= false, lockouts = locks})
+    if ok then
+        local binding = Courier.binding(db)
+        db.share_locks[self.me] = share ~= false and binding or nil
+        if binding then
+            for char, b in pairs(db.share_locks) do
+                if b ~= binding then db.share_locks[char] = nil end
+            end
+        end
+    end
+    return ok, err
+end
+
+function Ops:bags(bank)
+    if not self:roster() then return end
+    local counts = Client.container_counts(self.api, bank)
+    if not counts then return end
+    local db = self.db
+    local now = Client.now(self.api)
+    db.local_inventory = db.local_inventory or {}
+    db.local_inventory_at = db.local_inventory_at or {}
+    local inventory = db.local_inventory[self.me] or {}
+    inventory[bank and "bank" or "bags"] = counts
+    db.local_inventory[self.me] = inventory
+    db.local_inventory_at[self.me] = now
+    prune_local_inventory(db, now, self.me, self.guild)
+end
+
+-- Keep this list with addon-reagents.ts. The server also accepts recipe inputs.
+local materials = {}
+for _, id in ipairs({
+    13463, 13464, 13465, 13466, 13467, 13468, 8838, 8846, 8925, 12811, 12808, 7080,
+    7078, 7068, 12359, 12360, 12655, 8170, 14047, 14227, 12810, 18512, 18562, 11371,
+    10940, 11083, 11137, 11176, 16204, 10938, 10939, 10998, 11082, 11134, 11135, 11174,
+    11175, 16202, 16203, 10978, 11084, 11138, 11139, 11177, 11178, 14343, 14344, 20725,
+}) do materials[id] = true end
+
+function Ops:stock()
+    if not self:roster() or not self.officer or self.db.bank_owner ~= self.me then return nil, "Bank access required." end
+    local counts = Client.container_counts(self.api, false)
+    if not counts then return nil, "Wait for the bag scan." end
+    local items, inputs = {}, {}
+    for _, recipe in pairs((self.db.crafts or {}).reagents or {}) do
+        for _, r in ipairs(recipe) do if r.item_id then inputs[r.item_id] = true end end
+    end
+    for id, count in pairs(counts) do
+        if materials[id] or inputs[id] then
+            if #items >= 300 or count > 100000 then return nil, "Too many items." end
+            items[#items + 1] = {item_id = id, count = count}
+        end
+    end
+    return self:push("guild_bank", {character = self.me, realm = self.realm, designated = true, reagents = items, op = "stock"})
+end
+
+function Ops:raid()
+    return (self.app.state.data or {}).raid or {}
+end
+
+function Ops:minute()
+    local raid = self:raid()
+    if not raid.id or type(raid.starts_at) ~= "number" then return end
+    local now = Client.now(self.api)
+    local elapsed = math.min(now, type(raid.ends_at) == "number" and raid.ends_at or now) - raid.starts_at
+    if elapsed >= 0 and elapsed <= 36000 then return math.floor(elapsed / 60) end
+end
+
+local function close_bench(self, name, timer, minute)
+    if minute <= timer.from_minute then return nil, "Wait for one full minute." end
+    local ok, err = self:push("bench", {character_name = name, raid_id = timer.raid_id,
+        from_minute = timer.from_minute, to_minute = minute})
+    if ok then self.db.standby[name], self.notices[name] = nil, nil end
+    return ok, err
+end
+
+function Ops:bench(name, stop)
+    if not self:roster() or not self.officer or not self.guild[name] then return nil, "Check officer access and the guild roster." end
+    local minute, raid = self:minute(), self:raid()
+    if not minute then return nil, "No active raid." end
+    self.db.standby = self.db.standby or {}
+    local timers = self.db.standby
+    local timer = timers[name]
+    if timer and timer.raid_id ~= raid.id then return nil, "The previous raid still has a pending timer." end
+    if stop then
+        if not timer then return nil, "No active timer." end
+        return close_bench(self, name, timer, minute)
+    end
+    if timer then return false, "Timer already active." end
+    if type(raid.ends_at) ~= "number" then return nil, "No scheduled raid end." end
+    if minute >= 600 or Client.now(self.api) >= raid.ends_at then return false, "The raid window has closed." end
+    timers[name] = {raid_id = raid.id, raid_start = raid.starts_at, raid_end = raid.ends_at, from_minute = minute}
+    self.notices[name] = "B1|" .. Client.bench_clock(self.api)
+    self:flush()
+    return true, "Bench timer started."
+end
+
+function Ops:finish_bench(now)
+    local raid = self:raid()
+    for name, timer in pairs(self.db.standby or {}) do
+        local changed = raid.id and timer.raid_id ~= raid.id
+        local end_minute = type(timer.raid_start) == "number" and type(timer.raid_end) == "number"
+            and math.min(math.floor((timer.raid_end - timer.raid_start) / 60), 600) or nil
+        if end_minute and (changed or (now and now >= timer.raid_end)) then
+            close_bench(self, name, timer, end_minute)
+        elseif timer.raid_id == raid.id and (not now or (type(raid.ends_at) == "number" and now >= raid.ends_at)) then
+            self:bench(name, true)
+        end
+        if self.db.standby[name] and now and type(timer.raid_end) == "number" and now - timer.raid_end > Ops.STANDBY_TTL then
+            local has_credit = end_minute ~= nil and end_minute > (timer.from_minute or 0)
+            local removed_member = self:roster() and not self.guild[name]
+            if not has_credit or removed_member then
+                self.db.standby[name] = nil
+            end
+        end
+    end
+end
+
+function Ops:sub(name, outgoing)
+    if not self:roster() or not self.officer or self.swap or not self.guild[name] or not self.guild[name].online
+        or not self.guild[outgoing] then return nil, "Select an outgoing member and an online substitute." end
+    local timer = (self.db.standby or {})[name]
+    if not timer or timer.raid_id ~= self:raid().id or (self:minute() or 0) <= timer.from_minute then
+        return nil, "Check the bench timer."
+    end
+    for _, m in ipairs(self.members) do
+        if m.name == outgoing and m.subgroup and Client.invite(self.api, name) then
+            self.swap = {name = name, outgoing = outgoing, group = m.subgroup, raid = timer.raid_id, at = Client.now(self.api)}
+            return true, "Invite sent. Waiting for the substitute."
+        end
+    end
+    return nil, "No invite sent."
+end
+
+function Ops:joined()
+    local swap = self.swap
+    if not swap or not self:roster() then return end
+    if not self.officer or self:raid().id ~= swap.raid or Client.now(self.api) - swap.at > 180 then self.swap = nil; return end
+    for _, m in ipairs(self.members) do
+        if m.name == swap.name and self.guild[swap.outgoing] and self.guild[m.name] then
+            if m.subgroup ~= swap.group and not Client.set_subgroup(self.api, m.index, swap.group) then return end
+            if self:bench(m.name, true) then
+                self.swap = nil
+                self:bench(swap.outgoing)
+            end
+            return
+        end
+    end
+end
+
+function Ops:event(event, prefix, body, channel, sender)
+    if self.app.run_mode ~= "live" then return end
+    local api = self.api
+    local sub = self.app and self.app.view and self.app.view.sub
+    if (event == "GROUP_ROSTER_UPDATE" or event == "RAID_ROSTER_UPDATE")
+        and self.desk and sub == "Summons" and Client.method(self.desk.frame, "IsVisible")
+        and not Client.reload_blocked(api) then self.desk.render() end
+    if event == "ENCOUNTER_START" then
+        self.encounter, self.recap_due = true, nil
+    elseif event == "ENCOUNTER_END" then
+        self.encounter, self.recap_due = nil, Client.now(api) + 3
+    elseif event == "PLAYER_REGEN_ENABLED" and self.recap_due then
+        self.recap_due = Client.now(api) + 3
+    elseif event == "PLAYER_ENTERING_WORLD" or event == "BOSS_KILL" then
+        if event == "PLAYER_ENTERING_WORLD" then self:finish_bench(Client.now(api)) end
+        self.request = true
+        self.scan_bags = true
+    elseif event == "UPDATE_INSTANCE_INFO" then
+        self.scan_locks = true
+    elseif event == "BANKFRAME_OPENED" or event == "PLAYERBANKSLOTS_CHANGED" then
+        self.bank_open = true
+        self:bags(true)
+    elseif event == "BANKFRAME_CLOSED" then self.bank_open = nil
+    elseif event == "BAG_UPDATE_DELAYED" then
+        self.scan_bags = true
+        self.closeout_dirty = true
+    elseif event == "LOOT_OPENED" or event == "LOOT_SLOT_CLEARED" or event == "CHAT_MSG_LOOT" then
+        self.closeout_dirty = true
+    elseif event == "TRADE_SHOW" or event == "TRADE_PLAYER_ITEM_CHANGED" or event == "TRADE_TARGET_ITEM_CHANGED" or event == "TRADE_CLOSED" then
+        if event == "TRADE_CLOSED" then self.closeout_dirty = true end
+        self:side(false, event ~= "TRADE_CLOSED")
+    elseif event == "MAIL_SHOW" or event == "MAIL_CLOSED" or event == "MAIL_INBOX_UPDATE" or event == "MAIL_SEND_INFO_UPDATE" then
+        if event == "MAIL_SHOW" then self.mail_open = true elseif event == "MAIL_CLOSED" then self.mail_open = nil end
+        self:side(true, self.mail_open)
+    elseif event == "CHAT_MSG_ADDON" and prefix == "TigerQMT" and Client.readable_string(api, body)
+        and Client.readable_string(api, channel) and channel == "WHISPER" and Client.readable_string(api, sender) then
+        local stamp = body:match("^B1|([012]%d:[0-5]%d)$")
+        if not stamp or not self:roster() then return end
+        local member = self.guild[sender] or self.guild[ns.Rule.strip_realm(sender)]
+        if member and (member.officer or self.info.raid_leader == ns.Rule.strip_realm(sender)) then Client.message(api, "Bench timer active since " .. stamp) end
+    end
+end
+
+function Ops:tick(now)
+    if self.last == now or self.app.run_mode ~= "live" then return end
+    self.last = now
+    if Client.reload_blocked(self.api) or not self:live() then return end
+    if self.request then self.request = nil; Client.request_locks(self.api) end
+    if self.scan_locks then self.scan_locks = nil; self:locks() end
+    if self.scan_bags then
+        self.scan_bags = nil
+        self:bags(false)
+        if self.bank_open then self:bags(true) end
+        self.closeout_dirty = true
+    end
+    local had_standby = self.db.standby and next(self.db.standby) ~= nil
+    if had_standby then self:finish_bench(now) end
+    local has_standby = self.db.standby and next(self.db.standby) ~= nil
+    local standby_changed = had_standby and not has_standby
+    if self.swap then self:joined() end
+    if self.summon or next(self.pending) or next(self.notices) then self:flush() end
+    local recap_updated = false
+    if self.recap_due and now >= self.recap_due and not self.encounter then
+        self.recap_due = nil
+        if Courier.read(self.courier, "recap") then
+            recap_updated = true
+            self.refresh()
+        end
+    end
+    if self.desk and Client.method(self.desk.frame, "IsVisible") then
+        local page = (self.app and self.app.view and self.app.view.sub) or self.desk.page
+        if page == "Bench" then
+            local minute = has_standby and self:minute() or nil
+            if standby_changed or (has_standby and minute ~= self._bench_minute) then
+                self._bench_minute = minute
+                self.desk.render()
+            end
+        elseif page == "Closeout" then
+            local minute = has_standby and self:minute() or nil
+            if self.closeout_dirty or standby_changed or (has_standby and minute ~= self._closeout_minute) then
+                self.closeout_dirty = nil
+                self._closeout_minute = minute
+                self.desk.render()
+            end
+        elseif page == "Survival" or page == "Autopsy" then
+            local recap_ref = self.api.TigerQuartermasterRecapData
+            local death_ref = self.app.raid_tools and self.app.raid_tools.personal_death
+            if recap_updated or recap_ref ~= self._recap_ref or death_ref ~= self._death_ref then
+                self._recap_ref = recap_ref
+                self._death_ref = death_ref
+                self.desk.render()
+            end
+        end
+    end
+end

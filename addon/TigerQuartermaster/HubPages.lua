@@ -1,0 +1,2270 @@
+local _, ns = ...
+local Ops, Client, UI = ns.GuildOps, ns.ClientAdapter, ns.UI
+local K, call = UI.kit, Client.method
+local C, T = K.tokens.color, K.tokens
+local PRICE_X = {26, 209, 237, 307, 377, 432}
+local PRICE_W = {180, 25, 67, 67, 52, 127}
+
+local ICONS = {
+    Closeout = "checks", Bench = "groups", Summons = "timer", Duties = "strategy", Autopsy = "recap", Survival = "recap",
+    Passport = "passport", Simulator = "standings", Catalog = "loot", Bounties = "groups", Coach = "guide",
+    Market = "history", Bank = "records", Lockouts = "events", Directory = "directory", News = "info",
+}
+
+local EMPTY_SPEC = {
+    Closeout = {title = "No raid tonight", body = "This list fills itself when a raid starts."},
+    Bench = {title = "No raid tonight", body = "You can start a bench timer after the raid starts."},
+    Summons = {title = "Nobody needs a summon", body = "Everyone in the raid is in your zone."},
+    Duties = {title = "No duties for you yet", body = "A raid lead gives jobs in #raid-strategies."},
+    Autopsy = {title = "No wipe report yet", body = "Wipe reports arrive after the next guild data update."},
+    Survival = {title = "You have not died tonight", body = "Your last five seconds show here after a death."},
+    Passport = {title = "Open this on your main", body = "Your profile belongs to your confirmed main."},
+    Simulator = {title = "No standings yet", body = "Your place shows here after the next guild data update."},
+    Catalog = {title = "No loot lists yet", body = "The Loot & Gear Officer publishes the prized list."},
+    Bounties = {title = "Nobody has posted a goal", body = "Post the first one. Guildmates can join your run.", cta = "Add a goal"},
+    Coach = {title = "No coach goals yet", body = "Your 28-day goals and your last three raids show here."},
+    Market = {title = "No prices yet", body = "Prices arrive after the next guild data update."},
+    Bank = {title = "No shared stock", body = "A bank officer shares stock from Settings."},
+    Lockouts = {title = "Nobody has shared a lockout", body = "Share yours, and the guild can plan a run around it.", cta = "Share my lockouts"},
+    Directory = {title = "No directory yet", body = "Mains and alts arrive after the next guild data update."},
+    News = {title = "Nothing new", body = "Class changes and guild news show here."},
+}
+
+local function tone_color(name)
+    if name == "ok" then return C.ok end
+    if name == "warn" then return C.warn end
+    if name == "fail" then return C.fail end
+    if name == "mut" then return C.mut end
+    if name == "dim" then return C.dim end
+    if name == "brand" or name == "accent" then return C.accent end
+    if name == "info" then return C.info end
+    return C.ink
+end
+
+local function make_btn(api, parent, w, h, text, click)
+    local b = K.make_button(api, parent, w, h or 24, text, nil, click)
+    return b
+end
+
+local function style_btn(b, primary, disabled)
+    if primary and not disabled then
+        K.set_primary(b)
+    else
+        K.style_choice_button(b, "action", false)
+    end
+    call(b.button, disabled and "Disable" or "Enable")
+    call(b.button, "SetAlpha", disabled and 0.45 or 1)
+end
+
+local function set_item_icon(api, tex, item_id, fallback, item_name)
+    if not tex then return end
+    local path = (item_id or item_name) and Client.get_item_icon(api, item_id, item_name) or nil
+    if path then
+        call(tex, "SetTexture", path)
+        call(tex, "SetVertexColor", unpack(C.white))
+    else
+        call(tex, "SetTexture", K.MEDIA .. (fallback or "loot"))
+        call(tex, "SetVertexColor", unpack(C.mut))
+    end
+end
+
+local function target_button(api, line, anchor, index)
+    if Client.reload_blocked(api) then return end
+    if not index or not anchor then
+        if line.target then call(line.target, "Hide") end
+        return
+    end
+    if line.target == nil then
+        line.target = Client.create_target_button(api) or false
+        if line.target then
+            local function align()
+                if Client.reload_blocked(api) then return end
+                local x, y = call(anchor, "GetCenter")
+                if not x or not y then call(line.target, "Hide"); return end
+                local scale = (call(anchor, "GetEffectiveScale") or 1) / (call(api.UIParent, "GetEffectiveScale") or 1)
+                local w, h = call(anchor, "GetWidth"), call(anchor, "GetHeight")
+                if x ~= line.x or y ~= line.y or scale ~= line.scale or w ~= line.tw or h ~= line.th then
+                    line.x, line.y, line.scale, line.tw, line.th = x, y, scale, w, h
+                    if w and h then call(line.target, "SetSize", w, h) end
+                    call(line.target, "SetScale", scale)
+                    call(line.target, "ClearAllPoints")
+                    call(line.target, "SetPoint", "CENTER", api.UIParent, "BOTTOMLEFT", x, y)
+                end
+                if not call(line.target, "IsShown") then call(line.target, "Show") end
+            end
+            line.align = align
+            call(line.target, "SetSize", call(anchor, "GetWidth"), call(anchor, "GetHeight"))
+            call(line.target, "SetFrameStrata", call(anchor, "GetFrameStrata") or "DIALOG")
+            call(line.target, "SetFrameLevel", (call(anchor, "GetFrameLevel") or 1) + 2)
+            call(anchor, "HookScript", "OnHide", function()
+                call(anchor, "SetScript", "OnUpdate", nil)
+                if not Client.reload_blocked(api) then call(line.target, "Hide") end
+            end)
+            call(anchor, "HookScript", "OnEnter", function()
+                if line.target_active and not Client.reload_blocked(api) then
+                    line.align()
+                    call(anchor, "SetScript", "OnUpdate", line.align)
+                end
+            end)
+            call(anchor, "HookScript", "OnLeave", function()
+                call(anchor, "SetScript", "OnUpdate", nil)
+            end)
+            call(anchor, "HookScript", "OnShow", function()
+                if line.target_active and not Client.reload_blocked(api) then line.align() end
+            end)
+        end
+    end
+    if not line.target then return end
+    if not pcall(line.target.SetAttribute, line.target, "unit", "raid" .. index) then
+        line.target_active = nil
+        call(anchor, "SetScript", "OnUpdate", nil)
+        if not Client.reload_blocked(api) then call(line.target, "Hide") end
+        return
+    end
+    line.target_active = true
+    if call(anchor, "IsVisible") then line.align() end
+    return true
+end
+
+local function wrap_lines(text, width_px, char_px)
+    if type(text) ~= "string" or text == "" then return 1 end
+    local plain = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    local max_chars = math.max(8, math.floor((width_px or 300) / (char_px or 5.4)))
+    local lines = 0
+    for segment in (plain .. "\n"):gmatch("([^\n]*)\n") do
+        if segment == "" then
+            lines = lines + 1
+        else
+            local used = 0
+            lines = lines + 1
+            for word in segment:gmatch("%S+") do
+                local wl = #word
+                if used > 0 and used + 1 + wl > max_chars then
+                    lines = lines + 1
+                    used = wl
+                else
+                    used = used > 0 and (used + 1 + wl) or wl
+                end
+                while used > max_chars do
+                    lines = lines + 1
+                    used = used - max_chars
+                end
+            end
+        end
+    end
+    return math.max(1, lines)
+end
+
+local function measure_width(fs, text, char_w)
+    local measured = call(fs, "GetUnboundedStringWidth") or call(fs, "GetStringWidth")
+    if type(measured) == "number" and measured > 0 then return math.ceil(measured) end
+    local clean = type(text) == "string" and text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or ""
+    return math.ceil(#clean * (char_w or 12))
+end
+
+local function measure_wrapped_height(fs, text, width_px, line_h, char_px)
+    local real_h = call(fs, "GetStringHeight")
+    if type(real_h) == "number" and real_h > 0 then
+        return math.ceil(real_h)
+    end
+    local unbounded = call(fs, "GetUnboundedStringWidth") or call(fs, "GetStringWidth")
+    if type(unbounded) == "number" and unbounded > 0 and width_px and width_px > 0 then
+        local plain = type(text) == "string" and text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or ""
+        local px_per_char = unbounded / math.max(1, #plain)
+        return math.max(line_h, wrap_lines(plain, width_px, math.max(1, px_per_char)) * line_h)
+    end
+    return math.max(line_h, wrap_lines(text, width_px, char_px) * line_h)
+end
+
+local function duty_body_height(row)
+    local m = row and row.meta or {}
+    local body = m.body or (row and row.text) or ""
+    return math.max(14, wrap_lines(body, UI.PAGE.W - 132, 5.4) * 14)
+end
+
+local function passport_metrics_card_height(m)
+    local list = (m and m.enchants) or {}
+    if #list == 0 then return 110 end
+    local inner_w = math.floor((UI.PAGE.W - 8) / 2) - 20
+    local ly = 52
+    for i = 1, #list do
+        local line_txt = (list[i].slot or "") .. ": " .. (list[i].name or "")
+        local lh = math.max(14, wrap_lines(line_txt, inner_w, 5.4) * 14)
+        ly = ly + lh + 2
+    end
+    return math.max(110, (ly - 2) + 14)
+end
+
+local function row_height(row)
+    local m = row and row.meta or {}
+    local k = m.kind or "default"
+    if k == "hero" then return (m.status_word and m.status_word ~= "") and 56 or 46 end
+    if k == "controls" then return 34 end
+    if k == "swap_bar" then return 58 end
+    if k == "section" then return 24 end
+    if k == "table_row" then return 30 end
+    if k == "checklist" then return 40 end
+    if k == "person" then return 42 end
+    if k == "timeline" then return 48 end
+    if k == "beat" then return 48 end
+    if k == "bar_row" then return 28 end
+    if k == "matrix_row" then return m.header and 24 or 34 end
+    if k == "bounty_card" then return 108 end
+    if k == "catalog_row" then return 54 end
+    if k == "sim_bar" then return 48 end
+    if k == "sim_cards" then return 92 end
+    if k == "passport_alert" then return 54 end
+    if k == "passport_metrics" then
+        return passport_metrics_card_height(m) + 8
+    end
+    if k == "passport_resist" then return 58 end
+    if k == "duty" then return math.max(74, 28 + duty_body_height(row) + 8 + 16 + 8) end
+    if k == "news_card" then return 68 end
+    if k == "goal_bar" then return 38 end
+    if k == "quiet_link" then return 28 end
+    if k == "empty_row" then return 110 end
+    if k == "notice" then return 44 end
+    return 44
+end
+
+local function set_bar(bar, w, h, ratio, color)
+    if not bar then return end
+    bar:set_size(w, h)
+    bar:set_color(Client.channels(color or C.ok, 1))
+    bar:set_ratio(ratio or 0)
+    call(bar.frame, "Show")
+end
+
+-- Build a pooled multi-purpose row slot inside the hub page viewport.
+local function create_slot(api, parent, width, run_action)
+    local f = Client.create_frame(api, "Frame", nil, parent)
+    call(f, "SetSize", width, 44)
+    local bg = Client.safe_color_texture(f, "BACKGROUND", unpack(C.panel))
+    if bg then call(bg, "SetAllPoints", f) end
+    local div = K.make_line(f, "bottom", 1, C.rule, "ARTWORK")
+    local border = K.add_border(f, unpack(C.stroke))
+
+    local function fs(role, align)
+        local t = K.make_font(api, f, role or "GameFontHighlight", align or "LEFT")
+        call(t, "SetWordWrap", false)
+        return t
+    end
+
+    local base_level = call(f, "GetFrameLevel") or 1
+    local slot
+    slot = {
+        api = api, frame = f, bg = bg, div = div, border = border,
+        _width = width, _base_level = base_level, _clean = false,
+        _d_title = true, _d_body = true, _d_hero = true, _d_status = true,
+        _d_right = true, _d_tag = true, _d_step = true, _d_icons = true,
+        _d_bar = true, _d_btns = true, _d_search = true, _d_cols = true,
+        _d_sub_cols = true, _d_pips = true, _d_att = true, _d_seats = true,
+        _d_cards = true, _d_nodes = true, _d_resist = true, _d_frame = true,
+        title = fs("GameFontNormal", "LEFT"),
+        body = fs("GameFontHighlightSmall", "LEFT"),
+        hero = fs("GameFontNormalLarge", "LEFT"),
+        status_word = fs("GameFontNormalLarge", "LEFT"),
+        right_fs = fs("GameFontHighlightSmall", "RIGHT"),
+        tag = fs("GameFontHighlightSmall", "RIGHT"),
+        step_fs = fs("GameFontNormal", "CENTER"),
+        icon = Client.safe_icon_texture(f, "ARTWORK"),
+        check_icon = K.make_icon(f, "ready", 14),
+        bar = UI.make_bar(api, f, 200, 12),
+        btn1 = make_btn(api, f, 96, 24, "", function()
+            if slot._act1 then run_action(slot._act1) end
+        end),
+        btn2 = make_btn(api, f, 96, 24, "", function()
+            if slot._act2 then run_action(slot._act2) end
+        end),
+        btn3 = make_btn(api, f, 96, 24, "", function()
+            if slot._act3 then run_action(slot._act3) end
+        end),
+        btn4 = make_btn(api, f, 80, 24, "", function()
+            if slot._act4 then run_action(slot._act4) end
+        end),
+        cols = {},
+        sub_cols = {},
+        pips = {},
+        att_segs = {},
+        seats = {},
+        cards = {},
+        nodes = {},
+        resist = {},
+    }
+    slot._btns = {slot.btn1, slot.btn2, slot.btn3, slot.btn4}
+    for _, b in ipairs(slot._btns) do
+        -- Pre-create primary overlay frame and hover underline so slot frame trees stay identical across all pages.
+        if not b.above then
+            b.above = Client.create_frame(api, "Frame", nil, b.button)
+            call(b.above, "SetAllPoints", b.button)
+            call(b.label, "SetParent", b.above)
+        end
+        if not b.hover_line then
+            b.hover_line = K.hover_line(b, C.brand)
+            if b.hover_line then K.set_bg_color(b.hover_line, Client.channels(C.black, 0)) end
+        end
+        local caret = K.make_caret(b.button, 10)
+        if caret then
+            call(caret, "ClearAllPoints")
+            call(caret, "SetPoint", "RIGHT", b.button, "RIGHT", -6, 0)
+            call(caret, "Hide")
+        end
+        b.caret = caret
+        b._dirty = true
+        b._custom_style = true
+    end
+    Client.apply_font(slot.hero, T.type.figure)
+    Client.apply_font(slot.status_word, T.type.figure)
+    call(slot.bar.frame, "SetFrameLevel", base_level + 1)
+    for i = 1, 6 do
+        slot.cols[i] = fs("GameFontHighlight", "LEFT")
+        slot.cols[i]._d_used = true
+        slot.sub_cols[i] = fs("GameFontHighlightSmall", "LEFT")
+        slot.sub_cols[i]._d_used = true
+    end
+    for i = 1, 4 do
+        local p = Client.safe_color_texture(f, "ARTWORK", unpack(C.track))
+        call(p, "SetSize", 6, 6)
+        slot.pips[i] = p
+    end
+    for i = 1, 5 do
+        local sf = Client.create_frame(api, "Frame", nil, f)
+        call(sf, "SetSize", 104, 28)
+        K.make_panel_surface(sf)
+        local sic = K.make_icon(sf, "dps", 14)
+        call(sic, "ClearAllPoints")
+        call(sic, "SetPoint", "LEFT", sf, "LEFT", 6, 0)
+        local slbl = K.make_font(api, sf, "GameFontHighlightSmall", "LEFT")
+        call(slbl, "SetPoint", "LEFT", sf, "LEFT", 24, K.label_drop(slbl))
+        call(slbl, "SetWidth", 74)
+        call(slbl, "SetWordWrap", false)
+        local idx = i
+        local sbtn = make_btn(api, sf, 68, UI.PAGE.ACTION_H, "Join", function()
+            if slot.seats[idx]._act then run_action(slot.seats[idx]._act) end
+        end)
+        call(sbtn.button, "SetPoint", "RIGHT", sf, "RIGHT", -4, 0)
+        slot.seats[i] = {frame = sf, icon = sic, label = slbl, btn = sbtn}
+    end
+    for i = 1, 3 do
+        local cf = Client.create_frame(api, "Frame", nil, f)
+        call(cf, "SetSize", 180, 84)
+        call(cf, "SetFrameLevel", base_level + 1)
+        K.make_panel_surface(cf)
+        local clbl = K.make_font(api, cf, "GameFontHighlightSmall", "LEFT")
+        call(clbl, "SetPoint", "TOPLEFT", cf, "TOPLEFT", 10, -8)
+        call(clbl, "SetWidth", 160)
+        local crank = K.make_font(api, cf, "GameFontNormalLarge", "LEFT")
+        Client.apply_font(crank, T.type.figure)
+        call(crank, "SetPoint", "TOPLEFT", cf, "TOPLEFT", 10, -24)
+        call(crank, "SetWidth", 160)
+        local cdiff = K.make_font(api, cf, "GameFontHighlightSmall", "LEFT")
+        call(cdiff, "SetPoint", "TOPLEFT", cf, "TOPLEFT", 10, -52)
+        call(cdiff, "SetWidth", 160)
+        local ccred = K.make_font(api, cf, "GameFontHighlightSmall", "LEFT")
+        call(ccred, "SetPoint", "TOPLEFT", cf, "TOPLEFT", 10, -68)
+        call(ccred, "SetWidth", 160)
+        local cextra = K.make_font(api, cf, "GameFontHighlightSmall", "LEFT")
+        call(cextra, "SetPoint", "TOPLEFT", cf, "TOPLEFT", 10, -84)
+        call(cextra, "SetWidth", 160)
+        call(cextra, "Hide")
+        local cmore = {}
+        if i == 2 then
+            for mi = 1, 10 do
+                local mfs = K.make_font(api, cf, "GameFontHighlightSmall", "LEFT")
+                call(mfs, "SetWidth", 160)
+                call(mfs, "Hide")
+                cmore[mi] = mfs
+            end
+        end
+        slot.cards[i] = {frame = cf, label = clbl, rank = crank, diff = cdiff, credit = ccred, extra = cextra, more = cmore, _d_layout = true}
+    end
+    -- Parent attendance progress segments to card[1] above its opaque panel background.
+    local att_bar = Client.create_frame(api, "Frame", nil, slot.cards[1].frame)
+    call(att_bar, "SetAllPoints", slot.cards[1].frame)
+    call(att_bar, "SetFrameLevel", (call(slot.cards[1].frame, "GetFrameLevel") or (base_level + 1)) + 2)
+    call(att_bar, "Hide")
+    slot.att_bar = att_bar
+    for i = 1, 6 do
+        local seg = Client.safe_color_texture(att_bar, "ARTWORK", unpack(C.track))
+        call(seg, "SetSize", 38, 6)
+        slot.att_segs[i] = seg
+    end
+    for i = 1, 3 do
+        local nf = Client.create_frame(api, "Frame", nil, f)
+        call(nf, "SetSize", 20, 20)
+        call(nf, "SetFrameLevel", base_level + 4)
+        local nbg = Client.safe_color_texture(nf, "BACKGROUND", unpack(C.control))
+        if nbg then call(nbg, "SetAllPoints", nf) end
+        local nbd = K.add_border(nf, unpack(C.edge))
+        local ntxt = K.make_font(api, nf, "GameFontNormal", "CENTER")
+        call(ntxt, "SetAllPoints", nf)
+        slot.nodes[i] = {frame = nf, bg = nbg, border = nbd, text = ntxt}
+    end
+    for i = 1, 4 do
+        local rf = Client.create_frame(api, "Frame", nil, f)
+        call(rf, "SetSize", 130, 26)
+        local rbg = Client.safe_color_texture(rf, "BACKGROUND", unpack(C.control))
+        if rbg then call(rbg, "SetAllPoints", rf) end
+        local rval = K.make_font(api, rf, "GameFontNormal", "LEFT")
+        call(rval, "SetPoint", "LEFT", rf, "LEFT", 10, K.label_drop(rval))
+        call(rval, "SetWidth", 44)
+        local rlbl = K.make_font(api, rf, "GameFontHighlightSmall", "LEFT")
+        call(rlbl, "SetPoint", "LEFT", rf, "LEFT", 56, K.label_drop(rlbl))
+        call(rlbl, "SetWidth", 68)
+        slot.resist[i] = {frame = rf, val = rval, label = rlbl}
+    end
+
+    -- Search box embedded for controls rows.
+    local sbox = Client.create_search_box(api, f)
+    if sbox then
+        call(sbox, "SetSize", 220, 24)
+        local sbg = Client.safe_color_texture(sbox, "BACKGROUND", unpack(C.dark))
+        if sbg then call(sbg, "SetAllPoints", sbox) end
+        K.add_border(sbox, unpack(C.controlEdge))
+        local shint = K.make_font(api, sbox, "GameFontDisableSmall", "LEFT")
+        call(shint, "SetPoint", "LEFT", sbox, "LEFT", 8, K.label_drop(shint))
+        call(shint, "SetWidth", 204)
+        Client.safe_text_color(shint, unpack(C.mut))
+        call(sbox, "SetScript", "OnTextChanged", function(self)
+            local txt = call(self, "GetText") or ""
+            call(shint, txt == "" and "Show" or "Hide")
+            if slot._on_search and not slot._syncing_search then
+                slot._on_search(txt)
+            end
+        end)
+        call(sbox, "SetScript", "OnEscapePressed", function(self) call(self, "ClearFocus") end)
+        call(sbox, "SetScript", "OnEnterPressed", function(self) call(self, "ClearFocus") end)
+        slot.search = sbox
+        slot.search_hint = shint
+    end
+
+    call(f, "EnableMouse", true)
+    call(f, "SetScript", "OnEnter", function(self)
+        if slot.row then Client.strategy_tooltip(api, self, slot.row.title, slot.row.text) end
+    end)
+    call(f, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
+    call(f, "Hide")
+    return slot
+end
+
+local function reset_fs(fs, font_token, bold, justify_h, color)
+    if not fs then return end
+    fs._d_used = false
+    call(fs, "Hide")
+    call(fs, "ClearAllPoints")
+    Client.apply_font(fs, font_token, bold, true)
+    call(fs, "SetJustifyH", justify_h or "LEFT")
+    call(fs, "SetJustifyV", "MIDDLE")
+    call(fs, "SetWordWrap", false)
+    call(fs, "SetText", "")
+    Client.safe_text_color(fs, unpack(color or C.ink))
+end
+
+local function reset_slot(slot)
+    if slot._clean then return end
+    slot._act1, slot._act2, slot._act3, slot._act4, slot._on_search = nil, nil, nil, nil, nil
+    slot.row = nil
+    if slot.target_active then
+        slot.target_active = nil
+        call(slot.btn1.button, "SetScript", "OnUpdate", nil)
+        if slot.target and not Client.reload_blocked(slot.api) then call(slot.target, "Hide") end
+    end
+    if slot._d_title then slot._d_title = false; reset_fs(slot.title, T.type.section, false, "LEFT", C.ink) end
+    if slot._d_body then slot._d_body = false; reset_fs(slot.body, T.type.small, false, "LEFT", C.dim) end
+    if slot._d_hero then slot._d_hero = false; reset_fs(slot.hero, T.type.figure, false, "LEFT", C.ink) end
+    if slot._d_status then slot._d_status = false; reset_fs(slot.status_word, T.type.figure, false, "LEFT", C.ink) end
+    if slot._d_right then slot._d_right = false; reset_fs(slot.right_fs, T.type.small, false, "RIGHT", C.ink) end
+    if slot._d_tag then slot._d_tag = false; reset_fs(slot.tag, T.type.small, false, "RIGHT", C.ink) end
+    if slot._d_step then slot._d_step = false; reset_fs(slot.step_fs, T.type.section, false, "CENTER", C.mut) end
+    if slot._d_icons then
+        slot._d_icons = false
+        if slot.icon then
+            call(slot.icon, "Hide")
+            call(slot.icon, "ClearAllPoints")
+            call(slot.icon, "SetVertexColor", unpack(C.white))
+        end
+        if slot.check_icon then
+            call(slot.check_icon, "Hide")
+            call(slot.check_icon, "ClearAllPoints")
+            call(slot.check_icon, "SetVertexColor", unpack(C.white))
+        end
+    end
+    if slot._d_bar then
+        slot._d_bar = false
+        if slot.bar and slot.bar.frame then
+            call(slot.bar.frame, "Hide")
+            call(slot.bar.frame, "ClearAllPoints")
+            call(slot.bar.frame, "SetFrameLevel", slot._base_level + 1)
+            slot.bar:set_ratio(0)
+        end
+    end
+    if slot._d_btns then
+        slot._d_btns = false
+        for i = 1, #slot._btns do
+            local b = slot._btns[i]
+            if b._dirty then
+                b._dirty = false
+                call(b.button, "Hide")
+                call(b.button, "Enable")
+                call(b.button, "SetAlpha", 1)
+                if b._custom_style then
+                    b._custom_style = false
+                    K.style_choice_button(b, "main", false)
+                    K.set_border_color(b.glow, Client.channels(C.mut, 1))
+                    K.set_bg_color(b.hover, Client.channels(C.white, T.alpha.hover))
+                    if b.hover_line then K.set_bg_color(b.hover_line, Client.channels(C.black, 0)) end
+                    call(b.button, "SetScript", "OnEnter", nil)
+                    call(b.button, "SetScript", "OnLeave", nil)
+                end
+                call(b.label, "ClearAllPoints")
+                call(b.label, "SetPoint", "CENTER", b.button, "CENTER", 0, K.label_drop(b.label, true))
+                call(b.label, "SetWidth", 88)
+                call(b.label, "SetJustifyH", "CENTER")
+                call(b.label, "SetJustifyV", "MIDDLE")
+                call(b.label, "SetWordWrap", false)
+                if b.caret then call(b.caret, "Hide") end
+            end
+        end
+    end
+    if slot._d_search then
+        slot._d_search = false
+        if slot.search then
+            call(slot.search, "Hide")
+            call(slot.search, "ClearAllPoints")
+        end
+    end
+    if slot._d_cols then
+        slot._d_cols = false
+        for i = 1, #slot.cols do
+            if slot.cols[i]._d_used then reset_fs(slot.cols[i], T.type.body, false, "LEFT", C.ink) end
+        end
+    end
+    if slot._d_sub_cols then
+        slot._d_sub_cols = false
+        for i = 1, #slot.sub_cols do
+            if slot.sub_cols[i]._d_used then reset_fs(slot.sub_cols[i], T.type.small, false, "LEFT", C.mut) end
+        end
+    end
+    if slot._d_pips then
+        slot._d_pips = false
+        for i = 1, #slot.pips do
+            local p = slot.pips[i]
+            call(p, "Hide")
+            call(p, "ClearAllPoints")
+            K.set_bg_color(p, unpack(C.track))
+        end
+    end
+    if slot._d_att then
+        slot._d_att = false
+        if slot.att_bar then call(slot.att_bar, "Hide") end
+        for i = 1, #slot.att_segs do
+            local seg = slot.att_segs[i]
+            call(seg, "Hide")
+            call(seg, "ClearAllPoints")
+            K.set_bg_color(seg, unpack(C.track))
+        end
+    end
+    if slot._d_seats then
+        slot._d_seats = false
+        for i = 1, #slot.seats do
+            local s = slot.seats[i]
+            s._act = nil
+            call(s.frame, "Hide")
+            call(s.frame, "ClearAllPoints")
+            call(s.btn.button, "Enable")
+            call(s.btn.button, "SetAlpha", 1)
+        end
+    end
+    if slot._d_cards then
+        slot._d_cards = false
+        for i = 1, #slot.cards do
+            local c = slot.cards[i]
+            call(c.frame, "Hide")
+            call(c.frame, "ClearAllPoints")
+            call(c.frame, "SetSize", 180, 84)
+            call(c.frame, "SetFrameLevel", slot._base_level + 1)
+            if c._d_layout then
+                c._d_layout = false
+                reset_fs(c.label, T.type.small, false, "LEFT", C.mut)
+                call(c.label, "SetPoint", "TOPLEFT", c.frame, "TOPLEFT", 10, -8)
+                call(c.label, "SetWidth", 160)
+                call(c.label, "Show")
+                reset_fs(c.rank, T.type.figure, false, "LEFT", C.ink)
+                call(c.rank, "SetPoint", "TOPLEFT", c.frame, "TOPLEFT", 10, -24)
+                call(c.rank, "SetWidth", 160)
+                call(c.rank, "Show")
+                reset_fs(c.diff, T.type.small, false, "LEFT", C.dim)
+                call(c.diff, "SetPoint", "TOPLEFT", c.frame, "TOPLEFT", 10, -52)
+                call(c.diff, "SetWidth", 160)
+                call(c.diff, "Show")
+                reset_fs(c.credit, T.type.small, false, "LEFT", C.ink)
+                call(c.credit, "SetPoint", "TOPLEFT", c.frame, "TOPLEFT", 10, -68)
+                call(c.credit, "SetWidth", 160)
+                call(c.credit, "Show")
+                reset_fs(c.extra, T.type.small, false, "LEFT", C.dim)
+                call(c.extra, "SetPoint", "TOPLEFT", c.frame, "TOPLEFT", 10, -84)
+                call(c.extra, "SetWidth", 160)
+                for mi = 1, #(c.more or {}) do
+                    reset_fs(c.more[mi], T.type.small, false, "LEFT", C.dim)
+                    call(c.more[mi], "SetWidth", 160)
+                end
+            end
+        end
+    end
+    if slot._d_nodes then
+        slot._d_nodes = false
+        for i = 1, #slot.nodes do
+            local n = slot.nodes[i]
+            call(n.frame, "Hide")
+            call(n.frame, "ClearAllPoints")
+            call(n.frame, "SetFrameLevel", slot._base_level + 4)
+        end
+    end
+    if slot._d_resist then
+        slot._d_resist = false
+        for i = 1, #slot.resist do
+            local r = slot.resist[i]
+            call(r.frame, "Hide")
+            call(r.frame, "ClearAllPoints")
+        end
+    end
+    if slot._d_frame then
+        slot._d_frame = false
+        call(slot.frame, "SetSize", slot._width, 44)
+        call(slot.frame, "SetAlpha", 1)
+        call(slot.frame, "SetFrameLevel", slot._base_level)
+        K.set_bg_color(slot.bg, unpack(C.panel))
+        K.set_border_color(slot.border, Client.channels(C.black, 0))
+        call(slot.div, "Show")
+    end
+    slot._clean = true
+end
+
+local function paint_slot(api, slot, row, width, desk_render)
+    reset_slot(slot)
+    slot._clean = false
+    slot._d_frame = true
+    slot.row = row
+    local m = row.meta or {}
+    local k = m.kind or "default"
+    local h = row_height(row)
+    call(slot.frame, "SetSize", width, h)
+
+    local function place(widget, x, y, w)
+        widget._d_used = true
+        if widget == slot.title then slot._d_title = true
+        elseif widget == slot.body then slot._d_body = true
+        elseif widget == slot.hero then slot._d_hero = true
+        elseif widget == slot.status_word then slot._d_status = true
+        elseif widget == slot.right_fs then slot._d_right = true
+        elseif widget == slot.tag then slot._d_tag = true
+        elseif widget == slot.step_fs then slot._d_step = true
+        else
+            for ci = 1, 6 do
+                if widget == slot.cols[ci] then slot._d_cols = true; break
+                elseif widget == slot.sub_cols[ci] then slot._d_sub_cols = true; break end
+            end
+        end
+        call(widget, "ClearAllPoints")
+        call(widget, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", x, -y)
+        if w then call(widget, "SetWidth", w) end
+        call(widget, "Show")
+    end
+    local function place_btn(btn, x, y, w, caption, act, primary, disabled)
+        slot._d_btns = true
+        btn._dirty = true
+        if primary then btn._custom_style = true end
+        call(btn.button, "ClearAllPoints")
+        call(btn.button, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", x, -y)
+        call(btn.button, "SetSize", w, 24)
+        call(btn.label, "SetWidth", math.max(16, w - 8))
+        call(btn.label, "SetText", caption or "")
+        style_btn(btn, primary, disabled)
+        call(btn.button, "Show")
+        return act
+    end
+    local function place_dropdown(btn, x, y, w, caption, act)
+        place_btn(btn, x, y, w, caption or "", act, false, false)
+        call(btn.label, "ClearAllPoints")
+        call(btn.label, "SetPoint", "LEFT", btn.button, "LEFT", 8, K.label_drop(btn.label, true))
+        call(btn.label, "SetWidth", math.max(24, w - 24))
+        call(btn.label, "SetJustifyH", "LEFT")
+        if btn.caret then
+            K.set_caret(btn.caret, false)
+            K.set_caret_color(btn.caret, Client.channels(C.mut))
+            call(btn.caret, "Show")
+        end
+        return act
+    end
+
+    if k == "hero" then
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        local right_w = 12
+        if m.bar_pct ~= nil then right_w = 180
+        elseif m.toggles then
+            right_w = 16
+            for i = 1, #m.toggles do
+                right_w = right_w + math.max(54, #m.toggles[i].label * 7 + 16) + 4
+            end
+        elseif m.dropdown then right_w = 132
+        elseif m.tag then right_w = 156
+        elseif m.right_text then right_w = 176 end
+        local fig_txt = m.figure or ""
+        local has_status = m.status_word and m.status_word ~= ""
+        call(slot.hero, "SetWidth", width - right_w - 24)
+        call(slot.hero, "SetText", fig_txt)
+        local fig_w = math.min(width - right_w - (has_status and 96 or 24), math.max(1, measure_width(slot.hero, fig_txt, 13)))
+        place(slot.hero, 12, has_status and 9 or 12, fig_w + 4)
+        Client.safe_text_color(slot.hero, unpack(C.ink))
+        local fx = 12 + fig_w + 12
+        if has_status then
+            call(slot.status_word, "SetWidth", 120)
+            call(slot.status_word, "SetText", m.status_word)
+            local sw_w = math.min(120, math.max(28, measure_width(slot.status_word, m.status_word, 13)))
+            place(slot.status_word, fx, 9, sw_w + 4)
+            Client.safe_text_color(slot.status_word, unpack(tone_color(m.status_tone)))
+            place(slot.body, 12, 37, math.max(120, width - right_w - 20))
+        else
+            place(slot.body, fx, 20, math.max(60, width - fx - right_w))
+        end
+        call(slot.body, "SetText", m.label or "")
+        Client.safe_text_color(slot.body, unpack(C.mut))
+        if m.bar_pct ~= nil then
+            slot._d_bar = true
+            call(slot.bar.frame, "ClearAllPoints")
+            call(slot.bar.frame, "SetPoint", "RIGHT", slot.frame, "RIGHT", -12, 0)
+            set_bar(slot.bar, 160, 8, m.bar_pct / 100, tone_color(m.bar_tone or "ok"))
+        elseif m.toggles then
+            slot._d_btns = true
+            local rx = width - 12
+            local btns = {slot.btn1, slot.btn2, slot.btn3}
+            for i = #m.toggles, 1, -1 do
+                local t = m.toggles[i]
+                local b = btns[i]
+                if b then
+                    b._dirty = true
+                    b._custom_style = true
+                    local bw = math.max(54, #t.label * 7 + 16)
+                    rx = rx - bw
+                    call(b.button, "ClearAllPoints")
+                    call(b.button, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", rx, -11)
+                    call(b.button, "SetSize", bw, 24)
+                    call(b.label, "SetWidth", math.max(16, bw - 8))
+                    call(b.label, "SetText", t.label)
+                    K.style_choice_button(b, "main", t.active)
+                    call(b.button, "Show")
+                    if i == 1 then slot._act1 = t.action
+                    elseif i == 2 then slot._act2 = t.action
+                    else slot._act3 = t.action end
+                    rx = rx - 4
+                end
+            end
+        elseif m.dropdown then
+            local bw = 112
+            slot._act1 = place_dropdown(slot.btn1, width - bw - 12, has_status and 16 or 11, bw, m.dropdown.label, function()
+                UI.menu(api):toggle(slot.btn1.button, m.dropdown.items(), 180)
+            end)
+        elseif m.tag then
+            place(slot.tag, width - 152, 18, 140)
+            call(slot.tag, "SetText", m.tag)
+            Client.safe_text_color(slot.tag, unpack(tone_color(m.tag_tone)))
+        elseif m.right_text then
+            place(slot.right_fs, width - 172, 18, 160)
+            call(slot.right_fs, "SetText", m.right_text)
+            Client.safe_text_color(slot.right_fs, unpack(C.ink))
+        end
+
+    elseif k == "controls" then
+        K.set_bg_color(slot.bg, unpack(C.base))
+        call(slot.div, "Hide")
+        local x = 0
+        if m.search and slot.search then
+            slot._d_search = true
+            local sw = (m.filters or m.dropdown or m.button) and 204 or width
+            call(slot.search, "ClearAllPoints")
+            call(slot.search, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", x, -4)
+            call(slot.search, "SetSize", sw, 24)
+            call(slot.search_hint, "SetText", m.search.placeholder or "Search")
+            slot._syncing_search = true
+            if (call(slot.search, "GetText") or "") ~= (m.search.value or "") then
+                call(slot.search, "SetText", m.search.value or "")
+            end
+            slot._syncing_search = nil
+            call(slot.search_hint, (m.search.value or "") == "" and "Show" or "Hide")
+            slot._on_search = function(txt)
+                m.search.on_change(txt)
+                desk_render()
+            end
+            call(slot.search, "Show")
+            x = x + sw + 8
+        end
+        if m.filters then
+            slot._d_btns = true
+            local btns = {slot.btn1, slot.btn2, slot.btn3}
+            for i, fspec in ipairs(m.filters) do
+                local b = btns[i]
+                if b then
+                    b._dirty = true
+                    b._custom_style = true
+                    local bw = math.max(44, #fspec.label * 7 + 16)
+                    call(b.button, "ClearAllPoints")
+                    call(b.button, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", x, -4)
+                    call(b.button, "SetSize", bw, 24)
+                    call(b.label, "SetWidth", math.max(16, bw - 8))
+                    call(b.label, "SetText", fspec.label)
+                    K.style_choice_button(b, "main", fspec.active)
+                    call(b.button, "Show")
+                    if i == 1 then slot._act1 = fspec.action
+                    elseif i == 2 then slot._act2 = fspec.action
+                    else slot._act3 = fspec.action end
+                    x = x + bw + 4
+                end
+            end
+        end
+        if m.dropdown then
+            local bw = math.max(96, width - x)
+            slot._act4 = place_dropdown(slot.btn4, width - bw, 4, bw, m.dropdown.label, function()
+                UI.menu(api):toggle(slot.btn4.button, m.dropdown.items(), 160)
+            end)
+        elseif m.button then
+            local bw = 104
+            slot._act1 = place_btn(slot.btn1, width - bw, 4, bw, m.button.label, m.button.action, m.button.primary, false)
+        end
+
+    elseif k == "swap_bar" then
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        place(slot.title, 12, 11, width - 24)
+        call(slot.title, "SetText", "Swap a player")
+        Client.safe_text_color(slot.title, unpack(C.ink))
+        place(slot.cols[1], 12, 36, 28)
+        call(slot.cols[1], "SetText", "Out")
+        Client.safe_text_color(slot.cols[1], unpack(C.mut))
+        slot._act1 = place_dropdown(slot.btn1, 40, 28, 152, m.out_label, function()
+            UI.menu(api):toggle(slot.btn1.button, m.out_items(), 170)
+        end)
+        place(slot.cols[2], 202, 36, 20)
+        call(slot.cols[2], "SetText", "In")
+        Client.safe_text_color(slot.cols[2], unpack(C.mut))
+        slot._act2 = place_dropdown(slot.btn2, 224, 28, 152, m.in_label, function()
+            UI.menu(api):toggle(slot.btn2.button, m.in_items(), 170)
+        end)
+        slot._act3 = place_btn(slot.btn3, width - 108, 28, 96, "Swap", row.action, m.can_swap, not m.can_swap)
+
+    elseif k == "section" then
+        K.set_bg_color(slot.bg, unpack(C.head))
+        if m.cols and #m.cols > 0 then
+            for i, col in ipairs(m.cols) do
+                local fs = slot.cols[i]
+                if fs then
+                    place(fs, col.x, 7, col.w)
+                    call(fs, "SetJustifyH", col.align or "LEFT")
+                    Client.apply_font(fs, T.type.small, false, true)
+                    call(fs, "SetText", col.text or "")
+                    Client.safe_text_color(fs, unpack(C.mut))
+                end
+            end
+        else
+            place(slot.title, 8, 7, width - 16)
+            Client.apply_font(slot.title, T.type.small, false, true)
+            call(slot.title, "SetText", row.title or "")
+            Client.safe_text_color(slot.title, unpack(C.mut))
+        end
+
+    elseif k == "table_row" then
+        if m.item_id or m.price then
+            slot._d_icons = true
+            call(slot.icon, "ClearAllPoints")
+            call(slot.icon, "SetPoint", "LEFT", slot.frame, "LEFT", 6, 0)
+            call(slot.icon, "SetSize", 18, 18)
+            set_item_icon(api, slot.icon, m.item_id, "loot", m.p_name)
+            call(slot.icon, "Show")
+        end
+        if m.price then
+            local have = m.p_have or 0
+            local better = m.p_better == true
+            local fs1 = slot.cols[1]
+            if fs1 then
+                place(fs1, PRICE_X[1], 10, PRICE_W[1])
+                call(fs1, "SetJustifyH", "LEFT")
+                Client.apply_font(fs1, T.type.body, false, true)
+                call(fs1, "SetText", m.p_name or "")
+                Client.safe_text_color(fs1, unpack(m.quality and K.quality_color(m.quality) or C.ink))
+            end
+            local fs2 = slot.cols[2]
+            if fs2 then
+                place(fs2, PRICE_X[2], 10, PRICE_W[2])
+                call(fs2, "SetJustifyH", "RIGHT")
+                Client.apply_font(fs2, T.type.body, have > 0, true)
+                call(fs2, "SetText", tostring(have))
+                Client.safe_text_color(fs2, unpack(have > 0 and C.ok or C.mut))
+            end
+            local fs3 = slot.cols[3]
+            local buy_win = (m.p_has_buy ~= false) and not better
+            local craft_win = better or (m.p_has_craft == true and m.p_has_buy == false)
+            if fs3 then
+                place(fs3, PRICE_X[3], 10, PRICE_W[3])
+                call(fs3, "SetJustifyH", "RIGHT")
+                Client.apply_font(fs3, T.type.body, buy_win, true)
+                call(fs3, "SetText", m.p_buy or "")
+                Client.safe_text_color(fs3, unpack(buy_win and C.ink or C.dim))
+            end
+            local fs4 = slot.cols[4]
+            if fs4 then
+                place(fs4, PRICE_X[4], 10, PRICE_W[4])
+                call(fs4, "SetJustifyH", "RIGHT")
+                Client.apply_font(fs4, T.type.body, craft_win, true)
+                call(fs4, "SetText", m.p_craft or "")
+                Client.safe_text_color(fs4, unpack(craft_win and C.ink or C.dim))
+            end
+            local fs5 = slot.cols[5]
+            if fs5 then
+                place(fs5, PRICE_X[5], 10, PRICE_W[5])
+                call(fs5, "SetJustifyH", "RIGHT")
+                Client.apply_font(fs5, T.type.body, false, true)
+                call(fs5, "SetText", m.p_trend or "")
+                Client.safe_text_color(fs5, unpack(m.p_warn and C.warn or C.dim))
+            end
+            local fs6 = slot.cols[6]
+            if fs6 then
+                place(fs6, PRICE_X[6], 10, PRICE_W[6])
+                call(fs6, "SetJustifyH", "RIGHT")
+                Client.apply_font(fs6, T.type.body, better, true)
+                call(fs6, "SetText", m.p_verdict or "")
+                Client.safe_text_color(fs6, unpack(better and C.ok or C.dim))
+            end
+        elseif m.cols then
+            for i = 1, #m.cols do
+                local col = m.cols[i]
+                local fs = slot.cols[i]
+                if fs then
+                    place(fs, col.x, 10, col.w)
+                    call(fs, "SetJustifyH", col.align or "LEFT")
+                    Client.apply_font(fs, T.type.body, col.bold, true)
+                    call(fs, "SetText", col.text or "")
+                    local clr = col.quality and K.quality_color(col.quality) or tone_color(col.tone)
+                    Client.safe_text_color(fs, unpack(clr))
+                end
+            end
+        end
+
+    elseif k == "checklist" then
+        local left_x = m.indent and 24 or 10
+        if m.done then
+            slot._d_icons = true
+            call(slot.check_icon, "ClearAllPoints")
+            call(slot.check_icon, "SetPoint", "LEFT", slot.frame, "LEFT", left_x, 0)
+            call(slot.check_icon, "SetVertexColor", unpack(C.ok))
+            call(slot.check_icon, "Show")
+            left_x = left_x + 22
+        elseif m.step then
+            place(slot.step_fs, left_x, 14, 16)
+            call(slot.step_fs, "SetText", tostring(m.step))
+            Client.safe_text_color(slot.step_fs, unpack(C.mut))
+            left_x = left_x + 22
+        elseif m.item_id then
+            slot._d_icons = true
+            call(slot.icon, "ClearAllPoints")
+            call(slot.icon, "SetPoint", "LEFT", slot.frame, "LEFT", left_x, 0)
+            call(slot.icon, "SetSize", 22, 22)
+            set_item_icon(api, slot.icon, m.item_id)
+            call(slot.icon, "Show")
+            left_x = left_x + 28
+        end
+        local rx = width - 10
+        if row.action and row.caption then
+            local bw = math.max(72, #row.caption * 7 + 16)
+            rx = rx - bw
+            slot._act1 = place_btn(slot.btn1, rx, 8, bw, row.caption, row.action, m.primary and not m.action_left, false)
+            rx = rx - 6
+        end
+        if m.action_left and m.action_left.action then
+            local bw = math.max(50, #(m.action_left.caption or "") * 7 + 16)
+            rx = rx - bw
+            slot._act2 = place_btn(slot.btn2, rx, 8, bw, m.action_left.caption, m.action_left.action, m.action_left.primary, false)
+            rx = rx - 6
+        end
+        if m.tag then
+            local tw = 90
+            rx = rx - tw
+            place(slot.tag, rx, 15, tw)
+            call(slot.tag, "SetText", m.tag)
+            Client.safe_text_color(slot.tag, unpack(tone_color(m.tag_tone)))
+            rx = rx - 6
+        end
+        local text_w = math.max(120, rx - left_x)
+        place(slot.title, left_x, 7, text_w)
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetText", row.title or "")
+        Client.safe_text_color(slot.title, unpack(m.quality and K.quality_color(m.quality) or C.ink))
+        place(slot.body, left_x, 23, text_w)
+        call(slot.body, "SetText", row.text or "")
+        Client.safe_text_color(slot.body, unpack(C.dim))
+
+    elseif k == "person" then
+        if m.highlight_own then K.set_bg_color(slot.bg, unpack(C.sel)) end
+        local rx = width - 10
+        if m.action2 and m.action2.action then
+            local bw = 82
+            rx = rx - bw
+            slot._act2 = place_btn(slot.btn2, rx, 9, bw, m.action2.caption, m.action2.action, false, false)
+            rx = rx - 6
+        end
+        if row.action and row.caption then
+            local bw = 86
+            rx = rx - bw
+            slot._act1 = place_btn(slot.btn1, rx, 9, bw, row.caption, row.action, m.primary, false)
+            local secure = row.target and target_button(api, slot, slot.btn1.button, row.target)
+            if secure then call(slot.btn1.label, "SetText", "Target") end
+            rx = rx - 8
+        end
+        if m.pips ~= nil then
+            slot._d_pips = true
+            local px = 236
+            for i = 1, 4 do
+                local p = slot.pips[i]
+                call(p, "ClearAllPoints")
+                call(p, "SetPoint", "LEFT", slot.frame, "LEFT", px + (i - 1) * 9, 0)
+                K.set_bg_color(p, unpack(i <= m.pips and C.brand or C.track))
+                call(p, "Show")
+            end
+            place(slot.cols[1], px + 40, 16, 74)
+            call(slot.cols[1], "SetText", m.pips_text or "")
+            Client.safe_text_color(slot.cols[1], unpack(m.offline and C.mut or C.dim))
+        end
+        local name_w = m.pips ~= nil and 216 or math.max(140, rx - 16)
+        place(slot.title, 10, 8, name_w)
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetText", row.title or "")
+        local name_clr = m.class and K.class_color(m.class) or (m.offline and C.dim or C.ink)
+        Client.safe_text_color(slot.title, unpack(name_clr))
+        place(slot.body, 10, 24, name_w)
+        call(slot.body, "SetText", m.sub or row.text or "")
+        Client.safe_text_color(slot.body, unpack(m.offline and C.mut or C.dim))
+
+    elseif k == "timeline" then
+        slot._d_bar = true
+        slot._d_nodes = true
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        call(slot.bar.frame, "ClearAllPoints")
+        call(slot.bar.frame, "SetFrameLevel", slot._base_level + 1)
+        call(slot.bar.frame, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", 16, -16)
+        set_bar(slot.bar, width - 32, 4, 1, C.track)
+        for i, b in ipairs(m.beats or {}) do
+            local n = slot.nodes[i]
+            if n then
+                local nx = 16 + math.floor((width - 52) * (b.pct or 50) / 100)
+                call(n.frame, "ClearAllPoints")
+                call(n.frame, "SetFrameLevel", slot._base_level + 4)
+                call(n.frame, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", nx, -8)
+                K.set_bg_color(n.bg, unpack(b.is_death and C.fail or C.control))
+                K.set_border_color(n.border, unpack(b.is_death and C.stroke or C.edge))
+                call(n.text, "SetText", tostring(b.num))
+                Client.safe_text_color(n.text, unpack(b.is_death and C.base or C.ink))
+                call(n.frame, "Show")
+            end
+        end
+        place(slot.body, 16, 32, 80)
+        call(slot.body, "SetText", m.start_lbl or "")
+        Client.safe_text_color(slot.body, unpack(C.mut))
+        place(slot.right_fs, width - 96, 32, 80)
+        call(slot.right_fs, "SetText", m.end_lbl or "")
+        Client.safe_text_color(slot.right_fs, unpack(C.mut))
+
+    elseif k == "beat" then
+        place(slot.step_fs, 8, 14, 18)
+        call(slot.step_fs, "SetText", tostring(m.num or ""))
+        Client.safe_text_color(slot.step_fs, unpack(m.is_death and C.fail or C.mut))
+        place(slot.cols[1], 30, 14, 42)
+        call(slot.cols[1], "SetJustifyH", "RIGHT")
+        call(slot.cols[1], "SetText", m.time or "")
+        Client.safe_text_color(slot.cols[1], unpack(C.dim))
+        place(slot.title, 82, 8, width - 94)
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetText", m.headline or row.title or "")
+        Client.safe_text_color(slot.title, unpack(m.is_death and C.fail or C.ink))
+        place(slot.body, 82, 26, width - 94)
+        call(slot.body, "SetText", m.detail or row.text or "")
+        Client.safe_text_color(slot.body, unpack(C.dim))
+
+    elseif k == "bar_row" then
+        local bx = 12
+        if m.time then
+            place(slot.cols[1], bx, 9, 38)
+            call(slot.cols[1], "SetJustifyH", "RIGHT")
+            call(slot.cols[1], "SetText", m.time)
+            Client.safe_text_color(slot.cols[1], unpack(C.dim))
+            bx = bx + 46
+        end
+        place(slot.cols[2], bx, 9, 124)
+        call(slot.cols[2], "SetJustifyH", "LEFT")
+        call(slot.cols[2], "SetText", m.label or "")
+        Client.safe_text_color(slot.cols[2], unpack(C.ink))
+        bx = bx + 130
+        local bar_w = width - bx - 66
+        slot._d_bar = true
+        call(slot.bar.frame, "ClearAllPoints")
+        call(slot.bar.frame, "SetPoint", "LEFT", slot.frame, "LEFT", bx, 0)
+        set_bar(slot.bar, math.max(60, bar_w), 10, (m.pct or 0) / 100, tone_color(m.bar_tone or "mut"))
+        place(slot.right_fs, width - 60, 9, 48)
+        Client.apply_font(slot.right_fs, T.type.section, false, true)
+        call(slot.right_fs, "SetText", m.right_text or "")
+        Client.safe_text_color(slot.right_fs, unpack(C.ink))
+
+    elseif k == "matrix_row" then
+        if m.header then K.set_bg_color(slot.bg, unpack(C.head)) end
+        local lx = 10
+        if m.role_icon then
+            slot._d_icons = true
+            call(slot.icon, "ClearAllPoints")
+            call(slot.icon, "SetPoint", "LEFT", slot.frame, "LEFT", lx, 0)
+            call(slot.icon, "SetSize", 14, 14)
+            call(slot.icon, "SetTexture", K.MEDIA .. m.role_icon)
+            call(slot.icon, "SetVertexColor", unpack(m.role_icon == "tank" and C.info or m.role_icon == "healer" and C.ok or C.fail))
+            call(slot.icon, "Show")
+            lx = lx + 18
+        end
+        place(slot.title, lx, m.header and 7 or 12, 146 - lx)
+        Client.apply_font(slot.title, m.header and T.type.small or T.type.body, m.bold, true)
+        call(slot.title, "SetText", m.label or "")
+        Client.safe_text_color(slot.title, unpack(m.header and C.mut or C.ink))
+        local col_w = math.floor((width - 154) / 3)
+        for i = 1, 3 do
+            local c = m.cols and m.cols[i]
+            if c then
+                local cx = 152 + (i - 1) * col_w
+                local fs = slot.cols[i]
+                place(fs, cx, m.header and 7 or (c.sub and 5 or 12), col_w - 6)
+                Client.apply_font(fs, m.header and T.type.small or T.type.body, false, true)
+                call(fs, "SetText", c.text or "")
+                Client.safe_text_color(fs, unpack(m.header and C.mut or tone_color(c.tone)))
+                if c.sub then
+                    local sub = slot.sub_cols[i]
+                    place(sub, cx, 20, col_w - 6)
+                    call(sub, "SetText", c.sub)
+                    Client.safe_text_color(sub, unpack(C.mut))
+                end
+            end
+        end
+
+    elseif k == "bounty_card" then
+        slot._d_seats = true
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        place(slot.title, 12, 8, 260)
+        Client.apply_font(slot.title, T.type.title, false, true)
+        call(slot.title, "SetText", m.run_title or row.title or "")
+        Client.safe_text_color(slot.title, unpack(C.ink))
+        local goal_txt = m.goal or ""
+        place(slot.body, 276, 12, 200)
+        call(slot.body, "SetText", goal_txt)
+        if measure_width(slot.body, goal_txt, 5.2) * 1.07 > 200 then
+            local parts = type(m.goals) == "table" and #m.goals > 0 and m.goals or nil
+            if not parts then
+                parts = {}
+                for part in (goal_txt .. ", "):gmatch("(.-), ") do parts[#parts + 1] = part end
+            end
+            if #parts > 1 then
+                goal_txt = tostring(parts[1]) .. " +" .. tostring(#parts - 1)
+                call(slot.body, "SetText", goal_txt)
+            end
+        end
+        Client.safe_text_color(slot.body, unpack(C.dim))
+        place(slot.right_fs, width - 72, 12, 60)
+        call(slot.right_fs, "SetText", m.count_text or "")
+        Client.safe_text_color(slot.right_fs, unpack(C.mut))
+        for i = 1, 5 do
+            local spec = m.seats and m.seats[i]
+            local s = slot.seats[i]
+            if spec and s then
+                call(s.frame, "ClearAllPoints")
+                call(s.frame, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", 12 + (i - 1) * 108, -34)
+                call(s.icon, "SetTexture", K.MEDIA .. (spec.role or "dps"))
+                call(s.icon, "SetVertexColor", unpack(spec.role == "tank" and C.info or spec.role == "healer" and C.ok or C.fail))
+                if spec.name then
+                    call(s.label, "SetText", spec.name)
+                    Client.safe_text_color(s.label, unpack(spec.online and C.ink or C.mut))
+                    call(s.label, "Show")
+                    call(s.btn.button, "Hide")
+                    s._act = nil
+                elseif spec.join_action then
+                    call(s.label, "Hide")
+                    call(s.btn.label, "SetText", spec.join_caption or "Join")
+                    style_btn(s.btn, false, false)
+                    s._act = spec.join_action
+                    call(s.btn.button, "Show")
+                else
+                    call(s.label, "SetText", "Open")
+                    Client.safe_text_color(s.label, unpack(C.mut))
+                    call(s.label, "Show")
+                    call(s.btn.button, "Hide")
+                    s._act = nil
+                end
+                call(s.frame, "Show")
+            end
+        end
+        place(slot.cols[1], 12, 76, width - 240)
+        call(slot.cols[1], "SetText", m.foot or "")
+        Client.safe_text_color(slot.cols[1], unpack(C.dim))
+        local rx = width - 12
+        if row.action and row.caption then
+            rx = rx - 104
+            slot._act1 = place_btn(slot.btn1, rx, 72, 104, row.caption, row.action, m.primary, false)
+            rx = rx - 8
+        end
+        if m.action2 and m.action2.action then
+            rx = rx - 104
+            slot._act2 = place_btn(slot.btn2, rx, 72, 104, m.action2.caption, m.action2.action, false, false)
+        end
+
+    elseif k == "catalog_row" then
+        slot._d_icons = true
+        call(slot.icon, "ClearAllPoints")
+        call(slot.icon, "SetPoint", "LEFT", slot.frame, "LEFT", 10, 0)
+        call(slot.icon, "SetSize", 36, 36)
+        set_item_icon(api, slot.icon, m.item_id)
+        call(slot.icon, "Show")
+        local avail = width - 66
+        local lore_txt = m.lore or ""
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetText", row.title or "")
+        Client.safe_text_color(slot.title, unpack(K.quality_color(m.quality)))
+        if lore_txt == "" then
+            place(slot.title, 56, 13, avail)
+        else
+            call(slot.right_fs, "SetText", lore_txt)
+            local gap = 8
+            local title_need = math.ceil(measure_width(slot.title, row.title or "", 6.2) * 1.07) + 2
+            local lore_need = math.ceil(measure_width(slot.right_fs, lore_txt, 5.6) * 1.07) + 2
+            local min_title = math.min(avail - gap - 120, math.max(180, math.min(274, title_need)))
+            local right_w = math.max(120, math.min(avail - gap - min_title, lore_need))
+            local title_w = avail - gap - right_w
+            place(slot.title, 56, 13, title_w)
+            place(slot.right_fs, width - 10 - right_w, 13, right_w)
+            Client.safe_text_color(slot.right_fs, unpack(tone_color(m.lore_tone)))
+        end
+        local sub_txt = m.subtitle or ""
+        local worn_txt = m.worn or ""
+        local function compact_csv(text)
+            local first, rest = text:match("^([^,]+),%s*(.+)$")
+            if not first then return nil end
+            local count = 1
+            for _ in rest:gmatch(",") do count = count + 1 end
+            return first .. " +" .. tostring(count)
+        end
+        local function fits_body(text, limit)
+            call(slot.body, "SetText", text)
+            return measure_width(slot.body, text, 5.2) * 1.07 <= limit
+        end
+        local function compact_subtitle(limit)
+            if fits_body(sub_txt, limit) then return end
+            if type(m.specs_list) == "table" and #m.specs_list > 1 then
+                local specs_short = tostring(m.specs_list[1]) .. " +" .. tostring(#m.specs_list - 1)
+                local prefix = m.sub_prefix or ""
+                local candidate = prefix ~= "" and (prefix .. " · " .. specs_short) or specs_short
+                sub_txt = candidate
+                if fits_body(sub_txt, limit) then return end
+            end
+            if type(m.source) == "string" and m.source:find(",", 1, true) then
+                local short_src = compact_csv(m.source)
+                if short_src then
+                    sub_txt = sub_txt:gsub(m.source:gsub("(%W)", "%%%1"), short_src, 1)
+                    if fits_body(sub_txt, limit) then return end
+                end
+            end
+            local csv_short = compact_csv(sub_txt)
+            if csv_short then
+                sub_txt = csv_short
+                call(slot.body, "SetText", sub_txt)
+            end
+        end
+        Client.safe_text_color(slot.body, unpack(C.dim))
+        if worn_txt == "" then
+            compact_subtitle(avail)
+            place(slot.body, 56, 32, avail)
+        else
+            local gap = 8
+            local function compute_split()
+                call(slot.body, "SetText", sub_txt)
+                call(slot.tag, "SetText", worn_txt)
+                local sub_need = math.ceil(measure_width(slot.body, sub_txt, 5.2) * 1.07) + 2
+                local worn_need = math.ceil(measure_width(slot.tag, worn_txt, 5.2) * 1.07) + 2
+                local min_sub = math.min(avail - gap - 120, math.max(180, math.min(272, sub_need)))
+                local tag_w = math.max(120, math.min(avail - gap - min_sub, worn_need))
+                return avail - gap - tag_w, tag_w, worn_need
+            end
+            local sub_w, tag_w, worn_need = compute_split()
+            if worn_need > tag_w then
+                local wlist = type(m.worn_list) == "table" and #m.worn_list > 1 and m.worn_list or nil
+                if wlist then
+                    worn_txt = "Worn by " .. tostring(wlist[1]) .. " +" .. tostring(#wlist - 1)
+                else
+                    local tail = worn_txt:match("^Worn by (.+)$")
+                    local short_w = tail and compact_csv(tail)
+                    if short_w then worn_txt = "Worn by " .. short_w end
+                end
+                sub_w = compute_split()
+            end
+            compact_subtitle(sub_w)
+            local final_sub_w, final_tag_w = compute_split()
+            place(slot.body, 56, 32, final_sub_w)
+            place(slot.tag, width - 10 - final_tag_w, 32, final_tag_w)
+            Client.safe_text_color(slot.tag, unpack(C.mut))
+        end
+
+    elseif k == "sim_bar" then
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        place(slot.title, 12, 10, 250)
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetText", row.title or "")
+        Client.safe_text_color(slot.title, unpack(C.ink))
+        place(slot.body, 12, 28, 250)
+        call(slot.body, "SetText", "Only a test. Your real credit stays the same.")
+        Client.safe_text_color(slot.body, unpack(C.dim))
+        slot._act1 = place_btn(slot.btn1, width - 246, 12, 28, "-", m.on_minus, false, false)
+        place(slot.hero, width - 214, 12, 72)
+        call(slot.hero, "SetJustifyH", "CENTER")
+        call(slot.hero, "SetText", m.delta_text or "0")
+        Client.safe_text_color(slot.hero, unpack(C.ink))
+        slot._act2 = place_btn(slot.btn2, width - 138, 12, 28, "+", m.on_plus, false, false)
+        slot._act3 = place_btn(slot.btn3, width - 104, 12, 50, "Reset", m.on_reset, false, (m.delta or 0) == 0)
+        slot._act4 = place_btn(slot.btn4, width - 50, 12, 42, "Edit", row.action, false, false)
+
+    elseif k == "sim_cards" then
+        slot._d_cards = true
+        K.set_bg_color(slot.bg, unpack(C.base))
+        call(slot.div, "Hide")
+        for i = 1, 3 do
+            local c = m.cards and m.cards[i]
+            local card = slot.cards[i]
+            if c and card then
+                call(card.frame, "ClearAllPoints")
+                call(card.frame, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", (i - 1) * 192, -4)
+                call(card.label, "SetText", c.label)
+                Client.safe_text_color(card.label, unpack(C.mut))
+                call(card.rank, "SetText", "#" .. tostring(c.rank) .. " of " .. tostring(c.total))
+                Client.safe_text_color(card.rank, unpack(c.diff_tone == "ok" and C.ok or c.diff_tone == "fail" and C.fail or C.ink))
+                call(card.diff, "SetText", c.diff_text)
+                Client.safe_text_color(card.diff, unpack(C.dim))
+                call(card.credit, "SetText", "Credit " .. c.credit_text)
+                Client.safe_text_color(card.credit, unpack(C.ink))
+                call(card.frame, "Show")
+            end
+        end
+
+    elseif k == "passport_alert" then
+        K.set_bg_color(slot.bg, unpack(C.sel))
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        local bw = row.action and 136 or 0
+        place(slot.title, 12, 13, width - bw - 28)
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetText", m.headline or row.title or "")
+        Client.safe_text_color(slot.title, unpack(C.ink))
+        place(slot.body, 12, 31, width - bw - 28)
+        call(slot.body, "SetText", m.sub or row.text or "")
+        Client.safe_text_color(slot.body, unpack(C.dim))
+        if row.action then
+            slot._act1 = place_btn(slot.btn1, width - bw - 12, 15, bw, m.cta or row.caption or "Update spec", row.action, m.primary, false)
+        end
+
+    elseif k == "passport_metrics" then
+        slot._d_cards = true
+        slot._d_att = true
+        K.set_bg_color(slot.bg, unpack(C.base))
+        call(slot.div, "Hide")
+        -- Left metric card: Attendance hero + 6-bar strip.
+        local left = slot.cards[1]
+        local right = slot.cards[2]
+        left._d_layout = true
+        right._d_layout = true
+        local cw = math.floor((width - 8) / 2)
+        local inner_w = cw - 20
+        local list = m.enchants or {}
+        -- Right metric card first so measured wrapped enchant heights size both cards evenly.
+        call(right.frame, "ClearAllPoints")
+        call(right.frame, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", cw + 8, -4)
+        call(right.label, "SetWidth", inner_w)
+        call(right.label, "SetText", "Enchants missing")
+        Client.safe_text_color(right.label, unpack(C.mut))
+        call(right.rank, "SetWidth", inner_w)
+        call(right.rank, "SetText", tostring(#list))
+        Client.safe_text_color(right.rank, unpack(#list > 0 and C.warn or C.ok))
+        local ly = 52
+        if #list == 0 then
+            call(right.diff, "ClearAllPoints")
+            call(right.diff, "SetPoint", "TOPLEFT", right.frame, "TOPLEFT", 10, -52)
+            call(right.diff, "SetWidth", inner_w)
+            call(right.diff, "SetText", "All slots enchanted")
+            Client.safe_text_color(right.diff, unpack(C.dim))
+            call(right.diff, "Show")
+            call(right.credit, "SetWidth", inner_w)
+            call(right.credit, "SetText", "")
+            Client.safe_text_color(right.credit, unpack(C.dim))
+            call(right.credit, "Hide")
+            call(right.extra, "Hide")
+            ly = 68
+        else
+            call(right.credit, "Hide")
+            call(right.extra, "Hide")
+            for i = 1, #list do
+                local fs
+                if i == 1 then fs = right.diff
+                elseif i == 2 then fs = right.credit
+                elseif i == 3 then fs = right.extra
+                else
+                    local mi = i - 3
+                    right.more = right.more or {}
+                    fs = right.more[mi]
+                    if not fs then
+                        fs = K.make_font(api, right.frame, "GameFontHighlightSmall", "LEFT")
+                        right.more[mi] = fs
+                    end
+                end
+                local line_txt = (list[i].slot or "") .. ": " .. (list[i].name or "")
+                call(fs, "ClearAllPoints")
+                call(fs, "SetPoint", "TOPLEFT", right.frame, "TOPLEFT", 10, -ly)
+                call(fs, "SetWidth", inner_w)
+                call(fs, "SetWordWrap", true)
+                call(fs, "SetText", line_txt)
+                Client.safe_text_color(fs, unpack(K.quality_color(list[i].quality or 4)))
+                call(fs, "Show")
+                local raw_h = measure_wrapped_height(fs, line_txt, inner_w, 14, 5.4)
+                local line_count = math.max(1, math.ceil(raw_h / 14))
+                local item_h = line_count * 14
+                ly = ly + item_h + 2
+            end
+        end
+        local card_h = math.max(110, (ly - 2) + 14)
+        call(right.frame, "SetSize", cw, card_h)
+        call(right.frame, "Show")
+        call(slot.frame, "SetSize", width, card_h + 8)
+        call(left.frame, "ClearAllPoints")
+        call(left.frame, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", 0, -4)
+        call(left.frame, "SetSize", cw, card_h)
+        call(left.label, "SetWidth", inner_w)
+        call(left.label, "SetText", "Attendance")
+        Client.safe_text_color(left.label, unpack(C.mut))
+        call(left.rank, "SetWidth", inner_w)
+        call(left.rank, "SetText", m.att_figure or "0 of 6")
+        Client.safe_text_color(left.rank, unpack(C.ink))
+        call(left.diff, "SetWidth", inner_w)
+        call(left.diff, "SetText", "raids credited")
+        Client.safe_text_color(left.diff, unpack(C.mut))
+        call(left.credit, "SetText", m.att_note or "")
+        Client.safe_text_color(left.credit, unpack(C.dim))
+        call(left.credit, "ClearAllPoints")
+        call(left.credit, "SetPoint", "TOPLEFT", left.frame, "TOPLEFT", 10, -82)
+        call(left.credit, "SetWidth", inner_w)
+        call(left.frame, "Show")
+        call(slot.att_bar, "SetFrameLevel", (call(left.frame, "GetFrameLevel") or (slot._base_level + 1)) + 2)
+        call(slot.att_bar, "Show")
+        local req = math.max(1, math.min(6, m.att_required or 6))
+        local cred = m.att_credited or 0
+        local seg_w = math.floor((inner_w - (req - 1) * 4) / req)
+        for i = 1, req do
+            local seg = slot.att_segs[i]
+            call(seg, "ClearAllPoints")
+            call(seg, "SetPoint", "TOPLEFT", slot.att_bar, "TOPLEFT", 10 + (i - 1) * (seg_w + 4), -68)
+            call(seg, "SetSize", seg_w, 6)
+            K.set_bg_color(seg, unpack(i <= cred and C.ok or C.track))
+            call(seg, "Show")
+        end
+
+    elseif k == "passport_resist" then
+        slot._d_resist = true
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        place(slot.title, 10, 6, width - 20)
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetText", m.name or row.title or "")
+        Client.safe_text_color(slot.title, unpack(C.ink))
+        for i = 1, 4 do
+            local st = m.stats and m.stats[i]
+            local rf = slot.resist[i]
+            if st and rf then
+                call(rf.frame, "ClearAllPoints")
+                call(rf.frame, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", 10 + (i - 1) * 136, -26)
+                call(rf.val, "SetText", st.value)
+                Client.safe_text_color(rf.val, unpack(C.ink))
+                call(rf.label, "SetText", st.label)
+                Client.safe_text_color(rf.label, unpack(C.dim))
+                call(rf.frame, "Show")
+            end
+        end
+
+    elseif k == "duty" then
+        local text_w = width - 132
+        place(slot.title, 12, 8, text_w)
+        Client.apply_font(slot.title, T.type.title, false, true)
+        call(slot.title, "SetText", m.boss or row.title or "")
+        Client.safe_text_color(slot.title, unpack(C.ink))
+        place(slot.body, 12, 28, text_w)
+        call(slot.body, "SetWordWrap", true)
+        local body_txt = m.body or row.text or ""
+        call(slot.body, "SetText", body_txt)
+        Client.safe_text_color(slot.body, unpack(C.ink))
+        local body_h = measure_wrapped_height(slot.body, body_txt, text_w, 14, 5.4)
+        local callout_y = 28 + body_h + 8
+        local need_h = math.max(74, callout_y + 24)
+        call(slot.frame, "SetSize", width, need_h)
+        place(slot.cols[1], 12, callout_y, text_w)
+        call(slot.cols[1], "SetText", m.callout or "")
+        Client.safe_text_color(slot.cols[1], unpack(C.dim))
+        if m.ready then
+            place(slot.tag, width - 108, 12, 96)
+            call(slot.tag, "SetText", "Ready")
+            Client.safe_text_color(slot.tag, unpack(C.ok))
+        elseif row.action then
+            slot._act1 = place_btn(slot.btn1, width - 108, 10, 96, row.caption or "Mark Ready", row.action, m.primary, false)
+        end
+        if m.action2 and m.action2.action then
+            slot._act2 = place_btn(slot.btn2, width - 108, 40, 96, m.action2.caption, m.action2.action, false, false)
+        end
+
+    elseif k == "news_card" then
+        if m.mine then K.set_bg_color(slot.bg, unpack(C.sel)) end
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        local summary_txt = m.summary or row.text or ""
+        call(slot.body, "SetWidth", width - 24)
+        call(slot.body, "SetWordWrap", true)
+        call(slot.body, "SetText", summary_txt)
+        local summary_h = measure_wrapped_height(slot.body, summary_txt, width - 24, 14, 5.4)
+        local top_y = math.max(10, math.floor((68 - (24 + summary_h)) / 2 + 2))
+        place(slot.title, 12, top_y, width - 110)
+        Client.apply_font(slot.title, T.type.title, false, true)
+        call(slot.title, "SetText", m.headline or row.title or "")
+        Client.safe_text_color(slot.title, unpack(C.ink))
+        if m.mine then
+            place(slot.tag, width - 96, top_y + 2, 84)
+            call(slot.tag, "SetText", "Your class")
+            Client.safe_text_color(slot.tag, unpack(C.ink))
+        end
+        place(slot.body, 12, top_y + 24, width - 24)
+        Client.safe_text_color(slot.body, unpack(C.dim))
+
+    elseif k == "goal_bar" then
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        place(slot.title, 12, 14, 74)
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetText", "My goals")
+        Client.safe_text_color(slot.title, unpack(C.ink))
+        place(slot.body, 88, 15, width - 266)
+        call(slot.body, "SetText", row.text ~= "" and row.text or "None yet")
+        Client.safe_text_color(slot.body, unpack(C.dim))
+        slot._act1 = place_btn(slot.btn1, width - 170, 7, 84, row.caption or "Add goal", row.action, false, false)
+        if m.action2 and m.action2.action then
+            slot._act2 = place_btn(slot.btn2, width - 80, 7, 70, m.action2.caption, m.action2.action, false, false)
+        end
+
+    elseif k == "quiet_link" then
+        K.set_bg_color(slot.bg, unpack(C.panel))
+        call(slot.div, "Hide")
+        if row.action then
+            local caption = row.caption or row.title or ""
+            slot.btn1._custom_style = true
+            slot._act1 = place_btn(slot.btn1, 8, 2, 160, caption, row.action, false, false)
+            call(slot.btn1.label, "SetWidth", 0)
+            local tw = math.min(width - 24, math.max(24, measure_width(slot.btn1.label, caption, 6)))
+            call(slot.btn1.button, "SetWidth", tw + 4)
+            K.set_bg_color(slot.btn1.bg, Client.channels(C.black, 0))
+            K.set_border_color(slot.btn1.border, Client.channels(C.black, 0))
+            K.set_border_color(slot.btn1.glow, Client.channels(C.black, 0))
+            K.set_bg_color(slot.btn1.hover, Client.channels(C.white, 0))
+            if slot.btn1.hover_line then K.set_bg_color(slot.btn1.hover_line, unpack(C.brand)) end
+            Client.safe_text_color(slot.btn1.label, unpack(C.mut))
+            call(slot.btn1.button, "SetScript", "OnEnter", function() Client.safe_text_color(slot.btn1.label, unpack(C.ink)) end)
+            call(slot.btn1.button, "SetScript", "OnLeave", function() Client.safe_text_color(slot.btn1.label, unpack(C.mut)) end)
+            call(slot.btn1.label, "ClearAllPoints")
+            call(slot.btn1.label, "SetPoint", "LEFT", slot.btn1.button, "LEFT", 2, K.label_drop(slot.btn1.label))
+            call(slot.btn1.label, "SetWidth", tw)
+            call(slot.btn1.label, "SetJustifyH", "LEFT")
+        end
+
+    elseif k == "empty_row" then
+        K.set_bg_color(slot.bg, unpack(C.base))
+        call(slot.div, "Hide")
+        place(slot.title, 24, 34, width - 48)
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetJustifyH", "CENTER")
+        call(slot.title, "SetText", row.title or "")
+        Client.safe_text_color(slot.title, unpack(C.ink))
+        place(slot.body, 24, 56, width - 48)
+        call(slot.body, "SetJustifyH", "CENTER")
+        call(slot.body, "SetText", row.text or "")
+        Client.safe_text_color(slot.body, unpack(C.mut))
+
+    elseif k == "notice" then
+        place(slot.title, 12, 9, width - 24)
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetText", row.title or "")
+        Client.safe_text_color(slot.title, unpack(row.highlight and C.warn or C.ink))
+        place(slot.body, 12, 26, width - 24)
+        call(slot.body, "SetText", row.text or "")
+        Client.safe_text_color(slot.body, unpack(C.dim))
+
+    else
+        local bw = row.action and 124 or 0
+        place(slot.title, 12, 9, width - bw - 28)
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "SetText", row.title or "")
+        Client.safe_text_color(slot.title, unpack(row.highlight and C.warn or C.ink))
+        place(slot.body, 12, 26, width - bw - 28)
+        call(slot.body, "SetText", row.text or "")
+        Client.safe_text_color(slot.body, unpack(C.dim))
+        if row.action then
+            slot._act1 = place_btn(slot.btn1, width - bw - 12, 10, bw, row.caption or "", row.action, false, false)
+        end
+    end
+    call(slot.frame, "Show")
+end
+
+-- Shared hub row viewport for folded MemberPages / RaidPages views.
+local function mount(s, hub, hub_view)
+    local api = s.api
+    local width = UI.PAGE.W
+    local frame = Client.create_frame(api, "Frame", nil, hub)
+    call(frame, "SetPoint", "TOPLEFT", hub, "TOPLEFT", UI.PAGE.X, -UI.PAGE.TOP)
+    call(frame, "SetSize", width, UI.PAGE.H)
+    call(frame, "SetFrameLevel", (call(hub, "GetFrameLevel") or 1) + 4)
+    call(frame, "EnableMouse", true)
+    call(frame, "Hide")
+    hub_view.sub_panel = frame
+
+    local desk = {api = api, frame = frame, view = hub_view, page = nil, offset = 0, rows = {}, slots = {}}
+
+    local function align_targets()
+        if Client.reload_blocked(api) then return end
+        for _, slot in ipairs(desk.slots) do
+            if slot.target_active and slot.align and call(slot.btn1.button, "IsVisible") then slot.align() end
+        end
+    end
+    desk.align_targets = align_targets
+    if hub_view.set_scale_listener then hub_view:set_scale_listener(align_targets) end
+    call(hub, "HookScript", "OnDragStop", align_targets)
+    call(hub, "HookScript", "OnSizeChanged", align_targets)
+    call(hub, "HookScript", "OnShow", align_targets)
+    call(frame, "HookScript", "OnHide", function()
+        for _, slot in ipairs(desk.slots) do
+            slot.target_active = nil
+            call(slot.btn1.button, "SetScript", "OnUpdate", nil)
+            if slot.target and not Client.reload_blocked(api) then call(slot.target, "Hide") end
+        end
+    end)
+
+    -- Content container below header rule (y = -UI.PAGE.HEAD_UP).
+    local BODY_TOP = UI.PAGE.HEAD_UP
+    local foot_y = UI.PAGE.H - UI.PAGE.ACTION_H
+    local BODY_H = foot_y - 6 - BODY_TOP
+    local body = Client.create_frame(api, "Frame", nil, frame)
+    call(body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -BODY_TOP)
+    call(body, "SetSize", width, BODY_H)
+
+    -- Row viewport + centered empty/sync card.
+    local list_area = Client.create_frame(api, "Frame", nil, body)
+    call(list_area, "SetAllPoints", body)
+    local empty_card = K.make_empty_state(api, list_area, width, 160)
+    call(empty_card.frame, "SetPoint", "TOP", list_area, "TOP", 0, 0)
+    desk.empty_card = empty_card
+
+    local function run_action(fn)
+        if not fn or not s:live() or Client.reload_blocked(api) then return end
+        local _, note = fn()
+        desk.note = note
+        if s:live() and call(frame, "IsShown") then desk.render() end
+    end
+    local function ensure_slot(index)
+        local slot = desk.slots[index]
+        if not slot then
+            slot = create_slot(api, list_area, width, run_action)
+            reset_slot(slot)
+            desk.slots[index] = slot
+        end
+        return slot
+    end
+    for i = 1, 14 do
+        ensure_slot(i)
+    end
+
+    -- Dedicated inline input bar above the footer (never covers the last row).
+    local input_bar = Client.create_frame(api, "Frame", nil, frame)
+    call(input_bar, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 32)
+    call(input_bar, "SetSize", width, 54)
+    K.make_panel_surface(input_bar)
+    local input_prompt = K.make_font(api, input_bar, "GameFontHighlightSmall", "LEFT")
+    call(input_prompt, "SetPoint", "TOPLEFT", input_bar, "TOPLEFT", 8, -4)
+    call(input_prompt, "SetWidth", width - 16)
+    Client.safe_text_color(input_prompt, unpack(C.dim))
+    desk.box = Client.create_orders_paste_box(api, input_bar)
+    if desk.box then
+        call(desk.box, "SetPoint", "TOPLEFT", input_bar, "TOPLEFT", 8, -20)
+        call(desk.box, "SetSize", width - 16, 28)
+        K.make_lift_surface(desk.box)
+        call(desk.box, "SetScript", "OnEscapePressed", function(box)
+            call(box, "ClearFocus")
+            call(input_bar, "Hide")
+            desk.render()
+        end)
+        call(desk.box, "SetScript", "OnEnterPressed", function(box)
+            local text = call(box, "GetText")
+            call(box, "ClearFocus")
+            call(input_bar, "Hide")
+            if desk.submit and Client.readable_string(api, text) and s:live() and not Client.reload_blocked(api) then
+                local _, note = desk.submit(text)
+                desk.note = note
+                desk.render()
+            end
+        end)
+    end
+    call(input_bar, "Hide")
+    desk.input_bar = input_bar
+    desk.input_prompt = input_prompt
+
+    -- Footer bar: status/range at left, < / > pager (hidden when all rows fit), and Refresh.
+    desk.status = K.make_font(api, frame, "GameFontHighlightSmall", "LEFT")
+    call(desk.status, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -(UI.PAGE.BOX_END + UI.PAGE.FOOT))
+    call(desk.status, "SetWidth", 360)
+    call(desk.status, "SetWordWrap", false)
+    Client.safe_text_color(desk.status, unpack(C.mut))
+
+    local function row_gap(row)
+        local k = row and row.meta and row.meta.kind
+        return (k == "hero" or k == "swap_bar" or k == "bounty_card" or k == "news_card" or k == "passport_alert") and 6 or 0
+    end
+    local function scroll(delta)
+        local data = desk.data_rows or desk.rows or {}
+        local total = #data
+        local cur = desk.offset or 0
+        if delta > 0 and cur + (desk.shown_data or 0) >= total then return end
+        desk.offset = math.max(0, math.min(math.max(0, total - 1), cur + delta))
+        desk.note = nil
+        desk.render()
+    end
+    local function page_back_offset()
+        local cur = desk.offset or 0
+        if cur <= 0 then return 0 end
+        local data = desk.data_rows or {}
+        local avail = desk.data_avail_h or BODY_H
+        local used, count = 0, 0
+        for idx = cur, 1, -1 do
+            local r = data[idx]
+            if not r then break end
+            local rh = row_height(r) + row_gap(r)
+            if count > 0 and used + rh > avail then break end
+            used = used + rh
+            count = count + 1
+        end
+        return math.max(0, cur - math.max(1, count))
+    end
+    local function page_step(dir)
+        local total = #(desk.data_rows or {})
+        if total == 0 then return end
+        if dir > 0 then
+            local next_off = (desk.offset or 0) + math.max(1, desk.shown_data or 1)
+            if next_off < total then desk.offset = next_off end
+        else
+            desk.offset = page_back_offset()
+        end
+        desk.note = nil
+        desk.render()
+    end
+    local prev_btn = make_btn(api, frame, 32, UI.PAGE.ACTION_H, "<", function() page_step(-1) end)
+    call(prev_btn.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -124, -foot_y)
+    local next_btn = make_btn(api, frame, 32, UI.PAGE.ACTION_H, ">", function() page_step(1) end)
+    call(next_btn.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -88, -foot_y)
+    desk.prev_btn, desk.next_btn = prev_btn, next_btn
+    local refresh_btn = make_btn(api, frame, 80, UI.PAGE.ACTION_H, "Refresh", function()
+        if Client.reload_blocked(api) or not s:live() then return end
+        local _, note = ns.Courier.read(s.courier, "sync")
+        desk.note = note
+        s.app.update_strategies("Refresh")
+        s:index()
+        s.refresh()
+        if call(frame, "IsShown") then desk.render() end
+    end)
+    call(refresh_btn.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", 0, -foot_y)
+    desk.refresh_btn = refresh_btn
+    call(frame, "EnableMouseWheel", true)
+    call(frame, "SetScript", "OnMouseWheel", function(_, delta)
+        if desk.page then scroll(delta > 0 and -1 or 1) end
+    end)
+
+    function desk.add(title, text, caption, action, highlight, target, meta)
+        desk.rows[#desk.rows + 1] = {
+            title = title, text = text, caption = caption, action = action,
+            highlight = highlight, target = target, meta = meta,
+        }
+    end
+
+    function desk.render()
+        local active = (hub_view and hub_view.sub) or desk.page
+        if not active then
+            call(frame, "Hide")
+            return
+        end
+        desk.page = active
+        local roster_ok = s:roster()
+        call(list_area, "Show")
+
+        -- Collect typed rows from the page module.
+        desk.rows = {}
+        desk.empty_override = nil
+        local fn = ns.MemberPages[active]
+        if roster_ok and fn then
+            desk._rendering = true
+            fn(s, desk.add)
+            desk._rendering = nil
+        end
+
+        local input_open = call(input_bar, "IsShown") == true
+        local avail_h = BODY_H - (input_open and 72 or 0)
+        if not roster_ok then
+            for _, slot in ipairs(desk.slots) do reset_slot(slot); call(slot.frame, "Hide") end
+            empty_card:set({
+                sync = true,
+                body = "Waiting for the guild roster. Try again after combat ends.",
+            })
+            call(prev_btn.button, "Hide")
+            call(next_btn.button, "Hide")
+            call(desk.status, "SetText", desk.note or "")
+            return
+        end
+
+        if #desk.rows == 0 then
+            for _, slot in ipairs(desk.slots) do reset_slot(slot); call(slot.frame, "Hide") end
+            local spec = desk.empty_override or EMPTY_SPEC[active] or {title = "Nothing here yet", body = "Data arrives after the next guild data update."}
+            local cta_action
+            if not desk.empty_override and active == "Bounties" then
+                cta_action = function()
+                    s:input("Type your goal and press Enter.", function(goal)
+                        goal = goal:match("^%s*(.-)%s*$")
+                        if goal ~= "" and not goal:find("[|%c]") and #goal <= 60 then
+                            return s:push("bounties", {op = "add_goal", goal = goal})
+                        end
+                        return nil, "Enter a short goal without game links."
+                    end)
+                end
+            elseif not desk.empty_override and active == "Lockouts" then
+                cta_action = function()
+                    local _, note = s:locks(true)
+                    desk.note = note
+                    desk.render()
+                end
+            end
+            empty_card:set({
+                icon = ICONS[active] or "records",
+                title = spec.title,
+                body = spec.body,
+                cta = spec.cta,
+                action = cta_action,
+            })
+            call(prev_btn.button, "Hide")
+            call(next_btn.button, "Hide")
+            call(desk.status, "SetText", desk.note or "")
+            return
+        end
+
+        empty_card:set(nil)
+        local pinned_rows, data_rows = {}, {}
+        for i = 1, #desk.rows do
+            local r = desk.rows[i]
+            if r.meta and r.meta.pinned then
+                pinned_rows[#pinned_rows + 1] = r
+            else
+                data_rows[#data_rows + 1] = r
+            end
+        end
+        desk.pinned_rows, desk.data_rows = pinned_rows, data_rows
+
+        local y, slot_used = 0, 0
+        for i = 1, #pinned_rows do
+            local row = pinned_rows[i]
+            slot_used = slot_used + 1
+            local slot = ensure_slot(slot_used)
+            call(slot.frame, "ClearAllPoints")
+            call(slot.frame, "SetPoint", "TOPLEFT", list_area, "TOPLEFT", 0, -y)
+            paint_slot(api, slot, row, width, desk.render)
+            local actual_h = call(slot.frame, "GetHeight") or row_height(row)
+            y = y + actual_h + row_gap(row)
+        end
+        desk.data_avail_h = math.max(20, avail_h - y)
+
+        local total = #data_rows
+        if total == 0 then
+            desk.offset = 0
+        elseif desk.offset >= total then
+            local page_start, idx = 0, 1
+            while idx <= total do
+                page_start = idx - 1
+                local used, count = 0, 0
+                while idx <= total do
+                    local r = data_rows[idx]
+                    local rh = row_height(r)
+                    if count > 0 and used + rh > desk.data_avail_h then break end
+                    used = used + rh + row_gap(r)
+                    count = count + 1
+                    idx = idx + 1
+                end
+            end
+            desk.offset = page_start
+        end
+        local shown = 0
+        local max_visible = math.max(1, math.ceil(desk.data_avail_h / 20))
+        for i = 1, max_visible do
+            local idx = desk.offset + i
+            local row = data_rows[idx]
+            if not row then break end
+            local rh = row_height(row)
+            if shown > 0 and y + rh > avail_h then break end
+            slot_used = slot_used + 1
+            local slot = ensure_slot(slot_used)
+            call(slot.frame, "ClearAllPoints")
+            call(slot.frame, "SetPoint", "TOPLEFT", list_area, "TOPLEFT", 0, -y)
+            paint_slot(api, slot, row, width, desk.render)
+            local actual_h = call(slot.frame, "GetHeight") or rh
+            y = y + actual_h + row_gap(row)
+            shown = shown + 1
+        end
+        desk.shown_data = shown
+        for i = slot_used + 1, #desk.slots do
+            reset_slot(desk.slots[i])
+            call(desk.slots[i].frame, "Hide")
+        end
+        local can_prev = desk.offset > 0
+        local can_next = desk.offset + shown < total
+        if can_prev or can_next then
+            call(prev_btn.button, "Show"); style_btn(prev_btn, false, not can_prev)
+            call(next_btn.button, "Show"); style_btn(next_btn, false, not can_next)
+        else
+            call(prev_btn.button, "Hide")
+            call(next_btn.button, "Hide")
+        end
+        local range_text = (can_prev or can_next)
+            and string.format("%d to %d of %d", desk.offset + 1, math.min(total, desk.offset + shown), total)
+            or ""
+        call(desk.status, "SetText", desk.note or range_text)
+    end
+
+    function desk.open(name)
+        if not s:live() or not name then return false end
+        desk.page, desk.offset, desk.note = name, 0, nil
+        call(input_bar, "Hide")
+        call(frame, "Show")
+        desk.render()
+        return true
+    end
+
+    return desk
+end
+
+function Ops:input(prompt, submit, initial)
+    local desk = self.desk
+    if not desk or not desk.box then return nil, "Text entry unavailable." end
+    desk.submit = submit
+    call(desk.input_prompt, "SetText", prompt or "")
+    call(desk.box, "SetMultiLine", initial ~= nil)
+    call(desk.box, "SetText", initial or "")
+    call(desk.input_bar, "Show")
+    call(desk.box, "Show")
+    call(desk.box, "SetFocus")
+    call(desk.box, "HighlightText")
+    desk.render()
+    return true, prompt
+end
+
+function Ops:copy(text)
+    return self:input("Press Ctrl+C to copy. Press Esc to close.", nil, text)
+end
+
+function Ops:hub(v, open)
+    if not v then return false end
+    local sub = open or v.sub
+    if not self:live() or not sub then
+        if self.desk then call(self.desk.frame, "Hide") end
+        return false
+    end
+    self.desk = self.desk or mount(self, v.frame, v)
+    v.sub = sub
+    if open or self.desk.page ~= sub or not call(self.desk.frame, "IsShown") then
+        return self.desk.open(sub) == true
+    end
+    self.desk.render()
+    return true
+end
+
+-- Dynamic-height Mail & Trade side panels with red C.O.D. scam warning frame and material progress bars.
+local function create_side_panel(s, parent, mail)
+    local api = s.api
+    local width = 352
+    local frame = Client.create_frame(api, "Frame", nil, parent)
+    call(frame, "SetSize", width, 120)
+    call(frame, "SetFrameLevel", (call(parent, "GetFrameLevel") or 1) + 32)
+    call(frame, "EnableMouse", true)
+    call(frame, "SetClampedToScreen", true)
+    UI.make_panel_surface(frame)
+    frame.tq_dock = parent
+
+    local title = K.make_font(api, frame, "GameFontNormalLarge", "LEFT")
+    Client.apply_font(title, T.type.title)
+    call(title, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 12, -10)
+    call(title, "SetWidth", width - 44)
+    call(title, "SetText", mail and "Guild order mail" or "Guild order check")
+    Client.safe_text_color(title, unpack(C.ink))
+
+    local view = {api = api, frame = frame, mail = mail, rows = {}, widgets = {}, note = nil}
+
+    local function create_mat_row(box)
+        local mf = Client.create_frame(api, "Frame", nil, box)
+        call(mf, "SetSize", width - 24, 22)
+        local mic = Client.safe_icon_texture(mf, "ARTWORK")
+        call(mic, "SetPoint", "LEFT", mf, "LEFT", 0, 0)
+        call(mic, "SetSize", 16, 16)
+        local mlbl = K.make_font(api, mf, "GameFontHighlightSmall", "LEFT")
+        call(mlbl, "SetPoint", "LEFT", mf, "LEFT", 22, 0)
+        call(mlbl, "SetWidth", 174)
+        call(mlbl, "SetWordWrap", false)
+        local mbar = UI.make_bar(api, mf, 68, 8)
+        call(mbar.frame, "SetPoint", "RIGHT", mf, "RIGHT", -40, 0)
+        local mcnt = K.make_font(api, mf, "GameFontHighlightSmall", "RIGHT")
+        call(mcnt, "SetPoint", "RIGHT", mf, "RIGHT", 0, 0)
+        call(mcnt, "SetWidth", 34)
+        call(mf, "Hide")
+        return {frame = mf, icon = mic, label = mlbl, bar = mbar, count = mcnt}
+    end
+    local function ensure_mat(list, box, idx)
+        local slot = list[idx]
+        if not slot then
+            slot = create_mat_row(box)
+            list[idx] = slot
+        end
+        return slot
+    end
+
+    -- Pool of dynamic row widgets for scam warnings, mail orders, and trade checks.
+    for i = 1, 6 do
+        local box = Client.create_frame(api, "Frame", nil, frame)
+        call(box, "SetWidth", width - 24)
+        local bg = Client.safe_color_texture(box, "BACKGROUND", unpack(C.panel))
+        if bg then call(bg, "SetAllPoints", box) end
+        local border = K.add_border(box, Client.channels(C.black, 0))
+        local div = K.make_line(box, "top", 1, C.rule, "ARTWORK")
+        local h1 = K.make_font(api, box, "GameFontNormal", "LEFT")
+        Client.apply_font(h1, T.type.section)
+        local h2 = K.make_font(api, box, "GameFontHighlightSmall", "LEFT")
+        call(h2, "SetWordWrap", true)
+        local idx = i
+        local btn = make_btn(api, box, 76, 24, "Fill in", function()
+            local row = view.widgets[idx].row
+            if not row or not row.action or not s:live() or Client.reload_blocked(api) then return end
+            local _, note = row.action()
+            view.note = note
+            if s:live() and call(frame, "IsShown") then view.render() end
+        end)
+        local mats, get_mats = {}, {}
+        for j = 1, 4 do mats[j] = create_mat_row(box) end
+        for j = 1, 2 do get_mats[j] = create_mat_row(box) end
+        local col_l = K.make_font(api, box, "GameFontDisableSmall", "LEFT")
+        local col_r = K.make_font(api, box, "GameFontDisableSmall", "LEFT")
+        local warn_fs = K.make_font(api, box, "GameFontHighlightSmall", "LEFT")
+        call(box, "Hide")
+        view.widgets[i] = {frame = box, bg = bg, border = border, div = div, h1 = h1, h2 = h2, btn = btn, mats = mats, get_mats = get_mats, col_l = col_l, col_r = col_r, warn = warn_fs}
+    end
+
+    local foot = K.make_font(api, frame, "GameFontHighlightSmall", "LEFT")
+    call(foot, "SetWidth", width - 24)
+    Client.safe_text_color(foot, unpack(C.mut))
+    view.foot = foot
+
+    function view.add(t, text, caption, action, highlight, target, meta)
+        view.rows[#view.rows + 1] = {title = t, text = text, caption = caption, action = action, highlight = highlight, target = target, meta = meta}
+    end
+
+    function view.render()
+        view.rows = {}
+        s:order_rows(mail, view.add)
+        if #view.rows == 0 then
+            call(frame, "Hide")
+            return
+        end
+        local y = 36
+        for i, w in ipairs(view.widgets) do
+            local row = view.rows[i]
+            w.row = row
+            if not row then
+                call(w.frame, "Hide")
+            else
+                local m = row.meta or {}
+                call(w.btn.button, "Hide")
+                call(w.col_l, "Hide")
+                call(w.col_r, "Hide")
+                call(w.warn, "Hide")
+                for _, mat in ipairs(w.mats) do call(mat.frame, "Hide") end
+                for _, mat in ipairs(w.get_mats) do call(mat.frame, "Hide") end
+                call(w.frame, "ClearAllPoints")
+                call(w.frame, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 12, -y)
+
+                if m.kind == "cod_scam" then
+                    -- Crisp 4-side red warning frame with generous inner padding and gold price highlight.
+                    K.set_bg_color(w.bg, Client.channels(C.fail, T.alpha.tint))
+                    K.set_border_color(w.border, unpack(C.fail))
+                    call(w.div, "Hide")
+                    local pad_w = width - 48
+                    call(w.h1, "ClearAllPoints")
+                    call(w.h1, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 12, -10)
+                    call(w.h1, "SetWidth", pad_w)
+                    call(w.h1, "SetText", row.title)
+                    Client.safe_text_color(w.h1, unpack(C.fail))
+                    local body_txt = row.text
+                    if m.sender and m.price then
+                        body_txt = m.sender .. " wants " .. Client.color_code(C.warn) .. m.price .. "|r and is not in the guild."
+                    end
+                    call(w.h2, "ClearAllPoints")
+                    call(w.h2, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 12, -28)
+                    call(w.h2, "SetWidth", pad_w)
+                    call(w.h2, "SetText", body_txt)
+                    Client.safe_text_color(w.h2, unpack(C.ink))
+                    local body_h = math.max(wrap_lines(row.text or "", pad_w, 6.2) * 14, call(w.h2, "GetStringHeight") or 0)
+                    local box_h = math.max(58, 28 + body_h + 12)
+                    call(w.frame, "SetHeight", box_h)
+                    y = y + box_h + 8
+                elseif m.kind == "mail_order" then
+                    K.set_bg_color(w.bg, Client.channels(C.black, 0))
+                    K.set_border_color(w.border, Client.channels(C.black, 0))
+                    call(w.div, i > 1 and "Show" or "Hide")
+                    local top_pad = i > 1 and 8 or 0
+                    call(w.h1, "ClearAllPoints")
+                    call(w.h1, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 0, -top_pad)
+                    call(w.h1, "SetWidth", width - 110)
+                    call(w.h1, "SetText", row.title)
+                    Client.safe_text_color(w.h1, unpack(C.ink))
+                    call(w.h2, "ClearAllPoints")
+                    call(w.h2, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 0, -(top_pad + 16))
+                    call(w.h2, "SetWidth", width - 110)
+                    call(w.h2, "SetText", m.subtitle or "")
+                    Client.safe_text_color(w.h2, unpack(C.dim))
+                    call(w.btn.button, "ClearAllPoints")
+                    call(w.btn.button, "SetPoint", "TOPRIGHT", w.frame, "TOPRIGHT", 0, -(top_pad + 2))
+                    call(w.btn.label, "SetText", row.caption or "Fill in")
+                    style_btn(w.btn, m.primary, false)
+                    call(w.btn.button, "Show")
+                    local my = top_pad + 36
+                    for j, mat in ipairs(m.materials or {}) do
+                        local slot = ensure_mat(w.mats, w.frame, j)
+                        call(slot.frame, "ClearAllPoints")
+                        call(slot.frame, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 0, -my)
+                        call(slot.frame, "SetSize", width - 24, 22)
+                        set_item_icon(api, slot.icon, mat.item_id)
+                        call(slot.label, "SetText", mat.name)
+                        call(slot.label, "SetWidth", 174)
+                        Client.safe_text_color(slot.label, unpack(K.quality_color(mat.quality)))
+                        local frac = mat.need > 0 and math.min(1, mat.have / mat.need) or 0
+                        set_bar(slot.bar, 68, 8, frac, mat.ready and C.ok or C.warn)
+                        call(slot.count, "SetText", mat.have .. "/" .. mat.need)
+                        Client.safe_text_color(slot.count, unpack(mat.ready and C.ok or C.ink))
+                        call(slot.frame, "Show")
+                        my = my + 24
+                    end
+                    call(w.frame, "SetHeight", my + 4)
+                    y = y + my + 8
+                elseif m.kind == "trade_order" then
+                    K.set_bg_color(w.bg, Client.channels(C.black, 0))
+                    K.set_border_color(w.border, Client.channels(C.black, 0))
+                    call(w.div, i > 1 and "Show" or "Hide")
+                    call(title, "SetText", row.title)
+                    call(w.h1, "ClearAllPoints")
+                    call(w.h1, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 0, 0)
+                    call(w.h1, "SetWidth", width - 24)
+                    call(w.h1, "SetText", m.recipe or "")
+                    Client.safe_text_color(w.h1, unpack(C.dim))
+                    call(w.h2, "SetText", "")
+                    call(w.col_l, "ClearAllPoints")
+                    call(w.col_l, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 0, -22)
+                    call(w.col_l, "SetText", "You give")
+                    Client.safe_text_color(w.col_l, unpack(C.mut))
+                    call(w.col_l, "Show")
+                    call(w.col_r, "ClearAllPoints")
+                    call(w.col_r, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 172, -22)
+                    call(w.col_r, "SetText", "You get")
+                    Client.safe_text_color(w.col_r, unpack(C.mut))
+                    call(w.col_r, "Show")
+                    local left_y, right_y = 38, 38
+                    for j, mat in ipairs(m.give or {}) do
+                        local slot = ensure_mat(w.mats, w.frame, j)
+                        call(slot.frame, "ClearAllPoints")
+                        call(slot.frame, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 0, -left_y)
+                        call(slot.frame, "SetSize", 160, 22)
+                        set_item_icon(api, slot.icon, mat.item_id)
+                        call(slot.label, "SetWidth", 102)
+                        call(slot.label, "SetText", mat.name)
+                        Client.safe_text_color(slot.label, unpack(K.quality_color(mat.quality)))
+                        call(slot.bar.frame, "Hide")
+                        call(slot.count, "SetText", mat.have .. "/" .. mat.need)
+                        Client.safe_text_color(slot.count, unpack(mat.ready and C.ok or C.ink))
+                        call(slot.frame, "Show")
+                        left_y = left_y + 24
+                    end
+                    for j, mat in ipairs(m.get or {}) do
+                        local slot = ensure_mat(w.get_mats, w.frame, j)
+                        call(slot.frame, "ClearAllPoints")
+                        call(slot.frame, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 172, -right_y)
+                        call(slot.frame, "SetSize", 156, 22)
+                        set_item_icon(api, slot.icon, mat.item_id)
+                        call(slot.label, "SetWidth", 98)
+                        call(slot.label, "SetText", mat.name)
+                        Client.safe_text_color(slot.label, unpack(K.quality_color(mat.quality)))
+                        call(slot.bar.frame, "Hide")
+                        call(slot.count, "SetText", mat.have .. "/" .. mat.need)
+                        Client.safe_text_color(slot.count, unpack(mat.ready and C.ok or C.ink))
+                        call(slot.frame, "Show")
+                        right_y = right_y + 24
+                    end
+                    local bottom = math.max(left_y, right_y)
+                    if m.missing then
+                        call(w.warn, "ClearAllPoints")
+                        call(w.warn, "SetPoint", "TOPLEFT", w.frame, "TOPLEFT", 0, -(bottom + 4))
+                        call(w.warn, "SetWidth", width - 24)
+                        call(w.warn, "SetText", m.missing)
+                        Client.safe_text_color(w.warn, unpack(C.warn))
+                        call(w.warn, "Show")
+                        bottom = bottom + 22
+                    end
+                    call(w.frame, "SetHeight", bottom + 4)
+                    y = y + bottom + 8
+                end
+                call(w.frame, "Show")
+            end
+        end
+        local foot_text = view.note or (mail and "You check the mail and send it yourself." or "")
+        call(foot, "ClearAllPoints")
+        call(foot, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 12, -y)
+        call(foot, "SetText", foot_text)
+        call(foot, foot_text ~= "" and "Show" or "Hide")
+        local total_h = y + (foot_text ~= "" and 24 or 8)
+        call(frame, "SetHeight", total_h)
+        call(frame, "Show")
+    end
+
+    return view
+end
+
+function Ops:side(mail, visible)
+    local api = self.api
+    local parent = api[mail and "MailFrame" or "TradeFrame"]
+    local key = mail and "mail_panel" or "trade_panel"
+    local view = self[key]
+    if not visible or not parent or not self:live() or Client.reload_blocked(api) then
+        if view then call(view.frame, "Hide") end
+        return
+    end
+    if not view then
+        view = create_side_panel(self, parent, mail)
+        self[key] = view
+        self.app.raid_tools:side_mover(view.frame, mail and "Guild order mail" or "Guild order check", key)
+    end
+    view.render()
+end

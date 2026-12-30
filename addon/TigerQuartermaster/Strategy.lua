@@ -6,6 +6,8 @@ local _, ns = ...
 -- data, not a failure. The data is optional, so an installer that never wrote it works.
 -- No UI and no game API belong here.
 local Strategy = {}
+local type, pairs, ipairs, math_floor, math_min = type, pairs, ipairs, math.floor, math.min
+local sbyte, sfind, slower, ssub, tconcat = string.byte, string.find, string.lower, string.sub, table.concat
 
 Strategy.SCHEMA = 1
 Strategy.MAX_STRATEGIES = 100
@@ -22,7 +24,7 @@ local night_keys = {wednesday = true, sunday = true}
 local schools = {fire = true, frost = true, nature = true, shadow = true, arcane = true}
 
 local function integer(value, min, max)
-    return type(value) == "number" and value >= min and value <= max and value == math.floor(value)
+    return type(value) == "number" and value >= min and value <= max and value == math_floor(value)
 end
 
 -- A text has no control character, and each "|" sign is doubled, so it shows as one sign
@@ -36,7 +38,7 @@ end
 local function text_list(value, max_items, max)
     local out = {}
     if type(value) ~= "table" then return out end
-    for i = 1, math.min(#value, max_items) do
+    for i = 1, math_min(#value, max_items) do
         local item = text(value[i], max)
         if item and item ~= "" then out[#out + 1] = item end
     end
@@ -306,49 +308,70 @@ function Strategy.boss_key(name)
 end
 
 local markers = {star = 1, circle = 2, diamond = 3, triangle = 4, moon = 5, square = 6, cross = 7, skull = 8}
+local MARKER_TEX = {}
+for k, v in pairs(markers) do
+    MARKER_TEX[k] = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_" .. v .. ":14:14:0:-3|t"
+end
 
-local function word_byte(b)
-    return b and (b >= 128 or b == 95 or (b >= 48 and b <= 57)
-        or (b >= 65 and b <= 90) or (b >= 97 and b <= 122))
+local WORD_BYTE = {}
+for b = 0, 255 do
+    if b >= 128 or b == 95 or (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) then
+        WORD_BYTE[b] = true
+    end
 end
 
 -- Index the names once for the page. A longer name takes precedence at the same position.
 function Strategy.name_index(own_name, roster)
-    local index = {}
+    local index = {_ct = {}, _co = {}}
     local function add(name, own, color)
-        if type(name) ~= "string" or name == "" or name:find("|", 1, true) then return end
-        local lower = name:lower()
-        local first = lower:byte()
-        local bucket = index[first] or {}
-        index[first] = bucket
-        local entry = {name = name, lower = lower, own = own}
+        if type(name) ~= "string" or name == "" or sfind(name, "|", 1, true) then return end
+        local lower = slower(name)
+        local first = sbyte(lower)
+        local bucket = index[first]
+        if not bucket then bucket = {}; index[first] = bucket end
+        local nlen = #name
+        local entry = {name = name, len = nlen, lower = lower, own = own}
         if type(color) == "string" and color:match("^%x%x%x%x%x%x$") then
             entry.colored = "|cff" .. color .. name .. "|r"
         end
         local pos = #bucket + 1
-        while pos > 1 and #bucket[pos - 1].name < #name do pos = pos - 1 end
+        while pos > 1 and bucket[pos - 1].len < nlen do pos = pos - 1 end
         table.insert(bucket, pos, entry)
     end
     add(own_name, true)
-    for _, row in ipairs(roster or {}) do add(row.name, false, row.color) end
+    if roster then
+        for i = 1, #roster do
+            local row = roster[i]
+            add(row.name, false, row.color)
+        end
+    end
     return index
 end
 
 -- Copy unchanged text in spans. Keep the escaped pipes in the source.
 function Strategy.render_indexed(value, index)
     local source = type(value) == "string" and value or ""
-    local lower = source:lower()
+    local ct = index._ct
+    if not ct then
+        ct = {}
+        index._ct, index._co = ct, {}
+    end
+    local cached = ct[source]
+    if cached ~= nil then return cached, index._co[source] end
+    local lower = slower(source)
+    local len = #source
     local out, own, pos, start = nil, false, 1, 1
-    while pos <= #source do
-        local bucket = index[lower:byte(pos)]
+    while pos <= len do
+        local bucket = index[sbyte(lower, pos)]
         local replacement, last
-        if bucket and not word_byte(source:byte(pos - 1)) then
-            for _, row in ipairs(bucket) do
-                local finish = pos + #row.name - 1
-                if not word_byte(source:byte(finish + 1)) and lower:sub(pos, finish) == row.lower then
+        if bucket and not WORD_BYTE[sbyte(source, pos - 1)] then
+            for i = 1, #bucket do
+                local row = bucket[i]
+                local finish = pos + (row.len or #row.name) - 1
+                if not WORD_BYTE[sbyte(source, finish + 1)] and ssub(lower, pos, finish) == row.lower then
                     last = finish
                     if row.own then
-                        replacement = "|cffffd100" .. source:sub(pos, last) .. "|r"
+                        replacement = "|cffffd100" .. ssub(source, pos, last) .. "|r"
                         own = true
                     else
                         replacement = row.colored
@@ -357,25 +380,29 @@ function Strategy.render_indexed(value, index)
                 end
             end
         end
-        if not last and source:byte(pos) == 123 then -- {
-            local _, finish, token = source:find("^%{([%a]+)%}", pos)
-            local marker = token and markers[token]
-            if marker then
-                replacement = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_" .. marker .. ":14:14:0:-3|t"
+        if not last and sbyte(source, pos) == 123 then -- {
+            local _, finish, token = sfind(source, "^%{([%a]+)%}", pos)
+            local tex = token and MARKER_TEX[token]
+            if tex then
+                replacement = tex
                 last = finish
             end
         end
         if replacement then
-            out = out or {}
-            if start < pos then out[#out + 1] = source:sub(start, pos - 1) end
+            if not out then out = {} end
+            if start < pos then out[#out + 1] = ssub(source, start, pos - 1) end
             out[#out + 1] = replacement
             start = last + 1
         end
         pos = (last or pos) + 1
     end
-    if not out then return source, own end
-    out[#out + 1] = source:sub(start)
-    return table.concat(out), own
+    local res = source
+    if out then
+        out[#out + 1] = ssub(source, start)
+        res = tconcat(out)
+    end
+    ct[source], index._co[source] = res, own
+    return res, own
 end
 
 function Strategy.render_line(value, own_name, roster)
@@ -498,6 +525,20 @@ function Strategy.unescape_box(box_text)
     if #box_text > L.chars * 4 + 64 then return nil, "The text is too long. The limit is " .. L.chars .. " characters." end
     if not valid_utf8(box_text) then return nil, "Remove unsupported characters from the text." end
     if has_control(box_text, true) then return nil, "Remove control characters from the text." end
+    local function link(kind, digits, tail, name)
+        if (kind ~= "item" and kind ~= "spell") or not game_id(tonumber(digits))
+            or (tail ~= "" and tail:sub(1, 1) ~= ":") then return nil end
+        return name .. "\2" .. kind .. ":" .. digits .. "\3"
+    end
+    local pattern = "|H(%a+):(%d+)([^|\r\n]*)|h%[([^|%[%]\r\n]+)%]|h"
+    box_text = box_text:gsub("|c%x%x%x%x%x%x%x%x" .. pattern .. "|r", link)
+        :gsub("|cn[^:|\r\n]+:" .. pattern .. "|r", link):gsub(pattern, link)
+    box_text = box_text:gsub("[^\r\n]+", function(line)
+        if line:match("^%s*CONSUMABLE:") or line:match("^%s*BUFF:") then
+            line = line:gsub("\2([%a:0-9]+)\3%s*$", " [%1]")
+        end
+        return (line:gsub("\2[^\3]+\3", ""))
+    end)
     local marked = box_text:gsub("||", "\1")
     if marked:find("|", 1, true) then
         return nil, "The text has a color, picture or link code (a single | sign). Remove it."
@@ -571,7 +612,7 @@ function Strategy.rendered_length(strategy)
 end
 
 -- The edit text of a plain strategy (strategyToEditText).
-function Strategy.to_edit_text(strategy)
+function Strategy.to_edit_text(strategy, plain)
     local out = {}
     if strategy.summary then out[#out + 1] = "SUMMARY: " .. strategy.summary end
     for _, phase in ipairs(strategy.phases) do
@@ -582,8 +623,12 @@ function Strategy.to_edit_text(strategy)
         out[#out + 1] = "CD: " .. cd.when .. " | " .. cd.player .. " | " .. cd.ability .. (cd.note and (" | " .. cd.note) or "")
     end
     local check = strategy.pull_check
-    for _, buff in ipairs(check.buffs) do out[#out + 1] = "BUFF: " .. buff end
-    for _, item in ipairs(check.consumables) do out[#out + 1] = "CONSUMABLE: " .. item end
+    local function check_line(tag, value)
+        local id = not plain and check.links and check.links[tag .. value]
+        out[#out + 1] = tag .. " " .. value .. (id and " [" .. id .. "]" or "")
+    end
+    for _, buff in ipairs(check.buffs) do check_line("BUFF:", buff) end
+    for _, item in ipairs(check.consumables) do check_line("CONSUMABLE:", item) end
     for _, row in ipairs(check.resistances) do out[#out + 1] = "RESIST: " .. row.school .. " " .. row.min end
     if check.min_durability_pct then out[#out + 1] = "DURABILITY: " .. check.min_durability_pct end
     return table.concat(out, "\n")
@@ -620,6 +665,7 @@ end
 -- The plain strategy of a stored item. The stored text has each "|" sign doubled.
 function Strategy.item_plain(item)
     local plain = strategy_text(item, undouble)
+    plain.pull_check.links = item.pull_check and item.pull_check.links
     plain.boss, plain.night = undouble(item.boss or ""), item.night
     return plain
 end
@@ -649,6 +695,18 @@ function Strategy.parse_edit(text, identity)
         boss = identity.boss, night = identity.night, phases = {}, cooldowns = {},
         pull_check = {buffs = {}, consumables = {}, resistances = {}},
     }
+    local function check_field(tag, raw, label, number)
+        local name, kind, digits = raw:match("^(.-)%s+%[(%a+):(%d+)%]%s*$")
+        if (kind ~= "item" and kind ~= "spell") or not game_id(tonumber(digits)) then
+            return field(raw, L.item, label, number)
+        end
+        local value, err = field(name, L.item, label, number)
+        if not value then return nil, err end
+        local check = strategy.pull_check
+        check.links = check.links or {}
+        check.links[tag .. value] = kind .. ":" .. tonumber(digits)
+        return value
+    end
     local row_of = {}
     local value, err
     local row = 0
@@ -704,12 +762,12 @@ function Strategy.parse_edit(text, identity)
                 end
                 strategy.cooldowns[#strategy.cooldowns + 1] = {when = when, player = player, ability = ability, note = note}
             elseif line:sub(1, 5) == "BUFF:" then
-                value, err = field(line:sub(6), L.item, "The buff", row)
+                value, err = check_field("BUFF:", line:sub(6), "The buff", row)
                 if not value then return nil, err end
                 if #strategy.pull_check.buffs >= L.items then return tag_error(row, "the pull check can have " .. L.items .. " buffs at most.") end
                 table.insert(strategy.pull_check.buffs, value)
             elseif line:sub(1, 11) == "CONSUMABLE:" then
-                value, err = field(line:sub(12), L.item, "The consumable", row)
+                value, err = check_field("CONSUMABLE:", line:sub(12), "The consumable", row)
                 if not value then return nil, err end
                 if #strategy.pull_check.consumables >= L.items then return tag_error(row, "the pull check can have " .. L.items .. " consumables at most.") end
                 table.insert(strategy.pull_check.consumables, value)
@@ -779,7 +837,25 @@ function Strategy.make_edit_item(strategy, base, night, boss_key, base_id, edito
     local item = strategy_text(strategy, double)
     item.id, item.night, item.boss_key = base_id, night, boss_key
     item.boss = base and base.boss or double(strategy.boss)
-    item.pull_check.consumable_ids = kept_ids(base, item.pull_check.consumables)
+    local check = item.pull_check
+    check.links = strategy.pull_check.links
+    check.consumable_ids = kept_ids(base, check.consumables)
+    -- A reader that gets only E1 keeps the confirmed IDs for these names.
+    if check.links then check.plain_consumable_ids = kept_ids(base, check.consumables) end
+    for _, name in ipairs(check.consumables) do
+        local link = check.links and check.links["CONSUMABLE:" .. undouble(name)]
+        if link then
+            local id = tonumber(link:match(":(%d+)$"))
+            local row
+            for _, entry in ipairs(check.consumable_ids) do if entry.name == name then row = entry end end
+            if not row then
+                row = {name = name}
+                check.consumable_ids[#check.consumable_ids + 1] = row
+            end
+            if link:match("^spell:") then row.aura_spell_id = id
+            elseif row.item_id ~= id then row.item_id, row.aura_spell_id = id, nil end
+        end
+    end
     item.confirmed_at = base and base.confirmed_at or ""
     item.edited, item.edited_by = true, editor
     return item
@@ -844,8 +920,34 @@ local function wire_unescape(chunk)
     return (chunk:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
 end
 
+local function link_header(edit_id, night, base_id, boss_key)
+    return "I1|" .. edit_id .. "|" .. night .. "|" .. base_id .. "|" .. boss_key .. "|"
+end
+
+-- Older clients read only E1. Send the optional IDs first so E1 never waits for them.
+local function encode_links(bodies, header, check)
+    if not check or not check.links then return end
+    local body = header
+    local function append(list, tag, names)
+        for index, name in ipairs(names) do
+            local link = check.links[tag .. name]
+            if link then
+                local entry = list .. index .. ":" .. link
+                if #body + 1 + #entry > WIRE_ROOM then
+                    bodies[#bodies + 1] = body
+                    body = header
+                end
+                body = body .. (body == header and "" or ",") .. entry
+            end
+        end
+    end
+    append("B", "BUFF:", check.buffs)
+    append("C", "CONSUMABLE:", check.consumables)
+    if body ~= header then bodies[#bodies + 1] = body end
+end
+
 -- Returns the list of bodies, or nil and a reason.
-function Strategy.encode_edit(night, boss_key, base_id, edit_id, text)
+function Strategy.encode_edit(night, boss_key, base_id, edit_id, text, check)
     if not night_keys[night] or not Strategy.edit_key_ok(boss_key) or not integer(base_id, 1, 2147483647)
         or not integer(edit_id, 1, 999999999) or type(text) ~= "string" or text == "" then return nil, "invalid" end
     local escaped = wire_escape(text)
@@ -867,7 +969,8 @@ function Strategy.encode_edit(night, boss_key, base_id, edit_id, text)
     end
     if #chunks > Strategy.EDIT_MAX_PARTS then return nil, "too_long" end
     local bodies = {}
-    for index, chunk in ipairs(chunks) do bodies[index] = header(index, #chunks) .. chunk end
+    encode_links(bodies, link_header(edit_id, night, base_id, boss_key), check)
+    for index, chunk in ipairs(chunks) do bodies[#bodies + 1] = header(index, #chunks) .. chunk end
     return bodies
 end
 
@@ -891,9 +994,12 @@ function Strategy.decode_edit_part(body)
 end
 
 -- Collects the parts of the edits. Each sender has one open edit; a newer one replaces it.
-function Strategy.new_assembler() return {open = {}, done = {}} end -- done: sender -> set of applied edit ids
+function Strategy.new_assembler() return {open = {}, done = {}, links = {}} end -- done: sender -> set of applied edit ids
 
 function Strategy.prune_assembler(assembler, now)
+    for key, pending in pairs(assembler.links) do
+        if now - pending.first > Strategy.EDIT_IDLE_SECONDS then assembler.links[key] = nil end
+    end
     for key, session in pairs(assembler.open) do
         if now - session.last > Strategy.EDIT_IDLE_SECONDS or now - session.first > Strategy.EDIT_TOTAL_SECONDS then
             assembler.open[key] = nil
@@ -901,13 +1007,45 @@ function Strategy.prune_assembler(assembler, now)
     end
 end
 
+local function collect_links(assembler, key, body, now)
+    if #body > WIRE_ROOM then return "ignore" end
+    local header, entries = body:match("^(I1|%d+|%a+|%d+|[^|]+|)([^|]+)$")
+    if not header then return "ignore" end
+    local pending = assembler.links[key]
+    if not pending or pending.header ~= header then pending = {header = header, first = now, ids = {}} end
+    local ids = {}
+    for entry in (entries .. ","):gmatch("([^,]*),") do
+        local list, index, kind, digits = entry:match("^([BC])(%d+):(%a+):(%d+)$")
+        if not list or not canonical_number(index, 1, L.items) or (kind ~= "item" and kind ~= "spell")
+            or not canonical_number(digits, 1, 2147483647) then return "ignore" end
+        ids[list .. index] = kind .. ":" .. digits
+    end
+    for slot, link in pairs(ids) do pending.ids[slot] = link end
+    assembler.links[key] = pending
+    return "partial"
+end
+
+function Strategy.apply_check_links(strategy, ids)
+    local check, links = strategy.pull_check, {}
+    for slot, link in pairs(ids) do
+        local buff = slot:sub(1, 1) == "B"
+        local name = (buff and check.buffs or check.consumables)[tonumber(slot:sub(2))]
+        if name then links[(buff and "BUFF:" or "CONSUMABLE:") .. name] = link end
+    end
+    check.links = links
+    local text = Strategy.to_edit_text(strategy)
+    if ulen(text) <= L.chars then return text end
+    check.links = nil
+end
+
 -- Takes one part. Returns "ignore", "partial", "drop" or "done". "done" gives the whole edit:
 -- {edit_id, night, boss_key, base_id, text}. The text is not parsed here.
 function Strategy.add_edit_part(assembler, sender, body, now)
-    local part = Strategy.decode_edit_part(body)
-    if not part then return "ignore" end
     local key = tostring(sender):lower()
     Strategy.prune_assembler(assembler, now)
+    if type(body) == "string" and body:sub(1, 3) == "I1|" then return collect_links(assembler, key, body, now) end
+    local part = Strategy.decode_edit_part(body)
+    if not part then return "ignore" end
     if assembler.done[key] and assembler.done[key][part.edit_id] then return "ignore" end
     local session = assembler.open[key]
     if session and session.edit_id ~= part.edit_id then session = nil end
@@ -934,8 +1072,14 @@ function Strategy.add_edit_part(assembler, sender, body, now)
     assembler.done[key][session.edit_id] = true
     local pieces = {}
     for index = 1, session.total do pieces[index] = session.parts[index] end
+    local pending = assembler.links[key]
+    local header = link_header(session.edit_id, session.night, session.base_id, session.boss_key)
+    local ids
+    if pending and pending.header == header then
+        ids, assembler.links[key] = pending.ids, nil
+    end
     return "done", {edit_id = session.edit_id, night = session.night, boss_key = session.boss_key, base_id = session.base_id,
-        text = wire_unescape(table.concat(pieces))}
+        text = wire_unescape(table.concat(pieces)), ids = ids}
 end
 
 -- Editor help: what to suggest while a lead types. This is pure text work, with no game API.
@@ -1062,28 +1206,31 @@ Strategy.ROLE_WORDS = {
 local function has_word(lower, word)
     local from = 1
     while true do
-        local first, last = lower:find(word, from, true)
+        local first, last = sfind(lower, word, from, true)
         if not first then return false end
-        if not word_byte(lower:byte(first - 1)) and not word_byte(lower:byte(last + 1)) then return true end
+        if not WORD_BYTE[sbyte(lower, first - 1)] and not WORD_BYTE[sbyte(lower, last + 1)] then return true end
         from = first + 1
     end
 end
 
-local function names_role(text, role, roles)
-    local lower = text:lower()
-    for name, value in pairs(roles or {}) do
-        if value == role and type(name) == "string" and name ~= "" and has_word(lower, name:lower()) then return true end
+local function names_role(lower, role, roles)
+    if not roles then return false end
+    for name, value in pairs(roles) do
+        if value == role and type(name) == "string" and name ~= "" and has_word(lower, slower(name)) then return true end
     end
     return false
 end
 
 function Strategy.line_for_role(text, role, roles)
     if type(text) ~= "string" then return false end
-    local lower = text:lower()
-    for _, word in ipairs(Strategy.ROLE_WORDS[role] or {}) do
-        if has_word(lower, word) then return true end
+    local lower = slower(text)
+    local words = Strategy.ROLE_WORDS[role]
+    if words then
+        for i = 1, #words do
+            if has_word(lower, words[i]) then return true end
+        end
     end
-    return names_role(text, role, roles)
+    return names_role(lower, role, roles)
 end
 
 -- A cooldown row (when, player, ability, note). ability_roles is {[lower ability name] = role}.

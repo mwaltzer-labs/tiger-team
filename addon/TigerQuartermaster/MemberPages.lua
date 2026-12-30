@@ -1,0 +1,935 @@
+local _, ns = ...
+local Client, Courier = ns.ClientAdapter, ns.Courier
+local Pages = {}
+ns.MemberPages = Pages
+
+local function value(n)
+    return n == nil and "?" or tostring(n)
+end
+
+local function cap_word(str)
+    if type(str) ~= "string" or str == "" then return "" end
+    return str:sub(1, 1):upper() .. str:sub(2)
+end
+
+local function money(copper)
+    local ui = ns.UI
+    if ui and ui.format_money then return ui.format_money(copper) end
+    return copper == nil and "?" or (tostring(copper) .. "c")
+end
+
+local function compact_money(copper, whole_gold_at)
+    if type(copper) == "number" and whole_gold_at and math.abs(copper) >= whole_gold_at then
+        local g = math.floor(math.abs(copper) / 10000 + 0.5)
+        return (copper < 0 and "-" or "") .. g .. "g"
+    end
+    return money(copper)
+end
+
+local function slot_label(slot)
+    local ui = ns.UI
+    if ui and ui.slot_name then return ui.slot_name(slot) end
+    return "Slot " .. value(slot)
+end
+
+local function item_info(api, id)
+    local b = Client.item_basics(api, id) or {}
+    return b.name or ("Item #" .. value(id)), b.quality
+end
+
+local function receipt(db, key, add, pinned)
+    local q = db[key]
+    if q and q.binding_id == Courier.binding(db) and q.queue and #q.queue > 0 then
+        add(#q.queue .. " queued", "Last reply · " .. (q.last_result or "None"), nil, nil, false, nil,
+            pinned and {kind = "notice", pinned = true} or {kind = "notice"})
+    end
+end
+
+function Pages.Welcome(s, add)
+    local db = s.db
+    local linked = Courier.binding(db) ~= nil
+    add("Tiger app", linked and "Linked" or "Link Work Orders in the Tiger app.", nil, nil, false, nil,
+        {kind = "checklist", step = 1, done = linked})
+    add("Share crafts", "Open each profession in the game.", "Professions",
+        function() s.app.handle_action("open_crafts") end, false, nil,
+        {kind = "checklist", step = 2, done = false})
+    add("Check your assignment", "Read the boss strategy before the raid.", "Strategy",
+        function() s.app.handle_action("open_strategy") end, false, nil,
+        {kind = "checklist", step = 3, done = false})
+    add("Try a loot claim", "Demo choices stay on this PC.", "Demo",
+        function() s.app.handle_action("demo_raider") end, false, nil,
+        {kind = "checklist", step = 4, done = false})
+    add("First raid checklist", "You can reopen this anytime from Guide.", "Dismiss",
+        function() db.welcome_done = true end, false, nil,
+        {kind = "quiet_link"})
+end
+
+function Pages.Settings(s, add)
+    local db = s.db
+    local share = Courier.binding(db) and (db.share_locks or {})[s.me] == Courier.binding(db)
+    add("Share lockouts with guild", s.me, share and "On" or "Off", function() return s:locks(not share) end)
+    add("Announce loot wins in guild chat", "Only the active loot master sends a message.", db.guild_wins == false and "Off" or "On",
+        function() db.guild_wins = db.guild_wins == false end)
+    if s.officer then
+        add("Designate this guild bank", "Share stock only when you click Send stock.", db.bank_owner == s.me and "On" or "Off",
+            function() if s:roster() and s.officer then db.bank_owner = db.bank_owner ~= s.me and s.me or nil end end)
+    end
+end
+
+function Pages.Market(s, add)
+    local feed = s.api.TigerQuartermasterMarketData or {}
+    local prices, seen = {}, {}
+    for _, p in ipairs(feed.items or {}) do
+        if p.item_id ~= nil then prices[p.item_id] = p end
+    end
+    local mode = s.market_mode or "all"
+    local pick = s.app.strategy_pick
+    local boss_rows, other_rows = {}, {}
+    local in_bags_n, boss_total = 0, 0
+    local boss_title
+    for _, boss in ipairs(ns.Strategy.list(pick and pick.night)) do
+        if not pick or boss.boss_key == pick.boss_key then
+            boss_title = boss_title or boss.boss
+            local check = boss.pull_check or {}
+            local ids = {}
+            for _, ref in ipairs(check.consumable_ids or {}) do ids[ref.name] = ref.item_id end
+            for _, name in ipairs(check.consumables or {}) do
+                local id = ids[name] or Client.item_id(s.api, name)
+                local have = Client.item_count(s.api, id or name) or 0
+                boss_total = boss_total + 1
+                if have > 0 then in_bags_n = in_bags_n + 1 end
+                local quality
+                if id then
+                    local _, q = item_info(s.api, id)
+                    quality = q
+                end
+                boss_rows[#boss_rows + 1] = {
+                    item_id = id,
+                    name = name,
+                    boss = boss.boss,
+                    have = have,
+                    quality = quality,
+                    p = prices[id] or {},
+                }
+                if id then seen[id] = true end
+            end
+        end
+    end
+    for _, p in ipairs(feed.items or {}) do
+        if not (p.item_id ~= nil and seen[p.item_id]) then
+            local name, quality
+            if p.item_id ~= nil then name, quality = item_info(s.api, p.item_id) end
+            if type(name) ~= "string" or name == "" then name = p.item_name or p.name or ("Item " .. tostring(p.item_id or "?")) end
+            local have = Client.item_count(s.api, p.item_id or name) or 0
+            other_rows[#other_rows + 1] = {
+                item_id = p.item_id,
+                name = name,
+                have = have,
+                quality = quality,
+                p = p,
+            }
+        end
+    end
+    local de_rows = feed.disenchant or {}
+    if #boss_rows == 0 and #other_rows == 0 and #de_rows == 0 then return end
+
+    local hero_fig = boss_total > 0 and (in_bags_n .. " of " .. boss_total) or tostring(#other_rows)
+    local hero_lbl = boss_total > 0 and ("in your bags" .. (boss_title and (" for " .. boss_title) or "")) or "tracked items"
+    add(hero_fig .. " " .. hero_lbl, "", nil, nil, false, nil, {
+        kind = "hero",
+        figure = hero_fig,
+        label = hero_lbl,
+        toggles = {
+            {label = "All", active = mode == "all", action = function() s.market_mode = "all"; return true end},
+            {label = "For this boss", active = mode == "boss", action = function() s.market_mode = "boss"; return true end},
+            {label = "Disenchant", active = mode == "de", action = function() s.market_mode = "de"; return true end},
+        },
+    })
+
+    local function emit_price(entry)
+        local p = entry.p
+        local has_buy = p and type(p.buyout) == "number"
+        local has_craft = p and type(p.craft_cost) == "number"
+        local buy_txt = compact_money(p and p.buyout, 1000000000)
+        local craft_txt = compact_money(p and p.craft_cost, 1000000000)
+        local save_n = p and tonumber(p.savesByCrafting) or nil
+        if not save_n and has_buy and has_craft then
+            save_n = p.buyout - p.craft_cost
+        end
+        local craft_better = type(save_n) == "number" and save_n > 0
+        local trend = p and tonumber(p.trend_pct) or nil
+        local trend_txt = trend and ((trend > 0 and "+" or "") .. trend .. "%") or "?"
+        local verdict
+        if craft_better then
+            verdict = "Craft · Save " .. compact_money(save_n, 100000000)
+        elseif has_buy then
+            verdict = "Buy"
+        elseif has_craft then
+            verdict = "Craft"
+        else
+            verdict = "-"
+        end
+        local plain = "Buy " .. buy_txt .. "   Craft " .. craft_txt .. "   7d " .. trend_txt .. "   " .. verdict
+        local title = entry.boss and (entry.boss .. " · " .. entry.name) or entry.name
+        add(title, plain, nil, nil, false, nil, {
+            kind = "table_row",
+            item_id = entry.item_id,
+            quality = entry.quality,
+            price = true,
+            p_name = entry.name,
+            p_have = entry.have or 0,
+            p_buy = buy_txt,
+            p_craft = craft_txt,
+            p_has_buy = has_buy,
+            p_has_craft = has_craft,
+            p_better = craft_better,
+            p_warn = trend ~= nil and trend > 10,
+            p_trend = trend_txt,
+            p_verdict = verdict,
+        })
+    end
+
+    if mode ~= "de" then
+        local shown = {}
+        for _, r in ipairs(boss_rows) do shown[#shown + 1] = r end
+        if mode == "all" then
+            for _, r in ipairs(other_rows) do shown[#shown + 1] = r end
+        end
+        if #shown > 0 then
+            add("Item", "Bags   Buy   Craft   7 days   Best price", nil, nil, false, nil, {
+                kind = "section",
+                cols = {
+                    {text = "Item", x = 26, w = 180, align = "LEFT"},
+                    {text = "Bags", x = 209, w = 25, align = "RIGHT"},
+                    {text = "Buy", x = 237, w = 67, align = "RIGHT"},
+                    {text = "Craft", x = 307, w = 67, align = "RIGHT"},
+                    {text = "7 days", x = 377, w = 52, align = "RIGHT"},
+                    {text = "Best price", x = 432, w = 127, align = "RIGHT"},
+                },
+            })
+            for _, entry in ipairs(shown) do emit_price(entry) end
+        end
+    end
+    if (mode == "de" or mode == "all") and #de_rows > 0 then
+        add("Disenchant value", "Armor   Weapon", nil, nil, false, nil, {
+            kind = "section",
+            cols = {
+                {text = "Disenchant · Average value", x = 8, w = 310, align = "LEFT"},
+                {text = "Armor", x = 324, w = 108, align = "RIGHT"},
+                {text = "Weapon", x = 440, w = 112, align = "RIGHT"},
+            },
+        })
+        for _, d in ipairs(de_rows) do
+            local q = (d.quality == "Epic" and 4) or (d.quality == "Rare" and 3) or (d.quality == "Uncommon" and 2) or 1
+            local armor_txt = money(d.armor)
+            local weapon_txt = money(d.weapon)
+            add("Disenchant · " .. tostring(d.quality or "") .. " " .. tostring(d.itemLevels or ""),
+                "Armor " .. armor_txt .. "   Weapon " .. weapon_txt, nil, nil, false, nil, {
+                    kind = "table_row",
+                    cols = {
+                        {text = tostring(d.quality or "") .. " · item level " .. tostring(d.itemLevels or ""), x = 8, w = 310, align = "LEFT", quality = q, bold = true},
+                        {text = armor_txt, x = 324, w = 108, align = "RIGHT", tone = "ink"},
+                        {text = weapon_txt, x = 440, w = 112, align = "RIGHT", tone = "ink"},
+                    },
+                })
+        end
+    end
+end
+
+function Pages.Bank(s, add)
+    local query = s.bank_query or ""
+    local q_low = query:lower()
+    add("Search", query ~= "" and query or "Search guild stock and your characters", nil, nil, false, nil, {
+        kind = "controls",
+        pinned = true,
+        search = {
+            placeholder = "Search guild stock and your characters",
+            value = query,
+            on_change = function(text)
+                s.bank_query = text ~= "" and text or nil
+                if s.desk then s.desk.offset = 0 end
+            end,
+        },
+        button = (s.officer and s.db.bank_owner == s.me) and {
+            label = "Send stock",
+            primary = true,
+            action = function() return s:stock() end,
+        } or nil,
+    })
+    if s.officer and s.db.bank_owner == s.me then
+        receipt(s.db, "guild_bank", add, true)
+    end
+    local items = {}
+    local has_shared = false
+    for _, bank in ipairs((s.api.TigerQuartermasterGuildBankData or {}).banks or {}) do
+        for _, r in ipairs(bank.reagents or {}) do
+            has_shared = true
+            local name, quality = item_info(s.api, r.item_id)
+            if q_low == "" or tostring(r.item_id) == q_low or name:lower():find(q_low, 1, true)
+                or (bank.character or ""):lower():find(q_low, 1, true) then
+                items[#items + 1] = {item_id = r.item_id, name = name, quality = quality,
+                    where = "Guild bank · " .. tostring(bank.character or ""), count = r.count}
+            end
+        end
+    end
+    for character, locations in pairs(s.db.local_inventory or {}) do
+        for location, counts in pairs(locations) do
+            for id, count in pairs(counts) do
+                local name, quality = item_info(s.api, id)
+                if q_low == "" or tostring(id) == q_low or name:lower():find(q_low, 1, true)
+                    or character:lower():find(q_low, 1, true) then
+                    items[#items + 1] = {item_id = id, name = name, quality = quality,
+                        where = character .. ", " .. location, count = count}
+                end
+            end
+        end
+    end
+    table.sort(items, function(a, b)
+        if a.name ~= b.name then return a.name < b.name end
+        return a.where < b.where
+    end)
+    if #items > 0 then
+        add("Item", "Where   Count", nil, nil, false, nil, {
+            kind = "section",
+            pinned = true,
+            cols = {
+                {text = "Item", x = 28, w = 280, align = "LEFT"},
+                {text = "Where", x = 316, w = 180, align = "LEFT"},
+                {text = "Count", x = 500, w = 52, align = "RIGHT"},
+            },
+        })
+        for _, it in ipairs(items) do
+            add(it.name, it.where .. "   ×" .. tostring(it.count), nil, nil, false, nil, {
+                kind = "table_row",
+                item_id = it.item_id,
+                quality = it.quality,
+                cols = {
+                    {text = it.name, x = 28, w = 280, align = "LEFT", quality = it.quality, bold = true},
+                    {text = it.where, x = 316, w = 180, align = "LEFT", tone = "dim"},
+                    {text = tostring(it.count), x = 500, w = 52, align = "RIGHT", tone = "ink", bold = true},
+                },
+            })
+        end
+    elseif q_low ~= "" then
+        add("No items match your search.", "Try another item name or character.", nil, nil, false, nil, {kind = "empty_row"})
+    elseif not has_shared then
+        add("No shared guild stock yet", "A bank officer shares stock from Settings.", nil, nil, false, nil, {kind = "notice"})
+    end
+end
+
+function Pages.Duties(s, add)
+    receipt(s.db, "strategies", add)
+    local duties = (s.api.TigerQuartermasterStrategies or {}).duties or {}
+    if #duties == 0 then return end
+    local pending = 0
+    for _, d in ipairs(duties) do if not d.marked_ready then pending = pending + 1 end end
+    local hero_fig = tostring(pending)
+    local hero_lbl = pending == 1 and "boss to prepare" or "bosses to prepare"
+    add(hero_fig .. " " .. hero_lbl, "", nil, nil, false, nil, {
+        kind = "hero",
+        figure = hero_fig,
+        label = hero_lbl,
+    })
+    local primary_used = false
+    for _, d in ipairs(duties) do
+        local pos = tostring(d.position or ""):lower()
+        local role_note = pos == "backup" and "You are the backup."
+            or (pos == "primary" or pos == "first") and "You are first on this job."
+            or (d.position and ("Role · " .. d.position) or "")
+        local macro = d.macro
+        local valid_macro = type(macro) == "string" and #macro <= 255 and not macro:find("[|\r]")
+            and (macro:match("^#showtooltip\n/cast [^\n]+$") or macro:match("^/raid [^\n]+$"))
+        local is_primary = not d.marked_ready and not primary_used
+        if is_primary then primary_used = true end
+        local ready_action = function()
+            if not d.marked_ready then return s:push("strategies", {op = "mark_boss_ready", raid_id = d.raid_id, boss = d.boss}) end
+        end
+        local copy_action = valid_macro and function() return s:copy(macro) end or nil
+        add(d.boss .. " · " .. tostring(d.position or ""),
+            tostring(d.text or "") .. (role_note ~= "" and ("  " .. role_note) or ""),
+            d.marked_ready and "Ready" or "Mark Ready",
+            ready_action,
+            false, nil, {
+                kind = "duty",
+                boss = d.boss,
+                body = d.text or "",
+                callout = role_note,
+                ready = d.marked_ready == true,
+                primary = is_primary,
+                action2 = copy_action and {caption = "Copy", action = copy_action} or nil,
+            })
+        if valid_macro and not (s.desk and s.desk._rendering) then
+            add("Macro preview", macro:gsub("\n", "   "), "Copy", copy_action)
+        end
+    end
+end
+
+function Pages.Bounties(s, add)
+    local feed = s.api.TigerQuartermasterBountyData or {}
+    receipt(s.db, "bounties", add)
+    local goals = feed.my_goals or {}
+    local runs = feed.runs or {}
+    local waiting = feed.waiting or {}
+    if #goals == 0 and #runs == 0 and #waiting == 0 then return end
+
+    local add_goal = function()
+        return s:input("Type your goal and press Enter.", function(goal)
+            goal = goal:match("^%s*(.-)%s*$")
+            if goal ~= "" and not goal:find("[|%c]") and #goal <= 60 then
+                return s:push("bounties", {op = "add_goal", goal = goal})
+            end
+            return nil, "Enter a short goal without game links."
+        end)
+    end
+    local clear_goal = function() return s:push("bounties", {op = "clear_goal"}) end
+
+    add("My goals", table.concat(goals, ", "), "Add goal", add_goal, false, nil, {
+        kind = "goal_bar",
+        goals = goals,
+        action2 = {caption = "Clear goal", action = clear_goal},
+    })
+    if not (s.desk and s.desk._rendering) then
+        add("Remove my goals", "", "Clear goal", clear_goal)
+    end
+
+    local primary_used = false
+    for _, run in ipairs(runs) do
+        local participants = run.participants or {}
+        local seats = {}
+        local online_n = 0
+        for _, p in ipairs(participants) do
+            if p.name ~= s.me and s.guild[p.name] and s.guild[p.name].online then online_n = online_n + 1 end
+        end
+        local tank_p, healer_p, dps_list = nil, nil, {}
+        for _, p in ipairs(participants) do
+            local r = tostring(p.role or ""):lower()
+            if r == "tank" and not tank_p then tank_p = p
+            elseif r == "healer" and not healer_p then healer_p = p
+            else dps_list[#dps_list + 1] = p end
+        end
+        if not tank_p and run.tank then tank_p = {name = type(run.tank) == "string" and run.tank or "Filled", role = "tank"} end
+        if not healer_p and run.healer then healer_p = {name = type(run.healer) == "string" and run.healer or "Filled", role = "healer"} end
+        local function make_seat(role, p, can_claim)
+            if p then
+                local on = p.name == s.me or (s.guild[p.name] and s.guild[p.name].online)
+                return {role = role, name = p.name == s.me and "You" or p.name, online = on}
+            end
+            if can_claim then
+                return {
+                    role = role,
+                    join_caption = "Join",
+                    join_action = function() return s:push("bounties", {op = "claim_spot", role = role, run_id = run.run_id}) end,
+                }
+            end
+            return {role = role}
+        end
+        seats[1] = make_seat("tank", tank_p, not run.tank)
+        seats[2] = make_seat("healer", healer_p, not run.healer)
+        for j = 1, 3 do seats[2 + j] = make_seat("dps", dps_list[j], false) end
+        local filled = (tank_p and 1 or 0) + (healer_p and 1 or 0) + math.min(3, #dps_list)
+        local invite_action = function()
+            if not s:roster() then return end
+            local count = 0
+            for _, p in ipairs(participants) do
+                if p.name ~= s.me and s.guild[p.name] and s.guild[p.name].online and Client.invite(s.api, p.name) then count = count + 1 end
+            end
+            return true, "Invites sent · " .. count
+        end
+        local complete_action = run.my_role and function()
+            return s:push("bounties", {op = "complete_run", run_id = run.run_id})
+        end or nil
+        local is_primary = not primary_used
+        primary_used = true
+        add(run.label, table.concat(run.goals or {}, ", "), "Invite Run", invite_action, false, nil, {
+            kind = "bounty_card",
+            run_title = run.label,
+            goal = table.concat(run.goals or {}, ", "),
+            goals = run.goals,
+            count_text = filled .. " of 5",
+            seats = seats,
+            foot = online_n == 1 and "1 person in this run is online." or (online_n .. " people in this run are online."),
+            primary = is_primary,
+            action2 = complete_action and {caption = "Complete run", action = complete_action} or nil,
+        })
+        if not (s.desk and s.desk._rendering) then
+            for _, role in ipairs({"tank", "healer"}) do
+                if not run[role] then
+                    add(run.label, "Open " .. role .. " spot", "Claim " .. role, function()
+                        return s:push("bounties", {op = "claim_spot", role = role, run_id = run.run_id})
+                    end)
+                end
+            end
+            if complete_action then
+                add(run.label, "My role · " .. run.my_role, "Complete run", complete_action)
+            end
+        end
+    end
+    if #waiting > 0 then
+        add("Looking for a run", "", nil, nil, false, nil, {kind = "section"})
+        for _, w in ipairs(waiting) do
+            add(w.name, w.goal or "", nil, nil, false, nil, {
+                kind = "table_row",
+                cols = {
+                    {text = w.name or "", x = 8, w = 140, align = "LEFT", tone = "ink", bold = true},
+                    {text = w.goal or "", x = 156, w = 390, align = "LEFT", tone = "dim"},
+                },
+            })
+        end
+    end
+end
+
+local function locked(api)
+    local now = Client.now(api)
+    for _, e in ipairs(ns.Calendar.events()) do
+        if e.kind == "raid" and not e.unofficial and not e.optional and e.status == "published"
+            and now >= e.starts_at - 1800 and now < e.ends_at then return true end
+    end
+    return false
+end
+
+function Pages.Passport(s, add)
+    local p = s.ledger.you_profile
+    if not p or p.character ~= s.me then
+        if not (s.desk and s.desk._rendering) then
+            add("Personal profile", "Open this view on your confirmed main.")
+        end
+        return
+    end
+    receipt(s.db, "ledger", add)
+    if p.differs_from_me and p.active_spec then
+        if locked(s.api) then
+            add("Spec locked · " .. p.active_spec, "Specs lock 30 minutes before the raid.", nil, nil, true, nil, {
+                kind = "passport_alert",
+                headline = "You play " .. p.active_spec .. ". Your profile says " .. value(p.spec) .. ".",
+                sub = "Specs lock 30 minutes before the raid.",
+            })
+        else
+            add("Use " .. p.active_spec,
+                "You play " .. p.active_spec .. ". Your profile says " .. value(p.spec) .. ". Specs lock 30 minutes before the raid.",
+                "Update spec",
+                function()
+                    if not locked(s.api) and s.ledger.you_profile == p then
+                        return s:push("ledger", {op = "set_my_character_spec", character_id = p.character_id, version = p.version, spec = p.active_spec})
+                    end
+                    return nil, "Check the raid lock and refresh the profile."
+                end, true, nil, {
+                    kind = "passport_alert",
+                    headline = "You play " .. p.active_spec .. ". Your profile says " .. value(p.spec) .. ".",
+                    sub = "Specs lock 30 minutes before the raid.",
+                    cta = "Use " .. p.active_spec,
+                    primary = true,
+                })
+        end
+    else
+        add(p.character .. " · " .. value(p.spec), "Active spec · " .. value(p.active_spec), nil, nil, false, nil, {
+            kind = "hero",
+            figure = value(p.spec),
+            label = p.character .. " · Active spec " .. value(p.active_spec),
+        })
+    end
+
+    local a = s.ledger.my_attendance
+    local enchants = {}
+    for _, g in ipairs(p.missing_enchants or {}) do
+        local name, quality = item_info(s.api, g.item_id)
+        enchants[#enchants + 1] = {slot = slot_label(g.slot), name = name, item_id = g.item_id, quality = quality}
+    end
+    local raid_note = ""
+    if a and a.raids and a.raids[1] then
+        local r = a.raids[1]
+        raid_note = r.title .. ": " .. cap_word(r.status) .. ((r.bench_minutes or 0) > 0 and (" · Bench " .. r.bench_minutes .. " min") or "")
+    end
+    local ench_plain = {}
+    for _, e in ipairs(enchants) do ench_plain[#ench_plain + 1] = e.slot .. " " .. e.name end
+    local att_fig = a and (a.credited_count .. " of " .. (a.required_count or 6)) or "0 of 6"
+    add("Attendance " .. att_fig,
+        raid_note .. (#ench_plain > 0 and (" · Missing enchants: " .. table.concat(ench_plain, ", ")) or ""),
+        nil, nil, false, nil, {
+            kind = "passport_metrics",
+            att_figure = att_fig,
+            att_credited = a and a.credited_count or 0,
+            att_required = a and (a.required_count or 6) or 6,
+            att_note = raid_note,
+            enchants = enchants,
+        })
+
+    for _, r in ipairs(p.resistance_sets or {}) do
+        add(r.name, "Fire " .. value(r.fire) .. "   Shadow " .. value(r.shadow) .. "   Frost " .. value(r.frost) .. "   Nature " .. value(r.nature),
+            nil, nil, false, nil, {
+                kind = "passport_resist",
+                name = r.name,
+                stats = {
+                    {label = "Fire", value = value(r.fire)},
+                    {label = "Shadow", value = value(r.shadow)},
+                    {label = "Frost", value = value(r.frost)},
+                    {label = "Nature", value = value(r.nature)},
+                },
+            })
+    end
+    if a and a.raids and #a.raids > 1 then
+        for i = 2, #a.raids do
+            local r = a.raids[i]
+            local st_txt = cap_word(r.status)
+            local bench_txt = (r.bench_minutes or 0) > 0 and ("Bench " .. r.bench_minutes .. " min") or ""
+            add(r.title, st_txt .. (bench_txt ~= "" and ("   " .. bench_txt) or ""), nil, nil, false, nil, {
+                kind = "table_row",
+                cols = {
+                    {text = r.title or "", x = 8, w = 260, align = "LEFT", tone = "ink"},
+                    {text = st_txt, x = 276, w = 120, align = "LEFT", tone = "dim"},
+                    {text = bench_txt, x = 404, w = 148, align = "RIGHT", tone = "mut"},
+                },
+            })
+        end
+    end
+    for _, r in ipairs(s.ledger.my_loot_incidents or {}) do
+        add(r.item_name or r.kind, r.kind .. (r.resolved and " · Resolved" or " · Open"), nil, nil, not r.resolved, nil, {
+            kind = "table_row",
+            cols = {
+                {text = r.item_name or r.kind or "", x = 8, w = 360, align = "LEFT", quality = 4, bold = true},
+                {text = r.resolved and "Resolved" or "Loot review open", x = 376, w = 176, align = "RIGHT", tone = r.resolved and "ok" or "warn"},
+            },
+        })
+    end
+end
+
+function Pages.Catalog(s, add)
+    local ledger = s.ledger
+    local prized = ledger.prized_catalog or {}
+    local bis = ledger.bis_lists or {}
+    if #prized == 0 and #bis == 0 then return end
+
+    local query = s.catalog_query or ""
+    local q_low = query:lower()
+    local filter = s.catalog_filter or "all"
+    local boss_pick = s.catalog_boss
+    local my_class = (Client.player_class(s.api) or ""):lower()
+    local my_spec = ((ledger.you_profile or {}).active_spec or (ledger.you_profile or {}).spec or ""):lower()
+
+    local bosses_seen, boss_list = {}, {}
+    local function add_boss(b)
+        if b and b ~= "" and not bosses_seen[b] then
+            bosses_seen[b] = true
+            boss_list[#boss_list + 1] = b
+        end
+    end
+    for _, r in ipairs(bis) do add_boss(r.source) end
+    table.sort(boss_list)
+
+    add("Filter", query, nil, nil, false, nil, {
+        kind = "controls",
+        pinned = true,
+        search = {
+            placeholder = "Search items",
+            value = query,
+            on_change = function(text)
+                s.catalog_query = text ~= "" and text or nil
+                if s.desk then s.desk.offset = 0 end
+            end,
+        },
+        filters = {
+            {label = "All", active = filter == "all", action = function() s.catalog_filter = "all"; return true end},
+            {label = "For me", active = filter == "me", action = function() s.catalog_filter = "me"; return true end},
+            {label = "Prized", active = filter == "prized", action = function() s.catalog_filter = "prized"; return true end},
+        },
+        dropdown = #boss_list > 0 and {
+            label = boss_pick or "All bosses",
+            items = function()
+                local rows = {{text = "All bosses", active = not boss_pick, action = function() s.catalog_boss = nil; if s.desk then s.desk.render() end end}}
+                for _, b in ipairs(boss_list) do
+                    rows[#rows + 1] = {text = b, active = boss_pick == b, action = function() s.catalog_boss = b; if s.desk then s.desk.render() end end}
+                end
+                return rows
+            end,
+        } or nil,
+    })
+
+    local by_id, order = {}, {}
+    local function merge(id, name, source, is_prized, bis_entry)
+        local key = id or name
+        local row = by_id[key]
+        if not row then
+            local quality = 4
+            if id then
+                local _, q = item_info(s.api, id)
+                if q ~= nil then quality = q end
+            end
+            row = {item_id = id, name = name, source = source, prized = is_prized, quality = quality, specs = {}, matches_me = false}
+            by_id[key] = row
+            order[#order + 1] = row
+        else
+            if is_prized then row.prized = true end
+            if source and source ~= "" and (not row.source or row.source == "" or row.source == "Prized") then row.source = source end
+        end
+        if bis_entry then
+            row.slot = row.slot or bis_entry.slot
+            row.specs[#row.specs + 1] = "#" .. value(bis_entry.rank) .. " " .. tostring(bis_entry.spec or "") .. " " .. tostring(bis_entry.class or "")
+            local c = tostring(bis_entry.class or ""):lower()
+            local sp = tostring(bis_entry.spec or ""):lower()
+            if my_class ~= "" and c == my_class and (my_spec == "" or sp == my_spec) then row.matches_me = true end
+        end
+    end
+    for _, r in ipairs(prized) do merge(r.item_id, r.name, "Prized", true, nil) end
+    for _, r in ipairs(bis) do merge(r.item_id, r.item_name, r.source or "", false, r) end
+
+    local shown_n = 0
+    for _, row in ipairs(order) do
+        local pass = true
+        if filter == "prized" and not row.prized then pass = false end
+        if filter == "me" and not row.matches_me then pass = false end
+        if boss_pick and row.source ~= boss_pick then pass = false end
+        local sub_parts = {}
+        if row.slot then sub_parts[#sub_parts + 1] = row.slot end
+        if row.source and row.source ~= "" and row.source ~= "Prized" then sub_parts[#sub_parts + 1] = row.source end
+        if row.prized then sub_parts[#sub_parts + 1] = "Prized" end
+        local sub_prefix = table.concat(sub_parts, " · ")
+        if #row.specs > 0 then sub_parts[#sub_parts + 1] = table.concat(row.specs, ", ") end
+        local subtitle = table.concat(sub_parts, " · ")
+        if pass and q_low ~= "" then
+            pass = (row.name or ""):lower():find(q_low, 1, true) ~= nil
+                or subtitle:lower():find(q_low, 1, true) ~= nil
+        end
+        if pass then
+            shown_n = shown_n + 1
+            local worn = (ledger.worn_items or {})[tostring(row.item_id)] or (ledger.worn_items or {})[row.item_id] or {}
+            local worn_txt = #worn > 0 and ("Worn by " .. table.concat(worn, ", ")) or ""
+            local lore = s:lore(row.item_id, row.source) or ""
+            local plain = subtitle
+                .. (lore ~= "" and (" · " .. lore) or "")
+                .. (worn_txt ~= "" and (" · " .. worn_txt) or "")
+            add(row.name, plain, nil, nil, false, nil, {
+                kind = "catalog_row",
+                item_id = row.item_id,
+                quality = row.quality,
+                source = row.source,
+                sub_prefix = sub_prefix,
+                specs_list = row.specs,
+                subtitle = subtitle,
+                lore = lore,
+                lore_tone = lore:find("^0 drops") and "warn" or "dim",
+                worn = worn_txt,
+                worn_list = worn,
+            })
+        end
+    end
+    if shown_n == 0 then
+        add("No items match your search.", "Clear the search or switch filters.", nil, nil, false, nil, {kind = "empty_row"})
+    end
+end
+
+function Pages.Simulator(s, add)
+    local delta = s.delta or 0
+    -- Preserve Opt-A zero-reparse ledger cache!
+    local model = s.app and s.app.ledger and s.app.ledger_raw == s.ledger and s.app.ledger
+        or (s._sim_ledger_raw == s.ledger and s._sim_ledger)
+    if not model then
+        model = ns.Ledger.load(s.ledger)
+        s._sim_ledger_raw, s._sim_ledger = s.ledger, model
+    end
+    local cards = {}
+    local function calc_rank(name, credit)
+        local me = model.own and model.own[name]
+        if not me then return nil end
+        local rank = 1
+        local rows = model.ledgers[name].rows
+        for _, row in ipairs(rows) do
+            if row ~= me then
+                local ahead = row.credit_dec > credit or (row.credit_dec == credit and (row.turn or 0) < (me.turn or 0))
+                if name == "prized" and row.qualified ~= me.qualified then ahead = row.qualified end
+                if ahead then rank = rank + 1 end
+            end
+        end
+        return rank, #rows
+    end
+    for _, name in ipairs(ns.Ledger.NAMES) do
+        local me = model.own and model.own[name]
+        if me then
+            local base_rank, total = calc_rank(name, me.credit_dec)
+            local new_credit = me.credit_dec + delta
+            local new_rank = calc_rank(name, new_credit)
+            cards[#cards + 1] = {
+                key = name,
+                label = ns.Ledger.LABELS[name] or name,
+                rank = new_rank,
+                base_rank = base_rank,
+                total = total,
+                credit_text = ns.Ledger.dec_text(new_credit),
+                diff_text = new_rank == base_rank and "Same place" or ("was #" .. base_rank),
+                diff_tone = new_rank < base_rank and "ok" or new_rank > base_rank and "fail" or "dim",
+            }
+        end
+    end
+    if #cards == 0 then return end
+
+    local set_change = function()
+        return s:input("Type a credit change, such as -1 or 0.5.", function(text)
+            local n = tonumber(text)
+            if n and math.abs(n) <= 100000 then s.delta = n; return true end
+            return nil, "Enter a number."
+        end)
+    end
+    local delta_txt = delta == 0 and "0" or ((delta > 0 and "+" or "") .. ns.Ledger.dec_text(delta))
+    add("What if my credit changes?", "Only a test. Your real credit stays the same. Change " .. delta_txt, "Set change", set_change, false, nil, {
+        kind = "sim_bar",
+        delta = delta,
+        delta_text = delta_txt,
+        on_minus = function() s.delta = math.max(-100000, (s.delta or 0) - 0.5); return true end,
+        on_plus = function() s.delta = math.min(100000, (s.delta or 0) + 0.5); return true end,
+        on_reset = function() s.delta = 0; return true end,
+    })
+    local summary = {}
+    for _, c in ipairs(cards) do
+        summary[#summary + 1] = c.label .. " Credit " .. c.credit_text .. " Estimated rank #" .. c.rank .. " of " .. c.total
+    end
+    add("Estimated standings", table.concat(summary, " · "), nil, nil, false, nil, {
+        kind = "sim_cards",
+        cards = cards,
+    })
+end
+
+function Pages.Directory(s, add)
+    local shortages = s.ledger.profession_shortages or {}
+    local alts = s.ledger.main_alt or {}
+    if #shortages == 0 and #alts == 0 then return end
+    local query = s.directory_query or ""
+    local q_low = query:lower()
+
+    add("Search", query, nil, nil, false, nil, {
+        kind = "controls",
+        pinned = true,
+        search = {
+            placeholder = "Search mains and alts",
+            value = query,
+            on_change = function(text)
+                s.directory_query = text ~= "" and text or nil
+                if s.desk then s.desk.offset = 0 end
+            end,
+        },
+    })
+    local matched_any = false
+    if #shortages > 0 then
+        local sh_rows = {}
+        for _, p in ipairs(shortages) do
+            if q_low == "" or (p.label or ""):lower():find(q_low, 1, true) then
+                sh_rows[#sh_rows + 1] = p
+            end
+        end
+        if #sh_rows > 0 then
+            matched_any = true
+            add("Professions we need", "", nil, nil, false, nil, {kind = "section"})
+            for _, p in ipairs(sh_rows) do
+                local m_txt = p.mains == 1 and "1 main" or (tostring(p.mains) .. " mains")
+                local c_txt = p.characters == 1 and "1 character" or (tostring(p.characters) .. " characters")
+                local counts_txt = m_txt .. " · " .. c_txt
+                add(p.label, counts_txt, nil, nil, true, nil, {
+                    kind = "table_row",
+                    cols = {
+                        {text = p.label or "", x = 8, w = 150, align = "LEFT", tone = "warn", bold = true},
+                        {text = counts_txt, x = 166, w = 380, align = "LEFT", tone = "dim"},
+                    },
+                })
+            end
+        end
+    end
+    if #alts > 0 then
+        local alt_rows = {}
+        for _, p in ipairs(alts) do
+            if q_low == "" or (p.character or ""):lower():find(q_low, 1, true)
+                or (p.main or ""):lower():find(q_low, 1, true)
+                or (p.crew or ""):lower():find(q_low, 1, true) then
+                alt_rows[#alt_rows + 1] = p
+            end
+        end
+        if #alt_rows > 0 then
+            matched_any = true
+            add("Character", "Main   Crew", nil, nil, false, nil, {
+                kind = "section",
+                cols = {
+                    {text = "Character", x = 8, w = 180, align = "LEFT"},
+                    {text = "Main", x = 196, w = 220, align = "LEFT"},
+                    {text = "Crew", x = 424, w = 128, align = "RIGHT"},
+                },
+            })
+            for _, p in ipairs(alt_rows) do
+                add(p.character, "Main · " .. tostring(p.main or "") .. "   Crew · " .. (p.crew or "Unassigned"), nil, nil, false, nil, {
+                    kind = "table_row",
+                    cols = {
+                        {text = p.character or "", x = 8, w = 180, align = "LEFT", tone = "ink", bold = true},
+                        {text = p.main or "", x = 196, w = 220, align = "LEFT", tone = "dim"},
+                        {text = p.crew or "Unassigned", x = 424, w = 128, align = "RIGHT", tone = "dim"},
+                    },
+                })
+            end
+        end
+    end
+    if not matched_any and q_low ~= "" then
+        add("No items match your search.", "Try another character, main, or crew.", nil, nil, false, nil, {kind = "empty_row"})
+    end
+end
+
+function Pages.News(s, add)
+    local class = Client.player_class(s.api)
+    for _, n in ipairs((s.api.TigerQuartermasterNewsData or {}).news or {}) do
+        local mine = false
+        for _, tag in ipairs(n.classes or {}) do if tag:upper() == class then mine = true end end
+        add((mine and "Your class · " or "") .. n.title, n.summary or "", nil, nil, mine, nil, {
+            kind = "news_card",
+            headline = n.title,
+            summary = n.summary or "",
+            mine = mine,
+        })
+    end
+end
+
+function Pages.Coach(s, add)
+    local feed = s.api.TigerQuartermasterCoachData or {}
+    local goals, trends = {}, {}
+    for _, g in ipairs(feed.member_goals or {}) do
+        if g.character == s.me then goals[#goals + 1] = g end
+    end
+    for _, r in ipairs(feed.trends or {}) do
+        if r.character == s.me and #trends < 3 then trends[#trends + 1] = r end
+    end
+    if #goals == 0 and #trends == 0 then return end
+    if #goals > 0 then
+        add("28-day goals", "", nil, nil, false, nil, {kind = "section"})
+        for _, g in ipairs(goals) do
+            local st_txt = cap_word(tostring(g.state or ""))
+            add("28 days · " .. g.boss .. " · " .. (g.metric_name or g.metric),
+                value(g.value_then) .. " to " .. value(g.checked_value) .. "   Target " .. value(g.target) .. "   " .. st_txt,
+                nil, nil, false, nil, {
+                    kind = "table_row",
+                    cols = {
+                        {text = g.boss .. " · " .. (g.metric_name or g.metric), x = 8, w = 240, align = "LEFT", tone = "ink", bold = true},
+                        {text = value(g.value_then) .. " to " .. value(g.checked_value) .. " (target " .. value(g.target) .. ")", x = 252, w = 210, align = "RIGHT", tone = "dim"},
+                        {text = st_txt, x = 468, w = 84, align = "RIGHT", tone = tostring(g.state or ""):lower() == "met" and "ok" or "warn"},
+                    },
+                })
+        end
+    end
+    if #trends > 0 then
+        add("Recent raids", "Kills   Deaths   Parse   Active", nil, nil, false, nil, {
+            kind = "section",
+            cols = {
+                {text = "Raid", x = 8, w = 180, align = "LEFT"},
+                {text = "Kills", x = 196, w = 72, align = "RIGHT"},
+                {text = "Deaths", x = 276, w = 72, align = "RIGHT"},
+                {text = "Parse", x = 356, w = 88, align = "RIGHT"},
+                {text = "Active", x = 452, w = 100, align = "RIGHT"},
+            },
+        })
+        for _, r in ipairs(trends) do
+            add("Raid " .. r.raid_id .. (r.partial and " · Partial" or ""),
+                r.kills .. " kills   " .. r.deaths .. " deaths   Parse " .. value(r.parse) .. "   Active " .. value(r.active_pct) .. "%",
+                nil, nil, false, nil, {
+                    kind = "table_row",
+                    cols = {
+                        {text = "Raid " .. tostring(r.raid_id) .. (r.partial and " · Partial" or ""), x = 8, w = 180, align = "LEFT", tone = "ink", bold = true},
+                        {text = tostring(r.kills or 0), x = 196, w = 72, align = "RIGHT", tone = "ok"},
+                        {text = tostring(r.deaths or 0), x = 276, w = 72, align = "RIGHT", tone = (r.deaths or 0) > 0 and "fail" or "dim"},
+                        {text = value(r.parse), x = 356, w = 88, align = "RIGHT", tone = "ink"},
+                        {text = value(r.active_pct) .. "%", x = 452, w = 100, align = "RIGHT", tone = "dim"},
+                    },
+                })
+        end
+    end
+end

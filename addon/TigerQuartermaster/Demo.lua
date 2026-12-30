@@ -59,7 +59,7 @@ function Demo.build(now)
             {kind = "incident", member = "Tavrin", summary = "Left the raid before the last boss, no warning.", date = "Nov 25"},
         },
         notes = {
-            "Demo mode uses sample data. Real SavedVariables stay untouched.",
+            "Demo mode uses sample data. Your saved data does not change.",
             "1 name in the group has no character: Zed",
         },
     }

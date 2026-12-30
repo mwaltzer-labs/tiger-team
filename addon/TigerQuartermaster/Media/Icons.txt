@@ -20,6 +20,8 @@ look=triangle-alert
 info=info
 lead=crown
 assist=star
+passport=user-round
+directory=contact
 
 ISC License
 

@@ -9,6 +9,8 @@ local Crafts = (type(ns) == "table" and ns.Crafts) or assert(dofile("addon/Tiger
 local Store = (type(ns) == "table" and ns.Store) or assert(dofile("addon/TigerQuartermaster/Store.lua"))
 
 local Client = {}
+local type, pcall, pairs, ipairs, select, math_floor, math_max = type, pcall, pairs, ipairs, select, math.floor, math.max
+local sfind, slower = string.find, string.lower
 Client.ADDON_VERSION = "0.15.4"
 Client.UPDATE_VERSION = nil
 Client.PREFIX = "TigerQM"
@@ -58,9 +60,31 @@ end
 -- One design line in frame units: exactly one device pixel, so every edge stays thin and sharp at any scale.
 function Client.line_width(frame, thickness)
     local scale = Client.method(frame, "GetEffectiveScale") or 1
-    if scale <= 0 then scale = 1 end
+    if type(scale) ~= "number" or scale <= 0 or scale ~= scale or scale == math.huge then scale = 1 end
     local height = type(GetPhysicalScreenSize) == "function" and select(2, GetPhysicalScreenSize()) or 768
+    if type(height) ~= "number" or height <= 0 or height ~= height or height == math.huge then height = 768 end
     return (thickness or 1) * 768 / height / scale
+end
+
+-- n physical pixels in the units of this region.
+function Client.px(region, n)
+    return Client.line_width(region, n)
+end
+
+-- Round a frame coordinate to the nearest physical pixel.
+function Client.snap_pixel(frame, value)
+    if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then return 0 end
+    local step = Client.px(frame, 1)
+    if type(step) ~= "number" or step <= 0 or step ~= step or step == math.huge then return math_floor(value + 0.5) end
+    return math_floor(value / step + 0.5) * step
+end
+
+-- Opt a frame into physical-pixel layout rounding when the client supports it.
+-- Never call on a protected frame during combat lockdown.
+function Client.round_layout(api, frame, protected)
+    if not frame or type(frame.SetRoundLayoutToNearestPixel) ~= "function" then return false end
+    if protected and api and Client.in_combat(api) then return false end
+    return Client.method(frame, "SetRoundLayoutToNearestPixel", true) ~= nil
 end
 
 function Client.resolve_font(api, preferred)
@@ -196,9 +220,9 @@ local ERROR_KINDS = {
 
 local function error_kind(err)
     if type(err) ~= "string" then return "unknown" end
-    local text = err:lower()
+    local text = slower(err)
     for i = 1, #ERROR_KINDS do
-        if text:find(ERROR_KINDS[i][1]) then return ERROR_KINDS[i][2] end
+        if sfind(text, ERROR_KINDS[i][1]) then return ERROR_KINDS[i][2] end
     end
     if #text <= 60 and (text:match("^[%l%d_]+_unavailable$") or text:match("^[%l%d_]+_failed$")) then return "setup_failed" end
     return "unknown"
@@ -222,8 +246,8 @@ end
 -- A reused label can change scripts even when the game locale stays the same.
 local function use_text_font(label, text)
     -- Greek, Cyrillic, arrows and East Asian text use the font of the client.
-    local native = type(text) == "string" and (
-        text:find("[\201-\224\227-\244]") or text:find("\225[\128-\183]") or text:find("\226[\134-\191]"))
+    local native = type(text) == "string" and sfind(text, "[\201-\244]") ~= nil and (
+        sfind(text, "[\201-\224\227-\244]") or sfind(text, "\225[\128-\183]") or sfind(text, "\226[\134-\191]"))
     local path = native and label.qmNativeFont or label.qmFaceFont
     if path == label.qmTextFont then return end
     local ok, loaded = call_method(label, "SetFont", path, label.qmFontSize, "")
@@ -262,7 +286,7 @@ function Client.order_window(frame, strata, level)
         for _, child in ipairs({owner:GetChildren()}) do
             if not child.qmRoot and not child.qmOverlay and not Client.method(child, "IsProtected") then
                 local current = Client.method(child, "GetFrameLevel") or old + 1
-                collect(child, current, new + math.max(1, current - old))
+                collect(child, current, new + math_max(1, current - old))
             end
         end
     end
@@ -282,7 +306,7 @@ function Client.channels(color, ...)
     return color[1], color[2], color[3], ...
 end
 
-local function color_byte(value) return math.floor(value * 255 + 0.5) end
+local function color_byte(value) return math_floor(value * 255 + 0.5) end
 
 function Client.color_code(color)
     return string.format("|cff%02x%02x%02x", color_byte(color[1]), color_byte(color[2]), color_byte(color[3]))
@@ -297,15 +321,37 @@ local faces = {
 Client.READER_FACE = faces[400]
 
 -- Sets an exact size, because some UI packs give the game's font objects one size.
--- With outline, the text has a thick outline and a hard shadow, so it reads over any frame behind it.
+-- HUD shadow is (1, -1) at 90% black; below 0.80 ground opacity, add crisp OUTLINE (never THICKOUTLINE).
 function Client.apply_strategy_font(api, fs, font_name, outline, role, face)
+    local ol = outline == true
+    if fs._qm_sf_name == font_name and fs._qm_sf_ol == ol
+        and fs._qm_sf_size == role.size and fs._qm_sf_weight == role.weight and fs._qm_sf_face == face
+    then
+        return
+    end
     Client.method(fs, "SetFontObject", api[font_name] or api.GameFontHighlightSmall)
     local path = Client.method(fs, "GetFont")
     path = face or path
     -- The addon font has its own file for a heading and for a title.
     if path == Client.READER_FACE then path = faces[role.weight] or path end
-    if path then Client.method(fs, "SetFont", path, role.size, outline and "OUTLINE" or "") end
-    Client.method(fs, "SetShadowColor", 0, 0, 0, 1)
+    if path then Client.method(fs, "SetFont", path, role.size, ol and "OUTLINE" or "") end
+    Client.method(fs, "SetShadowColor", 0, 0, 0, 0.90)
+    Client.method(fs, "SetShadowOffset", 1, -1)
+    fs._qm_sf_name, fs._qm_sf_ol, fs._qm_sf_size, fs._qm_sf_weight, fs._qm_sf_face = font_name, ol, role.size, role.weight, face
+    fs._qm_f_size = nil
+end
+
+-- Apply HUD text legibility shadow (and optional OUTLINE on translucent grounds below 0.80).
+function Client.apply_hud_shadow(fs, outline)
+    if not fs then return end
+    if outline then
+        local path, size = Client.method(fs, "GetFont")
+        if type(path) == "string" and type(size) == "number" then
+            Client.method(fs, "SetFont", path, size, "OUTLINE")
+            fs._qm_f_size, fs._qm_sf_size = nil, nil
+        end
+    end
+    Client.method(fs, "SetShadowColor", 0, 0, 0, 0.90)
     Client.method(fs, "SetShadowOffset", 1, -1)
 end
 
@@ -330,11 +376,17 @@ function Client.preload_fonts(api)
     return frame
 end
 
-function Client.apply_font(fs, role, selected)
+function Client.apply_font(fs, role, selected, skip_same)
+    local weight = selected and role.selected or role.weight
+    local native = fs.qmNativeScript == true
+    if skip_same and fs._qm_f_size == role.size and fs._qm_f_line == role.line
+        and fs._qm_f_weight == weight and fs._qm_f_native == native
+    then
+        return
+    end
     local path = Client.method(fs, "GetFont")
     if type(path) ~= "string" then return end
     fs.qmNativeFont = fs.qmNativeFont or path
-    local weight = selected and role.selected or role.weight
     local face = not fs.qmNativeScript and faces[weight]
     local ok, loaded
     if face then ok, loaded = call_method(fs, "SetFont", face, role.size, "") end
@@ -350,6 +402,8 @@ function Client.apply_font(fs, role, selected)
     -- The font objects of the game carry a shadow. On a dark window it only makes the letters soft.
     Client.method(fs, "SetShadowColor", 0, 0, 0, 0)
     fs.line_height, fs.weight = role.line, weight
+    fs._qm_f_size, fs._qm_f_line, fs._qm_f_weight, fs._qm_f_native = role.size, role.line, weight, native
+    fs._qm_sf_size = nil
 end
 
 function Client.use_locale_font(api)
@@ -372,10 +426,13 @@ function Client.safe_color_texture(frame, layer, r, g, b, a)
     if not frame or type(frame.CreateTexture) ~= "function" then return nil end
     local ok, tex = pcall(frame.CreateTexture, frame, nil, layer or "BACKGROUND")
     if not ok or not tex then return nil end
+    local alpha = a or 1
     if type(tex.SetColorTexture) == "function" then
-        pcall(tex.SetColorTexture, tex, r, g, b, a or 1)
+        if pcall(tex.SetColorTexture, tex, r, g, b, alpha) then
+            tex._qm_bg_r, tex._qm_bg_g, tex._qm_bg_b, tex._qm_bg_a = r, g, b, alpha
+        end
     elseif type(tex.SetTexture) == "function" then
-        pcall(tex.SetTexture, tex, r, g, b, a or 1)
+        pcall(tex.SetTexture, tex, r, g, b, alpha)
     end
     return tex
 end
@@ -400,7 +457,7 @@ end
 function Client.reload_blocked(api)
     if type(api.InCombatLockdown) ~= "function" then return true end
     local ok, locked = pcall(api.InCombatLockdown)
-    if not ok or locked then return true end
+    if not ok or not Client.accessible_value(api, locked) or locked then return true end
     return Client.in_combat(api)
 end
 
@@ -423,7 +480,7 @@ end
 function Client.now(api)
     if type(api.time) == "function" then
         local ok, ts = pcall(api.time)
-        if ok and type(ts) == "number" then return ts end
+        if ok and Client.readable_number(api, ts) then return ts end
     end
     return 0
 end
@@ -431,7 +488,7 @@ end
 function Client.monotonic(api)
     if type(api.GetTime) == "function" then
         local ok, value = pcall(api.GetTime)
-        if ok and type(value) == "number" then return value end
+        if ok and Client.readable_number(api, value) then return value end
     end
 end
 
@@ -446,7 +503,7 @@ end
 function Client.format_clock(api, ts)
     if type(ts) ~= "number" or ts <= 0 or type(api.date) ~= "function" then return "" end
     local ok, text = pcall(api.date, Client.use_24h(api) and "%H:%M" or "%I:%M %p", ts)
-    if ok and type(text) == "string" then return (text:gsub("^0(%d)", "%1")) end
+    if ok and Client.readable_string(api, text) then return (text:gsub("^0(%d)", "%1")) end
     return ""
 end
 
@@ -468,18 +525,6 @@ function Client.format_day(api, ts, weekday)
         if ok and type(text) == "string" and text ~= "" then return (text:gsub(" 0(%d)", " %1")) end
     end
     return ""
-end
-
-local function realm_name(api)
-    if type(api.GetNormalizedRealmName) == "function" then
-        local ok, norm = pcall(api.GetNormalizedRealmName)
-        if ok and type(norm) == "string" and norm ~= "" then return norm end
-    end
-    if type(api.GetRealmName) == "function" then
-        local ok, raw = pcall(api.GetRealmName)
-        if ok and type(raw) == "string" and raw ~= "" then return raw end
-    end
-    return nil
 end
 
 local function item_info_fn(api)
@@ -544,6 +589,34 @@ local function parsed_number(api, value)
         if readable_number(api, num) then return num end
     end
     return nil
+end
+
+local function realm_name(api)
+    if type(api.GetNormalizedRealmName) == "function" then
+        local ok, norm = pcall(api.GetNormalizedRealmName)
+        if ok and readable_string(api, norm) and norm ~= "" then return norm end
+    end
+    if type(api.GetRealmName) == "function" then
+        local ok, raw = pcall(api.GetRealmName)
+        if ok and readable_string(api, raw) and raw ~= "" then return raw end
+    end
+    return nil
+end
+
+local function normalize_realm(value)
+    if type(value) ~= "string" or value == "" then return "" end
+    return (value:gsub("[%s%-']+", ""):lower())
+end
+
+local function matches_local_player(name, player_key, local_realm_key)
+    local trimmed = name:match("^%s*(.-)%s*$")
+    local dash = sfind(trimmed, "-", 1, true)
+    if not dash then return slower(trimmed) == player_key end
+    local base = trimmed:sub(1, dash - 1):match("^%s*(.-)%s*$")
+    local realm = trimmed:sub(dash + 1):match("^%s*(.-)%s*$")
+    if realm == "" then return slower(trimmed) == player_key end
+    if slower(base) ~= player_key then return false end
+    return local_realm_key ~= "" and normalize_realm(realm) == local_realm_key
 end
 
 -- The game can hide a value. RaidTools asks through these before it compares, keys, joins or counts with one.
@@ -630,12 +703,17 @@ end
 
 -- RaidTools needs at most five fields (the fifth is encounter success). Drop the
 -- extra chat fields before the protected call would have to pack them in a table.
-function Client.bind_raid_events(api, frame, callback)
+function Client.bind_raid_events(api, frame, callback, on_inactive_combat)
     local handler = Client.script_error
     local active = Client.active
     local dispatch = handler and checked_script(handler, callback, "OnEvent") or callback
     local ok, err = call_method(frame, "SetScript", "OnEvent", function(self, event, a, b, c, d, e)
-        if not allow_active(api, active) then return end
+        if not allow_active(api, active) then
+            if (event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED") and on_inactive_combat then
+                pcall(on_inactive_combat, event)
+            end
+            return
+        end
         if not qa then return dispatch(self, event, a, b, c, d, e) end
         local started = qa_begin(api, event)
         dispatch(self, event, a, b, c, d, e)
@@ -766,7 +844,7 @@ end
 
 -- A tooltip that stands beside a frame, 4 px right of it, so it does not cover the panel that the player reads.
 local function own_tooltip(tip, owner, beside)
-    if beside == nil then
+    if not beside then
         pcall(tip.SetOwner, tip, owner, "ANCHOR_RIGHT")
         return
     end
@@ -841,17 +919,24 @@ function Client.get_recipe_reagents(api, recipe_id)
     -- Dragonflight / TWW / Forever 16001 schematic API.
     if type(modern.GetRecipeSchematic) == "function" then
         local ok, schematic = pcall(modern.GetRecipeSchematic, recipe_id, false)
-        if ok and type(schematic) == "table" and type(schematic.reagentSlotSchematics) == "table" then
+        if ok and accessible_value(api, schematic) and type(schematic) == "table"
+            and accessible_value(api, schematic.reagentSlotSchematics) and type(schematic.reagentSlotSchematics) == "table" then
             local basic_type = type(api.Enum) == "table" and type(api.Enum.CraftingReagentType) == "table"
                 and api.Enum.CraftingReagentType.Basic or 1
             local list = {}
             for _, slot in ipairs(schematic.reagentSlotSchematics) do
+                if not accessible_value(api, slot) then return nil end
                 if type(slot) == "table" then
+                    if not accessible_value(api, slot.quantityRequired) or not accessible_value(api, slot.required)
+                        or not accessible_value(api, slot.reagentType) or not accessible_value(api, slot.reagents)
+                        or not accessible_value(api, slot.slotInfo) then return nil end
                     local qty = tonumber(slot.quantityRequired) or 0
                     local is_req = slot.required == true
                         or (slot.required == nil and (slot.reagentType == nil or slot.reagentType == basic_type))
                     if is_req and qty > 0 then
                         local first = type(slot.reagents) == "table" and slot.reagents[1] or nil
+                        if not accessible_value(api, first) or (type(first) == "table" and not accessible_value(api, first.itemID))
+                            or (type(slot.slotInfo) == "table" and not accessible_value(api, slot.slotInfo.slotText)) then return nil end
                         local item_id = type(first) == "table" and tonumber(first.itemID) or nil
                         local name, quality = item_name_and_quality(api, item_id)
                         local fallback_name = type(slot.slotInfo) == "table" and slot.slotInfo.slotText or nil
@@ -873,15 +958,15 @@ function Client.get_recipe_reagents(api, recipe_id)
     -- Legacy C_TradeSkillUI reagent list fallback.
     if type(modern.GetRecipeNumReagents) == "function" and type(modern.GetRecipeReagentInfo) == "function" then
         local ok_n, count = pcall(modern.GetRecipeNumReagents, recipe_id)
-        if ok_n and type(count) == "number" and count > 0 and count <= 32 then
+        if ok_n and readable_number(api, count) and count > 0 and count <= 32 then
             local list = {}
             for i = 1, count do
                 local ok_r, name, texture, req_count = pcall(modern.GetRecipeReagentInfo, recipe_id, i)
-                if ok_r and type(req_count) == "number" and req_count > 0 then
+                if ok_r and readable_number(api, req_count) and req_count > 0 and accessible_value(api, name) and accessible_value(api, texture) then
                     local item_id, link_name
                     if type(modern.GetRecipeReagentItemLink) == "function" then
                         local ok_l, link = pcall(modern.GetRecipeReagentItemLink, recipe_id, i)
-                        if ok_l and type(link) == "string" then
+                        if ok_l and readable_string(api, link) then
                             item_id, link_name = Client.parse_item_link(link)
                         end
                     end
@@ -926,11 +1011,17 @@ function Client.mouse_over(frame)
     return Client.method(frame, "IsMouseOver") == true
 end
 
+function Client.before_lockdown(api)
+    if type(api.InCombatLockdown) ~= "function" then return false end
+    local ok, locked = pcall(api.InCombatLockdown)
+    return ok and accessible_value(api, locked) and locked == false
+end
+
 function Client.combat_state(api)
     local known = false
     if type(api.InCombatLockdown) == "function" then
         local ok, locked = pcall(api.InCombatLockdown)
-        if ok and locked then return true end
+        if not ok or not accessible_value(api, locked) or locked then return true end
         known = ok
     end
     if type(api.UnitAffectingCombat) == "function" then
@@ -1018,9 +1109,56 @@ function Client.is_item_multi_slot(api, item_id, item_name)
     return Rule.is_multi_slot_equip_loc(equip_loc, false)
 end
 
-function Client.show_item_tooltip(api, owner, link_or_id, beside)
+local equip_slots = {
+    HEAD = {1}, NECK = {2}, SHOULDER = {3}, BODY = {4}, CHEST = {5}, ROBE = {5}, WAIST = {6},
+    LEGS = {7}, FEET = {8}, WRIST = {9}, HAND = {10}, FINGER = {11, 12}, TRINKET = {13, 14},
+    CLOAK = {15}, WEAPON = {16, 17}, ["2HWEAPON"] = {16}, WEAPONMAINHAND = {16},
+    WEAPONOFFHAND = {17}, SHIELD = {17}, HOLDABLE = {17}, RANGED = {18}, RANGEDRIGHT = {18},
+    THROWN = {18}, RELIC = {18}, TABARD = {19},
+}
+local slot_names = {"Head", "Neck", "Shoulder", "Shirt", "Chest", "Waist", "Legs", "Feet", "Wrist", "Hands",
+    "Ring 1", "Ring 2", "Trinket 1", "Trinket 2", "Back", "Main hand", "Off hand", "Ranged", "Tabard"}
+
+local function worn_items(api, tip, item)
+    local info = item_info_fn(api)
+    if not info or type(api.GetInventoryItemLink) ~= "function" then return end
+    local ok, _, _, _, _, _, _, _, _, location = pcall(info, item)
+    if not ok or not readable_string(api, location) then return end
+    for _, slot in ipairs(equip_slots[location:match("^INVTYPE_(.+)$")] or {}) do
+        local read, link = pcall(api.GetInventoryItemLink, "player", slot)
+        if read and accessible_value(api, link) then
+            local label = slot_names[slot] .. "  "
+            if link == nil then
+                local known, id = pcall(api.GetInventoryItemID, "player", slot)
+                if known and accessible_value(api, id) and not id then Client.method(tip, "AddLine", label .. "Empty") end
+            elseif type(link) == "string" then
+                local found, name, _, _, level = pcall(info, link)
+                if found and readable_string(api, name) then
+                    local ilvl = accessible_value(api, level) and type(level) == "number" and ("  ilvl " .. level) or ""
+                    Client.method(tip, "AddLine", label .. name .. ilvl)
+                end
+            end
+        end
+    end
+end
+
+local function compare_item(api, tip)
+    if type(api.IsShiftKeyDown) ~= "function" or type(api.GameTooltip_ShowCompareItem) ~= "function" then return end
+    local ok, shift = pcall(api.IsShiftKeyDown)
+    if not ok or not accessible_value(api, shift) then return end
+    if shift then
+        pcall(api.GameTooltip_ShowCompareItem, tip)
+    else
+        Client.method(api.ShoppingTooltip1, "Hide")
+        Client.method(api.ShoppingTooltip2, "Hide")
+    end
+end
+
+local compare_watch
+function Client.show_item_tooltip(api, owner, link_or_id, beside, claim)
     local tip = api.GameTooltip
     if type(tip) ~= "table" or type(tip.SetOwner) ~= "function" then return end
+    if not accessible_value(api, link_or_id) then return end
     own_tooltip(tip, owner, beside)
     if type(tip.SetHyperlink) == "function" then
         if type(link_or_id) == "string" and link_or_id:find("|Hitem:", 1, true) then
@@ -1029,18 +1167,23 @@ function Client.show_item_tooltip(api, owner, link_or_id, beside)
             pcall(tip.SetHyperlink, tip, "item:" .. tostring(link_or_id))
         end
     end
-    if type(tip.Show) == "function" then
-        pcall(tip.Show, tip)
-    end
-    if type(api.IsShiftKeyDown) == "function" and type(api.GameTooltip_ShowCompareItem) == "function" then
-        local ok, shift = pcall(api.IsShiftKeyDown)
-        if ok and shift then
-            pcall(api.GameTooltip_ShowCompareItem, tip)
+    if claim then worn_items(api, tip, link_or_id) end
+    Client.method(tip, "Show")
+    compare_item(api, tip)
+    compare_watch = compare_watch or Client.create_frame(api, "Frame", nil, api.UIParent)
+    Client.method(compare_watch, "SetScript", "OnEvent", function(self, _, key)
+        local current = Client.method(tip, "GetOwner")
+        if not accessible_value(api, current) or current ~= owner or not Client.method(tip, "IsShown") then
+            Client.method(self, "UnregisterEvent", "MODIFIER_STATE_CHANGED")
+        elseif readable_string(api, key) and (key == "LSHIFT" or key == "RSHIFT") then
+            compare_item(api, tip)
         end
-    end
+    end)
+    Client.method(compare_watch, "RegisterEvent", "MODIFIER_STATE_CHANGED")
 end
 
 function Client.hide_item_tooltip(api)
+    Client.method(compare_watch, "UnregisterEvent", "MODIFIER_STATE_CHANGED")
     local tip = api.GameTooltip
     if type(tip) == "table" and type(tip.Hide) == "function" then
         pcall(tip.Hide, tip)
@@ -1133,15 +1276,38 @@ local function no_raid(name, realm)
     }
 end
 
+local roster_snap = setmetatable({}, { __mode = "k" })
+
+local ROSTER_INVALIDATE_EVENTS = {
+    ADDON_LOADED = true,
+    PLAYER_LOGIN = true,
+    PLAYER_ENTERING_WORLD = true,
+    GROUP_ROSTER_UPDATE = true,
+    RAID_ROSTER_UPDATE = true,
+    UNIT_CONNECTION = true,
+    PARTY_LOOT_METHOD_CHANGED = true,
+    ZONE_CHANGED_NEW_AREA = true,
+    GUILD_ROSTER_UPDATE = true,
+    PLAYER_GUILD_UPDATE = true,
+}
+
+function Client.invalidate_roster(api)
+    if type(api) == "table" then roster_snap[api] = nil end
+end
+
 function Client.read_roster(api)
     if not allow_active(api, Client.active) then return no_raid("") end
     local in_raid = false
     if type(api.IsInRaid) == "function" then
         local ok, flag = pcall(api.IsInRaid)
-        if ok and flag then in_raid = true end
+        if ok and accessible_value(api, flag) and flag then in_raid = true end
     end
     local self_name = Client.player_name(api)
-    if not in_raid then return no_raid(self_name, realm_name(api)) end
+    local cur_realm = realm_name(api)
+    if not in_raid then
+        roster_snap[api] = nil
+        return no_raid(self_name, cur_realm)
+    end
 
     local count = 0
     if type(api.GetNumGroupMembers) == "function" then
@@ -1151,29 +1317,82 @@ function Client.read_roster(api)
 
     local loot_method, master_party_id, master_raid_id, hidden_owner = read_loot_method(api)
 
+    local cached = roster_snap[api]
+    if cached and cached.count == count and cached.loot_method == loot_method
+        and cached.master_party_id == master_party_id and cached.master_raid_id == master_raid_id
+        and cached.hidden_owner == hidden_owner and cached.self_name == self_name
+        and cached.self_realm == cur_realm and type(api.GetRaidRosterInfo) == "function"
+    then
+        local same = true
+        local cm, cr, cml = cached.members, cached.raw_names, cached.raw_ml
+        local mi = 0
+        for i = 1, count do
+            local ok, name, rank, subgroup, _, _, class_file, zone, online, is_dead, role, is_ml = pcall(api.GetRaidRosterInfo, i)
+            local name_ok = ok and accessible_value(api, name)
+            local owner_ok = ok and accessible_value(api, is_ml)
+            if not name_ok or not owner_ok then
+                if not cached.any_hidden then same = false; break end
+            end
+            if name_ok and type(name) == "string" and name ~= "" then
+                mi = mi + 1
+                local m = cm[mi]
+                if not m or cr[mi] ~= name then same = false; break end
+                local is_online = accessible_value(api, online) and online ~= false and online ~= nil
+                local num_rank = parsed_number(api, rank) or 0
+                local num_sub = parsed_number(api, subgroup)
+                local dead = accessible_value(api, is_dead) and (is_dead == true or is_dead == 1)
+                local cf = readable_string(api, class_file) and class_file or "UNKNOWN"
+                local zn = readable_string(api, zone) and zone or ""
+                local rl = readable_string(api, role) and role or nil
+                local ml_flag = owner_ok and (is_ml == true or is_ml == 1) or false
+                local gr = Client.unit_group_role(api, RAID_UNITS[i] or ("raid" .. i))
+                if m.index ~= i or m.rank ~= num_rank or m.subgroup ~= num_sub or m.online ~= is_online
+                    or m.dead ~= dead or m.class ~= cf or m.zone ~= zn or m.role ~= rl
+                    or m.group_role ~= gr or cml[mi] ~= ml_flag
+                then
+                    same = false; break
+                end
+            end
+        end
+        if same and mi == #cm then
+            return true, cm, cached.info
+        end
+    end
+
     local members = {}
+    local raw_names = {}
+    local raw_ml = {}
+    local any_hidden = hidden_owner
     local member_ranks = {}
     local member_online = {}
     local member_realms = {}
     local master_looter = nil
+    local master_looter_raw = nil
     local master_looter_online = false
     local raid_leader = nil
+    local raid_leader_raw = nil
     local raid_leader_online = false
     local self_rank = 0
     local self_key = Rule.lower_trim(self_name)
+    local self_realm_key = normalize_realm(cur_realm)
 
     if type(api.GetRaidRosterInfo) == "function" then
         for i = 1, count do
             local ok, name, rank, subgroup, _, _, class_file, zone, online, is_dead, role, is_ml = pcall(api.GetRaidRosterInfo, i)
             local name_ok = ok and accessible_value(api, name)
             local owner_ok = ok and accessible_value(api, is_ml)
-            if not name_ok or not owner_ok then hidden_owner = true end
+            if not name_ok or not owner_ok then hidden_owner = true; any_hidden = true end
             if name_ok and type(name) == "string" and name ~= "" then
                 local clean = Rule.strip_realm(name)
                 local key = Rule.lower_trim(clean)
                 local is_online = accessible_value(api, online) and online ~= false and online ~= nil
                 local num_rank = parsed_number(api, rank) or 0
-                members[#members + 1] = {
+                local ml_flag = owner_ok and (is_ml == true or is_ml == 1) or false
+                local idx = #members + 1
+                raw_names[idx] = name
+                raw_ml[idx] = ml_flag
+                local realm = name:find("-", 1, true) and name:match("%-([^%s%-]+)%s*$") or nil
+                members[idx] = {
                     name = clean,
                     class = readable_string(api, class_file) and class_file or "UNKNOWN",
                     online = is_online,
@@ -1182,23 +1401,26 @@ function Client.read_roster(api)
                     role = readable_string(api, role) and role or nil,
                     group_role = Client.unit_group_role(api, RAID_UNITS[i] or ("raid" .. i)),
                     index = i, subgroup = parsed_number(api, subgroup), rank = num_rank,
-                    realm = name:find("-", 1, true) and name:match("%-([^%s%-]+)%s*$") or nil,
+                    realm = realm,
                 }
                 member_ranks[key] = num_rank
                 member_online[key] = is_online
                 -- The roster names a realm only for a player from another realm.
-                member_realms[key] = name:find("-", 1, true) and name:match("%-([^%s%-]+)%s*$") or nil
-                if self_key ~= "" and key == self_key then
+                member_realms[key] = realm
+                local is_self = self_key ~= "" and matches_local_player(name, self_key, self_realm_key)
+                if is_self then
                     self_rank = num_rank
                 end
-                if (owner_ok and (is_ml == true or is_ml == 1))
-                    or (loot_method == "master" and (master_raid_id == i or (master_raid_id == nil and master_party_id == 0 and self_key ~= "" and key == self_key)))
+                if ml_flag
+                    or (loot_method == "master" and (master_raid_id == i or (master_raid_id == nil and master_party_id == 0 and is_self)))
                 then
                     master_looter = clean
+                    master_looter_raw = name
                     master_looter_online = is_online
                 end
                 if num_rank == 2 then
                     raid_leader = clean
+                    raid_leader_raw = name
                     raid_leader_online = is_online
                 end
             end
@@ -1208,25 +1430,45 @@ function Client.read_roster(api)
     local active_lm = (master_looter and master_looter_online) and master_looter
         or (not hidden_owner and master_looter == nil and raid_leader and raid_leader_online and raid_leader)
         or nil
-    local self_is_lm = active_lm ~= nil and self_key ~= ""
-        and Rule.lower_trim(active_lm) == self_key
+    local active_lm_raw = (master_looter and master_looter_online) and master_looter_raw
+        or (not hidden_owner and master_looter == nil and raid_leader and raid_leader_online and raid_leader_raw)
+        or nil
+    local self_is_lm = active_lm_raw ~= nil and self_key ~= ""
+        and matches_local_player(active_lm_raw, self_key, self_realm_key)
 
-    return true, members, {
+    local info = {
         in_raid = true,
         self_name = self_name,
         self_rank = self_rank,
         loot_method = loot_method,
         master_looter = master_looter,
+        master_looter_raw = master_looter_raw,
         master_looter_online = master_looter_online,
         raid_leader = raid_leader,
+        raid_leader_raw = raid_leader_raw,
         raid_leader_online = raid_leader_online,
         active_lm = active_lm,
         self_is_lm = self_is_lm,
         member_ranks = member_ranks,
         member_online = member_online,
         member_realms = member_realms,
-        self_realm = realm_name(api),
+        self_realm = cur_realm,
     }
+    roster_snap[api] = {
+        count = count,
+        loot_method = loot_method,
+        master_party_id = master_party_id,
+        master_raid_id = master_raid_id,
+        hidden_owner = hidden_owner,
+        any_hidden = any_hidden,
+        self_name = self_name,
+        self_realm = cur_realm,
+        members = members,
+        raw_names = raw_names,
+        raw_ml = raw_ml,
+        info = info,
+    }
+    return true, members, info
 end
 
 function Client.strategy_tooltip(api, owner, label, line)
@@ -1518,6 +1760,7 @@ local function resolve_addon_msg_api(api)
     local send = (chat_info and type(chat_info.SendAddonMessage) == "function" and chat_info.SendAddonMessage)
         or (type(api.SendAddonMessage) == "function" and api.SendAddonMessage)
         or nil
+    if Client.chat_lockdown(api) then send = nil end
     return reg, send
 end
 
@@ -1694,7 +1937,7 @@ local function send_message(api, prefix, text, channel, target)
     else
         ok, sent = pcall(send, prefix, text, channel)
     end
-    if not ok then return false, "addon_msg_failed" end
+    if not ok or not accessible_value(api, sent) then return false, "addon_msg_failed" end
     return send_result(sent)
 end
 
@@ -1709,12 +1952,13 @@ function Client.send_addon_message(api, text, target)
 end
 
 function Client.send_chain_whisper(api, text, target)
+    if Client.chat_lockdown(api) then return false end
     if not allow_active(api, Client.active) then return false end
     if not readable_string(api, text) or not readable_string(api, target) or target == "" then return false end
     local send = (api.C_ChatInfo and api.C_ChatInfo.SendChatMessage) or api.SendChatMessage
     if type(send) ~= "function" then return false end
     local ok, result = pcall(send, text, "WHISPER", nil, target)
-    if not ok then return false end
+    if not ok or not accessible_value(api, result) then return false end
     return send_result(result)
 end
 
@@ -1770,7 +2014,227 @@ end
 function Client.motion_enabled(api)
     if type(api.GetCVar) ~= "function" then return false end
     local ok, value = pcall(api.GetCVar, "reducedMotion")
-    return ok and (value == "0" or value == 0)
+    if not ok then return false end
+    -- When the reducedMotion CVar is absent on Forever 16001 (nil or ""), default motion ON.
+    if value == "1" or value == 1 or value == true then return false end
+    return true
+end
+
+-- Optional guarded AnimationGroup effects. All fail silently to instant display when unavailable or reducedMotion is on.
+local shifted_popups = setmetatable({}, {__mode = "k"})
+
+function Client.restore_popup_enters()
+    for frame in pairs(shifted_popups) do
+        local restore = frame._qmEnterRestore
+        if type(restore) == "function" then pcall(restore) end
+    end
+end
+
+function Client.play_popup_enter(api, frame, dy, duration)
+    if not frame or not Client.motion_enabled(api) or type(frame.CreateAnimationGroup) ~= "function" then return false end
+    local offset = dy or 6
+    local function restore_anchor()
+        shifted_popups[frame] = nil
+        local fin = frame._qmEnterFinal
+        if fin and frame._qmEnterShifted then
+            frame._qmEnterShifted = false
+            call_method(frame, "ClearAllPoints")
+            call_method(frame, "SetPoint", fin[1], fin[2], fin[3], fin[4], fin[5])
+            call_method(frame, "SetAlpha", 1)
+        end
+    end
+    frame._qmEnterRestore = restore_anchor
+    local group = frame._qmEnterAnim
+    if not group then
+        local ok_group, created = call_method(frame, "CreateAnimationGroup")
+        if not ok_group or not created then return false end
+        if type(created.CreateAnimation) ~= "function"
+            or type(created.SetScript) ~= "function"
+            or type(created.Play) ~= "function" then
+            return false
+        end
+        local ok_alpha, alpha = call_method(created, "CreateAnimation", "Alpha")
+        local ok_move, move = call_method(created, "CreateAnimation", "Translation")
+        if not ok_alpha or not alpha or not ok_move or not move then return false end
+        local alpha_ok = call_method(alpha, "SetFromAlpha", 0)
+            and call_method(alpha, "SetToAlpha", 1)
+            and call_method(alpha, "SetDuration", duration or 0.12)
+        call_method(alpha, "SetSmoothing", "OUT")
+        local move_ok = call_method(move, "SetOffset", 0, offset)
+            and call_method(move, "SetDuration", duration or 0.12)
+        call_method(move, "SetSmoothing", "OUT")
+        local ok_fin = call_method(created, "SetScript", "OnFinished", restore_anchor)
+        local ok_stop = call_method(created, "SetScript", "OnStop", restore_anchor)
+        if not (alpha_ok and move_ok and ok_fin and ok_stop) then return false end
+        call_method(created, "SetToFinalAlpha", true)
+        if not frame._qmEnterHideHooked then
+            if call_method(frame, "HookScript", "OnHide", restore_anchor) then
+                frame._qmEnterHideHooked = true
+            end
+        end
+        frame._qmEnterMove = move
+        frame._qmEnterAnim = created
+        group = created
+    end
+    call_method(group, "Stop")
+    restore_anchor()
+    local point, rel_to, rel, x, y = Client.method(frame, "GetPoint")
+    if not (frame._qmEnterMove and point and type(x) == "number" and type(y) == "number") then
+        return false
+    end
+    call_method(frame._qmEnterMove, "SetOffset", 0, offset)
+    frame._qmEnterFinal = {point, rel_to, rel or point, x, y}
+    frame._qmEnterShifted = true
+    shifted_popups[frame] = true
+    local ok_clear = call_method(frame, "ClearAllPoints")
+    local ok_set = ok_clear and call_method(frame, "SetPoint", point, rel_to, rel or point, x, y - offset)
+    if not ok_set then
+        restore_anchor()
+        return false
+    end
+    local ok_play = call_method(group, "Play")
+    if not ok_play then
+        restore_anchor()
+        call_method(frame, "SetAlpha", 1)
+        return false
+    end
+    return true
+end
+
+function Client.play_clock_pulse(api, region)
+    if not region or not Client.motion_enabled(api) or type(region.CreateAnimationGroup) ~= "function" then return false end
+    local group = region._qmPulseAnim
+    if not group then
+        group = Client.method(region, "CreateAnimationGroup")
+        if not group then return false end
+        local up = Client.method(group, "CreateAnimation", "Scale")
+        if up then
+            Client.method(up, "SetOrder", 1)
+            Client.method(up, "SetScale", 1.08, 1.08)
+            Client.method(up, "SetDuration", 0.12)
+            Client.method(up, "SetSmoothing", "OUT")
+        end
+        local down = Client.method(group, "CreateAnimation", "Scale")
+        if down then
+            Client.method(down, "SetOrder", 2)
+            Client.method(down, "SetScale", 1 / 1.08, 1 / 1.08)
+            Client.method(down, "SetDuration", 0.18)
+            Client.method(down, "SetSmoothing", "IN")
+        end
+        region._qmPulseAnim = group
+    end
+    Client.method(group, "Stop")
+    Client.method(group, "Play")
+    return true
+end
+
+function Client.play_win_glow(api, tex, duration)
+    if not tex then return false end
+    Client.method(tex, "Show")
+    if not Client.motion_enabled(api) or type(tex.CreateAnimationGroup) ~= "function" then
+        Client.method(tex, "SetAlpha", 0.35)
+        return false
+    end
+    local group = tex._qmGlowAnim
+    if not group then
+        group = Client.method(tex, "CreateAnimationGroup")
+        if not group then
+            Client.method(tex, "SetAlpha", 0)
+            Client.method(tex, "Hide")
+            return false
+        end
+        local dur = duration or 0.6
+        local fade_in = Client.method(group, "CreateAnimation", "Alpha")
+        local fade_out = Client.method(group, "CreateAnimation", "Alpha")
+        if not fade_in or not fade_out then
+            Client.method(tex, "SetAlpha", 0)
+            Client.method(tex, "Hide")
+            return false
+        end
+        Client.method(fade_in, "SetOrder", 1)
+        Client.method(fade_in, "SetFromAlpha", 0)
+        Client.method(fade_in, "SetToAlpha", 0.60)
+        Client.method(fade_in, "SetDuration", dur * 0.35)
+        Client.method(fade_in, "SetSmoothing", "OUT")
+        Client.method(fade_out, "SetOrder", 2)
+        Client.method(fade_out, "SetFromAlpha", 0.60)
+        Client.method(fade_out, "SetToAlpha", 0)
+        Client.method(fade_out, "SetDuration", dur * 0.65)
+        Client.method(fade_out, "SetSmoothing", "IN")
+        Client.method(group, "SetScript", "OnFinished", function()
+            Client.method(tex, "SetAlpha", 0)
+            Client.method(tex, "Hide")
+        end)
+        tex._qmGlowAnim = group
+    end
+    Client.method(tex, "SetAlpha", 0)
+    Client.method(group, "Stop")
+    local ok = call_method(group, "Play")
+    if not ok then
+        Client.method(tex, "SetAlpha", 0)
+        Client.method(tex, "Hide")
+        return false
+    end
+    return true
+end
+
+function Client.play_fade_in(api, region, duration, target_alpha)
+    if not region then return false end
+    local final_alpha = type(target_alpha) == "number" and target_alpha or 1
+    if not Client.motion_enabled(api) or type(region.CreateAnimationGroup) ~= "function" then
+        Client.method(region, "SetAlpha", final_alpha)
+        return false
+    end
+    local function finish_alpha()
+        call_method(region, "SetAlpha", region._qmFadeTarget or 1)
+    end
+    region._qmFadeTarget = final_alpha
+    local group = region._qmFadeAnim
+    local anim = region._qmFadeAlpha
+    if not group then
+        local ok_group, created = call_method(region, "CreateAnimationGroup")
+        if not ok_group or not created then
+            Client.method(region, "SetAlpha", final_alpha)
+            return false
+        end
+        local ok_anim, created_anim = call_method(created, "CreateAnimation", "Alpha")
+        if not ok_anim or not created_anim or type(created.Play) ~= "function" then
+            Client.method(region, "SetAlpha", final_alpha)
+            return false
+        end
+        local has_final = call_method(created, "SetToFinalAlpha", true)
+        local has_finish = call_method(created, "SetScript", "OnFinished", finish_alpha)
+        call_method(created, "SetScript", "OnStop", finish_alpha)
+        if not has_final and not has_finish then
+            Client.method(region, "SetAlpha", final_alpha)
+            return false
+        end
+        if not region._qmFadeHideHooked then
+            if call_method(region, "HookScript", "OnHide", finish_alpha) then
+                region._qmFadeHideHooked = true
+            end
+        end
+        region._qmFadeAnim = created
+        region._qmFadeAlpha = created_anim
+        group = created
+        anim = created_anim
+    end
+    call_method(group, "Stop")
+    local setup_ok = call_method(anim, "SetFromAlpha", 0)
+        and call_method(anim, "SetToAlpha", final_alpha)
+        and call_method(anim, "SetDuration", duration or 0.08)
+    call_method(anim, "SetSmoothing", "OUT")
+    if not setup_ok then
+        Client.method(region, "SetAlpha", final_alpha)
+        return false
+    end
+    Client.method(region, "SetAlpha", 0)
+    local ok = call_method(group, "Play")
+    if not ok then
+        Client.method(region, "SetAlpha", final_alpha)
+        return false
+    end
+    return true
 end
 
 function Client.game_owns_escape(api)
@@ -1803,8 +2267,8 @@ local function call_api(owner, name, ...)
 end
 
 local function invoke(owner, name, ...)
-    local ok, a, b, c, d, e, f, g, h, i = call_api(owner, name, ...)
-    if ok then return a, b, c, d, e, f, g, h, i end
+    local ok, a, b, c, d, e, f, g, h, i, j, k = call_api(owner, name, ...)
+    if ok then return a, b, c, d, e, f, g, h, i, j, k end
 end
 
 local function available(owner, ...)
@@ -2307,7 +2771,7 @@ local OFFLINE_ROSTER_HINT = "Show offline guild members to sync guild crafts"
 
 local function guild_roster_count(api)
     local count, online = invoke(api, "GetNumGuildMembers")
-    if row_count(count, 4096) and count > 0 and (online == nil or row_count(online, count)) then
+    if accessible_value(api, count) and accessible_value(api, online) and row_count(count, 4096) and count > 0 and (online == nil or row_count(online, count)) then
         return count, online
     end
 end
@@ -2322,7 +2786,7 @@ end
 local function read_guild_roster(api, count)
     local player, _, realm = Client.craft_player(api)
     local guild, _, _, guild_realm = invoke(api, "GetGuildInfo", "player")
-    if not player or type(guild) ~= "string" or guild == "" or not count then
+    if not player or not readable_string(api, guild) or guild == "" or not count or not accessible_value(api, guild_realm) then
         return nil, "Guild roster is loading"
     end
     local members, mapping = {}, {}
@@ -2330,24 +2794,31 @@ local function read_guild_roster(api, count)
     if type(guild_realm) ~= "string" or guild_realm == "" then guild_realm = realm end
     local gm = false
     for i = 1, count do
-        local name, _, rank, level, _, _, _, _, online = invoke(api, "GetGuildRosterInfo", i)
+        local name, _, rank, level, _, _, _, _, online, _, class_file = invoke(api, "GetGuildRosterInfo", i)
+        if not readable_string(api, name) or not readable_number(api, rank) or not accessible_value(api, online)
+            or not accessible_value(api, level) then return nil, "Guild roster is incomplete" end
         local key, full = Crafts.identity(name, guild_realm)
         if not key or members[key] or not row_count(rank, 99) then return nil, "Guild roster is incomplete" end
         if mapping[rank] == nil then
             local flags = invoke(guild_api, "GuildControlGetRankFlags", rank + 1)
+            if not accessible_value(api, flags) or (type(flags) == "table" and not accessible_value(api, flags[OFFICER_PERMISSION])) then return nil end
             mapping[rank] = rank == 0 or (type(flags) == "table" and is_true_or_one(flags[OFFICER_PERMISSION]))
         end
         if rank == 0 then gm = true end
         local is_online
         if online ~= nil then is_online = is_true_or_one(online)
         elseif key == player then is_online = true end
-        members[key] = {name = full, officer = mapping[rank], rank = rank, online = is_online, level = roster_level(level)}
+        local cf = readable_string(api, class_file) and class_file ~= "" and class_file or nil
+        members[key] = {name = full, officer = mapping[rank], rank = rank, online = is_online, level = roster_level(level), class = cf}
     end
+    local current_guild = invoke(api, "GetGuildInfo", "player")
     if not gm or not members[player] or count ~= guild_roster_count(api)
-        or guild ~= invoke(api, "GetGuildInfo", "player")
+        or not readable_string(api, current_guild) or guild ~= current_guild
     then return nil, "Guild roster is incomplete" end
     local local_officer = invoke(guild_api, "IsGuildOfficer")
+    if not accessible_value(api, local_officer) then return nil end
     if local_officer == nil then local_officer = invoke(api, "IsGuildOfficer") end
+    if not accessible_value(api, local_officer) then return nil end
     if local_officer ~= nil and members[player].rank ~= 0 then
         local local_rank = members[player].rank
         for _, member in pairs(members) do
@@ -2362,7 +2833,7 @@ function Client.guild_roster(api)
     if not allow_active(api, Client.active) then return nil, "No current guild" end
     if not available(api, "GetGuildRosterShowOffline") then return read_guild_roster(api, guild_roster_count(api)) end
     local ok, show_offline = call_api(api, "GetGuildRosterShowOffline")
-    if not ok then return nil, OFFLINE_ROSTER_HINT end
+    if not ok or not accessible_value(api, show_offline) then return nil, OFFLINE_ROSTER_HINT end
     if is_true_or_one(show_offline) then return read_guild_roster(api, guild_roster_count(api)) end
     if not available(api, "SetGuildRosterShowOffline") then return nil, OFFLINE_ROSTER_HINT end
     if Client.in_combat(api) then return nil, OFFLINE_ROSTER_HINT end
@@ -2370,7 +2841,8 @@ function Client.guild_roster(api)
     local before = guild_roster_count(api)
     local set = call_api(api, "SetGuildRosterShowOffline", true)
     local read_ok, roster = pcall(function()
-        if not set or not is_true_or_one(invoke(api, "GetGuildRosterShowOffline")) then return nil end
+        local flag = invoke(api, "GetGuildRosterShowOffline")
+        if not set or not accessible_value(api, flag) or not is_true_or_one(flag) then return nil end
         local count, online = guild_roster_count(api)
         -- A changed flag alone does not prove the offline rows have loaded.
         local filtered_count = online or before
@@ -2379,7 +2851,7 @@ function Client.guild_roster(api)
     end)
     local restored = call_api(api, "SetGuildRosterShowOffline", false)
     local checked, still_shown = call_api(api, "GetGuildRosterShowOffline")
-    if restored and checked and not is_true_or_one(still_shown) and read_ok and roster then return roster, nil, true end
+    if restored and checked and accessible_value(api, still_shown) and not is_true_or_one(still_shown) and read_ok and roster then return roster, nil, true end
     return nil, OFFLINE_ROSTER_HINT, true
 end
 
@@ -2434,6 +2906,14 @@ function Client.create_strategy_edit_box(api, parent)
     local box = Client.create_orders_paste_box(api, parent)
     if not box then return nil end
     Client.method(box, "SetScript", "OnEnterPressed", nil)
+    if type(api.hooksecurefunc) == "function" and type(api.ChatEdit_InsertLink) == "function" then
+        pcall(api.hooksecurefunc, "ChatEdit_InsertLink", function(link)
+            if Client.method(box, "HasFocus") and Client.is_active(api) and readable_string(api, link)
+                and (link:find("|Hitem:", 1, true) or link:find("|Hspell:", 1, true)) then
+                Client.method(box, "Insert", link)
+            end
+        end)
+    end
     return box
 end
 
@@ -2464,6 +2944,7 @@ Client.INBOX_WITHDRAWN_GLOBAL = "TigerTeamInboxWithdrawn"
 -- before the installer wrote a withdrawal keeps its old values until the next
 -- load of the interface.
 function Client.read_orders_inbox(api)
+    if Client.in_combat(api) then return nil, "combat" end
     if not allow_active(api, Client.active) then return nil, "unavailable" end
     local owner = type(api.C_AddOns) == "table" and api.C_AddOns or nil
     local load = owner and owner.LoadAddOn or api.LoadAddOn
@@ -2503,7 +2984,9 @@ function Client.read_calendar_slot(api, n)
     local function ask(fn)
         local call = owner[fn] or api[fn]
         if type(call) ~= "function" then return false end
-        return pcall(call, name)
+        local ok, result, reason = pcall(call, name)
+        if not ok or not accessible_value(api, result) or not accessible_value(api, reason) then return false end
+        return true, result, reason
     end
     local ok, yes = ask("IsAddOnLoaded")
     if ok and yes then return {kind = "already_loaded"} end
@@ -2524,7 +3007,7 @@ function Client.send_strategy_message(api, body)
     local _, send = resolve_addon_msg_api(api)
     if not send or type(body) ~= "string" or #body + #"TigerQMST" + 1 > 255 then return false end
     local ok, result = pcall(send, "TigerQMST", body, "RAID")
-    if not ok then return false end
+    if not ok or not accessible_value(api, result) then return false end
     return (send_result(result))
 end
 
@@ -2538,7 +3021,7 @@ function Client.send_raid_tools_message(api, body, target)
     else
         ok, result = pcall(send, "TigerQMT", body, "RAID")
     end
-    if not ok then return false end
+    if not ok or not accessible_value(api, result) then return false end
     return (send_result(result))
 end
 
@@ -2587,12 +3070,12 @@ function Client.item_id(api, name)
     local instant = item_info_instant_fn(api)
     if instant then
         local ok, id = pcall(instant, name)
-        if ok and type(id) == "number" and id > 0 then return id end
+        if ok and readable_number(api, id) and id > 0 then return id end
     end
     local info = item_info_fn(api)
     if info then
         local ok, _, link = pcall(info, name)
-        if ok then return (Client.parse_item_link(link)) end
+        if ok and readable_string(api, link) then return (Client.parse_item_link(link)) end
     end
 end
 
@@ -2608,7 +3091,7 @@ function Client.item_count(api, item)
     local fn = type(api.C_Item) == "table" and api.C_Item.GetItemCount or api.GetItemCount
     if type(fn) ~= "function" or (type(item) ~= "string" and type(item) ~= "number") then return nil end
     local ok, count = pcall(fn, item)
-    return ok and type(count) == "number" and count or nil
+    return ok and readable_number(api, count) and count or nil
 end
 
 -- The lowest durability of the equipped items, 0 to 100. Nil with no item that wears.
@@ -2694,7 +3177,7 @@ function Client.item_basics(api, item_ref)
     local info_fn = item_info_fn(api)
     if info_fn and item_ref then
         local ok, name, link, quality, level, _, _, _, _, equip_loc = pcall(info_fn, item_ref)
-        if ok then
+        if ok and accessible_value(api, name) and accessible_value(api, link) and accessible_value(api, level) and accessible_value(api, equip_loc) then
             out.name, out.link, out.level, out.equip_loc = name, link, level, equip_loc
             if readable_number(api, quality) then out.quality = quality end
         end
@@ -2804,7 +3287,7 @@ function Client.chat_lockdown(api)
     local fn = type(api.C_ChatInfo) == "table" and api.C_ChatInfo.InChatMessagingLockdown or nil
     if type(fn) ~= "function" then return false end
     local ok, value = pcall(fn)
-    return ok and value == true
+    return not ok or not accessible_value(api, value) or value == true or value == 1
 end
 
 -- Group tools. Each returns true when the client took the call. Never call these in combat.
@@ -2825,7 +3308,8 @@ function Client.convert_to_raid(api)
 end
 function Client.set_subgroup(api, index, group)
     if type(api.SetRaidSubgroup) ~= "function" or Client.in_combat(api) then return false end
-    return pcall(api.SetRaidSubgroup, index, group) == true
+    local ok, result = pcall(api.SetRaidSubgroup, index, group)
+    return ok and accessible_value(api, result) and result ~= false
 end
 function Client.swap_subgroup(api, a, b)
     if type(api.SwapRaidSubgroup) ~= "function" or Client.in_combat(api) then return false end
@@ -2869,10 +3353,11 @@ function Client.can_view_groups(api, raid_only)
     if type(api.GetRaidRosterInfo) ~= "function" then return false end
     local player = Rule.lower_trim(Client.player_name(api))
     if player == "" then return false end
+    local local_realm = normalize_realm(realm_name(api))
     local rank
     for i = 1, Client.party_size(api) do
         local read, name, value = pcall(api.GetRaidRosterInfo, i)
-        if read and readable_string(api, name) and Rule.lower_trim(Rule.strip_realm(name)) == player then
+        if read and readable_string(api, name) and matches_local_player(name, player, local_realm) then
             rank = parsed_number(api, value)
         end
     end
@@ -2885,6 +3370,27 @@ function Client.group_leader(api)
     local ok, value = pcall(api.UnitIsGroupLeader, "player")
     if not ok or not accessible_value(api, value) then return nil end
     return value == true
+end
+
+-- Raid-leader check (rank 2 in a raid) without building the full raid roster table.
+function Client.is_raid_leader(api)
+    if not allow_active(api, Client.active) then return false end
+    local ok, raid = false, false
+    if type(api.IsInRaid) == "function" then ok, raid = pcall(api.IsInRaid) end
+    if not ok or not accessible_value(api, raid) or not raid then return false end
+    local leader = Client.group_leader(api)
+    if leader ~= nil then return leader end
+    if type(api.GetRaidRosterInfo) ~= "function" then return false end
+    local player = Rule.lower_trim(Client.player_name(api))
+    if player == "" then return false end
+    local local_realm = normalize_realm(realm_name(api))
+    for i = 1, Client.party_size(api) do
+        local read, name, value = pcall(api.GetRaidRosterInfo, i)
+        if read and readable_string(api, name) and matches_local_player(name, player, local_realm) then
+            return parsed_number(api, value) == 2
+        end
+    end
+    return false
 end
 function Client.is_guild_member(api, name)
     if not allow_active(api, Client.active) then return false end
@@ -3031,37 +3537,80 @@ function Client.unit_health_pct(api, unit)
     return math.min(100, math.max(1, math.floor(cur * 100 / max + 0.5)))
 end
 
+local debuff_pool = {}
+local debuff_seen = {}
+
 -- Harmful auras of a unit as {name, stacks}, at most max (default 16). Empty when the client does not answer.
-function Client.unit_debuffs(api, unit, max)
-    if type(api) ~= "table" then return {} end
-    local out = {}
+-- When into is given, reuses into and its element tables to avoid per-frame combat allocations.
+-- When max_valid is given, stops scanning once max_valid unique non-noise debuffs are found.
+function Client.unit_debuffs(api, unit, max, into, max_valid, noise)
+    if type(api) ~= "table" then
+        if into then
+            for i = #into, 1, -1 do
+                if #debuff_pool < 32 then debuff_pool[#debuff_pool + 1] = into[i] end
+                into[i] = nil
+            end
+            return into
+        end
+        return {}
+    end
+    local out = into or {}
+    local n = 0
     local auras = type(api.C_UnitAuras) == "table" and api.C_UnitAuras.GetAuraDataByIndex
     for i = 1, max or 16 do
         local more, name, stacks = read_aura(api, auras, unit, i, false)
         if not more then break end
-        if readable_string(api, name) then
+        if readable_string(api, name) and not (noise and noise[name]) and not (max_valid and debuff_seen[name]) then
+            if max_valid then debuff_seen[name] = true end
             local count = parsed_number(api, stacks) or 1
-            out[#out + 1] = {name = name, stacks = math.max(1, math.floor(count))}
+            n = n + 1
+            local slot = into and out[n]
+            if not slot and into and #debuff_pool > 0 then
+                slot = debuff_pool[#debuff_pool]
+                debuff_pool[#debuff_pool] = nil
+                out[n] = slot
+            end
+            if slot then
+                slot.name, slot.stacks = name, math.max(1, math.floor(count))
+            else
+                out[n] = {name = name, stacks = math.max(1, math.floor(count))}
+            end
+            if max_valid and n >= max_valid then break end
+        end
+    end
+    if max_valid then
+        for k in pairs(debuff_seen) do debuff_seen[k] = nil end
+    end
+    if into then
+        for i = #out, n + 1, -1 do
+            if #debuff_pool < 32 then debuff_pool[#debuff_pool + 1] = out[i] end
+            out[i] = nil
         end
     end
     return out
 end
 
+local function check_boss_cast_unit(api, unit)
+    if type(unit) ~= "string" or not Client.unit_exists(api, unit) then return nil, false end
+    local name = unit_call(api, "UnitCastingInfo", unit)
+    if not readable_string(api, name) or name == "" then
+        name = unit_call(api, "UnitChannelInfo", unit)
+    end
+    if readable_string(api, name) and name ~= "" then return name, true end
+    return nil, true
+end
+
 -- The spell that a boss casts or channels now. It looks at boss1, then at fallback (the unit that the
 -- recap reads for the boss health). It returns the spell name or nil, and true when a boss unit was read.
 function Client.boss_cast(api, fallback)
-    local read = false
-    for _, unit in ipairs({"boss1", fallback}) do
-        if type(unit) == "string" and Client.unit_exists(api, unit) then
-            read = true
-            local name = unit_call(api, "UnitCastingInfo", unit)
-            if not readable_string(api, name) or name == "" then
-                name = unit_call(api, "UnitChannelInfo", unit)
-            end
-            if readable_string(api, name) and name ~= "" then return name, true end
-        end
+    local name, read1 = check_boss_cast_unit(api, "boss1")
+    if name then return name, true end
+    if fallback then
+        local name2, read2 = check_boss_cast_unit(api, fallback)
+        if name2 then return name2, true end
+        return nil, read1 or read2
     end
-    return nil, read
+    return nil, read1
 end
 
 -- "ready" is the ready check sound. Unknown names play nothing.
@@ -3095,7 +3644,7 @@ local function send_guild_message(api, prefix, body, target)
         local whisper_target = realm_name(api) and target or Crafts.character_name(target)
         ok, sent = send_whisper(api, send, prefix, body, whisper_target)
     else ok, sent = pcall(send, prefix, body, "GUILD") end
-    if not ok then return false, "send_failed" end
+    if not ok or not accessible_value(api, sent) then return false, "send_failed" end
     return send_result(sent)
 end
 
@@ -3198,8 +3747,198 @@ function Client.print_notice(api, text)
     end
 end
 
+-- Reject a whole observation if one of its values cannot be read.
+local function checked_results(api, ok, ...)
+    if not ok then return end
+    for i = 1, select("#", ...) do
+        if not accessible_value(api, select(i, ...)) then return end
+    end
+    return ...
+end
+
+local function checked(api, fn, ...)
+    if type(fn) ~= "function" then return end
+    return checked_results(api, pcall(fn, ...))
+end
+
+function Client.courier_slot(api, kind, n)
+    if Client.reload_blocked(api) or not Client.is_active(api) then return end
+    local recap = kind == "recap"
+    local global = recap and "TigerQuartermasterRecapSlot" or "TigerQuartermasterSync"
+    local name = (recap and "TigerTeamRecapSlot" or "TigerTeamSyncSlot") .. n
+    local loader = api.C_AddOns or api
+    if checked(api, loader.IsAddOnLoaded, name) then return nil, true, true end
+    api[global] = nil
+    local loaded = checked(api, loader.LoadAddOn, name)
+    local data = api[global]
+    api[global] = nil
+    if loaded and accessible_value(api, data) then return data, true end
+end
+
+function Client.bench_clock(api)
+    local stamp = checked(api, api.date, "%H:%M", Client.now(api))
+    if readable_string(api, stamp) then return stamp end
+    local now = Client.now(api)
+    return string.format("%02d:%02d", math.floor(now / 3600) % 24, math.floor(now / 60) % 60)
+end
+
+function Client.resistance_set(api)
+    local set = {name = "Equipped"}
+    for _, key in ipairs({"fire", "nature", "frost", "shadow"}) do
+        local _, value = checked(api, api.UnitResistance, "player", RESIST_INDEX[key])
+        if not readable_number(api, value) or value < 0 or value > 2000 or value % 1 ~= 0 then return end
+        set[key] = value
+    end
+    return set
+end
+
+function Client.request_locks(api)
+    if not Client.reload_blocked(api) then checked(api, api.RequestRaidInfo) end
+end
+
+function Client.instance_locks(api, now)
+    if Client.reload_blocked(api) then return end
+    local n = checked(api, api.GetNumSavedInstances)
+    if not Crafts.integer(n, 0, 100) then return end
+    local rows = {}
+    for i = 1, n do
+        local name, id, reset, _, locked, _, _, _, size, _, bosses = checked(api, api.GetSavedInstanceInfo, i)
+        if not readable_string(api, name) or type(locked) ~= "boolean" then return end
+        if locked then
+            if not (Crafts.integer(id, 1, 9007199254740991) or (type(id) == "string" and id ~= ""))
+                or not Crafts.integer(size, 1, 100) or not Crafts.integer(reset, 1, 31536000)
+                or not Crafts.integer(bosses, 0, 100) then return end
+            local kills = {}
+            for j = 1, bosses do
+                local boss, _, dead = checked(api, api.GetSavedInstanceEncounterInfo, i, j)
+                if not readable_string(api, boss) or type(dead) ~= "boolean" then return end
+                if dead then kills[#kills + 1] = boss end
+            end
+            rows[#rows + 1] = {instance_name = name, lockout_id = id, max_players = size,
+                reset_at = now + reset, killed_bosses = kills}
+        end
+    end
+    return rows
+end
+
+function Client.container_counts(api, bank)
+    local owner = api.C_Container or api
+    local totals = {}
+    for bag = bank and -1 or 0, bank and 11 or 4 do
+        if not bank or bag == -1 or bag > 4 then
+            local slots = checked(api, owner.GetContainerNumSlots, bag)
+            if not Crafts.integer(slots, 0, 200) or (bag < 1 and slots == 0) then return end
+            for slot = 1, slots do
+                local ok, item, count = call_api(owner, "GetContainerItemInfo", bag, slot)
+                if not ok or not accessible_value(api, item) or not accessible_value(api, count) then return end
+                if type(item) == "table" then
+                    count, item = item.stackCount, item.itemID
+                elseif item then
+                    item = checked(api, owner.GetContainerItemID, bag, slot)
+                end
+                if not accessible_value(api, item) or not accessible_value(api, count) then return end
+                if item or count then
+                    if not Crafts.integer(item, 1, 2147483647) or not Crafts.integer(count, 1, 100000) then return end
+                    totals[item] = (totals[item] or 0) + count
+                end
+            end
+        end
+    end
+    return totals
+end
+
+function Client.order_items(api, side)
+    local totals = {}
+    for i = 1, side == "mail" and 12 or 6 do
+        local id, count
+        if side == "mail" then
+            local _, item, third, qty, quality = checked(api, api.GetSendMailItem, i)
+            local link = item and checked(api, api.GetSendMailItemLink, i)
+            local linked = Client.parse_item_link(link)
+            if linked and quality == nil then
+                id, count = linked, third
+            else
+                id, count = item, qty
+            end
+        else
+            local prefix = side == "player" and "GetTradePlayerItem" or "GetTradeTargetItem"
+            local link = checked(api, api[prefix .. "Link"], i)
+            local _, _, qty = checked(api, api[prefix .. "Info"], i)
+            id, count = type(link) == "string" and tonumber(link:match("item:(%d+)")), qty
+        end
+        if id and readable_number(api, count) then totals[id] = (totals[id] or 0) + count end
+    end
+    return totals
+end
+
+function Client.cod_senders(api)
+    local rows = {}
+    local count = checked(api, api.GetInboxNumItems)
+    if not Crafts.integer(count, 1, 500) then return rows end
+    for i = 1, count do
+        local _, _, sender, _, _, cod = checked(api, api.GetInboxHeaderInfo, i)
+        if readable_number(api, cod) and cod > 0 then
+            rows[#rows + 1] = {index = i, sender = readable_string(api, sender) and sender or "Unknown", cod = cod}
+        end
+    end
+    return rows
+end
+
+function Client.fill_order_mail(api, recipient, order)
+    if Client.reload_blocked(api) or not recipient or not order:match("^wo_[%w_-]+$") then return false end
+    local box = api.SendMailCODButton
+    if not call_method(box, "SetChecked", false) then return false end
+    if type(api.SetSendMailCOD) == "function" and not pcall(api.SetSendMailCOD, 0) then return false end
+    if type(api.GetSendMailCOD) == "function" and checked(api, api.GetSendMailCOD) ~= 0 then return false end
+    local ok, flag = call_method(box, "GetChecked")
+    if not ok or not accessible_value(api, flag) or flag then return false end
+    return call_method(api.SendMailNameEditBox, "SetText", recipient)
+        and call_method(api.SendMailSubjectEditBox, "SetText", "TQM " .. order)
+end
+
+function Client.guild_win(api, line)
+    if Client.reload_blocked(api) or Client.chat_lockdown(api) or qa or #line > 255 then return false end
+    local send = (api.C_ChatInfo and api.C_ChatInfo.SendChatMessage) or api.SendChatMessage
+    local ok, result = pcall(send, line, "GUILD")
+    return ok and accessible_value(api, result) and send_result(result)
+end
+
+-- Keep the secure button off the hub's frame tree. A protected child would lock the hub in combat.
+function Client.create_target_button(api)
+    if Client.reload_blocked(api) or type(api.RegisterStateDriver) ~= "function" then return end
+    local ok, button = pcall(api.CreateFrame, "Button", nil, api.UIParent, "SecureActionButtonTemplate")
+    if not ok or not button then return end
+    call_method(button, "Hide")
+    if not call_method(button, "SetAttribute", "type", "target") then return end
+    local registered, result = pcall(api.RegisterStateDriver, button, "visibility", "[combat] hide")
+    if not registered or result == false then return end
+    call_method(button, "RegisterForClicks", "AnyUp", "AnyDown")
+    return button
+end
+
+function Client.loot_tooltip(api, lookup)
+    local function append(tip, id)
+        if Client.reload_blocked(api) or not readable_number(api, id) or not Client.is_active(api) then return end
+        local line = lookup(id)
+        if line then Client.method(tip, "AddLine", line) end
+    end
+    local processor, kinds = api.TooltipDataProcessor, (api.Enum or {}).TooltipDataType
+    if processor and kinds and kinds.Item and pcall(processor.AddTooltipPostCall, kinds.Item, function(tip, data)
+        if accessible_value(api, data) and type(data) == "table" then append(tip, data.id) end
+    end) then return end
+    call_method(api.GameTooltip, "HookScript", "OnTooltipSetItem", function(tip)
+        if Client.reload_blocked(api) then return end
+        local _, link = checked(api, tip.GetItem, tip)
+        if readable_string(api, link) then append(tip, tonumber(link:match("item:(%d+)"))) end
+    end)
+end
+
 local WATCHED_EVENTS = {
+    "TRADE_TARGET_ITEM_CHANGED", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_SEND_INFO_UPDATE", "MAIL_INBOX_UPDATE",
+    "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "UPDATE_INSTANCE_INFO",
+    "BOSS_KILL", "ENCOUNTER_START", "ENCOUNTER_END",
     "ADDON_LOADED",
+    "PLAYER_LOGIN",
     "PLAYER_ENTERING_WORLD",
     "PLAYER_LOGOUT",
     "GROUP_ROSTER_UPDATE",
@@ -3215,7 +3954,6 @@ local WATCHED_EVENTS = {
     "BAG_UPDATE_DELAYED",
     "TRADE_SHOW",
     "TRADE_PLAYER_ITEM_CHANGED",
-    "TRADE_ACCEPT_UPDATE",
     "TRADE_CLOSED",
     "UI_INFO_MESSAGE",
     "UI_ERROR_MESSAGE",
@@ -3244,6 +3982,7 @@ local WATCHED_EVENTS = {
 
 local GATE_EVENTS = {
     ADDON_LOADED = true,
+    PLAYER_LOGIN = true,
     PLAYER_ENTERING_WORLD = true,
     PLAYER_LOGOUT = true,
     PLAYER_GUILD_UPDATE = true,
@@ -3265,6 +4004,35 @@ function Client.sync_watched_events(events, active)
     end
 end
 
+function Client.bind_tt(api)
+    local db = api.TigerQuartermasterDB
+    api.SLASH_TIGERQM4 = nil
+    if db and db.ui and db.ui.disable_tt then return end
+    if type(api.SlashCmdList) == "table" then
+        for name in pairs(api.SlashCmdList) do
+            if type(name) == "string" then
+                local i = 1
+                while true do
+                    local val = api["SLASH_" .. name .. i]
+                    if val == nil then break end
+                    if accessible_value(api, val) and type(val) == "string" and #val == 3 and val:lower() == "/tt" then
+                        return
+                    end
+                    i = i + 1
+                end
+            end
+        end
+    end
+    for key, value in pairs(api) do
+        if accessible_value(api, value) and type(value) == "string" and #value == 3 and value:lower() == "/tt"
+            and type(key) == "string" and key:sub(1, 6) == "SLASH_" and key:match("^SLASH_.+%d+$")
+        then
+            return
+        end
+    end
+    api.SLASH_TIGERQM4 = "/tt"
+end
+
 -- Binds /qm slash command and guarded event + OnUpdate frame.
 function Client.bind(api, addon_name, handlers)
     if type(api.SlashCmdList) ~= "table" then
@@ -3273,10 +4041,17 @@ function Client.bind(api, addon_name, handlers)
     local active = Client.active
     local registered = pcall(function()
         api.SLASH_TIGERQM1 = "/qm"
-        api.SLASH_TIGERQM2 = "/tt"
+        api.SLASH_TIGERQM2 = "/tigerqm"
         api.SLASH_TIGERQM3 = "/tigerteam"
         api.SlashCmdList.TIGERQM = function(msg)
-            if not allow_active(api, active) then return end
+            if not Client.is_active(api) or not allow_active(api, active) then
+                if Client.in_guild(api) and not Client.guild_name(api) then
+                    Client.message(api, "Guild information is still loading. Try /qm again in a moment.")
+                else
+                    Client.message(api, "Quartermaster works on Tiger Team characters. Try /qm on your guild character.")
+                end
+                return
+            end
             if handlers.on_command then return handlers.on_command(msg) end
         end
     end)
@@ -3297,11 +4072,14 @@ function Client.bind(api, addon_name, handlers)
         end
         if Client.is_active(api) then Client.sync_watched_events(events, true) end
         events:SetScript("OnEvent", function(_, event, ...)
+            if ROSTER_INVALIDATE_EVENTS[event] then roster_snap[api] = nil end
             if event == "ADDON_LOADED" then
                 local loaded_name = ...
                 if loaded_name == addon_name and handlers.on_ready then
                     handlers.on_ready()
                 end
+            elseif event == "PLAYER_LOGIN" then
+                Client.bind_tt(api)
             elseif handlers.on_event then
                 local gate_active = allow_active(api, active)
                 if not gate_active and not GATE_EVENTS[event] then return end

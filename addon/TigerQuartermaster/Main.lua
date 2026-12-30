@@ -15,10 +15,15 @@ local Ledger = assert(ns.Ledger)
 local RaidTools = assert(ns.RaidTools)
 
 local Main = {}
+local type, pairs, ipairs, tostring, math_max = type, pairs, ipairs, tostring, math.max
 
 local DELIVERY_CONFIRM_SECONDS = 15
 local PRACTICE_DELIVERY_SECONDS = 300
 local MAX_PRACTICE_ITEMS = 256
+local LOOT_ERROR_KEYS = {
+    "ERR_LOOT_TOO_FAR", "ERR_OUT_OF_RANGE", "ERR_LOOT_MASTER_INV_FULL",
+    "ERR_LOOT_MASTER_UNIQUE_ITEM", "ERR_LOOT_MASTER_OTHER", "ERR_LOOT_DIDNT_KILL", "ERR_LOOT_NOTSTANDING",
+}
 local PROFESSION_EVENTS = {
     TRADE_SKILL_SHOW = {"trade", "show"},
     TRADE_SKILL_UPDATE = {"trade", "update"},
@@ -33,7 +38,7 @@ local PROFESSION_EVENTS = {
 local LIVE_LOOT_BUSY = "Finish the current loot first."
 
 function Main.update_notice_text(newer, current)
-    local action = "Run the installer from |cffc9782ftigerteam.gg/addon|r again. The officer uploader updates the addon automatically."
+    local action = "Run the installer from |cfff2a44etigerteam.gg/addon|r again. The officer uploader updates the addon automatically."
     if type(newer) ~= "string" then return "A Tiger Team addon update is available. " .. action end
     return "Tiger Team addon " .. newer .. " is available. You have " .. tostring(current) .. ". " .. action
 end
@@ -304,6 +309,8 @@ function Main.install(api, name)
 
     sync_active = function(allow_start)
         if not Client.is_active(api) then
+            if Client.restore_popup_enters then Client.restore_popup_enters() end
+            if app.raid_tools and app.raid_tools.exit_edit_mode then app.raid_tools:exit_edit_mode() end
             local live_db = app.live_state and app.live_state.db
             if type(live_db) == "table" and live_db.guild_sync ~= nil then live_db.guild_sync = nil end
             local saved_db = type(api) == "table" and api.TigerQuartermasterDB
@@ -326,7 +333,10 @@ function Main.install(api, name)
                 app.craft_roster_reason = nil
                 app.talents_due = true
                 app.orders_send_due = nil
-                app.calendar_reload_pending = nil
+                app.calendar_reload_pending, app.orders_reload_pending = nil, nil
+                app._send_state_ready = false
+                if app.send_button then Client.method(app.send_button.button, "Hide") end
+                if app.hidden_claim_cue then Client.method(app.hidden_claim_cue.button, "Hide") end
                 app.claim_retry_at = nil
                 app.claim_redraw = false
                 app.trail = {}
@@ -365,6 +375,8 @@ function Main.install(api, name)
         return (sync_active(false))
     end
 
+    local restore_host_after_sub
+
     local function set_session(mode, state)
         if app.loot_master then app.loot_master:hide() end
         app.lm_hidden = nil
@@ -374,11 +386,18 @@ function Main.install(api, name)
             app.crafts.staged = nil
             app.craft_roster_due = 0
         end
-        if app.view then app.view.crafts_open = false end
+        if app.view then
+            app.view.crafts_open = false
+        end
         local was_demo = app.demo_active
         if mode ~= "live" and app.qa_sharing then
             app.qa_sharing = nil
             Client.qa_reset()
+        end
+        if mode ~= "live" and app.guild_ops then
+            app.guild_ops.pending, app.guild_ops.notices, app.guild_ops.summon = {}, {}, nil
+            app.guild_ops:side(true, false)
+            app.guild_ops:side(false, false)
         end
         app.run_mode = mode
         app.state = state
@@ -391,6 +410,15 @@ function Main.install(api, name)
         if was_demo and app.raid_tools then
             app.raid_tools:restore_movers()
             app.raid_tools:reset_demo()
+        end
+        if app.view and mode ~= "live" then
+            local had_sub = app.view.sub ~= nil
+            local was_live_only = app.view.passport_open or app.view.directory_open
+            app.view.passport_open, app.view.directory_open, app.view.sub = false, false, nil
+            if app.view.sub_panel then Client.method(app.view.sub_panel, "Hide") end
+            if had_sub and not was_live_only and restore_host_after_sub then
+                restore_host_after_sub(app.view)
+            end
         end
         app.action_hint = ""
     end
@@ -513,6 +541,8 @@ function Main.install(api, name)
         return info.self_is_lm or (not info.master_looter_online and live.takeover_active
             and info.member_online[self_key] == true)
     end
+
+    app.is_active_writer = is_active_writer
 
     local function current_crafts()
         if app.run_mode ~= "live" or not app.live_state then return nil end
@@ -653,7 +683,7 @@ function Main.install(api, name)
         if not rows then
             app.gear_tries = app.gear_tries + 1
             if app.gear_tries < GEAR_TRIES then app.gear_due = app.craft_clock + GEAR_RETRY end
-        elseif Gear.record(app.live_state.db.gear, crafts.key, crafts.name, rows, Client.now(api)) then
+        elseif Gear.record(app.live_state.db.gear, crafts.key, crafts.name, rows, Client.now(api), Client.resistance_set(api)) then
             keep_scan_member(crafts)
         end
     end
@@ -785,25 +815,23 @@ function Main.install(api, name)
         end
         if book then
             stage_craft(session, {op = "book", profession = book.profession, recipes = book.recipes}, now)
-            -- Exact material counts, kept once per recipe ID. A full book reads at most 200 recipes per scan.
-            local read = 0
-            for _, recipe in ipairs(book.recipes or {}) do
-                if read >= 200 then break end
-                if recipe.recipe_id and Crafts.reagents_needed(session.saved, recipe.recipe_id) then
-                    read = read + 1
-                    Crafts.record_reagents(session.saved, recipe.recipe_id, Client.get_recipe_reagents(api, recipe.recipe_id))
-                end
-            end
+            window.recipes, window.index = book.recipes, 1
+            session.filter_notice = nil
+        elseif type(reason) == "string" and (reason:find("filter") or reason:find("categor")) and not session.filter_notice then
+            Client.message(api, "Scan paused. Clear the search and open all recipe categories.")
+            session.filter_notice = true
         end
         if status ~= "complete" then session.reason = reason
         elseif rank_status == "partial" then session.reason = rank_reason end
     end
 
     local function publish_craft_scans(session, now)
+        local staged = session.staged
+        if not staged then return false end
         local changed = false
-        for key, event in pairs(session.staged or {}) do
+        for key, event in pairs(staged) do
             if math.floor(now) > event.scanned_at then
-                session.staged[key] = nil
+                staged[key] = nil
                 local recorded, shared = Crafts.record_scan(session, event)
                 changed = changed or recorded
                 if shared then Store.defer_craft(app.live_state, session, shared, "self", now) end
@@ -872,10 +900,13 @@ function Main.install(api, name)
 
     function app:retry_claims(now)
         if not self.state.in_raid or offline_demo_active() then self.receipts = nil; return end
-        for sender, due in pairs(self.receipts or {}) do
-            if self.craft_clock >= due.at then
-                self:send_receipt(sender, due.batch)
-                self.receipts[sender] = nil
+        local receipts = self.receipts
+        if receipts then
+            for sender, due in pairs(receipts) do
+                if self.craft_clock >= due.at then
+                    self:send_receipt(sender, due.batch)
+                    receipts[sender] = nil
+                end
             end
         end
         local rw = self.state.raider_window
@@ -1010,15 +1041,19 @@ function Main.install(api, name)
             return
         end
         self.request_counts, self.next_request, state.digest, state.gaps = nil, nil, nil, nil
-        local keep
-        for _, pending in ipairs(self.outgoing or {}) do
-            if now < pending.expires and (now < pending.due or not send_chunks(pending.chunks)) then
-                keep = keep or {}
-                if now >= pending.due then pending.due = now + 2 end
-                keep[#keep + 1] = pending
+        local outgoing = self.outgoing
+        if outgoing then
+            local keep
+            for i = 1, #outgoing do
+                local pending = outgoing[i]
+                if now < pending.expires and (now < pending.due or not send_chunks(pending.chunks)) then
+                    keep = keep or {}
+                    if now >= pending.due then pending.due = now + 2 end
+                    keep[#keep + 1] = pending
+                end
             end
+            self.outgoing = keep
         end
-        self.outgoing = keep
         if self.repair_due and now >= self.repair_due then
             local _, replies = Store.night_digest(state, self.repairs)
             self.repairs, self.repair_due = nil, nil
@@ -1072,6 +1107,7 @@ function Main.install(api, name)
             local ev = awards[i]
             local msg_id = (app.state.db.install_id or "qm"):sub(1, 6) .. ":" .. tostring(ev.seq)
             local rec = app.state.night_by_slot[ev.slot_key]
+            if app.guild_ops then app.guild_ops:award(ev) end
             app:send_result(SyncBus.encode_award(ev, msg_id, rec ~= nil and rec.closed_season == true), ev.slot_key, "award")
         end
     end
@@ -1127,16 +1163,26 @@ function Main.install(api, name)
         sync_saved_db()
     end
 
+    function app:loot_frame(view, label, key)
+        if view and self.raid_tools and not view.mover then
+            view.mover = self.raid_tools:loot_mover(view.frame, label, key)
+        end
+        return view
+    end
+
+    function app:ensure_chain()
+        if self.chain_view then return end
+        self.chain_view = self:loot_frame(UI.create_chain_view(api, function(answer)
+            self:chain_reply(answer, Client.now(api))
+            self:chain_window(Client.now(api))
+        end), "Chain offer", "chain_offer_frame")
+    end
+
     function app:chain_window(now)
         if not sync_active(false) then return end
         local status, offer, whisper_only
         if self.state.in_raid then status, offer, whisper_only = Store.chain_view(self.state, now) end
-        if (status or offer) and not self.chain_view then
-            self.chain_view = UI.create_chain_view(api, function(answer)
-                self:chain_reply(answer, Client.now(api))
-                self:chain_window(Client.now(api))
-            end)
-        end
+        if status or offer then self:ensure_chain() end
         local notice = offer or whisper_only
         if notice then
             local key = table.concat({notice.copy_key, notice.code, notice.deadline, notice.writer or ""}, ":")
@@ -1306,7 +1352,7 @@ function Main.install(api, name)
             local cv, err = UI.create_raider_claim(api, function(kind, a, b, c)
                 app.handle_action(kind, a, b, c)
             end)
-            if cv then app.claim_view = cv else report_setup("claim_view", err) end
+            if cv then app.claim_view = app:loot_frame(cv, "Raider claim", "claim_frame") else report_setup("claim_view", err) end
         end
         if not app.claim_retry then
             local cb, err = UI.create_claim_retry(api, function(kind, a, b, c)
@@ -1320,6 +1366,17 @@ function Main.install(api, name)
         if not app.state then return end
         local rw = app.state.raider_window
         local open_with_items = rw and (Store.raider_rolls_open(rw) or rw.status == "waiting_info" or rw.status == "closed") and #(rw.all_items or {}) > 0
+        if open_with_items and rw.hidden and rw.status ~= "closed" and not app.hidden_claim_cue then
+            app.hidden_claim_cue = UI.claim_cue(api, function() app.handle_action("reopen_claim") end)
+        end
+        if app.hidden_claim_cue then
+            local show = open_with_items and rw.hidden and rw.status ~= "closed"
+            Client.method(app.hidden_claim_cue.button, show and "Show" or "Hide")
+            if show then
+                local left = math.max(0, math.ceil((rw.closes_at or now) - now))
+                Client.method(app.hidden_claim_cue.label, "SetText", "Reopen claims  ·  /qm  ·  " .. left .. "s")
+            end
+        end
         if not open_with_items or rw.hidden or (app.loot_master and app.loot_master:is_shown()) then
             if app.claim_view and app.claim_view:is_shown() then app.claim_view:hide() end
             if app.claim_retry and app.claim_retry:is_shown() then app.claim_retry:hide() end
@@ -1397,7 +1454,7 @@ function Main.install(api, name)
     end
 
     local function groups_view()
-        return offline_demo_active() or Client.can_view_groups(api)
+        return offline_demo_active() or (app.state and app.state.in_raid) or Client.can_view_groups(api)
     end
 
     local function delivery_block(now)
@@ -1411,9 +1468,92 @@ function Main.install(api, name)
         end
     end
 
+    local function guild_live()
+        return app.guild_ops ~= nil and app.guild_ops:live() == true
+    end
+    local function guild_officer()
+        return guild_live() and app.guild_ops:is_officer() == true
+    end
+    app._officer_ui_stale = function()
+        if not (app.view and app.view:is_shown()) or Client.reload_blocked(api) then return false end
+        local prev = app._last_ui_officer
+        if prev == nil then return true end
+        return guild_officer() ~= prev
+    end
+
+    restore_host_after_sub = function(v)
+        if v.strategy_open then
+            if module_enabled("strategy") and app.strategy_view then
+                if not v.strategy_panel then app.strategy_view:attach(v.frame); v.strategy_panel = app.strategy_view.panel end
+                app.strategy_view:render_panel()
+                if v.strategy_panel then Client.method(v.strategy_panel, "Show") end
+            else
+                v.strategy_open = false
+            end
+        elseif v.checks_open then
+            if (module_enabled("pull_check") or module_enabled("gear_check")) and app.raid_tools then
+                if not v.checks_panel then v.checks_panel = app.raid_tools:attach(v.frame) end
+                if v.checks_panel then Client.method(v.checks_panel, "Show") end
+                app.raid_tools:render_checks()
+            else
+                v.checks_open = false
+            end
+        elseif v.groups_open then
+            if module_enabled("groups") and groups_view() and app.raid_tools then
+                if not v.groups_panel then v.groups_panel = app.raid_tools:attach_groups(v.frame) end
+                if v.groups_panel then Client.method(v.groups_panel, "Show") end
+                app.raid_tools:render_groups()
+            else
+                v.groups_open = false
+            end
+        elseif v.recap_open then
+            if module_enabled("recap") and app.raid_tools then
+                if not v.recap_panel then v.recap_panel = app.raid_tools:attach_recap(v.frame) end
+                if v.recap_panel then Client.method(v.recap_panel, "Show") end
+                app.raid_tools:render_recap()
+            else
+                v.recap_open = false
+            end
+        end
+    end
+
+    local function send_prompt_state()
+        local db = app.live_state and app.live_state.db
+        local live = app.run_mode == "live" and type(db) == "table"
+        local queue = live and db.orders and db.orders.queue
+        local count = live and (Calendar.pending_count(db) + (type(queue) == "table" and #queue or 0)) or 0
+        local pending = (app.orders_reload_pending or app.calendar_reload_pending) == true
+        local shown = count > 0 and not app.send_dismissed and pending
+        local hint_visible = live and app.reload_hint ~= nil
+        local reason = (shown or hint_visible) and Client.orders_reload_reason(api) or nil
+        local reload_hint = (hint_visible and reason ~= nil) and app.reload_hint or nil
+        return shown, count, reason, reload_hint
+    end
+
     local function refresh_ui(section)
         if not app.state then return end
         load_ledger()
+        if app.orders_reload_pending or app.calendar_reload_pending or app.send_button or app.reload_hint then
+            local shown, count, reason, reload_hint = send_prompt_state()
+            if shown then
+                app.send_button = app.send_button or UI.send_button(api, function() app.handle_action("reload_now") end, function()
+                    app.send_dismissed = true
+                    Client.method(app.send_button.button, "Hide")
+                    app._send_shown, app._send_count, app._send_reason, app._send_hint = send_prompt_state()
+                    app._send_state_ready = true
+                end)
+                local label = reason == "raid" and "Leave the raid to send" or reason == "instance" and "Leave the instance to send"
+                    or reason and "Wait for combat to end" or "Reload and send"
+                Client.method(app.send_button.label, "SetText", label .. " (" .. count .. " queued)")
+                Client.method(app.send_button.button, reason and "Disable" or "Enable")
+                Client.method(app.send_button.button, "Show")
+            elseif app.send_button then Client.method(app.send_button.button, "Hide") end
+            app._send_shown, app._send_count, app._send_reason, app._send_hint = shown, count, reason, reload_hint
+            app._send_state_ready = true
+        else
+            app._send_shown, app._send_count, app._send_reason, app._send_hint = false, 0, nil, nil
+            app._send_state_ready = true
+        end
         local now = Client.now(api)
         local demo = offline_demo_active() and app.demo_pages or nil
         local crafts = demo and demo.crafts or app.run_mode == "live" and app.crafts or nil
@@ -1425,11 +1565,54 @@ function Main.install(api, name)
         if app.run_mode == "live" then Store.save_results(app.state) end
         if app.minimap then app.minimap:update(app.state) end
         if app.view and app.view:is_shown() then
+            local v = app.view
+            local live_now = guild_live()
+            local officer_now = guild_officer()
+            app._last_ui_officer = officer_now
+            -- Enforce state transitions when demo/practice starts or officer rank changes.
+            if not live_now then
+                if v.passport_open or v.directory_open then
+                    v.passport_open, v.directory_open, v.sub = false, false, nil
+                elseif v.sub then
+                    v.sub = nil
+                    restore_host_after_sub(v)
+                end
+            elseif v.sub then
+                local route_hit = UI.ROUTE_BY_VIEW[v.sub]
+                if route_hit and route_hit.tab.officer and not officer_now then
+                    v.sub = nil
+                    restore_host_after_sub(v)
+                end
+            end
             local claim_summary = nil
             if app.state.claim_window and app.state.claim_window.status == "open" then
                 claim_summary = Store.claim_window_summary(app.state, now)
             end
-            app.view:render(app.state, {
+            app._rail_marks = app._rail_marks or {loot = 0, strategy = 0, passport = false}
+            if live_now then app.guild_ops:rail_marks(app._rail_marks, officer_now)
+            else app._rail_marks.loot, app._rail_marks.strategy, app._rail_marks.passport = 0, 0, false end
+            local strategy_tabs, strategy_active, strategy_editing
+            if v.strategy_open and module_enabled("strategy") and app.strategy_view then
+                if not v.strategy_panel then
+                    app.strategy_view:attach(v.frame)
+                    v.strategy_panel = app.strategy_view.panel
+                end
+                strategy_tabs, strategy_active = app.strategy_view:tab_specs(live_now)
+                strategy_editing = app.strategy_view.editing ~= nil
+            end
+            local checks_tabs, checks_active
+            if v.checks_open and app.raid_tools then
+                checks_tabs, checks_active = app.raid_tools:checks_tabs()
+            end
+            local groups_tabs, groups_active
+            if v.groups_open and app.raid_tools then
+                groups_tabs, groups_active = app.raid_tools:groups_tabs(groups_view() or not officer_now)
+            end
+            local recap_tabs, recap_active
+            if v.recap_open and app.raid_tools then
+                recap_tabs, recap_active = app.raid_tools:recap_tabs(live_now)
+            end
+            v:render(app.state, {
                 hint = app.action_hint,
                 claim_summary = claim_summary,
                 now = now,
@@ -1444,20 +1627,21 @@ function Main.install(api, name)
                 ledger = ledger_model(),
                 -- The notice after a pull is on by default for a lead and off for a raider (RaidTools).
                 last_pull_notice = app.raid_tools ~= nil and app.raid_tools:last_pull_notice_on() == true,
-                strategy_look = (app.view.settings_open and app.strategy_view) and {bg = app.strategy_view.bg, px = app.strategy_view.font_px,
+                strategy_look = (v.settings_open and app.strategy_view) and {bg = app.strategy_view.bg, px = app.strategy_view.font_px,
                     face = app.strategy_view.font_face, scale = math.floor((Client.method(app.strategy_view.frame, "GetScale") or 1) * 100 + 0.5)} or nil,
-                -- Raid groups show for leads and for a party leader (to make a raid), and in demo.
+                -- Raid members can read the shared plan on the Groups page.
                 raid_lead_view = groups_view(),
-                craft_session = (not demo or app.view.crafts_open) and crafts or nil,
+                craft_session = (not demo or v.crafts_open) and crafts or nil,
                 craft_available = demo ~= nil or app.run_mode == "live",
                 orders = demo and demo.orders or app.run_mode == "live" and ns.WorkOrders and ns.WorkOrders.ensure(app.live_state.db) or nil,
                 orders_data = demo and demo.orders_data or app.live_state.data,
-                orders_snapshot = (app.run_mode == "live" and (app.view.orders_open or app.view.order_create)
+                orders_snapshot = (app.run_mode == "live" and (v.orders_open or v.order_create)
                     and ns.WorkOrders and app.orders_gossip)
                     and ns.WorkOrders.gossip_view(app.live_state.db, app.orders_gossip, app.craft_clock) or nil,
                 orders_available_count = app.run_mode == "live" and ns.WorkOrders
                     and ns.WorkOrders.gossip_available_count(app.live_state.db, app.orders_gossip, app.craft_clock) or nil,
-                calendar = app.view.calendar_open and (demo or app.run_mode == "live") and calendar_model(now) or nil,
+                calendar = v.calendar_open and not v.sub and (demo or app.run_mode == "live") and calendar_model(now) or nil,
+                calendar_has_data = v.calendar_open and ((demo ~= nil) or (Calendar.revision() ~= nil)) or false,
                 orders_hint = app.orders_hint,
                 -- The answer of the Reload button, for as long as the reload is still not safe.
                 reload_hint = not demo and Client.orders_reload_reason(api) and app.reload_hint or nil,
@@ -1467,10 +1651,35 @@ function Main.install(api, name)
                 order_recipes = setmetatable({}, {__index = function(lazy, key)
                     local recipes = Crafts.order_recipes(demo and demo.crafts or app.crafts, now)
                     setmetatable(lazy, nil)
-                    for k, v in pairs(recipes) do lazy[k] = v end
+                    for k, val in pairs(recipes) do lazy[k] = val end
                     return recipes[key]
                 end}),
+                desk_live = live_now,
+                guild_officer = officer_now,
+                rail_marks = app._rail_marks,
+                strategy_tabs = strategy_tabs,
+                strategy_active = strategy_active,
+                strategy_editing = strategy_editing,
+                checks_tabs = checks_tabs,
+                checks_active = checks_active,
+                groups_tabs = groups_tabs,
+                groups_active = groups_active,
+                recap_tabs = recap_tabs,
+                recap_active = recap_active,
+                desk_guild_wins = app.live_state and app.live_state.db and app.live_state.db.guild_wins ~= false,
+                desk_share_locks = (v.settings_open and app.guild_ops and app.guild_ops:roster()
+                    and ns.Courier.binding(app.live_state.db)
+                    and (app.live_state.db.share_locks or {})[app.guild_ops.me] == ns.Courier.binding(app.live_state.db)) == true,
+                desk_officer = (v.settings_open and officer_now) == true,
+                desk_bank_owner = (v.settings_open and app.guild_ops and app.guild_ops.me
+                    and app.live_state.db.bank_owner == app.guild_ops.me) == true,
             })
+            if app.guild_ops then app.guild_ops:hub(v) end
+            if v.groups_open and not v.sub and app.raid_tools and app.raid_tools.groups
+                and app.raid_tools.groups._last_strip_right ~= v.strip_right then
+                app.raid_tools.groups._last_strip_right = v.strip_right
+                app.raid_tools:render_groups()
+            end
         end
         if app.loot_master and app.loot_master:is_shown() then
             app.loot_master:render(app.state, now, app.run_mode, app.action_hint, delivery_block(now))
@@ -1493,16 +1702,27 @@ function Main.install(api, name)
     local function page_available(page)
         local db = settings_db()
         if not db then return false end
+        local live_now, officer_now = guild_live(), guild_officer()
         if page == "settings" then return true end
         if page == "orders" or page == "crafts" or page == "calendar" then return app.run_mode == "live" or offline_demo_active() end
         if page == "loot" or page == "guide" then return true end
+        if page == "passport" or page == "directory" then return live_now end
         if page == "overview" then return raid_tools_on() end
-        if page == "strategy" then return app.raid_tools ~= nil and Store.module_enabled(db, "strategy") end
-        if page == "checks" then return app.raid_tools ~= nil and (Store.module_enabled(db, "pull_check") or Store.module_enabled(db, "gear_check")) end
-        if page == "recap" then return app.raid_tools ~= nil and Store.module_enabled(db, "recap") end
+        if page == "strategy" then
+            return (app.raid_tools ~= nil and Store.module_enabled(db, "strategy"))
+                or UI.route_has_folded(UI.ROUTE_BY_PAGE.strategy, live_now, officer_now)
+        end
+        if page == "checks" then
+            return (app.raid_tools ~= nil and (Store.module_enabled(db, "pull_check") or Store.module_enabled(db, "gear_check")))
+                or UI.route_has_folded(UI.ROUTE_BY_PAGE.checks, live_now, officer_now)
+        end
+        if page == "recap" then
+            return (app.raid_tools ~= nil and Store.module_enabled(db, "recap"))
+                or UI.route_has_folded(UI.ROUTE_BY_PAGE.recap, live_now, officer_now)
+        end
         if page == "groups" then
-            if not (app.raid_tools ~= nil and Store.module_enabled(db, "groups")) then return false end
-            return groups_view()
+            return (app.raid_tools ~= nil and Store.module_enabled(db, "groups") and groups_view())
+                or UI.route_has_folded(UI.ROUTE_BY_PAGE.groups, live_now, officer_now)
         end
         if page == "records" then return app.state ~= nil and #(app.state.records or {}) > 0 end
         if page == "standings" or page == "history" then return true end
@@ -1562,6 +1782,8 @@ function Main.install(api, name)
         if v.recap_open then return "recap" end
         if v.groups_open then return "groups" end
         if v.overview_open then return "overview" end
+        if v.passport_open then return "passport" end
+        if v.directory_open then return "directory" end
         if v.settings_open then return "settings" end
         if v.orders_open or v.order_create then return "orders" end
         if v.calendar_open then return "calendar" end
@@ -1613,7 +1835,8 @@ function Main.install(api, name)
         local v = app.view
         return v ~= nil and v:is_shown() and not (v.recap_open or v.strategy_open or v.checks_open or v.groups_open
             or v.overview_open or v.crafts_open or v.orders_open or v.order_create or v.calendar_open
-            or v.settings_open or v.guide_open or v.records_open or v.standings_open or v.history_open)
+            or v.settings_open or v.guide_open or v.records_open or v.standings_open or v.history_open
+            or v.passport_open or v.directory_open or v.sub ~= nil)
     end
 
     local function open_window(on_settings_page)
@@ -1638,12 +1861,17 @@ function Main.install(api, name)
         refresh_ui()
     end
 
-    function app.show_loot_master()
+    function app.ensure_loot_master()
         if not app.loot_master then
             local view, err = UI.create_loot_master(api, function(...) app.handle_action(...) end)
             if not view then report_setup("claim_view", err); return end
-            app.loot_master = view
+            app.loot_master = app:loot_frame(view, "Loot master", "loot_master_frame")
         end
+        return app.loot_master
+    end
+
+    function app.show_loot_master()
+        if not app.ensure_loot_master() then return end
         app.lm_hidden = nil
         app.loot_master:show(cooldown_prefs())
         refresh_ui()
@@ -1950,38 +2178,27 @@ function Main.install(api, name)
             app.view.standings_open = false
             app.view.history_open = false
             app.view.crafts_open = false
+            app.view.order_recipe_browse = false
             app.view.orders_open = false
             app.view.order_create = false
             app.view.order_paste = false
             app.view.calendar_open = false
             app.view.calendar_form = nil
             app.view.calendar_confirm, app.view.calendar_manage = nil, nil
+            app.view.passport_open = false
+            app.view.directory_open = false
+            app.view.sub = nil
+            Client.method(app.view.sub_panel, "Hide")
         end
     end
 
-    -- Queued commands leave the game only with a reload. This asks for it, and
-    -- it waits when a reload is not safe: in combat, in a raid or in an instance.
     local function send_queued_orders()
-        local reason = Client.orders_reload_reason(api)
-        if reason then
-            app.orders_reload_pending = true
-            if app.view then app.view.order_sending = false end
-            app.orders_hint = reason == "raid" and "Sends after you leave the raid." or reason == "instance" and "Sends after you leave the instance." or "Your interface will reload after combat to send the change."
-        elseif app.view then
-            app.view.order_sending = true
-        end
+        app.send_dismissed = nil
+        app.orders_reload_pending = true
+        app.orders_hint = nil
         refresh_ui()
-        if not reason and not app.orders_reload_pending then
-            if not Client.reload_ui(api) and app.view then
-                app.view.order_sending = false
-                refresh_ui()
-            end
-        end
     end
 
-    -- A request that a member made before the link finished goes into the
-    -- queue as soon as a pairing applies. The reload that sends it starts a few
-    -- seconds later, so it never runs inside the event that applied the pairing.
     local ORDERS_SEND_DELAY = 3
     local function flush_pending_orders()
         local db = app.live_state and app.live_state.db
@@ -1999,22 +2216,17 @@ function Main.install(api, name)
     end
 
     local function resume_orders_send()
-        local reason = Client.orders_reload_reason(api)
-        if app.orders_reload_pending and reason then
-            app.orders_hint = reason == "raid" and "Sends after you leave the raid." or reason == "instance" and "Sends after you leave the instance." or "Your interface will reload after combat to send the change."
-            refresh_ui()
-        elseif app.orders_reload_pending then
-            app.orders_reload_pending = false
-            app.orders_hint = nil
-            if #ns.WorkOrders.ensure(app.live_state.db).queue > 0 then
-                if app.view then app.view.order_sending = true end
-                refresh_ui()
-                if not Client.reload_ui(api) and app.view then
-                    app.view.order_sending = false
-                    refresh_ui()
-                end
-            end
+        if not app.orders_reload_pending or Client.reload_blocked(api) then return end
+        local shown, count, reason, reload_hint = send_prompt_state()
+        if app._send_state_ready
+            and shown == app._send_shown
+            and count == app._send_count
+            and reason == app._send_reason
+            and reload_hint == app._send_hint
+        then
+            return
         end
+        refresh_ui()
     end
 
     -- The installer keeps the latest results of the account in the work order
@@ -2090,6 +2302,7 @@ function Main.install(api, name)
     -- The file at login and a courier slot hold the same bytes, so both go through this path.
     local function load_calendar(raw)
         Calendar.load(raw)
+        if app.raid_tools and app.raid_tools.clear_plan_cache then app.raid_tools.clear_plan_cache() end
         local db = app.live_state and app.live_state.db
         if type(db) ~= "table" then return end
         Calendar.sync_binding(db)
@@ -2143,8 +2356,7 @@ function Main.install(api, name)
             events = Calendar.events(), has_data = Calendar.revision() ~= nil, generated_at = Calendar.generated_at(), now = now,
             linked = Calendar.linked(db), can_create = Calendar.viewer().can_create, pending = pending, pending_count = Calendar.pending_count(db),
             signup_open = signup_open, away = Calendar.away(), pending_away = pending_away, coverage = Calendar.coverage(), hint = app.calendar_hint, form_hint = app.calendar_form_hint,
-            reload_wait = app.calendar_reload_pending and
-                "Your interface will reload to send the change when you are out of combat and outside a raid or instance." or nil,
+            reload_wait = app.calendar_reload_pending and "Queued. Reload once to send all changes." or nil,
             poll_notice = Calendar.poll_notice(app.calendar_poll, Calendar.pending_count(db)), can_check = Calendar.can_check(app.calendar_poll, Calendar.pending_count(db)),
             result = newest and {id = newest.id, text = Calendar.result_text(newest)} or nil,
         }
@@ -2228,7 +2440,9 @@ function Main.install(api, name)
         end
         -- The reload clears the window. The page and the event come back after it.
         Calendar.set_resume(app.live_state.db, command.event_id, Client.now(api))
-        calendar_reload_result(Calendar.request_reload(app, Client, api))
+        app.send_dismissed = nil
+        app.calendar_reload_pending = true
+        calendar_reload_result("ready")
     end
 
     local function calendar_find(id)
@@ -2443,7 +2657,7 @@ function Main.install(api, name)
         if not offline_demo_active() then current_crafts() end
         open_window()
         if not app.view then return end
-        local already_open = app.view.crafts_open
+        local already_open = app.view.crafts_open and not app.view.sub
         close_auxiliary_panels()
         app.view.crafts_open = true
         if query ~= nil then
@@ -2597,6 +2811,7 @@ function Main.install(api, name)
                     Client.method(sview.frame, "SetPoint", previous.point or "LEFT", api.UIParent, previous.point or "LEFT", previous.x or 24, previous.y or 60)
                     Client.method(sview.frame, "SetSize", previous.width or 320, previous.height or 340)
                     Client.method(sview.frame, "SetScale", previous.scale or 1)
+                    UI.refresh_borders()
                     local enabled = Store.module_enabled(app.live_state.db, "strategy")
                     if enabled then
                         sview.selected, sview.waiting = previous.selected, previous.waiting
@@ -2717,6 +2932,7 @@ function Main.install(api, name)
     end
 
     local function refresh_roster(force)
+        if app.clear_roster_values then app.clear_roster_values() end
         if not sync_active(false) or not ensure_state() then return end
         local now = Client.now(api)
         local members, info = read_roster()
@@ -3052,7 +3268,7 @@ function Main.install(api, name)
         end
     end
 
-    local function guard(context, fn, trigger)
+    local function guard_call(context, trigger, fn, ...)
         if not sync_active(false) then return end
         -- Check for raid changes before the first action or timer after guild access returns.
         if app.raid_roster_dirty and app.run_mode == "live" and context ~= "PLAYER_LOGOUT" then
@@ -3064,8 +3280,12 @@ function Main.install(api, name)
                 return
             end
         end
-        local ok, err = Client.xcall(fn)
+        local ok, err = Client.xcall(fn, ...)
         if not ok then report("addon_action_failed", context, err, {trigger = trigger}) end
+    end
+
+    local function guard(context, fn, trigger)
+        return guard_call(context, trigger, fn)
     end
 
     function app:end_raid(now)
@@ -3083,6 +3303,10 @@ function Main.install(api, name)
         broadcast_awards(awards)
         sync_saved_db()
         refresh_ui()
+        if app.guild_ops and app.guild_ops:roster() and app.guild_ops.officer then
+            app.guild_ops:finish_bench()
+            app.open_route("loot", "closeout")
+        end
         if count and count > 0 then
             Client.message(api, count == 1 and "Reassigned one item from an offline winner." or string.format("Reassigned %d items from offline winners.", count))
         elseif self.state.chain_walk and self.state.chain_walk.end_requested then
@@ -3092,12 +3316,239 @@ function Main.install(api, name)
         end
     end
 
+    -- Canonical hub route opener: opens a host page and an optional native or folded tab.
+    function app.open_route(page, tab)
+        if not ensure_state() then return false, "Quartermaster is not ready." end
+        local route = UI.ROUTE_BY_PAGE[page]
+        if not route then return false, "Unknown page." end
+        local live_now, officer_now = guild_live(), guild_officer()
+        local folded = tab and UI.find_route_tab(page, tab)
+        if folded and not folded.view then folded = nil end
+
+        -- If no explicit tab was given, resolve live-only rows or module-off fallbacks to their first folded tab.
+        if not tab then
+            if route.live_only then
+                folded = UI.first_folded_tab(route, live_now, officer_now)
+                if not folded then return false, "Exit demo or practice mode to use this feature." end
+            elseif page == "strategy" and not module_enabled("strategy") then
+                folded = UI.first_folded_tab(route, live_now, officer_now)
+                if not folded then return false, "Boss strategy is off. Turn it on in Settings, Raid Tools." end
+            elseif page == "checks" and not (module_enabled("pull_check") or module_enabled("gear_check")) then
+                folded = UI.first_folded_tab(route, live_now, officer_now)
+                if not folded then return false, "Pull check and gear check are off." end
+            elseif page == "groups" and not module_enabled("groups") then
+                folded = UI.first_folded_tab(route, live_now, officer_now)
+                if not folded then return false, "Raid groups are unavailable." end
+            elseif page == "groups" and not groups_view() and officer_now then
+                folded = UI.first_folded_tab(route, live_now, officer_now)
+            elseif page == "recap" and not module_enabled("recap") then
+                folded = UI.first_folded_tab(route, live_now, officer_now)
+                if not folded then return false, "Fight recap is off." end
+            end
+        end
+
+        if folded then
+            if not live_now then
+                return false, "Exit demo or practice mode to use this feature."
+            end
+            if folded.officer and not officer_now then
+                return false, folded.label .. " is for officers and raid leads only."
+            end
+            open_window()
+            if not app.view then return false end
+            close_auxiliary_panels()
+            if page == "standings" then app.view.standings_open = true
+            elseif page == "passport" then app.view.passport_open = true
+            elseif page == "strategy" then app.view.strategy_open = true
+            elseif page == "checks" then app.view.checks_open = true
+            elseif page == "groups" then app.view.groups_open = true
+            elseif page == "recap" then app.view.recap_open = true
+            elseif page == "crafts" then app.view.crafts_open = true
+            elseif page == "calendar" then app.view.calendar_open = true
+            elseif page == "directory" then app.view.directory_open = true
+            end
+            app.view.sub = folded.view
+            refresh_ui()
+            remember_page()
+            return true
+        end
+
+        -- Native page / native tab routing.
+        if page == "loot" then
+            close_auxiliary_panels()
+            open_window()
+            refresh_ui()
+            remember_page()
+            return true
+        elseif page == "standings" then
+            open_window()
+            if not app.view then return false end
+            close_auxiliary_panels()
+            app.view.standings_open = true
+            refresh_ui()
+            remember_page()
+            return true
+        elseif page == "history" then
+            open_window()
+            if not app.view then return false end
+            close_auxiliary_panels()
+            app.view.history_open = true
+            refresh_ui()
+            remember_page()
+            return true
+        elseif page == "records" then
+            if #(app.state.records or {}) == 0 then return false, "No officer records synced." end
+            open_window()
+            app.handle_action("open_records")
+            return true
+        elseif page == "overview" then
+            if not app.raid_tools then return false end
+            if not app.view or not app.view:is_shown() then open_window() end
+            if not app.view then return false end
+            close_auxiliary_panels()
+            ensure_raid_panel("overview_panel", "attach_overview")
+            app.view.overview_open = true
+            app.raid_tab = "overview"
+            if tab == "me" or tab == "raid" or tab == "tank" or tab == "healer" then
+                app.raid_tools:pick_view(tab)
+            end
+            if app.view.overview_panel then Client.method(app.view.overview_panel, "Show") end
+            app.raid_tools:render_overview()
+            refresh_ui()
+            remember_page()
+            return true
+        elseif page == "strategy" then
+            if not module_enabled("strategy") then return false, "Boss strategy is off. Turn it on in Settings, Raid Tools." end
+            if not app.view or not app.view:is_shown() then open_window() end
+            if not app.view then return false end
+            close_auxiliary_panels()
+            ensure_strategy_panel()
+            app.view.strategy_open = true
+            app.raid_tab = "strategy"
+            if app.strategy_view then
+                if tab and tab:sub(1, 6) == "night:" then
+                    app.strategy_view:select_night(tab)
+                else
+                    app.strategy_view:render_panel()
+                end
+                Client.method(app.strategy_view.panel, "Show")
+            end
+            refresh_ui()
+            remember_page()
+            return true
+        elseif page == "checks" then
+            if not (module_enabled("pull_check") or module_enabled("gear_check")) then return false, "Checks are off." end
+            if not app.view or not app.view:is_shown() then open_window() end
+            if not app.view or not app.raid_tools then return false end
+            close_auxiliary_panels()
+            ensure_raid_panel("checks_panel", "attach")
+            app.view.checks_open = true
+            app.raid_tab = "checks"
+            if app.view.checks_panel then
+                Client.method(app.view.checks_panel, "Show")
+                if tab and app.raid_tools.checks and app.raid_tools.checks.select_tab then
+                    app.raid_tools.checks:select_tab(tab)
+                else
+                    app.raid_tools:render_checks()
+                end
+            end
+            refresh_ui()
+            remember_page()
+            return true
+        elseif page == "groups" then
+            if not module_enabled("groups") then return false, "Raid groups are unavailable." end
+            if not app.view or not app.view:is_shown() then open_window() end
+            if not app.view or not app.raid_tools then return false end
+            close_auxiliary_panels()
+            ensure_raid_panel("groups_panel", "attach_groups")
+            app.view.groups_open = true
+            app.raid_tab = "groups"
+            if app.view.groups_panel then Client.method(app.view.groups_panel, "Show") end
+            if tab and app.raid_tools.groups and app.raid_tools.groups.select_mode then
+                app.raid_tools.groups:select_mode(tab)
+            else
+                app.raid_tools:render_groups()
+            end
+            refresh_ui()
+            remember_page()
+            return true
+        elseif page == "recap" then
+            if not module_enabled("recap") then return false, "Fight recap is off." end
+            if not app.view or not app.view:is_shown() then open_window() end
+            if not app.view or not app.raid_tools then return false end
+            close_auxiliary_panels()
+            ensure_raid_panel("recap_panel", "attach_recap")
+            app.view.recap_open = true
+            app.raid_tab = "recap"
+            if app.view.recap_panel then
+                Client.method(app.view.recap_panel, "Show")
+                if tab and app.raid_tools.recap and app.raid_tools.recap.select_tab then
+                    app.raid_tools.recap:select_tab(tab)
+                else
+                    app.raid_tools:render_recap()
+                end
+            end
+            refresh_ui()
+            remember_page()
+            return true
+        elseif page == "crafts" then
+            if app.run_mode ~= "live" and not offline_demo_active() then
+                return false, "Exit demo or practice mode to use this feature."
+            end
+            if not offline_demo_active() then current_crafts() end
+            open_window()
+            if not app.view then return false end
+            local was_open = app.view.crafts_open and not app.view.sub
+            close_auxiliary_panels()
+            app.view.order_recipe_browse = false
+            app.view.crafts_open = true
+            if tab == "browse" then
+                app.view:clear_craft_search()
+            elseif tab == "recipes" or tab == "crafters" then
+                app.view:set_craft_mode(tab)
+            elseif not tab and was_open then
+                app.view:clear_craft_search()
+            end
+            refresh_ui()
+            remember_page()
+            return true
+        elseif page == "orders" then
+            app.handle_action("open_orders")
+            return true
+        elseif page == "calendar" then
+            if app.run_mode ~= "live" and not offline_demo_active() then
+                return false, "Exit demo or practice mode to use this feature."
+            end
+            open_window()
+            if not app.view then return false end
+            close_auxiliary_panels()
+            app.view.calendar_open = true
+            app.calendar_hint, app.calendar_form_hint = nil, nil
+            if not offline_demo_active() then Calendar.sync_binding(app.live_state.db) end
+            if tab == "list" or tab == "month" then
+                app.view.calendar_view = tab
+                app.view.calendar_day = nil
+                if not offline_demo_active() then app.live_state.db.ui.calendar_view = tab end
+            end
+            refresh_ui()
+            remember_page()
+            return true
+        elseif page == "guide" then
+            app.handle_action("open_guide")
+            return true
+        elseif page == "settings" then
+            app.handle_action("open_settings")
+            return true
+        end
+        return false
+    end
+
     function app.handle_action(kind, a, b, c)
         guard("action", function()
             if not ensure_state() then return end
             local now = Client.now(api)
             if kind == "compact_standings" then
-                app.compact_standings = app.compact_standings or UI.create_standings(api)
+                app.compact_standings = app.compact_standings or app:loot_frame(UI.create_standings(api), "Standings", "standings_frame")
                 local list = a or (app.view and app.view.standings_ledger) or app.compact_standings.list or "ordinary"
                 app.compact_standings:render(ledger_model(), now, list)
                 Client.method(app.compact_standings.frame, "Show")
@@ -3117,71 +3568,45 @@ function Main.install(api, name)
                 local current = app.pending_modules and app.pending_modules[a]
                 if offline_demo_active() or current == nil then current = module_enabled(a) end
                 app.set_module(a, not current)
-            elseif kind == "open_strategy" and app.view and module_enabled("strategy") then
-                close_auxiliary_panels()
-                ensure_strategy_panel()
-                app.view.strategy_open = true
-                app.raid_tab = "strategy"
-                if app.strategy_view then
-                    app.strategy_view:render_panel()
-                    Client.method(app.strategy_view.panel, "Show")
+            elseif kind == "open_route" then
+                app.open_route(a, b)
+            elseif kind == "open_passport" then
+                app.open_route("passport")
+            elseif kind == "open_directory" then
+                app.open_route("directory")
+            elseif kind == "reopen_welcome" then
+                if app.live_state and app.live_state.db then
+                    app.live_state.db.welcome_done = false
                 end
-                refresh_ui()
-            elseif kind == "open_checks" and (module_enabled("pull_check") or module_enabled("gear_check")) then
-                if not app.view or not app.view:is_shown() then open_window() end
-                if app.view and app.raid_tools then
-                    close_auxiliary_panels()
-                    ensure_raid_panel("checks_panel", "attach")
-                    app.view.checks_open = true
-                    app.raid_tab = "checks"
-                    if app.view.checks_panel then
-                        Client.method(app.view.checks_panel, "Show")
-                        app.raid_tools:render_checks()
-                    end
-                    refresh_ui()
-                end
+                app.open_route("overview", "me")
+            elseif kind == "open_strategy" then
+                app.open_route("strategy")
+            elseif kind == "open_checks" then
+                app.open_route("checks")
             elseif kind == "open_raid" then
                 app.handle_action("open_" .. (app.raid_tab or "overview"))
             elseif kind == "open_overview" then
-                if not app.view or not app.view:is_shown() then open_window() end
-                if app.view and app.raid_tools then
-                    close_auxiliary_panels()
-                    ensure_raid_panel("overview_panel", "attach_overview")
-                    app.view.overview_open = true
-                    app.raid_tab = "overview"
-                    if app.view.overview_panel then Client.method(app.view.overview_panel, "Show") end
-                    app.raid_tools:render_overview()
-                    refresh_ui()
-                end
+                app.open_route("overview")
             elseif kind == "open_news" then
                 sync_news_popup(true)
             elseif kind == "move_frames" and app.raid_tools then
                 app.raid_tools.lock_all(false)
-            elseif (kind == "open_groups" or kind == "open_setup") and module_enabled("groups") then
+            elseif kind == "open_setup" and module_enabled("groups") then
                 if not app.view or not app.view:is_shown() then open_window() end
                 if app.view and app.raid_tools then
                     close_auxiliary_panels()
                     ensure_raid_panel("groups_panel", "attach_groups")
-                    if kind == "open_setup" then app.raid_tools.groups.mode = "now" end
+                    app.raid_tools.groups.mode = "now"
                     app.view.groups_open = true
                     app.raid_tab = "groups"
                     if app.view.groups_panel then Client.method(app.view.groups_panel, "Show") end
                     app.raid_tools:render_groups()
                     refresh_ui()
                 end
-            elseif kind == "open_recap" and module_enabled("recap") then
-                if not app.view or not app.view:is_shown() then open_window() end
-                if app.view and app.raid_tools then
-                    close_auxiliary_panels()
-                    ensure_raid_panel("recap_panel", "attach_recap")
-                    app.view.recap_open = true
-                    app.raid_tab = "recap"
-                    if app.view.recap_panel then
-                        Client.method(app.view.recap_panel, "Show")
-                        app.raid_tools:render_recap()
-                    end
-                    refresh_ui()
-                end
+            elseif kind == "open_groups" then
+                app.open_route("groups")
+            elseif kind == "open_recap" then
+                app.open_route("recap")
             elseif kind == "strategy_auto" then
                 if not offline_demo_active() then
                     local ui = app.live_state.db.ui
@@ -3380,6 +3805,47 @@ function Main.install(api, name)
                 close_auxiliary_panels()
                 open_window()
                 refresh_ui()
+            elseif kind == "open_loot_give" then
+                close_auxiliary_panels()
+                open_window()
+                if a and app.state then
+                    local st = app.state
+                    local rec = (st.night_by_slot and st.night_by_slot[a]) or nil
+                    if not rec then
+                        for _, r in ipairs(st.night_awards or {}) do
+                            if r.slot_key == a then rec = r; break end
+                        end
+                    end
+                    if rec then
+                        st.night_by_slot = st.night_by_slot or {}
+                        st.night_by_slot[a] = rec
+                        st.active_batch = st.active_batch or {}
+                        local listed = false
+                        for _, existing in ipairs(st.active_batch) do
+                            if existing == rec or existing.slot_key == a then listed = true; break end
+                        end
+                        if not listed then st.active_batch[#st.active_batch + 1] = rec end
+                    end
+                    st.selected_slot_key = a
+                end
+                refresh_ui()
+            elseif kind == "toggle_guild_wins" and not offline_demo_active() and app.live_state then
+                local db = app.live_state.db
+                db.guild_wins = db.guild_wins == false
+                refresh_ui()
+            elseif kind == "toggle_share_locks" and not offline_demo_active() and app.guild_ops then
+                if app.guild_ops:roster() then
+                    local db = app.live_state.db
+                    local share = ns.Courier.binding(db) and (db.share_locks or {})[app.guild_ops.me] == ns.Courier.binding(db)
+                    app.guild_ops:locks(not share)
+                end
+                refresh_ui()
+            elseif kind == "toggle_bank_owner" and not offline_demo_active() and app.guild_ops then
+                if app.guild_ops:roster() and app.guild_ops.officer then
+                    local db = app.live_state.db
+                    db.bank_owner = db.bank_owner ~= app.guild_ops.me and app.guild_ops.me or nil
+                end
+                refresh_ui()
             elseif kind == "open_advanced" and app.view then
                 close_auxiliary_panels()
                 open_window()
@@ -3398,7 +3864,7 @@ function Main.install(api, name)
                 app.view.settings_advanced = false
                 app.view.settings_tab = tab
                 refresh_ui()
-            elseif kind == "reload_now" and app.view and not offline_demo_active() then
+            elseif kind == "reload_now" and app.run_mode == "live" then
                 -- The Reload button of a stale list. It takes the guarded path of the queued orders: no reload in combat, in a raid or in an instance.
                 local reason = Client.orders_reload_reason(api)
                 if reason then
@@ -3406,7 +3872,15 @@ function Main.install(api, name)
                     refresh_ui()
                 else
                     app.reload_hint = nil
-                    send_queued_orders()
+                    local db = app.live_state.db
+                    local result = Calendar.request_reload(app, Client, api, db.calendar and db.calendar.resume)
+                    if result == "reloading" then
+                        app.orders_reload_pending = false
+                    elseif result == "failed" then
+                        Client.message(api, "Type /reload to send your changes.")
+                        app.calendar_reload_pending = Calendar.pending_count(db) > 0
+                    end
+                    calendar_reload_result(result)
                 end
             elseif kind == "orders_manual" and app.view and app.run_mode == "live" then
                 close_auxiliary_panels()
@@ -3567,6 +4041,8 @@ function Main.install(api, name)
                     broadcast_claim(msg)
                     refresh_ui()
                 end
+            elseif kind == "reopen_claim" then
+                if Store.reopen_raider_window(app.state, now) then refresh_ui() end
             elseif kind == "raider_hide" then
                 Store.hide_raider_window(app.state)
                 refresh_ui()
@@ -3647,6 +4123,17 @@ function Main.install(api, name)
             elseif kind == "save_pos" then
                 local ui = cooldown_prefs()
                 ui.point, ui.x, ui.y = a, b, c
+            elseif kind == "toggle_tt" and app.run_mode == "live" then
+                local ui = cooldown_prefs()
+                ui.disable_tt = not ui.disable_tt
+                Client.bind_tt(api)
+                Client.message(api, "Type /reload to apply the /tt setting.")
+                refresh_ui()
+            elseif kind == "raid_scale" and app.run_mode == "live" and type(a) == "number" and a >= 0.8 and a <= 1.6 then
+                if Client.in_combat(api) then Client.message(api, "Wait for combat to end.") return end
+                cooldown_prefs().raid_scale = a
+                if app.raid_tools then app.raid_tools:scale_frames(a) end
+                refresh_ui()
             elseif kind == "save_scale" then
                 cooldown_prefs().scale = a
             elseif kind == "demo_exit" then
@@ -3773,7 +4260,7 @@ function Main.install(api, name)
                 Client.method(app.strategy_view.frame, "Hide")
                 if app.strategy_view.panel then Client.method(app.strategy_view.panel, "Hide") end
             end
-            if app.view then app.view.strategy_open = false end
+            if app.view and not app.view.sub then app.view.strategy_open = false end
         end
         sync_saved_db()
         refresh_ui()
@@ -3805,24 +4292,12 @@ function Main.install(api, name)
         return false
     end
 
-    local function on_event(event, ...)
-        local arg1, arg2, arg3, arg4 = ...
-        if event == "UNIT_INVENTORY_CHANGED" and arg1 ~= "player" then return end
-        if event == "CHAT_MSG_ADDON"
-            and arg1 ~= "TigerQMST"
-            and arg1 ~= SyncBus.VERSION_PREFIX
-            and arg1 ~= Crafts.PREFIX
-            and arg1 ~= Client.ORDERS_PREFIX
-            and arg1 ~= SyncBus.PREFIX
-        then
-            return
-        end
-        if event == "GET_ITEM_INFO_RECEIVED" or event == "GUILD_ROSTER_UPDATE" then
-            local ok, skip = Client.xcall(skip_busy_event, event)
-            if not ok then report("addon_action_failed", event, skip) elseif skip then return end
-        end
-        if TRANSITIONS[event] then note_transition(event) end
-        guard(event, function()
+    local function dispatch_guild_ops(event, arg1, arg2, arg3, arg4)
+        app.guild_ops:event(event, arg1, arg2, arg3, arg4)
+    end
+
+    local function dispatch_event(event, arg1, arg2, arg3, arg4)
+            if app.guild_ops then app.guild_ops:event(event, arg1, arg2, arg3, arg4) end
             local session = app.version_session
             if event == "CHAT_MSG_SYSTEM" then
                 local name = Client.unreachable_name(api, arg1)
@@ -3905,11 +4380,16 @@ function Main.install(api, name)
                 app.pending_modules = nil
                 for name, enabled in pairs(pending) do app.set_module(name, enabled) end
             end
+            local craft_roster_refreshed = false
             if event == "PLAYER_REGEN_ENABLED" then
+                if app.clear_roster_values then app.clear_roster_values() end
                 if app.craft_roster_dirty and app.run_mode == "live" and ensure_state() then
                     app.craft_roster_dirty = false
                     local crafts = current_crafts()
-                    if crafts then refresh_craft_roster(crafts, Client.now(api)) end
+                    if crafts then
+                        refresh_craft_roster(crafts, Client.now(api))
+                        craft_roster_refreshed = true
+                    end
                 end
                 if app.talents_due then scan_talents() end
             end
@@ -3919,8 +4399,11 @@ function Main.install(api, name)
                 if ensure_state() then
                     local craft_session = current_crafts()
                     if craft_session then
+                        local view_shown = app.view and app.view:is_shown()
                         refresh_craft_roster(craft_session, Client.now(api), event ~= "PLAYER_ENTERING_WORLD")
-                        if app.view and app.view.crafts_open then refresh_ui() end
+                        if view_shown and (app.view.crafts_open or app.view.sub or app._officer_ui_stale()) then
+                            refresh_ui()
+                        end
                     end
                 end
                 if event ~= "PLAYER_ENTERING_WORLD" then return end
@@ -3929,6 +4412,11 @@ function Main.install(api, name)
                 or event == "RAID_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA")
             then
                 resume_orders_send()
+            end
+
+            if event == "RAID_ROSTER_UPDATE" then
+                if not offline_demo_active() and app._officer_ui_stale() then refresh_ui() end
+                return
             end
 
             if event == "GROUP_ROSTER_UPDATE"
@@ -3970,12 +4458,22 @@ function Main.install(api, name)
                     refresh_ui()
                 end
             elseif event == "PLAYER_REGEN_DISABLED" then
+                if app.orders_reload_pending or app.calendar_reload_pending then refresh_ui() end
                 sync_update_popup()
                 sync_news_popup()
                 refresh_raider_ui(now)
             elseif event == "PLAYER_REGEN_ENABLED" then
-                refresh_raider_ui(now)
-                sync_update_popup()
+                if app.view and app.view:is_shown() and not Client.reload_blocked(api) then
+                    if app.view.sub or craft_roster_refreshed or app._officer_ui_stale() then
+                        refresh_ui()
+                    else
+                        refresh_raider_ui(now)
+                        sync_update_popup()
+                    end
+                else
+                    refresh_raider_ui(now)
+                    sync_update_popup()
+                end
             elseif event == "CHAT_MSG_WHISPER" then
                 if app.run_mode == "live" and Client.readable_string(api, arg1) and Client.readable_string(api, arg2) then
                     local reply = Store.chain_whisper(app.state, arg1, arg2, now)
@@ -3999,7 +4497,7 @@ function Main.install(api, name)
                 sync_news_popup()
                 -- The count is saved with the install, so a /reload never gives a fallback loot key twice.
                 local saved_db = app.live_state and app.live_state.db
-                app.loot_open_seq = math.max(app.loot_open_seq, tonumber(saved_db and saved_db.loot_open_seq) or 0) + 1
+                app.loot_open_seq = math_max(app.loot_open_seq, tonumber(saved_db and saved_db.loot_open_seq) or 0) + 1
                 if saved_db then saved_db.loot_open_seq = app.loot_open_seq end
                 app.loot_state = nil
                 if app.run_mode == "live_test" then return end
@@ -4037,8 +4535,8 @@ function Main.install(api, name)
             elseif event == "UI_ERROR_MESSAGE" then
                 local message = Client.readable_string(api, arg2) and arg2 or arg1
                 if not Client.readable_string(api, message) then return end
-                for _, key in ipairs({"ERR_LOOT_TOO_FAR", "ERR_OUT_OF_RANGE", "ERR_LOOT_MASTER_INV_FULL",
-                    "ERR_LOOT_MASTER_UNIQUE_ITEM", "ERR_LOOT_MASTER_OTHER", "ERR_LOOT_DIDNT_KILL", "ERR_LOOT_NOTSTANDING"}) do
+                for i = 1, #LOOT_ERROR_KEYS do
+                    local key = LOOT_ERROR_KEYS[i]
                     if message == api[key] then
                         for _, pending in pairs(app.pending_ml) do
                             if pending.state == app.state and now - pending.at <= 2 then
@@ -4320,7 +4818,31 @@ function Main.install(api, name)
                     end
                 end
             end
-        end)
+    end
+
+    local function on_event(event, ...)
+        local arg1, arg2, arg3, arg4 = ...
+        if event == "CHAT_MSG_ADDON" and not Client.readable_string(api, arg1) then return end
+        if event == "UNIT_INVENTORY_CHANGED" and (not Client.readable_string(api, arg1) or arg1 ~= "player") then return end
+        if event == "CHAT_MSG_ADDON" and arg1 == "TigerQMT" then
+            if app.guild_ops then guard_call(event, nil, dispatch_guild_ops, event, arg1, arg2, arg3, arg4) end
+            return
+        end
+        if event == "CHAT_MSG_ADDON"
+            and arg1 ~= "TigerQMST"
+            and arg1 ~= SyncBus.VERSION_PREFIX
+            and arg1 ~= Crafts.PREFIX
+            and arg1 ~= Client.ORDERS_PREFIX
+            and arg1 ~= SyncBus.PREFIX
+        then
+            return
+        end
+        if event == "GET_ITEM_INFO_RECEIVED" or event == "GUILD_ROSTER_UPDATE" then
+            local ok, skip = Client.xcall(skip_busy_event, event)
+            if not ok then report("addon_action_failed", event, skip) elseif skip then return end
+        end
+        if TRANSITIONS[event] then note_transition(event) end
+        guard_call(event, nil, dispatch_event, event, arg1, arg2, arg3, arg4)
     end
 
     local function send_craft_tick(body, target)
@@ -4369,6 +4891,21 @@ function Main.install(api, name)
         end
     end
 
+    function app.update_strategies(context)
+        if not offline_demo_active() and Store.module_enabled(app.live_state.db, "strategy")
+            and app.strategy_data_raw ~= api.TigerQuartermasterStrategies then
+            app.strategy_data_raw = api.TigerQuartermasterStrategies
+            load_strategies(app.strategy_data_raw, context)
+            restore_live_edits()
+            local waiting = app.strategy_view and app.strategy_view.waiting
+            local item = waiting and Strategy.find(waiting.night, waiting.boss_key)
+            if waiting and Strategy.pick_available(waiting, item) then
+                app.live_state.db.strategy_pending, app.live_state.db.strategy_pending_at = nil, nil
+                app.strategy_view:receive(waiting)
+            end
+        end
+    end
+
     local function on_tick_body()
         local elapsed = tick_elapsed
         app.craft_clock = Client.monotonic(api) or app.craft_clock + elapsed
@@ -4395,22 +4932,12 @@ function Main.install(api, name)
             end
         end
         if not app.state then return end
+        if app.guild_ops then app.guild_ops:tick(now) end
         if app.gear_due and app.run_mode == "live" and app.craft_clock >= app.gear_due then scan_gear() end
         if session.popup_state == "pending" or session.popup_state == "shown" then sync_update_popup() end
         sync_news_popup()
         sync_diagnostics_notice()
-        if not offline_demo_active() and Store.module_enabled(app.live_state.db, "strategy")
-            and app.strategy_data_raw ~= api.TigerQuartermasterStrategies then
-            app.strategy_data_raw = api.TigerQuartermasterStrategies
-            load_strategies(app.strategy_data_raw, "OnUpdate")
-            restore_live_edits()
-            local waiting = app.strategy_view and app.strategy_view.waiting
-            local item = waiting and Strategy.find(waiting.night, waiting.boss_key)
-            if waiting and Strategy.pick_available(waiting, item) then
-                app.live_state.db.strategy_pending, app.live_state.db.strategy_pending_at = nil, nil
-                app.strategy_view:receive(waiting)
-            end
-        end
+        app.update_strategies("OnUpdate")
         if not offline_demo_active() and app.resume_demo_reloads then
             app.resume_demo_reloads = nil
             if app.calendar_reload_pending and not Client.orders_reload_reason(api) then resume_calendar_send() end
@@ -4457,11 +4984,15 @@ function Main.install(api, name)
             if app.state.raider_window and app.state.raider_window.status == "waiting_info" then
                 process_raider_item_eval(now)
             end
+            local craft_roster_ticked = false
             local crafts = current_crafts()
             if crafts then
-                if app.craft_clock >= app.craft_roster_due then refresh_craft_roster(crafts, now) end
+                if app.craft_clock >= app.craft_roster_due then
+                    refresh_craft_roster(crafts, now)
+                    craft_roster_ticked = true
+                end
                 local scan = crafts.scan
-                if scan and scan.due and app.craft_clock >= scan.due then
+                if scan and scan.due and app.craft_clock >= scan.due and not Client.in_combat(api) then
                     scan.due = nil
                     app.scanning_crafts = true
                     local ok, scan_err = Client.xcall(scan_crafts, crafts, scan, now)
@@ -4469,6 +5000,16 @@ function Main.install(api, name)
                     if not ok then
                         crafts.reason = "Profession scan failed"
                         record_failure("addon_action_failed", "OnUpdate", scan_err, {site = "craft_scan"})
+                    end
+                end
+                if scan and scan.recipes and not Client.in_combat(api) and not app.loot_open then
+                    for _ = 1, 20 do
+                        local recipe = scan.recipes[scan.index]
+                        if not recipe then scan.recipes = nil break end
+                        scan.index = scan.index + 1
+                        if recipe.recipe_id and Crafts.reagents_needed(crafts.saved, recipe.recipe_id) then
+                            Crafts.record_reagents(crafts.saved, recipe.recipe_id, Client.get_recipe_reagents(api, recipe.recipe_id))
+                        end
                     end
                 end
                 local changed = publish_craft_scans(crafts, now)
@@ -4514,7 +5055,7 @@ function Main.install(api, name)
             if roster_ev or close_res or chain_changed then
                 sync_saved_db()
             end
-            if roster_ev or close_res or raider_closed or chain_changed then
+            if roster_ev or close_res or raider_closed or chain_changed or (craft_roster_ticked and app._officer_ui_stale()) then
                 refresh_ui()
             else
                 tick_open_windows(now)
@@ -4653,6 +5194,7 @@ function Main.install(api, name)
                 if app.strategy_view then app.strategy_view:set_locked(cmd == "lock") end
                 if app.raid_tools then app.raid_tools:set_locked(cmd == "lock") end
             elseif cmd == "frames reset" then
+                if app.raid_tools then app.raid_tools:reset_frames() end
                 if app.strategy_view then app.strategy_view:reset_position() end
             elseif cmd == "loot" then
                 if ensure_state() then
@@ -4720,6 +5262,11 @@ function Main.install(api, name)
                     local ui = app.live_state.db.ui
                     if app.minimap then app.minimap:bind(ui.minimap) end
                     if app.view then app.view:restore_position(ui) end
+                    if app.guild_ops then
+                        app.guild_ops.db = app.live_state.db
+                        app.guild_ops.courier = ns.Courier.new(api, app.live_state.db, load_calendar, app.live_state.data)
+                        app.guild_ops.pending, app.guild_ops.notices, app.guild_ops.swap = {}, {}, nil
+                    end
                     Client.message(api, "Local addon data cleared.")
                     open_window()
                 end
@@ -4770,10 +5317,21 @@ function Main.install(api, name)
                     end
                     refresh_ui()
                 end
+            elseif cmd == "desk" then
+                if ensure_state() then
+                    local ok, err = app.open_route("overview", "me")
+                    if not ok and err then Client.message(api, err) end
+                end
+            elseif UI.ROUTE_BY_WORD[cmd] then
+                if ensure_state() then
+                    local entry = UI.ROUTE_BY_WORD[cmd]
+                    local ok, err = app.open_route(entry.route.page, entry.tab.key)
+                    if not ok and err then Client.message(api, err) end
+                end
             elseif cmd == "" or cmd == "show" then
                 toggle_window()
             else
-                Client.message(api, "Use /qm (or /tigerteam) with loot, professions, crafts, strategy, modules, pull, break, timer, pullcheck, gearcheck, addoncheck, stop, settings, advanced, guide, news, records, standings, history, demo (on or off), demo raider, test, practice, endraid, diag, diagnostics (off, on or status), qa (start, share, stop, status or reset), or reset.")
+                Client.message(api, "Use /qm (or /tigerteam) with loot, catalog, closeout, standings, history, simulator, passport, coach, strategy, duties, pullcheck, gearcheck, addoncheck, summons, bench, autopsy, survival, professions, crafts, market, bank, stock, lockouts, bounties, directory, modules, pull, break, timer, stop, settings, advanced, guide, news, records, demo (on or off), demo raider, test, practice, endraid, diag, diagnostics (off, on or status), qa (start, share, stop, status or reset), or reset.")
             end
         end, family_of(type(message) == "string" and message:lower():match("^%s*(%S*)") or nil))
     end
@@ -4855,23 +5413,86 @@ function Main.install(api, name)
                 if not app.raid_tools then return false, "Raid Tools is not ready." end
                 return app.raid_tools:save_strategy_edit(item, text)
             end
+            source.on_empty = function(is_empty)
+                if app.view then
+                    app.view.strategy_empty = is_empty
+                end
+            end
+            source.on_strip_change = function()
+                if app.view and app.view:is_shown() then refresh_ui() end
+            end
             load_strategies(api.TigerQuartermasterStrategies, "ADDON_LOADED")
             restore_live_edits()
             load_calendar(api.TigerQuartermasterCalendar)
+            app.guild_ops = ns.GuildOps.new(api, app, load_calendar, refresh_ui)
             api.TigerQuartermasterCalendar = nil
             start_calendar_poll()
             app.strategy_data_raw = api.TigerQuartermasterStrategies
             app.strategy_source = source
             local function prefs() return app.live_state.db.ui end
+            local rv_cache = {}
+            local function clear_roster_values()
+                for k in pairs(rv_cache) do rv_cache[k] = nil end
+            end
+            app.clear_roster_values = clear_roster_values
             local function roster_values(field)
+                local chars = app.state and app.state.data and app.state.data.characters or nil
+                local n = chars and #chars or 0
+                local entry = rv_cache[field]
+                if entry and entry.chars == chars and entry.n == n then return entry.map end
                 local map = {}
-                for _, character in ipairs((app.state and app.state.data and app.state.data.characters) or {}) do
-                    if type(character.name) == "string" and type(character[field]) == "string" then map[character.name:lower()] = character[field] end
+                if chars then
+                    for i = 1, n do
+                        local character = chars[i]
+                        if type(character.name) == "string" and type(character[field]) == "string" then
+                            map[character.name:lower()] = character[field]
+                        end
+                    end
                 end
+                rv_cache[field] = {chars = chars, n = n, map = map}
                 return map
             end
             app.strategy_view = UI.create_strategy(api, prefs, source, function(item) return app.send_strategy_pick(item) end)
             app.raid_tools = RaidTools.install(api, {
+                roles_changed = function()
+                    if app.strategy_view and Client.method(app.strategy_view.frame, "IsShown") then app.strategy_view:render() end
+                end,
+                on_recap_empty = function(is_empty)
+                    if app.view then
+                        app.view.recap_empty = is_empty
+                    end
+                end,
+                on_strip_change = source.on_strip_change,
+                strip_right = function()
+                    return app.view and app.view.strip_right or 0
+                end,
+                welcome = function()
+                    local db = app.live_state and app.live_state.db
+                    return {
+                        show = not offline_demo_active() and app.run_mode == "live" and db ~= nil and not db.welcome_done,
+                        linked = db ~= nil and ns.Courier.binding(db) ~= nil,
+                    }
+                end,
+                welcome_action = function(act)
+                    if act == "dismiss" then
+                        if app.live_state and app.live_state.db then
+                            app.live_state.db.welcome_done = true
+                        end
+                        if app.raid_tools then app.raid_tools:render_overview() end
+                        refresh_ui()
+                    elseif act then
+                        app.handle_action(act)
+                    end
+                end,
+                prepare_loot = function()
+                    ensure_claim_views()
+                    app.ensure_loot_master()
+                    app:ensure_chain()
+                    if not app.compact_standings then
+                        app.compact_standings = app:loot_frame(UI.create_standings(api), "Standings", "standings_frame")
+                        Client.method(app.compact_standings.frame, "Hide")
+                    end
+                end,
                 prefs = prefs,
                 cooldown_prefs = cooldown_prefs,
                 choose_cooldowns = function() app.handle_action("choose_cooldowns") end,
@@ -4930,6 +5551,7 @@ function Main.install(api, name)
                 open_calendar = function() app.handle_action("open_calendar") end,
                 roster_roles = function() return roster_values("role") end,
                 roster_specs = function() return roster_values("spec") end,
+                clear_roster_values = clear_roster_values,
                 show_filter = function(filter)
                     if module_enabled("strategy") and app.strategy_view then app.strategy_view:show_filter(filter) end
                 end,
@@ -4978,6 +5600,7 @@ function Main.install(api, name)
                     return name
                 end,
             })
+            if module_enabled("groups") then app.raid_tools.totems.refresh() end
             -- A pick waits for the next reload of the same raid night only (12 hours at most).
             local pending_at = tonumber(app.live_state.db.strategy_pending_at) or 0
             local pending = Client.now(api) - pending_at <= Main.STRATEGY_PENDING_TTL
@@ -5013,7 +5636,7 @@ function Main.install(api, name)
                     status = "No scheduled raid. Free roll."
                 end
             elseif app.state.sync_status == "invalid_data" then
-                status = app.state.data_error_message or "Sync data is not valid."
+                status = app.state.data_error_message or "Guild data is damaged."
             elseif app.state.mode == "raider" and app.state.role ~= "deciding" then
                 status = "Raider mode active."
             else

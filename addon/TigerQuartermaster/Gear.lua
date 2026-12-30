@@ -83,17 +83,21 @@ end
 -- `scanned_at` while the scan is the same, so the watcher sends only a change. A change gets the time of this PC.
 -- The server stores a time that is never later than its own clock, so a PC with a wrong clock needs no rule here.
 -- Returns true when the row changed.
-function Gear.record(saved, key, character, rows, now)
+function Gear.record(saved, key, character, rows, now, resistance)
     if type(rows) ~= "table" or type(key) ~= "string" or key == "" or type(character) ~= "string" or character == "" then return false end
     if not integer(now, 1000000000, 4000000000) then return false end
     local row = saved.own[key]
-    if type(row) == "table" and same(row.rows, rows) then return false end
+    local old = row and row.resistance_sets and row.resistance_sets[1]
+    if type(row) == "table" and same(row.rows, rows) and (not resistance or
+        (old and old.fire == resistance.fire and old.nature == resistance.nature
+            and old.frost == resistance.frost and old.shadow == resistance.shadow)) then return false end
     if row == nil then
         local count = 0
         for _ in pairs(saved.own) do count = count + 1 end
         if count >= Gear.MAX_CHARACTERS then return false end
     end
-    saved.own[key] = {character = character, scanned_at = now, rows = rows}
+    saved.own[key] = {character = character, scanned_at = now, rows = rows,
+        resistance_sets = resistance and {resistance} or (row and row.resistance_sets)}
     return true
 end
 

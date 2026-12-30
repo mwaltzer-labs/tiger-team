@@ -247,11 +247,57 @@ end
 --   send(body) true when the game took the message (the RAID channel of the Raid Tools prefix)
 --   locked()  true while the game blocks addon messages
 --   now()     seconds for pacing   clock()  whole seconds, the same for all players
--- The state lives in memory only. Leaving the raid, or a lead who leaves, drops the plan.
+-- A saved plan is valid only for the same player and raid leader.
 ----------------------------------------------------------------------------------------------
 
 function Totems.new(deps)
     local t = {draft = {}, live = nil, assembler = Totems.new_assembler(), out = nil, last_rev = 0}
+
+    local function restore(parts)
+        if type(parts) ~= "table" or #parts < 1 or #parts > 12 then return end
+        local assembler = Totems.new_assembler()
+        for index, body in ipairs(parts) do
+            local status, plan = Totems.add_part(assembler, "saved", body, 0)
+            if status == "done" and index == #parts then return plan.rows, plan.rev end
+            if status ~= "partial" then return end
+        end
+    end
+
+    local function save(at)
+        if not deps.prefs or not t.leader then return end
+        local live = t.live
+        deps.prefs().totem_plan = {
+            player = t.player, leader = t.leader, at = at or deps.clock(),
+            draft = Totems.encode(1, t.draft),
+            shared = live and Totems.encode(live.rev, live.plan),
+            publisher = live and live.publisher,
+        }
+    end
+
+    local function bind(snap)
+        if not deps.prefs or not snap.leader or not snap.by_id[snap.self_id] then return end
+        if t.leader and t.player == snap.self_id then
+            t.leader = snap.leader
+            return
+        end
+        t.leader, t.player = snap.leader, snap.self_id
+        t.live, t.out, t.draft, t.assembler = nil, nil, {}, Totems.new_assembler()
+        t.request, t.attempts = snap.shamans[snap.self_id] ~= nil, 0
+        local saved = deps.prefs().totem_plan
+        deps.prefs().totem_plan = nil
+        if type(saved) ~= "table" or saved.player ~= t.player or saved.leader ~= t.leader then return end
+        local now = deps.clock()
+        if type(saved.at) ~= "number" or saved.at <= 0 or saved.at > now or now - saved.at >= 43200 then return end
+        local plan, rev = restore(saved.shared)
+        local publisher = snap.by_id[saved.publisher]
+        if plan and publisher and (publisher.rank == 1 or publisher.rank == 2) then
+            t.live = {publisher = saved.publisher, rev = rev, plan = plan}
+            t.assembler.last[saved.publisher] = rev
+            if saved.publisher == t.player then t.last_rev, t.request = rev, nil end
+        end
+        if snap.can_edit then t.draft = restore(saved.draft) or {} end
+        deps.prefs().totem_plan = saved
+    end
 
     -- The roster now. Drops each plan that no longer fits the raid.
     local function snapshot()
@@ -264,6 +310,7 @@ function Totems.new(deps)
                 local id = Totems.identity(member.name, member.realm, info.self_realm)
                 if id then
                     snap.by_id[id] = member
+                    if member.rank == 2 then snap.leader = id end
                     if member.class == "SHAMAN" then snap.shamans[id] = member end
                 end
             end
@@ -271,11 +318,14 @@ function Totems.new(deps)
             snap.can_edit = me ~= nil and (me.rank == 1 or me.rank == 2)
         end
         if not snap.in_raid then
+            if deps.prefs and t.leader then deps.prefs().totem_plan = nil end
+            t.leader, t.request = nil, nil
             t.draft, t.live, t.out, t.send_failed = {}, nil, nil, nil
             t.assembler = Totems.new_assembler()
             return snap
         end
-        if not snap.can_edit then t.out, t.send_failed = nil, nil end
+        bind(snap)
+        if not snap.can_edit then t.out, t.send_failed, t.draft = nil, nil, {} end
         for id in pairs(t.draft) do if not snap.shamans[id] then t.draft[id] = nil end end
         local live = t.live
         if live then
@@ -289,14 +339,18 @@ function Totems.new(deps)
         for sender in pairs(t.assembler.open) do if not snap.by_id[sender] then t.assembler.open[sender] = nil end end
         return snap
     end
-    t.refresh = function() snapshot() end
+    t.refresh = function()
+        snapshot()
+        local saved = deps.prefs and deps.prefs().totem_plan
+        if type(saved) == "table" then save(saved.at) end
+    end
 
     local function display_name(snap, id)
         local member = snap.by_id[id]
         return member and member.name or id
     end
 
-    -- What the viewer sees. A lead edits the draft. Other shamans see only their own assignments.
+    -- What the viewer sees. A lead edits the draft. All players can read the shared plan.
     -- groups: one entry for each subgroup that has a shaman, in group order, with the shamans in name order.
     function t:state()
         local snap = snapshot()
@@ -311,12 +365,7 @@ function Totems.new(deps)
         end
         local shown = snap.can_edit and t.draft or (live and live.plan) or {}
         local by_group, groups = {}, {}
-        local visible = snap.shamans
-        if not snap.can_edit then
-            visible = {}
-            if snap.self_id and snap.shamans[snap.self_id] then visible[snap.self_id] = snap.shamans[snap.self_id] end
-        end
-        for id, member in pairs(visible) do
+        for id, member in pairs(snap.shamans) do
             local group = tonumber(member.subgroup) or 0
             if not by_group[group] then by_group[group] = {subgroup = group, shamans = {}}; groups[#groups + 1] = by_group[group] end
             local picks, shared = shown[id] or {}, live and live.plan[id] or {}
@@ -370,6 +419,7 @@ function Totems.new(deps)
         local row = t.draft[id] or {}
         row[element] = key
         t.draft[id] = next(row) and row or nil
+        save()
         return true
     end
 
@@ -380,6 +430,7 @@ function Totems.new(deps)
             local err = edit_check(snap)
             if err then return false, err end
             t.draft[id] = nil
+            save()
             return true
         end
         return t:set(id, element, nil)
@@ -390,6 +441,7 @@ function Totems.new(deps)
         local err = edit_check(snap)
         if err then return false, err end
         t.draft = {}
+        save()
         return true
     end
 
@@ -400,23 +452,27 @@ function Totems.new(deps)
         if err then return false, err end
         if not t.live then return false, "Nobody shared a totem plan." end
         t.draft = copy_plan(t.live.plan)
+        save()
         return true
     end
 
     -- Shares the draft with the raid. Keep the previous plan until the game accepts every part.
-    function t:share()
+    local function share(plan)
         local snap = snapshot()
         local err = edit_check(snap)
         if err then return false, err end
+        plan = plan or t.draft
         local rev = math.max(deps.clock(), t.last_rev + 1)
-        local bodies, reason = Totems.encode(rev, t.draft)
+        local bodies, reason = Totems.encode(rev, plan)
         if not bodies then return false, reason == "too_long" and "The plan is too long to send to the raid." or "The plan cannot be sent." end
         t.last_rev = rev
         t.send_failed = nil
-        local pending = {publisher = snap.self_id, rev = rev, plan = copy_plan(t.draft)}
+        local pending = {publisher = snap.self_id, rev = rev, plan = copy_plan(plan)}
         t.out = {pending = pending, bodies = bodies, index = 1, next_at = deps.now(), fails = 0, started = deps.now()}
         return true
     end
+
+    function t:share() return share() end
 
     -- Demo time does not count against a live share. Other clients can discard an incomplete
     -- plan during the pause, so restart a partial send with the original picks and a new revision.
@@ -443,6 +499,11 @@ function Totems.new(deps)
     -- Sends the parts, one at a time. Waits in a chat lockdown and backs off when the game refuses a part.
     function t:tick(now)
         Totems.prune(t.assembler, now)
+        if t.request and not t.out and not deps.locked() and (not t.ask_at or now >= t.ask_at) then
+            t.ask_at = now + 10
+            t.attempts = (t.attempts or 0) + 1
+            if deps.send("A0") or t.attempts >= 3 then t.request = nil end
+        end
         local q = t.out
         if not q or q.paused_at then return end
         if now - q.started > Totems.TOTAL_SECONDS or (q.last_ok and now - q.last_ok > Totems.IDLE_SECONDS) then
@@ -454,7 +515,7 @@ function Totems.new(deps)
         if deps.send(q.bodies[q.index]) then
             q.last_ok, q.fails, q.next_at = now, 0, now + 0.35
             q.index = q.index + 1
-            if q.index > #q.bodies then t.live, t.out = q.pending, nil end
+            if q.index > #q.bodies then t.live, t.out = q.pending, nil; save() end
         else
             q.fails = q.fails + 1
             q.next_at = now + 1.5
@@ -465,7 +526,7 @@ function Totems.new(deps)
     -- A message from the RAID channel. The sender must be the raid lead or an assistant in the roster now.
     -- Returns nil when nothing changed, else {from, mine}: the name of the sender and the own totems (see t:mine()).
     function t:on_message(body, channel, sender)
-        if channel ~= "RAID" or type(body) ~= "string" or body:sub(1, 3) ~= "A1|" then return nil end
+        if channel ~= "RAID" or type(body) ~= "string" or (body ~= "A0" and body:sub(1, 3) ~= "A1|") then return nil end
         local snap = snapshot()
         if not snap.in_raid then return nil end
         local id = Totems.sender_identity(sender, snap.self_realm)
@@ -475,6 +536,15 @@ function Totems.new(deps)
             id = Totems.identity(sender:match("^([^%-]+)"), nil, nil)
             member = id and snap.by_id[id]
         end
+        if body == "A0" then
+            local now = deps.now()
+            if member and id ~= snap.self_id and t.live and t.live.publisher == snap.self_id and not t.out
+                and (not t.reply_at or now >= t.reply_at) then
+                t.reply_at = now + 10
+                share(t.live.plan)
+            end
+            return
+        end
         if not member or id == snap.self_id or (member.rank ~= 1 and member.rank ~= 2) then return nil end
         local status, plan = Totems.add_part(t.assembler, id, body, deps.now())
         if status ~= "done" then return nil end
@@ -482,10 +552,18 @@ function Totems.new(deps)
         local shared = {}
         for row_id, row in pairs(plan.rows) do if snap.shamans[row_id] then shared[row_id] = row end end
         t.out, t.send_failed = nil, nil
+        t.request = nil
+        local previous = t.live and t.live.plan[snap.self_id]
+        local current = shared[snap.self_id]
+        local changed = false
+        for _, element in ipairs(Totems.ELEMENTS) do
+            if (previous and previous[element.key]) ~= (current and current[element.key]) then changed = true end
+        end
         t.live = {publisher = id, rev = plan.rev, plan = shared}
         -- A lead with unshared work keeps it. Load shared takes the new plan.
         if snap.can_edit and not keep_draft then t.draft = copy_plan(shared) end
-        return {from = member.name, mine = t:mine(), kept_draft = keep_draft == true}
+        save()
+        return {from = member.name, mine = t:mine(), mine_changed = changed, kept_draft = keep_draft == true}
     end
 
     return t

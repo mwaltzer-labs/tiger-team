@@ -2,7 +2,8 @@
 
 Tiger Team is one addon for all Tiger Team raiders and officers. It is the guild hub for WoW Forever: live in-raid loot claims, guild craft search, officer records, settings, and the guide. The folder and SavedVariables keep the TigerQuartermaster names for compatibility.
 
-This addon reloads the UI only after you select a Work Orders or a Calendar action, so that the installer can send it. It never reloads in combat.
+Queue changes in Events and Work Orders. Select **Reload and send** once to send them together.
+Leave combat, the raid and the instance first. Leaving does not start a reload.
 
 > **Status.** Untested in the real game. Host tests use a Lua 5.1 API mock. Real WoW Forever loading, fonts, layout, events, master loot delivery, and SavedVariables writes need an in-game run.
 
@@ -58,7 +59,7 @@ Without a synced `Data.lua`, a loot master sees **Not synced yet. Saves events l
 1. **Boss loot opens.** The loot master's addon sends the boss drops over `TigerQM`.
 2. **Check the drops.** Everyone sees the items up for rolls from this boss. Items your class cannot equip have no buttons. The addon sends a silent pass with reason `unusable`. Tokens and items with unknown requirements keep their buttons.
 3. **Choose Need, Offspec, or Pass.** You have up to 30 seconds. No answer counts as **Pass**. Only the loot master's addon receives your choice.
-4. **Change your choice** until the timer ends or the loot master closes claims. The window stays open in combat. After you answer, click **Hide** to close it. Use `/qm` to reopen it.
+4. **Change your choice** until the timer ends or the loot master closes claims. The window stays open in combat. Press Escape or select **Hide** at any time. The timer continues. Use `/qm` or the minimap button to reopen it. Point to an item to see your gear. Hold Shift to compare.
 5. **Check the results.** The same window shows each winner, even if you could not roll on any item. The next boss replaces this list.
 
 ## Loot master flow
@@ -86,9 +87,14 @@ Several officers can install the addon and uploader ahead of time.
 
 | Command | Action |
 | --- | --- |
-| `/qm`, `/tigerteam` (also `/tt`) | Open or close the main window, or reopen a hidden raider claim popup. Other addons such as TinyTip also use `/tt`, so the guides say `/qm`. |
+| `/qm`, `/tigerqm`, `/tigerteam` | Open or close the main window, or reopen a hidden claim. Use `/tt` if it is free. Disable it in **Settings > General**. |
 | `/qm loot` | Open the Loot panel. |
+| `/qm catalog`, `/qm closeout`, `/qm simulator` | Open the Catalog, Closeout (officers), or Simulator hub tab. |
+| `/qm passport`, `/qm coach`, `/qm directory` | Open Passport, Coach, or Directory in the hub. |
+| `/qm duties`, `/qm summons`, `/qm bench`, `/qm autopsy`, `/qm survival` | Open the folded Raid Tools tab (Bench is for officers and raid leads). |
 | `/qm professions`, `/qm profs`, `/qm crafts` | Open guild professions. Add words to search recipes, items, categories, professions, or crafters. |
+| `/qm market`, `/qm bank`, `/qm stock`, `/qm lockouts`, `/qm bounties` | Open the folded Guild tab in Professions or Events. |
+| `/qm desk` | Open Overview, Me in the hub. |
 | `/qm settings` | Set window and minimap preferences. Open the demos, raid tests, and diagnostics. |
 | `/qm records` | Open the read-only officer records view when `Data.lua` includes records. |
 | `/qm demo` | Open loot master demo mode with simulated raider claims, a no-addon player, proxy claims, passes, and one-click give. Real SavedVariables do not change. |
@@ -104,18 +110,24 @@ The active loot master can run the dry run and practice loot without a scheduled
 ## Raid Tools
 
 Raid Tools are in the RAID part of the hub sidebar: **Strategy**, **Checks**,
-**Groups** (raid leads, assistants, and party leaders), and **Recap**. On-screen
+**Groups** (raid members can read the totem plan), and **Recap**. On-screen
 frames are the Strategy window, the Lead bar (raid leads and assistants), Timers,
-and Cooldown bars.
+Cooldown bars, Raider claim, Loot master, Standings and Chain offer.
 
 The hub opens to the page that you used last. The first time, it opens Raid Tools (Overview).
 When loot is open, it opens Loot. The Loot page lists the awards of tonight, newest first. Before
 the first award, it shows a short empty state with two buttons: **Open Raid Tools** and
 **Open Professions**.
 
-The hub keeps its size when you change pages. Use the minus and plus buttons in the header to
+The hub keeps its size when you change pages. Use the minus and plus buttons in **Settings > General** to
 change the window scale in 5% steps. Right-click the percentage to fit your screen. The hub
-remembers your choice after a reload. Floating raid windows keep their own size.
+remembers your choice after a reload. The limit is 200% or the size that fits your screen.
+Use **Raid windows** on the same page to select a scale from 80% to 160%.
+
+A lead or assistant can share totems and set roles in **Groups**. A returning
+Shaman requests the shared plan. A reload keeps the shared plan and unsent
+edits separate for up to 12 hours in the same raid. In the Strategy editor,
+Shift-click an item or spell to insert its name. A check line keeps its ID.
 
 **Move** in the Raid Tools tabs closes the hub and starts edit mode. A grid, a name plate on each
 frame, and a **Done** control show above everything. The Lead bar and the other frames show also
@@ -129,7 +141,7 @@ right-click it to restore the default size.
 The Lead bar starts at the top of the screen, below the minimap area, and it draws above the action
 bars. A bar that you moved stays where you put it. **Move** puts it back with the other frames.
 
-The Strategy window on your screen has a dark background at 55 % and a thick text outline. Move the
+The Strategy window on your screen defaults to a dark background at 75 % with a crisp drop shadow (and a thin text outline below 75 %). Move the
 mouse over it: a chip shows the lines that the window shows (**All lines**, **My lines**, **Tank
 lines**, **Healer lines**), with **Edit** for a raid lead or assistant (it opens the editor in the hub),
 the gear, and a close control. With a filter on, the chip stays, and the last row says how many lines are
@@ -145,7 +157,7 @@ the window. Settings, Raid Tools has the same three look settings. The settings 
 
 Each raid member has a role (tank, healer or DPS): the override of the lead, the main tank, the role set
 in the game, the guild roster, or the class. A lead sets a role with one click on the role icon in **Groups**;
-the choice stays on the lead's PC for 18 hours and is not sent to the raid. The role icons need game files that
+the raid receives the choice and keeps it for 18 hours. The role icons need game files that
 are not verified yet; with no file, the letters `T`, `H` and `D` show. **Groups** also shows the buffs: a row of
 raid buffs and Paladin buffs under the boxes (bright = up, dim with an outline = a player here can give it, gray = nobody
 here can), and small icons on each group box for the party buffs that this group gets. The icons follow a move of a
@@ -190,7 +202,7 @@ until combat ends.
 | `/qm pullcheck`, `/qm gearcheck`, `/qm addoncheck` | Run a check for the raid (leads), and open Checks. |
 | `/qm lastpull on`, `/qm lastpull off` | Show or hide the notice after each pull. It is on for raid leads by default. |
 | `/qm unlock`, `/qm lock` | Move mode for every frame (the Strategy window shows **Done**), then lock them. |
-| `/qm frames reset` | Reset the Strategy window position. |
+| `/qm frames reset` | Reset all floating window positions outside combat. |
 
 **Recap** also saves what a raid lead needs between pulls: boss health at the wipe and the best
 wipe of each boss, the deaths of everyone, who was not ready at the pull, healer mana,

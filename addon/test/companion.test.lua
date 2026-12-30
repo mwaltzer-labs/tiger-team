@@ -1,0 +1,4520 @@
+-- Exercise the packaged modules through the same event frame as the game.
+local H = dofile("addon/test/qa-client.lua")
+local eq = H.equal
+local start = 1795651200
+local binding = string.rep("a", 32)
+local function boot(officer, saved, setup)
+    local opts = {saved = saved, now = start + 120, player = officer and "Oak" or "Alder", player_class = "WARLOCK",
+        npc = "Birch", data = H.data(), in_raid = true,
+        roster = {{name = "Oak", class = "WARLOCK", rank = 2, online = true, is_ml = true, zone = "Cave"},
+            {name = "Alder", class = "WARRIOR", rank = 0, online = true, zone = "Town"}}}
+    local h = H.craft(opts)
+    local api = h.api
+    local names = {"Oak", "Alder", "Blair", "Birch"}
+    api.GetGuildRosterInfo = function(i) return names[i], "Guild", ({1, 2, 0, 2})[i], 60, nil, nil, nil, nil, true end
+    api.TigerQuartermasterData.bench_nights_30d = {Birch = 1, Blair = 3}
+    api.TigerQuartermasterLedgerData = {
+        schema = 1, you = "m1", season = {name = "Test"}, ledgers = {ordinary = {
+            {name = "Oak", member_id = "m1", credit_dec = 1, turn = 1}, {name = "Birch", member_id = "m2", credit_dec = 2, turn = 2}}},
+        you_profile = {character = "Oak", spec = "Fire", active_spec = "Frost", character_id = 8, differs_from_me = true, version = "v1",
+            missing_enchants = {{slot = 4, item_id = 42}}, crew = "Amber"},
+        my_attendance = {credited_count = 4, required_count = 6, raids = {{title = "Cave", status = "bench", bench_minutes = 65}}},
+        my_loot_incidents = {{item_name = "Stone", kind = "review"}}, main_alt = {{main = "Birch", character = "Elm", crew = "Onyx"}},
+        profession_shortages = {{label = "Mining", mains = 1, characters = 2}}, prized_catalog = {{item_id = 42, name = "Stone"}},
+        bis_lists = {{class = "Mage", spec = "Frost", slot = "Head", rank = 1, source = "Bear", item_id = 43, item_name = "Hat"}},
+        worn_items = {["42"] = {"Birch"}}, boss_kills = {Bear = 11},
+        awards = {{item_id = 42, winner = "Elm", at = 9}, {item_id = 42, winner = "Oak", at = 8}},
+    }
+    api.Enum = {TooltipDataType = {Item = 0}}
+    api.TooltipDataProcessor = {AddTooltipPostCall = function(_, fn) api.item_tip = fn end}
+    api.C_ChatInfo.InChatMessagingLockdown = function() return api.chat_locked end
+    api.SendChatMessage = function(line, channel, _, to)
+        assert(not api.mock.in_combat and not api.chat_locked)
+        api.posted[#api.posted + 1] = {line, channel, to}
+    end
+    api.posted = {}
+    api.InviteUnit = function(name) assert(not api.mock.in_combat); api.invited = name end
+    api.SetRaidSubgroup = function(i, group) assert(not api.mock.in_combat); api.subgroup = {i, group} end
+    api.TigerQuartermasterData.raid = {id = 512, title = "Onyx", starts_at = start, ends_at = start + 7200}
+    if setup then setup(api) end
+    h:ready()
+    local s = assert(h.ns.app.guild_ops)
+    s.pages_test = h.ns.MemberPages
+    s.db.orders = {v = 1, opt_in = true, binding_id = binding, queue = {}}
+    assert(s:roster())
+    eq(s.officer, officer)
+    return h, api, s, h.ns.ClientAdapter
+end
+
+local function page(s, name)
+    local rows, actions = {}, {}
+    local function add(a, b, caption, action)
+        rows[#rows + 1] = a .. " " .. b
+        if caption then actions[caption] = action end
+    end
+    s.pages_test[name](s, add)
+    return table.concat(rows, "\n"), actions
+end
+
+local h, api, s, client = boot(true)
+local db, bus, read = s.db, s.courier, h.ns.Courier.read
+local function contains(str, part) assert(str:find(part, 1, true), part .. " missing in " .. str) end
+local function action(name, caption)
+    local _, actions = page(s, name)
+    return assert(actions[caption], caption .. " missing")
+end
+local function secret(value) return value == "hidden" end
+api.issecretvalue = secret
+api.canaccessvalue = function(v) return v ~= 999 end
+
+local loaded = {}
+local envelope
+api.C_AddOns = {IsAddOnLoaded = function(name) return loaded[name] end, LoadAddOn = function(name)
+    assert(not api.mock.in_combat and not loaded[name])
+    if not envelope then return false end
+    loaded[name] = true
+    if name:find("Recap") then api.TigerQuartermasterRecapSlot = envelope
+    else api.TigerQuartermasterSync, envelope = envelope, nil end
+    return true
+end}
+local function slot(seq, slices, receipts, hint, id)
+    envelope = {schema = 1, seq = seq, next_slot = hint, slices = slices, binding_id = id or binding, receipts = receipts}
+    return read(bus, "sync")
+end
+api.mock.in_combat = true
+assert(not slot(1, {}) and not next(loaded))
+api.mock.in_combat = false
+assert(slot(2, {market = {items = {{item_id = 42, average_7d = 80, trend_pct = 4, savesByCrafting = 11}},
+    disenchant = {{quality = "Rare", itemLevels = "40-50", weapon = 33}}},
+    news = {news = {{title = "Patch", summary = "Update", classes = {"warlock"}}}},
+    strategies = {duties = {{boss = "Bear", raid_id = 512, text = "Cover", position = "primary", macro = "/raid Ready."}}}}, {}, 4))
+assert(loaded.TigerTeamSyncSlot1)
+assert(not slot(1, {news = {}}) and loaded.TigerTeamSyncSlot4)
+contains(page(s, "News"), "Your class")
+contains(page(s, "Market"), "Save 11c")
+contains(page(s, "Market"), "Weapon 33c")
+assert(action("Duties", "Mark Ready")())
+local ready = db.strategies.queue[1]
+eq(ready.op, "mark_boss_ready")
+eq(ready.raid_id, 512)
+assert(not slot(3, {}, {[ready.id] = "applied"}, nil, "wrong"))
+eq(#db.strategies.queue, 1)
+assert(slot(4, {bounties = {runs = {{label = "Run", run_id = "r", my_role = "tank",
+    participants = {{name = "Birch", role = "recruit"}, {name = "Outsider", role = "recruit"}}}}}}, {[ready.id] = "refused"}))
+eq(#db.strategies.queue, 0)
+eq(db.strategies.last_result, "refused")
+assert(action("Bounties", "Invite Run")())
+eq(api.invited, "Birch")
+for _, caption in ipairs({"Claim healer", "Complete run", "Clear goal"}) do assert(action("Bounties", caption)()) end
+eq(db.bounties.queue[1].role, "healer")
+eq(db.bounties.queue[2].op, "complete_run")
+eq(db.bounties.queue[3].op, "clear_goal")
+assert(action("Passport", "Update spec")())
+eq(db.ledger.queue[1].character_id, 8)
+eq(db.ledger.queue[1].spec, "Frost")
+contains(page(s, "Passport"), "Bench 65 min")
+contains(page(s, "Passport"), "Stone")
+contains(page(s, "Directory"), "Mining")
+contains(page(s, "Catalog"), "Worn by Birch")
+contains(page(s, "Catalog"), "0 drops in 11 settled kills")
+contains(page(s, "Simulator"), "rank #2")
+s.delta = 2
+contains(page(s, "Simulator"), "rank #1")
+eq(s.ledger.ledgers.ordinary[1].credit_dec, 1)
+local tip = {AddLine = function(t, line) t.line = line end}
+api.item_tip(tip, {id = 42})
+contains(tip.line, "Last won by Birch")
+tip.line, api.mock.in_combat = nil, true
+api.item_tip(tip, {id = 42})
+assert(not tip.line)
+api.mock.in_combat = false
+api.item_tip(tip, {id = 999})
+assert(not tip.line)
+for i = 1, 12 do slot(4 + i, {}) end
+local n = 0
+for _ in pairs(loaded) do n = n + 1 end
+eq(n, 12)
+print("PASS companion slots, receipts, market, duties, bounties, passport, credit preview and provenance")
+
+api.UnitResistance = function(_, index) return 0, index * 10 end
+local set = client.resistance_set(api)
+eq(set.shadow, 50)
+local gear = {own = {}}
+assert(h.ns.Gear.record(gear, "oak", "Oak", {}, start, set))
+assert(not h.ns.Gear.record(gear, "oak", "Oak", {}, start + 1, set))
+eq(gear.own.oak.resistance_sets[1].fire, 20)
+api.UnitResistance = function() return 0, 999 end
+assert(not client.resistance_set(api))
+api.GetNumSavedInstances = function() return 1 end
+api.GetSavedInstanceInfo = function() return "Barrow Deeps", 42, 300, 1, true, false, nil, true, 20, nil, 1 end
+api.GetSavedInstanceEncounterInfo = function() return "Bear", 1, true end
+assert(s:locks(true))
+local lock = db.lockouts.queue[1].lockouts[1]
+eq(lock.killed_bosses[1], "Bear")
+eq(lock.reset_at, api.time() + 300)
+lock.character_name, lock.role = "Oak", "tank"
+api.TigerQuartermasterLockoutData = {lockouts = {lock}}
+contains(page(s, "Lockouts"), "Barrow Deeps #42")
+api.GetSavedInstanceEncounterInfo = function() return "hidden", 1, true end
+assert(not s:locks(true))
+assert(s:locks(false))
+eq(#db.lockouts.queue, 1)
+eq(db.lockouts.queue[1].shared, false)
+eq(#db.lockouts.queue[1].lockouts, 0)
+api.C_Container = {GetContainerNumSlots = function(bag) return bag <= 0 and 2 or 0 end,
+    GetContainerItemInfo = function(bag, i) return {itemID = i == 2 and 22 or bag < 0 and 11 or 13463, stackCount = 4} end}
+s:bags(true)
+s:bags(false)
+eq(db.local_inventory.Oak.bank[11], 4)
+assert(not db.guild_bank and not s:stock())
+db.bank_owner = "Oak"
+assert(s:stock())
+local stock = db.guild_bank.queue[1]
+eq(#stock.reagents, 1)
+eq(stock.reagents[1].item_id, 13463)
+assert(stock.designated and not stock.bank and not stock.local_inventory)
+api.TigerQuartermasterGuildBankData = {banks = {stock}}
+contains(page(s, "Bank"), "Guild bank")
+local other, foreign, member = boot(false)
+member.db.bank_owner = "Alder"
+assert(not member:stock() and not member:bench("Birch") and not member.db.bench)
+foreign.GetGuildInfo = function() return "Other" end
+assert(not member:locks(true) and not member.db.lockouts)
+assert(not other.ns.Store.is_confirmed_guild_roster(foreign, "Alder"))
+print("PASS resistance sets, restricted reads, lockout withdrawal, local bags and officer stock")
+
+api.TigerQuartermasterCoachData = {member_goals = {{character = "Oak", boss = "Bear", metric = "casts", state = "open"},
+    {character = "Birch", boss = "Private", state = "open"}}, trends = {{character = "Oak", raid_id = 512, kills = 2, deaths = 1}}}
+contains(page(s, "Coach"), "2 kills")
+assert(not page(s, "Coach"):find("Private"))
+envelope = {schema = 1, seq = 12, next_slot = 7, pull = {boss = "Bear", result = "wipe", started_at = start,
+    causal_chain = {{t = 200, kind = "cc_break", spell = "Sleep", extra = "Hit"}, {t = 400, kind = "death", healer_mana_pct = {Birch = 20}}},
+    survival = {{name = "Oak", extra_ground_ticks = 2, trail = {{t = 350, amount = 13, spell = "Fire"}}},
+        {name = "Birch", extra_ground_ticks = 1, trail = {{t = 350, amount = 18, spell = "Private"}}}}}}
+h:fire("ENCOUNTER_START")
+h:fire("PLAYER_DEAD")
+h:tick(4)
+assert(not loaded.TigerTeamRecapSlot1)
+h:fire("ENCOUNTER_END")
+h:fire("PLAYER_REGEN_ENABLED")
+h:tick(2)
+assert(not loaded.TigerTeamRecapSlot1)
+h:tick(1)
+assert(loaded.TigerTeamRecapSlot1)
+eq(bus.recap.next_slot, 7)
+contains(page(s, "Autopsy"), "Birch 20%")
+s.app.raid_tools.personal_death = {name = "Oak", start = start, items = {"Healthstone"}}
+contains(page(s, "Survival"), "Healthstone")
+contains(page(s, "Survival"), "Fire")
+assert(not page(s, "Survival"):find("Private"))
+eq(#api.posted, 0)
+print("PASS delayed recap, causal chain and private survival and coaching cards")
+
+api.C_Item = {GetItemCount = function(id) return id == 6265 and 7 or 0 end}
+contains(page(s, "Summons"), "7 in bags")
+contains(page(s, "Summons"), "Town")
+local bench = page(s, "Bench")
+assert(bench:find("Birch") < bench:find("Blair"))
+assert(s:bench("Birch"))
+api.advance_time(65)
+assert(s:sub("Birch", "Alder"))
+api.mock.roster[3] = {name = "Birch", rank = 0, class = "MAGE", online = true, zone = "Town"}
+local read_raid = api.GetRaidRosterInfo
+api.GetRaidRosterInfo = function(i)
+    if i == 3 then return "Birch", 0, 2, 60, "Mage", "MAGE", "Town", true end
+    return read_raid(i)
+end
+api.mock.in_combat = true
+s:joined()
+assert(not api.subgroup and not db.bench)
+api.mock.in_combat = false
+s:joined()
+eq(api.subgroup[1], 3)
+eq(api.subgroup[2], 1)
+eq(db.bench.queue[1].character_name, "Birch")
+assert(db.bench.queue[1].command_id and not db.bench.queue[1].id)
+assert(db.standby.Alder and not db.standby.Birch)
+contains(page(s, "Closeout"), "Log Out")
+local receipt = {[db.install_id] = {[db.bench.queue[1].command_id] = "applied"}}
+h.ns.Courier.new(api, db, function() end, {bench_receipts = receipt})
+eq(#db.bench.queue, 0)
+print("PASS summons, fair bench order, sub-in, timed officer queue and closeout")
+
+local order = {order_id = "wo_" .. string.rep("a", 32), state = "ready", recipe_name = "Bag", item_id = 22,
+    quantity = 2, requester_name = "Birch", crafter_name = "Oak", recipe_id = 3}
+db.orders.snapshot = {mine = {order}}
+api.MailFrame = api.CreateFrame("Frame", nil, api.UIParent)
+api.TradeFrame = api.CreateFrame("Frame", nil, api.UIParent)
+api.SendMailNameEditBox = {SetText = function(box, v) box.value = v end}
+api.SendMailSubjectEditBox = {SetText = api.SendMailNameEditBox.SetText}
+api.SendMailCODButton = {checked = true, SetChecked = function(box, v) box.checked = v end, GetChecked = function(box) return box.checked end}
+api.GetInboxNumItems = function() return 2 end
+api.GetInboxHeaderInfo = function(i) return nil, nil, i == 1 and "Birch" or "Unknown", nil, 0, 240 end
+api.GetSendMailItem = function(i) if i == 1 then return "Bag", 22, nil, 2 end end
+api.GetTradePlayerItemInfo = function() return "Bag", 1, 2 end
+api.mock.trade_items[1] = "|Hitem:22|h[Bag]|h"
+h:fire("TRADE_SHOW")
+h:fire("TRADE_TARGET_ITEM_CHANGED", 1)
+contains(s.trade_panel.rows[1].text, "Ready 2/2")
+h:fire("MAIL_SHOW")
+h:fire("MAIL_SEND_INFO_UPDATE")
+eq(#s.mail_panel.rows, 2)
+contains(s.mail_panel.rows[1].title, "Do not pay mail 2")
+contains(s.mail_panel.rows[1].text, "2s 40c")
+eq(s.mail_panel.rows[2].caption, "Fill in")
+assert(s.mail_panel.frame.height < 260, "mail panel fits content height: " .. tostring(s.mail_panel.frame.height))
+local address = s.mail_panel.rows[2].action
+assert(address())
+eq(api.SendMailNameEditBox.value, "Birch")
+eq(api.SendMailSubjectEditBox.value, "TQM " .. order.order_id)
+assert(not api.SendMailCODButton.checked)
+api.mock.in_combat = true
+assert(not address())
+api.mock.in_combat = false
+order.requester_name = "Unknown"
+assert(not address())
+print("PASS active order trade check, C.O.D. warning, safe draft and recipient recheck")
+
+local state = s.app.state
+state.role, state.mode = "deciding", "loot_master"
+local ev = {slot_key = "a", winner = "Birch", ledger = "ordinary", name = "Bag"}
+api.chat_locked = true
+s:award(ev)
+eq(#api.posted, 0)
+api.chat_locked = false
+s:flush()
+eq(#api.posted, 1)
+eq(api.posted[1][2], "GUILD")
+contains(api.posted[1][1], "[Onyx] Congrats, Birch! Bag (Need)")
+s:award(ev)
+h.ns.GuildOps.new(api, s.app, function() end, function() end):award(ev)
+eq(#api.posted, 1)
+ev.slot_key = "b"
+for _, mode in ipairs({"demo_lm", "practice_loot", "live_test"}) do s.app.run_mode = mode; s:award(ev) end
+s.app.run_mode = "live"
+client.qa_start(api)
+s:award(ev)
+client.qa_reset()
+db.guild_wins = false
+s:award(ev)
+db.guild_wins = true
+api.chat_locked = true
+s:award(ev)
+api.chat_locked = false
+api.mock.master_raid_id, api.mock.roster[1].is_ml = 2, false
+s:flush()
+s:award(ev)
+api.mock.master_raid_id, api.mock.roster[1].is_ml = 1, true
+ev.winner = "Alias"
+s:award(ev)
+eq(#api.posted, 1)
+api.mock.in_combat = true
+ev.winner, ev.ledger, state.data.raid.title = "Birch", "prized", "Amber"
+s:award(ev)
+eq(#api.posted, 1)
+api.mock.in_combat = false
+s:flush()
+contains(api.posted[2][1], "[Amber]")
+contains(api.posted[2][1], "Prized")
+print("PASS live guild awards, tiers, roster, master, replay, demo, practice, QA, setting and combat gates")
+
+local function open_folded(h_inst, view_name)
+    local hit = assert(h_inst.ns.UI.ROUTE_BY_VIEW[view_name], "missing route for " .. tostring(view_name))
+    return h_inst.ns.app.open_route(hit.page, hit.tab.key)
+end
+
+h:command("settings")
+assert(h.ns.app.view.sidebar.passport and h.ns.app.view.sidebar.directory, "Passport and Directory rail rows exist")
+assert(h.ns.app.view.sidebar.desk == nil, "Desk rail row is removed")
+contains(h:visible_text(h:main_frame()), "Guild sharing")
+contains(h:visible_text(h:main_frame()), "Announce loot wins")
+h.ns.app.open_route("overview", "me")
+contains(h:visible_text(h.ns.app.raid_tools.overview.panel), "First raid checklist")
+open_folded(h, "Bounties")
+action("Bounties", "Add goal")()
+local box = assert(s.desk.box)
+box:SetText("Cave")
+box.scripts.OnEnterPressed(box)
+eq(db.bounties.queue[4].goal, "Cave")
+open_folded(h, "Duties")
+action("Duties", "Copy")()
+eq(box:GetText(), "/raid Ready.")
+eq(#api.posted, 2)
+print("PASS companion controls in the real hub")
+
+local failed = 0
+local function check(name, fn)
+    local ok, err = pcall(fn)
+    if not ok then failed = failed + 1 end
+    print((ok and "PASS " or "FAIL ") .. name .. (ok and "" or " " .. tostring(err)))
+end
+
+check("Summons copies a target command without secure support", function()
+    api.TargetUnit = function() api.targeted = true end
+    s:hub(s.app.view, "Summons")
+    h:click_matching("Target", s.desk.frame)
+    assert(not api.targeted, "insecure TargetUnit")
+    eq(box:GetText(), "/target Alder")
+end)
+
+check("Closeout copies the logout command", function()
+    api.Logout = function() api.logged_out = true end
+    s:hub(s.app.view, "Closeout")
+    h:click_matching("Log out", s.desk.frame)
+    assert(not api.logged_out, "insecure Logout")
+    eq(box:GetText(), "/logout")
+    contains(page(s, "Closeout"), "Log out to upload tonight's records.")
+end)
+
+check("Summons binds a secure raid unit outside combat", function()
+    local h, api, s = boot(true)
+    local create, targets, violations = api.CreateFrame, {}, 0
+    api.CreateFrame = function(kind, name, parent, template)
+        local frame = create(kind, name, parent, template)
+        if template == "SecureActionButtonTemplate" then
+            if api.mock.in_combat then violations = violations + 1 end
+            targets[#targets + 1] = frame
+            function frame:SetAttribute(k, v)
+                if api.mock.in_combat then violations = violations + 1 end
+                self[k] = v
+            end
+        end
+        return frame
+    end
+    api.RegisterStateDriver = function(frame, key, rule)
+        if key == "visibility" then frame.driver = rule end
+    end
+    h:command("settings")
+    s:hub(s.app.view, "Summons")
+    local b = assert(targets[1], "no secure button")
+    eq(b.type, "target")
+    eq(b.unit, "raid2")
+    contains(b.driver, "[combat] hide")
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    s.desk.render()
+    eq(violations, 0)
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    s:hub(s.app.view, "Bench")
+    assert(not b:IsVisible())
+end)
+
+check("25 trash fights and deaths leave the first recap for a boss", function()
+    local h, api, s = boot(true)
+    local loads = 0
+    api.C_AddOns = {LoadAddOn = function(name)
+        loads = loads + 1
+        if name == "TigerTeamRecapSlot1" then api.TigerQuartermasterRecapSlot = envelope end
+        return true
+    end}
+    for i = 1, 25 do
+        h:fire("PLAYER_DEAD")
+        h:fire("PLAYER_REGEN_ENABLED")
+        h:tick(4)
+    end
+    eq(loads, 0)
+    h:fire("ENCOUNTER_START")
+    api.mock.in_combat = true
+    h:fire("ENCOUNTER_END")
+    h:tick(4)
+    eq(loads, 0)
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    h:tick(3)
+    eq(loads, 1)
+    contains(page(s, "Autopsy"), "Birch 20%")
+    contains(page(s, "Survival"), "Fire")
+end)
+
+check("empty and stale recap reads keep the writer position", function()
+    local h, api, s = boot(true)
+    local data, ring = nil, s.courier.recap
+    ring.seq = 10
+    api.C_AddOns = {LoadAddOn = function(name)
+        if name == "TigerTeamRecapSlot1" then api.TigerQuartermasterRecapSlot = data end
+        return true
+    end}
+    for _, old in ipairs({false, {schema = 1, seq = 10, pull = envelope.pull}}) do
+        data = old or nil
+        assert(not h.ns.Courier.read(s.courier, "recap"))
+        eq(ring.next_slot, 1)
+    end
+    data = envelope
+    assert(h.ns.Courier.read(s.courier, "recap"))
+    eq(ring.next_slot, 7)
+end)
+
+check("bench timers span reload and finish at raid end", function()
+    local h, api, s = boot(true)
+    assert(s:bench("Birch"))
+    api.advance_time(120)
+    h:fire("PLAYER_LOGOUT")
+    assert(s.db.standby.Birch and not s.db.bench, "timer stopped on reload")
+    local next_h, next_api, next_s = boot(true, s.db)
+    next_api.advance_time(300)
+    contains(page(next_s, "Bench"), "Birch 5 min tonight")
+    assert(next_s:bench("Birch", true))
+    local span = next_s.db.bench.queue[1]
+    eq(span.from_minute, 2)
+    eq(span.to_minute, 7)
+    assert(next_s:bench("Blair"))
+    next_s:raid().ends_at = next_api.time() + 120
+    next_h:tick(180)
+    eq(next_s.db.bench.queue[2].to_minute, 9)
+    assert(not next_s.db.standby.Blair)
+end)
+
+check("login with the next raid queues the old bench span once", function()
+    local h, api, s = boot(true)
+    assert(s:bench("Birch"))
+    api.advance_time(120)
+    h:fire("PLAYER_LOGOUT")
+    assert(s.db.standby.Birch and not s.db.bench)
+    local next_h, _, next_s = boot(true, s.db, function(api)
+        api.advance_time(86400)
+        api.TigerQuartermasterData.raid = {id = 513, starts_at = start + 86400, ends_at = start + 90000}
+    end)
+    next_h:tick(1)
+    assert(not next_s.db.standby.Birch, "old timer still active")
+    next_h:tick(1)
+    local queue = next_s.db.bench.queue
+    eq(#queue, 1)
+    eq(queue[1].raid_id, 512)
+    eq(queue[1].character_name, "Birch")
+    eq(queue[1].from_minute, 2)
+    eq(queue[1].to_minute, 120)
+    assert(queue[1].command_id)
+end)
+
+check("a full bench queue preserves the old timer for retry", function()
+    local h, api, s = boot(true)
+    assert(s:bench("Birch"))
+    for i = 1, 16 do assert(h.ns.Courier.push(s.db, "bench", {raid_id = i})) end
+    s.app.state.data.raid = {id = 513, starts_at = start, ends_at = start + 3600}
+    h:tick(1)
+    assert(not s:bench("Birch"), "new timer replaced the old span")
+    table.remove(s.db.bench.queue)
+    h:tick(1)
+    eq(s.db.bench.queue[16].raid_id, 512)
+    eq(s.db.bench.queue[16].to_minute, 120)
+    assert(s:bench("Birch"))
+end)
+
+check("world entry closes an expired timer at its saved end", function()
+    local h, api, s = boot(true)
+    assert(s:bench("Birch"))
+    s:raid().ends_at = start + 10800
+    api.advance_time(10800)
+    h:fire("PLAYER_ENTERING_WORLD")
+    eq(s.db.bench.queue[1].to_minute, 120)
+    assert(not s.db.standby.Birch)
+end)
+
+local function sync_client(setup, saved)
+    local slots, loaded = {}, {}
+    local h, api, s = boot(true, saved, function(api)
+        api.TigerQuartermasterNewsData = {seq = 17, news = {{title = "NEWEST"}}}
+        api.TigerQuartermasterCalendar = {schema = 1, seq = 20, revision = "current"}
+        if setup then setup(api) end
+        api.C_AddOns = {
+            IsAddOnLoaded = function(name) return loaded[name] end,
+            LoadAddOn = function(name)
+                if loaded[name] then return true end
+                loaded[name] = true
+                api.TigerQuartermasterSync = slots[name]
+                return true
+            end,
+        }
+    end)
+    local function put(n, seq, slices, receipts, next_slot)
+        slots["TigerTeamSyncSlot" .. n] = {binding_id = binding, schema = 1, seq = seq,
+            slices = slices, receipts = receipts, next_slot = next_slot}
+    end
+    return h, api, s, put, loaded
+end
+
+local function news(title)
+    return {news = {schema = 1, news = {{title = title, summary = "Update"}}}}
+end
+
+check("four Refresh clicks read four updates without loading the next placeholder", function()
+    local h, api, s, put, loaded = sync_client()
+    h:command("settings")
+    s:hub(s.app.view, "News")
+    for n = 1, 4 do
+        local title = "V" .. n
+        put(n, 99 + n, news(title), nil, n + 1)
+        h:click_matching("Refresh", s.desk.frame)
+        eq(api.TigerQuartermasterNewsData.news[1].title, title)
+        contains(h:visible_text(s.desk.frame), title)
+        assert(not loaded["TigerTeamSyncSlot" .. (n + 1)], "loaded slot " .. (n + 1) .. " after " .. title)
+    end
+end)
+
+check("Refresh starts at slot 3 after login with V2 news", function()
+    local h, api, s, put, loaded = sync_client(function(api)
+        api.TigerQuartermasterCalendar = {seq = 50}
+        api.TigerQuartermasterNewsData = {news = {"V2"}, sync_seq = 101, next_slot = 3}
+    end)
+    put(1, 100, news("V1"))
+    put(2, 101, news("V2"))
+    put(3, 102, news("V3"))
+    h:command("settings")
+    s:hub(s.app.view, "Market")
+    h:click_matching("Refresh", s.desk.frame)
+    assert(not loaded.TigerTeamSyncSlot1 and not loaded.TigerTeamSyncSlot2, "loaded a slot before slot 3")
+    eq(api.TigerQuartermasterNewsData.news[1].title, "V3")
+    eq(s.db.courier_seq, 102)
+    eq(s.db.courier_next, 4)
+end)
+
+check("Refresh uses the latest login slot and keeps the saved sequence", function()
+    local _, _, previous = boot(true)
+    previous.db.courier_seq, previous.db.courier_next = 102, 5
+    local h, api, s, put, loaded = sync_client(function(api)
+        api.TigerQuartermasterCalendar = {sync_seq = 99, next_slot = 8}
+        api.TigerQuartermasterStrategies = {sync_seq = 101, next_slot = 12}
+    end, previous.db)
+    put(12, 102, news("Stale"))
+    put(1, 103, news("Current"), nil, 6)
+    assert(h.ns.Courier.read(s.courier, "sync"))
+    assert(loaded.TigerTeamSyncSlot12 and not loaded.TigerTeamSyncSlot5)
+    eq(api.TigerQuartermasterNewsData.news[1].title, "Current")
+    eq(s.db.courier_next, 6)
+end)
+
+check("Refresh skips older news when the latest login slot is invalid", function()
+    local h, api, s, put = sync_client(function(api)
+        api.TigerQuartermasterNewsData = {sync_seq = 101, next_slot = 13, news = {"V2"}}
+    end)
+    put(1, 100, news("V1"))
+    put(2, 101, news("V2"))
+    put(3, 102, news("V3"))
+    assert(h.ns.Courier.read(s.courier, "sync"))
+    eq(api.TigerQuartermasterNewsData.news[1].title, "V3")
+end)
+
+check("Refresh skips stale slots and protects login files", function()
+    local h, api, s, put = sync_client()
+    put(1, 18, {news = {news = {{title = "OLDEST"}}}})
+    put(2, 20, {news = {news = {{title = "OLD"}}}})
+    put(3, 21, {market = {items = {{item_id = 99}}}})
+    assert(h.ns.Courier.read(s.courier, "sync"))
+    eq(api.TigerQuartermasterNewsData.news[1].title, "NEWEST")
+    eq(api.TigerQuartermasterMarketData.items[1].item_id, 99)
+end)
+
+check("Refresh stops at the first empty slot after stale data", function()
+    local h, api, s, put, loaded = sync_client()
+    put(1, 23, news("Latest"))
+    put(2, 22, news("Earlier"))
+    put(4, 24, news("Past the gap"))
+    assert(h.ns.Courier.read(s.courier, "sync"))
+    assert(not loaded.TigerTeamSyncSlot2)
+    assert(not h.ns.Courier.read(s.courier, "sync"))
+    eq(api.TigerQuartermasterNewsData.news[1].title, "Latest")
+    eq(s.db.courier_seq, 23)
+    assert(loaded.TigerTeamSyncSlot3 and not loaded.TigerTeamSyncSlot4)
+end)
+
+check("a newer envelope cannot replace a newer calendar", function()
+    local h, _, s, put = sync_client()
+    put(1, 25, {calendar = {schema = 1, seq = 19, revision = "old"}})
+    assert(h.ns.Courier.read(s.courier, "sync"))
+    eq(h.ns.Calendar.revision(), "current")
+end)
+
+check("Refresh shows new strategy items before the next tick", function()
+    local h, _, s, put = sync_client()
+    put(1, 25, {strategies = {schema = 1, revision = "fresh", strategies = {
+        {id = 1, night = "sunday", boss = "Bear", boss_key = "bear", phases = {{name = "Pull", lines = {"Go"}}},
+            pull_check = {consumables = {"Fresh flask"}}}}}})
+    h:command("settings")
+    s:hub(s.app.view, "Market")
+    h:click_matching("Refresh", s.desk.frame)
+    contains(h:visible_text(s.desk.frame), "Fresh flask")
+end)
+
+check("realm on stock and lockouts", function()
+    eq(stock.realm, "Forever")
+    eq(db.lockouts.queue[1].realm, "Forever")
+    assert(h.ns.Courier.push(db, "lockouts", {character_name = "Oak", realm = "Other", shared = false, lockouts = {}}))
+    eq(#db.lockouts.queue, 2)
+end)
+
+check("Desk pages use the guild roster cache", function()
+    local h, api, s, client = boot(true)
+    local original, reads = client.guild_roster, 0
+    client.guild_roster = function(a) reads = reads + 1; return original(a) end
+    h:command("settings")
+    for _, name in ipairs({"Bench", "Closeout", "Autopsy", "Survival"}) do
+        s:hub(s.app.view, name)
+        for i = 1, 10 do api.advance_time(1); s:tick(api.time()) end
+    end
+    assert(reads <= 1, reads .. " guild roster scans")
+end)
+
+check("only empty queues can change links", function()
+    local h, _, s = boot(true)
+    local q = {v = 1, binding_id = "old", binding_epoch = 1, queue = {}, last_result = "refused"}
+    s.db.bounties, s.db.orders.binding_epoch = q, 2
+    assert(s:push("bounties", {op = "clear_goal"}))
+    eq(s.db.bounties.binding_epoch, 2)
+    assert(not s.db.bounties.last_result)
+    s.db.orders.binding_epoch = 3
+    assert(not s:push("bounties", {op = "clear_goal"}))
+    eq(#s.db.bounties.queue, 1)
+end)
+
+check("bound lockout receipts and matching lists settle only the current change", function()
+    local h, api, s, put = sync_client()
+    local row = {character_name = "Oak", realm = "Forever", shared = true, lockouts = {lock}}
+    assert(s:push("lockouts", row))
+    local q = s.db.lockouts.queue
+    put(1, 21, {lockouts = {lockouts = {}}})
+    assert(h.ns.Courier.read(s.courier, "sync"))
+    eq(#q, 1)
+    put(2, 22, {lockouts = {lockouts = {lock}}})
+    assert(h.ns.Courier.read(s.courier, "sync"))
+    eq(#q, 0)
+    assert(s:locks(false))
+    local first = q[1].id
+    assert(s:locks(false))
+    put(3, 23, {}, {[first] = "applied"})
+    assert(h.ns.Courier.read(s.courier, "sync"))
+    eq(#q, 1)
+    put(4, 24, {}, {[q[1].id] = "applied"})
+    assert(h.ns.Courier.read(s.courier, "sync"))
+    eq(#q, 0)
+    eq(#h.ns.Store.queued_changes({lockouts = s.db.lockouts}), 0)
+end)
+
+local function award_client()
+    local h, api, s = boot(true)
+    local state = s.app.state
+    state.role, state.mode = "deciding", "loot_master"
+    local ev = {slot_key = "stone", winner = "Birch", ledger = "ordinary", name = "Stone", item_id = 42}
+    state.night_awards, state.night_by_slot = {ev}, {stone = ev}
+    s.app.handle_action = function(action, slot)
+        if action == "reassign_offline" then api.reassigned = slot end
+    end
+    return api, s, ev
+end
+
+for _, mode in ipairs({"master", "leader", "takeover"}) do
+    check("guild wins and Closeout for " .. mode, function()
+        local api, s, ev = award_client()
+        if mode == "leader" then
+            api.mock.roster[1].is_ml, api.mock.master_raid_id, api.mock.loot_method = false, nil, "group"
+        elseif mode == "takeover" then
+            api.mock.roster[1].is_ml, api.mock.master_raid_id = false, 2
+            s.app.state.handoff_writer, s.app.state.handoff_from, s.app.state.takeover_active = "Oak", "Alder", true
+        end
+        assert(s:roster())
+        local _, actions = page(s, "Closeout")
+        actions.Reassign()
+        eq(api.reassigned, "stone")
+        s:award(ev)
+        eq(#api.posted, 1)
+    end)
+end
+
+check("reassigning a win back announces each change once", function()
+    local api, s, ev = award_client()
+    s:award(ev)
+    ev.winner = "Alder"
+    s:award(ev)
+    eq(#api.posted, 2)
+    contains(api.posted[2][1], "Alder")
+    ev.winner = "Birch"
+    s:award(ev)
+    s:award(ev)
+    eq(#api.posted, 3)
+    contains(api.posted[3][1], "Birch")
+end)
+
+check("a queued award uses the latest winner", function()
+    local api, s, ev = award_client()
+    api.chat_locked = true
+    ev.slot_key, ev.winner = "next", "Birch"
+    s:award(ev)
+    ev.winner = "Alder"
+    s:award(ev)
+    api.chat_locked = false
+    s:flush()
+    eq(#api.posted, 1)
+    contains(api.posted[1][1], "Alder")
+end)
+
+check("mail and trade use the raid window locks and save positions", function()
+    for _, key in ipairs({"mail_panel", "trade_panel"}) do
+        local panel, lock = s[key].frame
+        for _, f in ipairs(api.frames) do if f.parent == panel and f.tq_mover_lock then lock = f end end
+        assert(lock, "missing " .. key .. " lock")
+        eq(lock.width, 20)
+        eq(lock.height, 20)
+        eq(lock.point[1], "TOPRIGHT")
+        eq(lock.point[4], -4)
+        eq(lock.point[5], -4)
+        lock.scripts.OnEnter(lock)
+        lock.scripts.OnClick(lock)
+        assert(db.ui.frame_unlocked[key])
+        panel.scripts.OnDragStart(panel)
+        panel:SetPoint("CENTER", api.UIParent, "CENTER", 40, 60)
+        panel.scripts.OnDragStop(panel)
+        eq(db.ui[key].x, 40)
+        eq(db.ui[key].y, 60)
+    end
+end)
+
+check("Reset frames docks open mail and trade panels beside their windows", function()
+    s.app.raid_tools:reset_frames()
+    for key, parent in pairs({mail_panel = api.MailFrame, trade_panel = api.TradeFrame}) do
+        local point = s[key].frame.point
+        eq(point[1], "TOPLEFT")
+        eq(point[2], parent)
+        eq(point[3], "TOPRIGHT")
+        eq(point[4], 12)
+        eq(point[5], 0)
+        assert(not db.ui[key])
+    end
+end)
+
+check("Legendary whispers follow chat lockdown in combat", function()
+    local h, api, _, client = boot(true)
+    api.mock.in_combat = true
+    local lines = {}
+    api.SendChatMessage = function(line, channel) if channel == "WHISPER" then lines[#lines + 1] = line end end
+    for _, line in ipairs({"Offer", "PASS"}) do assert(client.send_chain_whisper(api, line, "Alder")) end
+    api.chat_locked = true
+    assert(not client.send_chain_whisper(api, "PASS", "Alder"))
+    eq(#lines, 2)
+end)
+
+check("Passport and Directory use the shared rail icon and spacing", function()
+    local sb = h.ns.app.view.sidebar
+    for _, key in ipairs({"passport", "directory"}) do
+        local b = assert(sb[key], "missing sidebar row: " .. key)
+        assert(b.icon, "missing icon: " .. key)
+        eq(b.label.point[4], 32)
+        eq(b.button.height, 24)
+    end
+    assert(sb.desk == nil, "Desk row removed")
+end)
+
+check("goal text is trimmed", function()
+    s:hub(s.app.view, "Bounties")
+    action("Bounties", "Add goal")()
+    box:SetText("  Cave  ")
+    box.scripts.OnEnterPressed(box)
+    eq(db.bounties.queue[#db.bounties.queue].goal, "Cave")
+end)
+
+check("missing lockout roles", function()
+    lock.role = nil
+    contains(page(s, "Lockouts"), "(Unknown)")
+end)
+
+check("missing raid time", function()
+    local _, _, s = boot(true)
+    s:raid().starts_at = nil
+    s.db.outbox = {{kind = "roster", raid_id = 512, at = start}}
+    contains(page(s, "Closeout"), "Check the 60-minute roster")
+end)
+
+check("bench receipt from a realm-qualified raid lead", function()
+    local h, api, s = boot(true)
+    api.mock.roster[1].rank, api.mock.roster[2].rank = 1, 2
+    h:fire("CHAT_MSG_ADDON", "TigerQMT", "B1|12:34", "WHISPER", "Alder-Forever")
+    contains(table.concat(api.messages), "Bench timer active since 12:34")
+end)
+
+check("mail checks the sender realm", function()
+    local h, api, s, client = boot(true)
+    api.GetInboxNumItems = function() return 2 end
+    api.GetInboxHeaderInfo = function(i) return nil, nil, i == 1 and "Birch-Forever" or "Birch-Other", nil, 0, 240 end
+    local warnings = {}
+    s:order_rows(true, function(title) warnings[#warnings + 1] = title end)
+    eq(#warnings, 1)
+    contains(warnings[1], "mail 2")
+end)
+
+check("legacy mail attachment counts use the link", function()
+    local _, api, _, client = boot(true)
+    api.GetSendMailItem = function(i) if i == 1 then return "Bag", 405, 3, 1 end end
+    api.GetSendMailItemLink = function(i) if i == 1 then return "|Hitem:22|h[Bag]|h" end end
+    eq(client.order_items(api, "mail")[22], 3)
+end)
+
+check("SavedVariables caps bound guild_win_receipts and local_inventory deterministically", function()
+    local h, api, s = boot(true)
+    local now = api.time()
+    s.db.guild_win_receipts = {["legacy/slot"] = "Birch"}
+    for i = 1, 220 do
+        s.db.guild_win_receipts[string.format("511/slot:%03d", i)] = {winner = "Birch", at = now - 300 + i}
+    end
+    s.db.guild_win_receipts["500/expired"] = {winner = "Birch", at = now - (8 * 86400)}
+    -- Trigger a new award flush to exercise receipt pruning while preserving the active raid slot.
+    s:award({raid_id = 512, slot_key = "fresh:1", winner = "Birch", name = "Band of Accuria", ledger = "ordinary"})
+    local rcount = 0
+    for _ in pairs(s.db.guild_win_receipts) do rcount = rcount + 1 end
+    eq(rcount, h.ns.GuildOps.MAX_WIN_RECEIPTS)
+    assert(s.db.guild_win_receipts["512/fresh:1"] ~= nil, "active receipt preserved")
+    assert(s.db.guild_win_receipts["500/expired"] == nil, "expired receipt pruned")
+    assert(s.db.guild_win_receipts["legacy/slot"] == nil, "oldest receipt evicted")
+
+    -- Populate local_inventory with 20 guild characters plus one removed character and verify deterministic cap.
+    api.C_Container = {
+        GetContainerNumSlots = function(bag) return bag == 0 and 1 or 0 end,
+        GetContainerItemInfo = function() return {itemID = 10, stackCount = 1} end,
+    }
+    s.db.local_inventory = {Ghost = {bags = {[10] = 1}}}
+    s.db.local_inventory_at = {Ghost = now}
+    for i = 1, 20 do
+        local name = string.format("Alt%02d", i)
+        s.guild[name] = {name = name, online = false}
+        s.db.local_inventory[name] = {bags = {[10] = i}}
+        s.db.local_inventory_at[name] = now - 100 + i
+    end
+    s:bags(false)
+    local icount = 0
+    for _ in pairs(s.db.local_inventory) do icount = icount + 1 end
+    eq(icount, h.ns.GuildOps.MAX_LOCAL_INVENTORY)
+    assert(s.db.local_inventory.Oak ~= nil, "current character preserved")
+    assert(s.db.local_inventory.Ghost == nil, "non-guild character pruned")
+    assert(s.db.local_inventory.Alt01 == nil, "oldest character evicted")
+    assert(s.db.local_inventory.Alt20 ~= nil, "newest character preserved")
+end)
+
+check("HubPages pixel-perfect formatting, typed layouts, stable rail labels and Closeout Give path", function()
+    local h, api, s = boot(true)
+    local UI = h.ns.UI
+    eq(UI.format_money(1249900), "124g 99s")
+    eq(UI.format_money(850000), "85g")
+    eq(UI.format_money(33), "33c")
+    eq(UI.format_duration(3264 * 60), "2 d 6 h")
+    eq(UI.slot_name(8), "Feet")
+    eq(UI.slot_name(7), "Legs")
+    eq(UI.slot_name(9), "Wrist")
+
+    -- Stable sidebar labels and no footer desk_bar across hub pages.
+    h:command("settings")
+    eq(h.ns.app.view.sidebar.passport.label.text, "Passport")
+    eq(h.ns.app.view.sidebar.directory.label.text, "Directory")
+    h.ns.app.handle_action("open_loot")
+    eq(h.ns.app.view.sidebar.passport.label.text, "Passport")
+    assert(h.ns.app.view.desk_bar == nil, "footer desk_bar is removed in unified IA")
+
+    -- Market gold/silver + Craft/Buy column.
+    api.TigerQuartermasterMarketData = {items = {{item_id = 42, buyout = 1249900, craft_cost = 984500, trend_pct = 6, savesByCrafting = 265400}}}
+    local mtxt = page(s, "Market")
+    contains(mtxt, "124g 99s")
+    contains(mtxt, "98g 45s")
+    contains(mtxt, "Craft")
+
+    -- Lockouts human duration formatting.
+    api.TigerQuartermasterLockoutData = {lockouts = {{character_name = "Oak", role = "tank", instance_name = "Hyjal", lockout_id = 99, reset_at = api.time() + 3264 * 60, killed_bosses = {"Rage"}}}}
+    contains(page(s, "Lockouts"), "2 d 6 h")
+
+    -- Passport uses human slot names (never "slot 8") and puts spec mismatch first.
+    s.ledger.you_profile.missing_enchants = {{slot = 8, item_id = 42}}
+    local ptxt = page(s, "Passport")
+    contains(ptxt, "Feet")
+    assert(not ptxt:find("slot 8", 1, true), "Passport must not display raw slot 8")
+
+    -- Simulator uses Ledger.LABELS (Ordinary/Prized/Offspec), never raw lowercase keys.
+    local stxt = page(s, "Simulator")
+    contains(stxt, "Ordinary")
+    assert(not stxt:find("ordinary", 1, true), "Simulator must use Ledger.LABELS")
+
+    -- Duties shows readable callout for primary and backup.
+    api.TigerQuartermasterStrategies = {duties = {
+        {boss = "Ragnaros", raid_id = 512, position = "primary", text = "Banish left Son."},
+        {boss = "Golemagg", raid_id = 512, position = "backup", text = "Curse of Elements."},
+    }}
+    local dtxt = page(s, "Duties")
+    contains(dtxt, "You are first on this job.")
+    contains(dtxt, "You are the backup.")
+
+    -- Closeout Give opens the existing Loot page Give step with that exact item selected (never idle).
+    local ev = {slot_key = "give_slot_1", winner = "Birch", ledger = "ordinary", name = "Band of Accuria", item_id = 42, status = "give_to"}
+    s.app.state.role = "deciding"
+    s.app.state.mode = "loot_master"
+    s.app.state.night_awards = {ev}
+    s.app.state.night_by_slot = {give_slot_1 = ev}
+    s.app.state.active_batch = {}
+    s.app.state.delivered_slots = {}
+    api.C_Container = {GetContainerNumSlots = function(b) return b == 0 and 1 or 0 end,
+        GetContainerItemInfo = function() return {itemID = 42, stackCount = 1} end}
+    open_folded(h, "Closeout")
+    eq(h.ns.app.view.sub, "Closeout")
+    eq(h.ns.app.view.active_page, "loot")
+    h:click_matching("Give", s.desk.frame)
+    eq(h.ns.app.view.sub, nil)
+    eq(h.ns.app.view.active_page, "loot")
+    eq(s.app.state.selected_slot_key, "give_slot_1")
+    local lm_model = h.ns.Store.loot_master_view(s.app.state, api.time(), {})
+    eq(lm_model.phase, "decided")
+    eq(lm_model.selected and lm_model.selected.slot_key, "give_slot_1")
+    eq(lm_model.selected and lm_model.selected.action and lm_model.selected.action.kind, "give")
+end)
+
+check("Astra #1, #5, #7: Summons combat scroll, UI_SCALE_CHANGED alignment, and opening folded tabs in combat", function()
+    local h, api, s = boot(true)
+    local create, targets, protected_calls = api.CreateFrame, {}, 0
+    local hub_scale = 1
+    api.CreateFrame = function(kind, name, parent, template)
+        local frame = create(kind, name, parent, template)
+        if template == "SecureActionButtonTemplate" then
+            if api.mock.in_combat then protected_calls = protected_calls + 1 end
+            targets[#targets + 1] = frame
+            for _, m in ipairs({"Hide", "Show", "SetPoint", "ClearAllPoints", "SetScale", "SetSize", "SetAttribute"}) do
+                local orig = frame[m]
+                frame[m] = function(self, ...)
+                    if api.mock.in_combat then protected_calls = protected_calls + 1 end
+                    if m == "SetScale" then self._scale = ... end
+                    if m == "SetAttribute" then local k, v = ...; self[k] = v; return end
+                    if orig then return orig(self, ...) end
+                end
+            end
+        end
+        return frame
+    end
+    api.RegisterStateDriver = function(frame, key, rule)
+        if key == "visibility" then frame.driver = rule end
+    end
+    h:command("settings")
+    open_folded(h, "Summons")
+    local b = assert(targets[1], "no secure target button")
+    local btn1 = s.desk.slots[2].btn1.button
+    btn1.GetCenter = function() return 400, 300 end
+    btn1.GetEffectiveScale = function() return hub_scale end
+    api.UIParent.GetEffectiveScale = function() return 1 end
+    s.desk.align_targets()
+    eq(b._scale, 1)
+
+    -- Astra #5: UI_SCALE_CHANGED updates secure button scale to 0.8 out of combat.
+    hub_scale = 0.8
+    local hub = h:main_frame()
+    if hub.scripts and hub.scripts.OnEvent then hub.scripts.OnEvent(hub, "UI_SCALE_CHANGED") end
+    eq(b._scale, 0.8)
+
+    -- Astra #1: Scrolling Summons in combat must make 0 protected calls.
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    if s.desk.frame.scripts and s.desk.frame.scripts.OnMouseWheel then
+        s.desk.frame.scripts.OnMouseWheel(s.desk.frame, -1)
+    end
+    s.desk.render()
+    if hub.scripts and hub.scripts.OnEvent then hub.scripts.OnEvent(hub, "UI_SCALE_CHANGED") end
+    eq(protected_calls, 0)
+
+    -- Astra #7: Opening folded host pages in combat must never leave the hub blank.
+    h.ns.app.handle_action("open_loot")
+    eq(h.ns.app.view.sub, nil)
+    h.ns.app.handle_action("open_passport")
+    eq(h.ns.app.view.sub, "Passport")
+    assert(s.desk.frame:IsShown(), "Passport renders in combat")
+    assert(s.desk.empty_card.frame:IsShown(), "Waiting for sync card renders in combat instead of blank hub")
+    open_folded(h, "Summons")
+    assert(s.desk.frame:IsShown(), "Summons renders in combat")
+    assert(s.desk.empty_card.frame:IsShown(), "Combat roster notice renders instead of blank hub")
+    eq(protected_calls, 0)
+    api.mock.in_combat = false
+end)
+
+check("Astra #2: full 16-slot bench queue preserves unsent standby credit past 7 days + 1s", function()
+    local h, api, s = boot(true)
+    assert(s:bench("Birch"))
+    api.advance_time(120)
+    -- Fill all 16 bench queue slots.
+    s.db.bench = {v = 1, queue = {}}
+    for i = 1, 16 do
+        s.db.bench.queue[i] = {command_id = "bench_fill_" .. i, character_name = "Blair", raid_id = 511, from_minute = 0, to_minute = 10}
+    end
+    local past_7d = s.db.standby.Birch.raid_end + h.ns.GuildOps.STANDBY_TTL + 1
+    api.advance_time(past_7d - api.time())
+    s:finish_bench(past_7d)
+    assert(s.db.standby.Birch ~= nil, "standby timer with unqueued credit must survive full queue past 7 days")
+    eq(#s.db.bench.queue, 16)
+    -- Free one queue slot and confirm retry queues Birch's credit cleanly.
+    table.remove(s.db.bench.queue, 1)
+    s:finish_bench(past_7d)
+    assert(s.db.standby.Birch == nil, "standby timer cleared once queued")
+    eq(#s.db.bench.queue, 16)
+    eq(s.db.bench.queue[16].character_name, "Birch")
+end)
+
+check("Astra #3 + Opus #6 + #35: Trade 5 reagents + 1 finished item, Mail 6 materials, C.O.D. padding and gold price", function()
+    local h, api, s = boot(true)
+    local reagents = {}
+    for i = 1, 5 do
+        reagents[i] = {item_id = 500 + i, name = "Reagent " .. i, count = i, quality = 2}
+    end
+    s.db.crafts = {reagents = {[77] = reagents}}
+    local order = {order_id = "wo_" .. string.rep("b", 32), state = "ready", recipe_name = "Arcanite Reaper", item_id = 12784,
+        quantity = 1, requester_name = "Oak", crafter_name = "Birch", recipe_id = 77}
+    s.db.orders.snapshot = {requested = {order}}
+    api.MailFrame = api.CreateFrame("Frame", nil, api.UIParent)
+    api.TradeFrame = api.CreateFrame("Frame", nil, api.UIParent)
+    api.GetUnitName = function(unit) return unit == "npc" and "Birch" or "Oak" end
+    api.GetTradePlayerItemLink = function() return nil end
+    api.GetTradeTargetItemLink = function(i) return i == 1 and "|Hitem:12784|h[Arcanite Reaper]|h" or nil end
+    api.GetTradeTargetItemInfo = function(i) return i == 1 and "Arcanite Reaper", nil, 1 or nil end
+    s:side(false, true)
+    local tw = s.trade_panel.widgets[1]
+    assert(tw.frame:IsShown(), "trade order widget shown")
+    for j = 1, 5 do
+        assert(tw.mats[j] and tw.mats[j].frame:IsShown(), "give reagent " .. j .. " shown")
+        eq(tw.mats[j].label.text, "Reagent " .. j)
+    end
+    assert(tw.get_mats[1] and tw.get_mats[1].frame:IsShown(), "You get finished item must remain visible with 5+ reagents")
+    eq(tw.get_mats[1].count.text, "1/1")
+
+    -- Mail order with 6 reagents displays all 6 rows cleanly + C.O.D. warning has generous padding and gold price.
+    reagents[6] = {item_id = 506, name = "Reagent 6", count = 6, quality = 3}
+    api.GetInboxNumItems = function() return 1 end
+    api.GetInboxHeaderInfo = function() return nil, nil, "VeryLongUnknownScammerSenderName-Other", nil, 0, 125000 end
+    s:side(true, true)
+    local cod_w = s.mail_panel.widgets[1]
+    assert(cod_w.frame:IsShown(), "C.O.D. scam widget shown")
+    eq(cod_w.h2.point[4], 12)
+    assert(cod_w.h2.text:find(h.ns.ClientAdapter.color_code(h.ns.UI.kit.tokens.color.warn), 1, true), "C.O.D. price highlighted in gold")
+    local mw = s.mail_panel.widgets[2]
+    for j = 1, 6 do
+        assert(mw.mats[j] and mw.mats[j].frame:IsShown(), "mail material " .. j .. " shown")
+    end
+end)
+
+check("Astra #4 + Opus #4 + #34: Autopsy & Survival pick newest pull, header never clips, timeline z-order, CC break", function()
+    local h, api, s = boot(true)
+    local older = {boss = "Lucifron", result = "wipe", started_at = start - 600,
+        causal_chain = {{t = 100, kind = "cc_break", spell = "Sheep"}},
+        survival = {{name = "Oak", trail = {{t = 90, amount = 500, spell = "OldCurse"}}}}}
+    local newer = {boss = "Sulfuron Harbinger", result = "wipe", started_at = start,
+        causal_chain = {
+            {t = 1000, kind = "cc_break", spell = "Polymorph"},
+            {t = 2000, kind = "fast_swing", source = "Sulfuron"},
+            {t = 3000, kind = "death", target = "Oak", healer_mana_pct = {Birch = 15}},
+        },
+        survival = {{name = "Oak", trail = {{t = 2900, amount = 1800, spell = "DarkMendingFail"}}}}}
+    api.TigerQuartermasterRecapData = {schema = 1, pulls = {newer, older}}
+    local atxt = page(s, "Autopsy")
+    contains(atxt, "Sulfuron Harbinger")
+    contains(atxt, "CC break")
+    assert(not atxt:find("Lucifron", 1, true), "Autopsy must default to newest pull[1]")
+    local stxt = page(s, "Survival")
+    contains(stxt, "DarkMendingFail")
+    assert(not stxt:find("OldCurse", 1, true), "Survival must show newest pull")
+
+    open_folded(h, "Autopsy")
+    local hero_slot = s.desk.slots[1]
+    assert(hero_slot.status_word.point[4] >= hero_slot.hero.point[4] + (hero_slot.hero.w or 0) + 8,
+        "Autopsy boss header must keep >= 8u gap before Wipe status")
+    local tl_slot = s.desk.slots[2]
+    local bar_lvl = tl_slot.bar.frame:GetFrameLevel() or 0
+    for i = 1, 3 do
+        assert((tl_slot.nodes[i].frame:GetFrameLevel() or 0) > bar_lvl, "Timeline node " .. i .. " above bar")
+    end
+end)
+
+check("Astra #8: 201 awards in active raid keep all receipts with zero duplicate /g announcements", function()
+    local h, api, s = boot(true)
+    s.app.state.role = "deciding"
+    s.app.state.mode = "loot_master"
+    s.db.guild_win_receipts = {}
+    for i = 1, 201 do
+        s:award({raid_id = 512, slot_key = "active:" .. i, winner = "Birch", name = "Item " .. i, ledger = "ordinary"})
+    end
+    eq(#api.posted, 201)
+    assert(s.db.guild_win_receipts["512/active:1"] ~= nil, "first active-raid receipt not evicted")
+    assert(s.db.guild_win_receipts["512/active:201"] ~= nil, "201st active-raid receipt present")
+    -- Re-trigger award #1 and assert zero duplicate announcement.
+    s:award({raid_id = 512, slot_key = "active:1", winner = "Birch", name = "Item 1", ledger = "ordinary"})
+    eq(#api.posted, 201)
+end)
+
+check("Astra #10: RaidTools.debuff_texts never shares a mutable empty table", function()
+    local RT = h.ns.RaidTools
+    local a = RT.debuff_texts({}, 3)
+    eq(#a, 0)
+    a[1] = "mutated"
+    local b = RT.debuff_texts({}, 3)
+    eq(#b, 0)
+end)
+
+check("Opus #1: all 240 ordered Desk page pairs have zero reset_slot style leakage", function()
+    local names = {"Oak", "Alder", "Blair", "Birch"}
+    local classes = {"WARLOCK", "WARRIOR", "PRIEST", "MAGE"}
+    local function make_rich_desk()
+        local hh, aapi, ss = boot(true, nil, function(a)
+            a.GetGuildRosterInfo = function(i)
+                return names[i], "Guild", ({1, 2, 0, 2})[i], 60, nil, nil, nil, nil, i ~= 3, nil, classes[i]
+            end
+            local orig_create = a.CreateFrame
+            a.CreateFrame = function(...)
+                local fr = orig_create(...)
+                local orig_fs = fr.CreateFontString
+                if orig_fs then
+                    fr.CreateFontString = function(self, ...)
+                        local fs = orig_fs(self, ...)
+                        fs.wrap = false
+                        fs.justify_v = "MIDDLE"
+                        function fs:SetWordWrap(v) self.wrap = v == true end
+                        function fs:SetJustifyV(v) self.justify_v = v end
+                        return fs
+                    end
+                end
+                return fr
+            end
+        end)
+        -- Populate rich data for all 16 Desk pages (including bank_owner so Bank renders primary btn1).
+        ss.db.bank_owner = "Oak"
+        aapi.C_Item = {GetItemCount = function(id) return id == 6265 and 7 or 2 end}
+        aapi.GetItemInfo = function(id)
+            if id == 19019 then return "Thunderfury, Blessed Blade of the Windseeker", "|Hitem:19019|h[Thunderfury, Blessed Blade of the Windseeker]|h", 5, 80, 60, "Weapon", "Sword", 1, "", 135349 end
+            return "Item " .. tostring(id), "|Hitem:" .. tostring(id) .. "|h[Item]|h", 4, 60, 60, "Armor", "Cloth", 1, "", 134400
+        end
+        ss.app.state.night_awards = {{slot_key = "c1", winner = "Birch", name = "Band of Accuria", item_id = 42, status = "give_to"}}
+        ss.app.state.delivered_slots = {}
+        assert(ss:bench("Birch"))
+        aapi.TigerQuartermasterStrategies = {duties = {
+            {boss = "Ragnaros", raid_id = 512, position = "primary", text = "Stand in melee range, watch for Wrath of Ragnaros knockback, banish the left Son immediately when submerge starts, and call out if your banish breaks early.", macro = "/raid Ready."},
+        }}
+        aapi.TigerQuartermasterRecapData = {schema = 1, pulls = {
+            {boss = "Sulfuron Harbinger", result = "wipe", started_at = start,
+                causal_chain = {{t = 1000, kind = "cc_break", spell = "Sheep"}, {t = 2000, kind = "death", target = "Oak", healer_mana_pct = {Birch = 25}}},
+                survival = {{name = "Oak", extra_ground_ticks = 2, trail = {{t = 1900, amount = 1200, spell = "Fireball"}}}}},
+        }}
+        ss.ledger.you_profile.missing_enchants = {
+            {slot = 8, item_id = 42}, {slot = 7, item_id = 43}, {slot = 9, item_id = 44}, {slot = 10, item_id = 45},
+        }
+        ss.ledger.my_attendance = {credited_count = 4, required_count = 6, raids = {
+            {title = "Molten Core", status = "credited", bench_minutes = 0},
+            {title = "Onyxia", status = "absent", bench_minutes = 0},
+        }}
+        ss.ledger.prized_catalog = {{item_id = 19019, name = "Thunderfury, Blessed Blade of the Windseeker"}}
+        aapi.TigerQuartermasterBountyData = {my_goals = {"Hand of Justice"}, runs = {{label = "BRD", run_id = "r1", my_role = "dps",
+            goals = {"Hand of Justice"}, participants = {{name = "Oak", role = "dps"}, {name = "Birch", role = "tank"}}}}}
+        aapi.TigerQuartermasterCoachData = {member_goals = {{character = "Oak", boss = "Bear", metric = "casts", value_then = 10, checked_value = 14, target = 15, state = "open"}},
+            trends = {{character = "Oak", raid_id = 512, kills = 3, deaths = 0, parse = 88, active_pct = 94}}}
+        aapi.TigerQuartermasterMarketData = {items = {{item_id = 42, buyout = 11875000, craft_cost = 9845000, trend_pct = 12, savesByCrafting = 2030000}},
+            disenchant = {{quality = "Epic", itemLevels = "61-65", armor = 400000, weapon = 500000}}}
+        aapi.TigerQuartermasterGuildBankData = {banks = {{character = "Oak", reagents = {{item_id = 42, count = 12}}}}}
+        aapi.TigerQuartermasterLockoutData = {lockouts = {{character_name = "Oak", role = "tank", instance_name = "Hyjal", lockout_id = 99, reset_at = aapi.time() + 3600, killed_bosses = {"Rage"}}}}
+        aapi.TigerQuartermasterNewsData = {news = {{title = "Class change", summary = "Updated warlock notes.", classes = {"WARLOCK"}}}}
+        return hh, aapi, ss
+    end
+
+    local pages = {
+        "Closeout", "Bench", "Summons", "Duties", "Autopsy", "Survival",
+        "Passport", "Simulator", "Catalog", "Bounties", "Coach",
+        "Market", "Bank", "Lockouts", "Directory", "News",
+    }
+
+    local function snapshot_fs(fs)
+        if not fs or not fs:IsShown() then return nil end
+        local col = fs.color or {}
+        local pt = fs.point or {}
+        return table.concat({
+            tostring(fs.font_path or ""), tostring(fs.font_size or ""), tostring(fs.font_flags or ""),
+            tostring(fs.justify or ""), tostring(fs.justify_v or ""),
+            tostring(fs.wrap == true),
+            tostring(fs.w or ""),
+            tostring(pt[1] or ""), tostring(pt[4] or ""), tostring(pt[5] or ""),
+            tostring(col[1] or ""), tostring(col[2] or ""), tostring(col[3] or ""),
+        }, "|")
+    end
+    local function snapshot_page(desk)
+        local out = {}
+        for i, slot in ipairs(desk.slots) do
+            if slot.frame:IsShown() then
+                local parts = {
+                    "S" .. i,
+                    tostring(slot.frame.width), tostring(slot.frame.height), tostring(slot.frame.alpha or 1),
+                }
+                for _, k in ipairs({"title", "body", "hero", "status_word", "right_fs", "tag", "step_fs"}) do
+                    local sfs = snapshot_fs(slot[k])
+                    if sfs then parts[#parts + 1] = k .. "=" .. sfs end
+                end
+                for j, c in ipairs(slot.cols) do
+                    local sfs = snapshot_fs(c)
+                    if sfs then parts[#parts + 1] = "c" .. j .. "=" .. sfs end
+                end
+                for j, b in ipairs(slot._btns) do
+                    if b.button:IsShown() then
+                        local lp = b.label.point or {}
+                        parts[#parts + 1] = "b" .. j .. "=" .. tostring(b.button:IsEnabled()) .. "," .. tostring(b.button.alpha or 1)
+                            .. "," .. tostring(b.button.width) .. "x" .. tostring(b.button.height)
+                            .. ",lw=" .. tostring(b.label.w or "")
+                            .. ",lp=" .. tostring(lp[1] or "") .. ":" .. tostring(lp[4] or "") .. ":" .. tostring(lp[5] or "")
+                            .. ",lj=" .. tostring(b.label.justify or "") .. ":" .. tostring(b.label.justify_v or "")
+                            .. ",wrap=" .. tostring(b.label.wrap == true)
+                            .. ",caret=" .. tostring(b.caret and b.caret:IsShown() == true)
+                            .. ",ch=" .. tostring(#(b.button.children or {}))
+                    end
+                end
+                for j, c in ipairs(slot.cards) do
+                    if c.frame:IsShown() then
+                        parts[#parts + 1] = "card" .. j .. "=" .. tostring(c.frame.width) .. "x" .. tostring(c.frame.height)
+                            .. "," .. tostring(c.diff.w) .. "," .. tostring(c.credit.w)
+                    end
+                end
+                out[#out + 1] = table.concat(parts, ";")
+            end
+        end
+        return table.concat(out, "\n")
+    end
+
+    -- Build each page's fresh baseline on a brand-new HubPages instance (not one shared viewport).
+    local baseline = {}
+    for _, p in ipairs(pages) do
+        local fh, _, fs = make_rich_desk()
+        open_folded(fh, p)
+        local snap1 = snapshot_page(fs.desk)
+        open_folded(fh, p)
+        local snap2 = snapshot_page(fs.desk)
+        eq(snap1, snap2, "Idempotent fresh render for " .. p)
+        baseline[p] = snap1
+    end
+
+    -- Now verify ALL 240 ordered pairs (A -> B) on one shared viewport match the brand-new baseline!
+    local h, _, s = make_rich_desk()
+    local pairs_checked = 0
+    for _, a in ipairs(pages) do
+        for _, b in ipairs(pages) do
+            if a ~= b then
+                open_folded(h, a)
+                open_folded(h, b)
+                local actual = snapshot_page(s.desk)
+                assert(actual == baseline[b], "Style leakage on pair " .. a .. " -> " .. b .. "\nExpected:\n" .. baseline[b] .. "\nActual:\n" .. actual)
+                pairs_checked = pairs_checked + 1
+            end
+        end
+    end
+    eq(pairs_checked, 240)
+end)
+
+check("Opus #2, #3, #5, #7, #8-#16 and #26-#36: layout, contrast, quality, empty states, dropdown carets, and wording", function()
+    local names = {"Oak", "Alder", "Blair", "Birch"}
+    local classes = {"WARLOCK", "WARRIOR", "PRIEST", "MAGE"}
+    local h, api, s = boot(true, nil, function(a)
+        a.GetGuildRosterInfo = function(i)
+            return names[i], "Guild", ({1, 2, 0, 2})[i], 60, nil, nil, nil, nil, i ~= 3, nil, classes[i]
+        end
+    end)
+    local UI = h.ns.UI
+    local C = UI.kit.tokens.color
+    -- #10: ClientAdapter populates class on guild roster.
+    eq(s.guild.Birch.class, "MAGE")
+    eq(s.guild.Blair.class, "PRIEST")
+
+    -- #2 & #36: Work Orders footer stays clean without desk_bar and sidebar label >= 68u when badge shows.
+    h:command("settings")
+    s.db.orders = {v = 1, opt_in = true, binding_id = binding, queue = {}}
+    h.ns.app.handle_action("open_orders")
+    local v = h.ns.app.view
+    assert(v.desk_bar == nil, "desk_bar removed in unified IA")
+    s.db.orders.snapshot = {available = {{order_id = "o1", recipe_name = "Flask", state = "open"}}}
+    h.ns.app.handle_action("open_orders")
+    local wo_btn
+    for _, ch in ipairs(v.frame.children or {}) do
+        if ch.qmDestination == "Orders" then wo_btn = ch; break end
+    end
+    assert(wo_btn and wo_btn.fonts and wo_btn.fonts[1] and wo_btn.fonts[1].w >= 68,
+        "Work Orders sidebar label width >= 68 with badge")
+
+    h.ns.app.handle_action("open_history")
+    local hp = v.history_page
+    eq(hp.season_name.point[5], h.ns.UI.PAGE.FOOT, "History season_name sits on canonical footer baseline")
+    assert(h.ns.UI.BASE_HEIGHT - (h.ns.UI.PAGE.TITLED + h.ns.UI.PAGE.TITLED_H - hp.season_name.point[5]) >= 12,
+        "History season_name keeps >= 12u bottom inset from hub bottom")
+
+    -- #3 & #15 & #34: Passport attendance bars above card, missing enchants full width & all shown, no "Bench 0 min", capitalized status.
+    s.ledger.you_profile.missing_enchants = {
+        {slot = 8, item_id = 42}, {slot = 7, item_id = 43}, {slot = 9, item_id = 44}, {slot = 10, item_id = 45},
+    }
+    s.ledger.my_attendance = {credited_count = 4, required_count = 6, raids = {
+        {title = "Molten Core", status = "credited", bench_minutes = 0},
+        {title = "Onyxia", status = "absent", bench_minutes = 0},
+    }}
+    open_folded(h, "Passport")
+    local pm_slot = s.desk.slots[2]
+    assert((pm_slot.att_bar:GetFrameLevel() or 0) > (pm_slot.cards[1].frame:GetFrameLevel() or 0), "Attendance bars render above card")
+    assert(pm_slot.cards[2].diff.w >= 254, "Missing enchants uses full inner card width")
+    assert(pm_slot.cards[2].extra:IsShown(), "All 4 missing enchants shown")
+    local ptxt = page(s, "Passport")
+    contains(ptxt, "Credited")
+    contains(ptxt, "Absent")
+    assert(not ptxt:find("Bench 0 min", 1, true), "Drop Bench 0 min")
+
+    -- #5: 3-line Duty text never overlaps callout.
+    api.TigerQuartermasterStrategies = {duties = {{
+        boss = "Ragnaros", raid_id = 512, position = "primary",
+        text = "Line one of a long raid assignment explaining positioning near the lava edge, line two explaining banish rotation and threat reset timing, and line three explaining submerge recovery.",
+    }}}
+    open_folded(h, "Duties")
+    local duty_slot = s.desk.slots[2]
+    local callout_y = -duty_slot.cols[1].point[5]
+    assert(callout_y >= 28 + 3 * 14 + 6, "3-line Duty callout keeps >= 6u gap below body")
+
+    -- #7: Text input bar reserves >= 68u so last row never overlaps input_bar.
+    local many = {}
+    for i = 1, 20 do many[i] = {item_id = 1000 + i, buyout = 11875000, craft_cost = 9845000, trend_pct = 5, savesByCrafting = 2030000} end
+    api.TigerQuartermasterMarketData = {items = many}
+    open_folded(h, "Market")
+    -- #13: Market fills available height dynamically (> 14 slots).
+    local shown_market = 0
+    for _, sl in ipairs(s.desk.slots) do if sl.frame:IsShown() then shown_market = shown_market + 1 end end
+    assert(shown_market > 14, "Market fills viewport beyond 14 slots, got " .. shown_market)
+    -- #16: Market rebalanced Item (>= 178u) and Best price (>= 112u) columns.
+    assert(s.desk.slots[3].cols[1].w >= 178, "Market item column >= 178u")
+    assert(s.desk.slots[3].cols[6].w >= 112, "Market Craft/Buy column >= 112u")
+    s:input("Test input", function() end)
+    local max_bottom = 0
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() then
+            local bottom = -sl.frame.point[5] + sl.frame.height
+            if bottom > max_bottom then max_bottom = bottom end
+        end
+    end
+    local body_h = UI.PAGE.BOX_END - UI.PAGE.HEAD_UP
+    assert(max_bottom <= body_h - 68, "Last row ends cleanly above input_bar (" .. max_bottom .. " vs " .. (body_h - 68) .. ")")
+    s.desk.input_bar:Hide()
+
+    -- #9, #12, #14: Catalog Thunderfury legendary orange, wide winner column, empty search message, real caret.
+    api.GetItemInfo = function(id)
+        if id == 19019 then return "Thunderfury", "|Hitem:19019|h[Thunderfury]|h", 5, 80, 60, "Weapon", "Sword", 1, "", 135349 end
+        return "Item " .. tostring(id), "|Hitem:" .. tostring(id) .. "|h[Item]|h", 2, 60, 60, "Consumable", "Potion", 1, "", 134400
+    end
+    s.ledger.prized_catalog = {{item_id = 19019, name = "Thunderfury"}}
+    open_folded(h, "Catalog")
+    local cat_ctrl = s.desk.slots[1]
+    assert(cat_ctrl.btn4.caret and cat_ctrl.btn4.caret:IsShown(), "Catalog dropdown uses real caret texture")
+    assert(not (cat_ctrl.btn4.label.text or ""):find(" v$", 1), "Catalog dropdown omits letter v")
+    local cat_row = s.desk.slots[2]
+    local q5 = UI.kit.quality_color(5)
+    eq(cat_row.title.color[1], q5[1])
+    assert(cat_row.title.w >= 255, "Catalog Thunderfury title widened when right side is clear")
+    s.catalog_query = "zzzz_nomatch"
+    s.desk.render()
+    eq(s.desk.slots[2].title.text, "No items match your search.")
+    eq(s.desk.slots[2].title.justify, "CENTER")
+    s.catalog_query = nil
+
+    -- #12 Bank empty search.
+    s.bank_query = "zzzz_nomatch"
+    open_folded(h, "Bank")
+    eq(s.desk.slots[2].title.text, "No items match your search.")
+    s.bank_query = nil
+
+    -- #8 Closeout: no duplicate step numbers and no repeated winner/bag status.
+    s.app.state.night_awards = {{slot_key = "c1", winner = "Birch", name = "Band of Accuria", item_id = 42, status = "give_to"}}
+    open_folded(h, "Closeout")
+    eq(s.desk.slots[2].title.text, "Give out loot")
+    eq(s.desk.slots[3].title.text, "Band of Accuria")
+    eq(s.desk.slots[3].body.text, "To Birch")
+
+    -- #11 Summons unknown own zone.
+    api.mock.roster[1].zone = ""
+    h.ns.ClientAdapter.invalidate_roster(api)
+    open_folded(h, "Summons")
+    eq(s.desk.empty_card.title.text, "Your zone is unavailable.")
+    api.mock.roster[1].zone = "Cave"
+    h.ns.ClientAdapter.invalidate_roster(api)
+
+    -- #10, #31, #32 Bench class color, contrast >= 4.5:1 on Offline, no duplicate time, left-aligned Add someone else.
+    assert(s:bench("Birch"))
+    open_folded(h, "Bench")
+    local active_slot, offline_slot, quiet_slot
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() then
+            if sl.title.text == "Birch" then active_slot = sl end
+            if sl.title.text == "Blair" then offline_slot = sl end
+            if sl.btn1.button:IsShown() and sl.btn1.label.text == "Add someone else" then quiet_slot = sl end
+        end
+    end
+    assert(active_slot, "Active bench slot found")
+    eq(active_slot.title.text, "Birch")
+    eq(active_slot.title.color[1], UI.kit.class_color("MAGE")[1])
+    assert(offline_slot, "Offline candidate slot found")
+    eq(offline_slot.frame.alpha or 1, 1)
+    eq(offline_slot.body.color[1], C.mut[1])
+    assert(quiet_slot, "Add someone else link found")
+    eq(quiet_slot.btn1.label.justify, "LEFT")
+
+    -- #31 News "Your class" badge uses high-contrast C.ink.
+    api.TigerQuartermasterNewsData = {news = {{title = "Class note", summary = "Warlock info", classes = {"WARLOCK"}}}}
+    open_folded(h, "News")
+    eq(s.desk.slots[1].tag.color[1], C.ink[1])
+
+    -- #28 Refresh button flush right (offset 0) with bottom clearance, #33 First raid checklist in Overview > Me.
+    eq(s.desk.refresh_btn.button.point[4], 0)
+    s.db.welcome_done = false
+    h.ns.app.open_route("overview", "me")
+    eq(h.ns.app.raid_tools.overview.welcome_box.height, 96)
+    eq(h.ns.app.raid_tools.overview.welcome_dismiss.button.point[4], -12)
+    eq(h.ns.app.raid_tools.overview.welcome_dismiss.button.point[5], -4)
+
+    -- #34 Wording: "1 main" / "1 character", Coach "to" instead of "->", "Open" / "Met".
+    s.ledger.profession_shortages = {{label = "Mining", mains = 1, characters = 1}}
+    contains(page(s, "Directory"), "1 main · 1 character")
+    api.TigerQuartermasterCoachData = {member_goals = {
+        {character = "Oak", boss = "Bear", metric = "casts", value_then = 10, checked_value = 14, target = 15, state = "open"},
+        {character = "Oak", boss = "Lucifron", metric = "casts", value_then = 10, checked_value = 16, target = 15, state = "met"},
+    }}
+    open_folded(h, "Coach")
+    eq(s.desk.slots[2].cols[2].text, "10 to 14 (target 15)")
+    eq(s.desk.slots[2].cols[3].text, "Open")
+    eq(s.desk.slots[3].cols[3].text, "Met")
+
+    -- #29 Groups cells flush with page edges (no -6 overhang).
+    h.ns.app.handle_action("open_groups")
+    local g1_row = h.ns.app.raid_tools.groups.boxes[1].rows[1]
+    eq(g1_row.button.point[4], 0)
+    eq(g1_row.button.width, 126)
+end)
+
+local function boot_measured(extra_setup)
+    local names = {"Oak", "Alder", "Blair", "Birch"}
+    local classes = {"WARLOCK", "WARRIOR", "PRIEST", "MAGE"}
+    local hh, aapi, ss = boot(true, nil, function(a)
+        if extra_setup then extra_setup(a) end
+        a.GetGuildRosterInfo = function(i)
+            return names[i], "Guild", ({1, 2, 0, 2})[i], 60, nil, nil, nil, nil, i ~= 3, nil, classes[i]
+        end
+        local orig_create = a.CreateFrame
+        a.CreateFrame = function(...)
+            local fr = orig_create(...)
+            local orig_fs = fr.CreateFontString
+            if orig_fs then
+                fr.CreateFontString = function(self, ...)
+                    local fs = orig_fs(self, ...)
+                    fs.wrap = false
+                    fs.justify_v = "MIDDLE"
+                    function fs:SetWordWrap(v) self.wrap = v == true end
+                    function fs:SetJustifyV(v) self.justify_v = v end
+                    local function plain(v)
+                        return tostring(v or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+                    end
+                    local function char_w(f)
+                        local sz = f.font_size or 12
+                        if sz >= 20 then return 12.2 end
+                        local bold = (f.weight and f.weight >= 600) or (f.font_path and f.font_path:find("Bold")) or f.font_flags == "THICKOUTLINE"
+                        if sz <= 11 then return bold and 5.6 or 5.2 end
+                        return bold and 6.2 or 5.8
+                    end
+                    function fs:GetUnboundedStringWidth()
+                        return #plain(self.text) * char_w(self)
+                    end
+                    function fs:GetStringWidth()
+                        local uw = self:GetUnboundedStringWidth()
+                        return (self.w and self.w < uw) and self.w or uw
+                    end
+                    function fs:GetStringHeight()
+                        local sz = self.font_size or 12
+                        local line_h = sz <= 11 and 13 or (sz + 2)
+                        local txt = plain(self.text)
+                        if txt == "" then return 0 end
+                        if not self.wrap or not self.w or self.w <= 0 then return line_h end
+                        local cw = char_w(self)
+                        local lines = 0
+                        for seg in (txt .. "\n"):gmatch("([^\n]*)\n") do
+                            if seg == "" then
+                                lines = lines + 1
+                            else
+                                local used = 0
+                                lines = lines + 1
+                                for word in seg:gmatch("%S+") do
+                                    local ww = #word * cw
+                                    if used > 0 and used + cw + ww > self.w then
+                                        lines = lines + 1
+                                        used = ww
+                                    else
+                                        used = used > 0 and (used + cw + ww) or ww
+                                    end
+                                end
+                            end
+                        end
+                        return lines * line_h
+                    end
+                    return fs
+                end
+            end
+            return fr
+        end
+    end)
+    aapi.GetItemInfo = function(id)
+        if id == 19019 then return "Thunderfury, Blessed Blade of the Windseeker", "|Hitem:19019|h[Thunderfury, Blessed Blade of the Windseeker]|h", 5, 80, 60, "Weapon", "Sword", 1, "", 135349 end
+        if id == 13458 then return "Greater Nature Protection Potion", "|Hitem:13458|h[Greater Nature Protection Potion]|h", 1, 60, 60, "Consumable", "Potion", 1, "", 134804 end
+        if id == 43 then return "Crown of Destruction", "|Hitem:43|h[Crown of Destruction]|h", 4, 76, 60, "Armor", "Mail", 1, "", 133126 end
+        if id == 44 then return "Lionheart Helm", "|Hitem:44|h[Lionheart Helm]|h", 3, 61, 60, "Armor", "Plate", 1, "", 133126 end
+        if id == 45 then return "Flameguard Gauntlets", "|Hitem:45|h[Flameguard Gauntlets]|h", 4, 69, 60, "Armor", "Plate", 1, "", 133126 end
+        if id == 46 then return "Chromatic Boots", "|Hitem:46|h[Chromatic Boots]|h", 4, 77, 60, "Armor", "Plate", 1, "", 133126 end
+        if id == 47 then return "Cloak of Draconic Might", "|Hitem:47|h[Cloak of Draconic Might]|h", 4, 70, 60, "Armor", "Cloth", 1, "", 133126 end
+        if id == 48 then return "Breastplate of Wrath", "|Hitem:48|h[Breastplate of Wrath]|h", 4, 76, 60, "Armor", "Plate", 1, "", 133126 end
+        return "Band of Accuria", "|Hitem:42|h[Band of Accuria]|h", 4, 78, 60, "Armor", "Finger", 1, "", 133345
+    end
+    return hh, aapi, ss
+end
+
+check("Opus R2 #2: Simulator/Bounties to Market/Catalog never leak narrow button label widths", function()
+    local h, api, s = boot_measured()
+    api.TigerQuartermasterMarketData = {
+        items = {{item_id = 13458, buyout = 11875000, craft_cost = 9845000, trend_pct = 12, savesByCrafting = 2030000}},
+        disenchant = {{quality = "Epic", itemLevels = "61-65", armor = 400000, weapon = 500000}},
+    }
+    api.TigerQuartermasterBountyData = {my_goals = {"Hand of Justice"}, runs = {{label = "BRD", run_id = "r1", my_role = "dps",
+        goals = {"Hand of Justice"}, participants = {{name = "Oak", role = "dps"}}}}}
+    -- Simulator -> Market: "For this boss" (btn2) and "Disenchant" (btn3) must keep full bw - 8 label width.
+    open_folded(h, "Simulator")
+    open_folded(h, "Market")
+    local s1 = s.desk.slots[1]
+    assert(s1.btn2.label.w >= s1.btn2.button.width - 8, "Simulator -> Market btn2 label width leaked: " .. tostring(s1.btn2.label.w) .. " vs " .. tostring(s1.btn2.button.width - 8))
+    assert(s1.btn3.label.w >= s1.btn3.button.width - 8, "Simulator -> Market btn3 label width leaked: " .. tostring(s1.btn3.label.w) .. " vs " .. tostring(s1.btn3.button.width - 8))
+    -- Simulator -> Catalog: "For me" (btn2) must keep full bw - 8 label width.
+    open_folded(h, "Simulator")
+    open_folded(h, "Catalog")
+    local c1 = s.desk.slots[1]
+    assert(c1.btn2.label.w >= c1.btn2.button.width - 8, "Simulator -> Catalog btn2 label width leaked: " .. tostring(c1.btn2.label.w) .. " vs " .. tostring(c1.btn2.button.width - 8))
+    -- Bounties -> Market: "For this boss" (btn2) must keep full bw - 8 label width.
+    open_folded(h, "Bounties")
+    open_folded(h, "Market")
+    local m1 = s.desk.slots[1]
+    assert(m1.btn2.label.w >= m1.btn2.button.width - 8, "Bounties -> Market btn2 label width leaked: " .. tostring(m1.btn2.label.w) .. " vs " .. tostring(m1.btn2.button.width - 8))
+end)
+
+check("Opus R2 #3: Catalog Thunderfury full name fits without truncation, keeps orange color, zero right overlap", function()
+    local h, _, s = boot_measured()
+    local K = h.ns.UI.kit
+    s.ledger.prized_catalog = {
+        {item_id = 19019, name = "Thunderfury, Blessed Blade of the Windseeker"},
+        {item_id = 42, name = "Band of Accuria"},
+    }
+    s.ledger.bis_lists = {{class = "Warrior", spec = "Protection", slot = "One-Hand", rank = 1, source = "Bear", item_id = 42, item_name = "Band of Accuria"}}
+    open_folded(h, "Catalog")
+    local tf_row = s.desk.slots[2]
+    local q5 = K.quality_color(5)
+    eq(tf_row.title.color[1], q5[1])
+    assert(tf_row.title.w >= 255, "Catalog Thunderfury title width must be >= 255, got " .. tostring(tf_row.title.w))
+    assert(tf_row.title.w >= tf_row.title:GetUnboundedStringWidth(), "Thunderfury title fits without truncation")
+    local acc_row = s.desk.slots[3]
+    if acc_row.right_fs:IsShown() then
+        local title_right = acc_row.title.point[4] + acc_row.title.w
+        local lore_left = acc_row.right_fs.point[4]
+        assert(title_right <= lore_left - 8, "Catalog title never overlaps lore (" .. title_right .. " vs " .. lore_left .. ")")
+    end
+end)
+
+check("Opus R2 #4: Market Greater Nature Protection Potion fits with clean gutters and Best price fit", function()
+    local h, api, s = boot_measured()
+    local UI = h.ns.UI
+    api.TigerQuartermasterMarketData = {
+        items = {
+            {item_id = 13458, buyout = 11875000, craft_cost = 9845000, trend_pct = 100, savesByCrafting = 2030000},
+            {item_id = 13444, buyout = 999999900, craft_cost = 876544300, trend_pct = 112.5},
+        },
+        disenchant = {{quality = "Epic", itemLevels = "61-65", armor = 400000, weapon = 500000}},
+    }
+    open_folded(h, "Market")
+    local hdr_row = s.desk.slots[2]
+    local mkt_row = s.desk.slots[3]
+    local hi_row = s.desk.slots[4]
+    assert(mkt_row.cols[1].w >= 180, "Market item column >= 180, got " .. tostring(mkt_row.cols[1].w))
+    assert(mkt_row.cols[2].w >= 25, "Market Bags column >= 25, got " .. tostring(mkt_row.cols[2].w))
+    assert(mkt_row.cols[3].w >= 67, "Market Buy column >= 67, got " .. tostring(mkt_row.cols[3].w))
+    assert(mkt_row.cols[4].w >= 67, "Market Craft column >= 67, got " .. tostring(mkt_row.cols[4].w))
+    assert(mkt_row.cols[5].w >= 52, "Market 7 days column >= 52 for +112.5%/+100%, got " .. tostring(mkt_row.cols[5].w))
+    assert(mkt_row.cols[6].w >= 127, "Market Best price column >= 127, got " .. tostring(mkt_row.cols[6].w))
+    eq(mkt_row.cols[5].text, "+100%")
+    eq(hi_row.cols[5].text, "+112.5%")
+    eq(hi_row.cols[6].text, "Craft · Save 12346g")
+    for ci = 1, 6 do
+        eq(hdr_row.cols[ci].point[4], mkt_row.cols[ci].point[4])
+        eq(hdr_row.cols[ci].w, mkt_row.cols[ci].w)
+    end
+    assert(mkt_row.icon.point[4] + mkt_row.icon.w <= mkt_row.cols[1].point[4] - 2,
+        "Market icon keeps >= 2u clearance before Item column")
+    for ci = 1, 5 do
+        local left_end = mkt_row.cols[ci].point[4] + mkt_row.cols[ci].w
+        local right_start = mkt_row.cols[ci + 1].point[4]
+        assert(right_start - left_end >= 3, "Market gutter " .. ci .. " >= 3, got " .. (right_start - left_end))
+    end
+    assert(mkt_row.cols[6].point[4] + mkt_row.cols[6].w <= UI.PAGE.W - 4, "Market fits within page right margin")
+end)
+
+check("Opus R2 #5: Unified tab strip x-position and width stay invariant across all tab selections", function()
+    local h = boot_measured()
+    local host_tabs = {
+        {page = "loot", tabs = {"tonight", "catalog", "closeout"}},
+        {page = "standings", tabs = {"standings", "simulator"}},
+        {page = "passport", tabs = {"passport", "coach"}},
+        {page = "checks", tabs = {"pull", "gear", "mine", "addons", "summons"}},
+        {page = "groups", tabs = {"now", "planned", "totems", "bench"}},
+        {page = "crafts", tabs = {"browse", "recipes", "crafters", "market", "bank"}},
+        {page = "directory", tabs = {"directory", "news"}},
+    }
+    for _, grp in ipairs(host_tabs) do
+        local ref_geo = nil
+        for _, key in ipairs(grp.tabs) do
+            h.ns.app.open_route(grp.page, key)
+            local strip = assert(h.ns.app.view.strip)
+            local cur = {}
+            for ti = 1, #grp.tabs do
+                local tb = strip.buttons[ti]
+                assert(tb.button:IsShown(), "tab " .. ti .. " shown on " .. grp.page .. "/" .. key)
+                cur[ti] = tostring(tb.button.point[4]) .. ":" .. tostring(tb.button.width)
+            end
+            local sig = table.concat(cur, ",")
+            if not ref_geo then ref_geo = sig else eq(sig, ref_geo, "Tab strip shifted on " .. grp.page .. "/" .. key) end
+        end
+    end
+end)
+
+check("Opus R2 #6: Refresh button bottom clearance >= 8u and right offset 0 flush with page column", function()
+    local h, _, s = boot_measured()
+    local UI = h.ns.UI
+    open_folded(h, "Market")
+    local rbtn = s.desk.refresh_btn.button
+    eq(rbtn.point[4], 0, "Refresh button right edge flush with page column (offset 0)")
+    local refresh_bottom_hub = UI.PAGE.TOP + (-rbtn.point[5]) + rbtn.height
+    local refresh_clearance = UI.BASE_HEIGHT - refresh_bottom_hub
+    assert(refresh_clearance >= 8, "Refresh button bottom clearance >= 8u, got " .. tostring(refresh_clearance))
+end)
+
+check("Opus R2 #7: Hero gap matches between 1-digit and multi-digit figures", function()
+    local h, api, s = boot_measured()
+    api.TigerQuartermasterStrategies = {duties = {
+        {boss = "Lucifron", raid_id = 512, position = "primary", text = "Dispel curses quickly."},
+    }}
+    open_folded(h, "Duties")
+    local h1 = s.desk.slots[1]
+    local gap1 = h1.body.point[4] - (h1.hero.point[4] + h1.hero:GetUnboundedStringWidth())
+    api.TigerQuartermasterStrategies = {duties = {}}
+    for di = 1, 14 do
+        api.TigerQuartermasterStrategies.duties[di] = {boss = "Boss " .. di, raid_id = 512, position = "primary", text = "Job " .. di}
+    end
+    open_folded(h, "Duties")
+    local h2 = s.desk.slots[1]
+    local gap2 = h2.body.point[4] - (h2.hero.point[4] + h2.hero:GetUnboundedStringWidth())
+    assert(gap1 <= 14, "1-digit hero gap <= 14u, got " .. tostring(gap1))
+    assert(math.abs(gap1 - gap2) <= 1.0, "1-digit vs multi-digit hero gap matches (" .. tostring(gap1) .. " vs " .. tostring(gap2) .. ")")
+end)
+
+check("Opus R2 #8: Passport 7 enchants keep per-item quality colors, uniform spacing, and >= 10u card margin", function()
+    local h, _, s = boot_measured()
+    local K = h.ns.UI.kit
+    local q3, q5 = K.quality_color(3), K.quality_color(5)
+    s.ledger.you_profile.missing_enchants = {
+        {slot = 1, item_id = 43},
+        {slot = 5, item_id = 48},
+        {slot = 7, item_id = 44},
+        {slot = 16, item_id = 19019},
+        {slot = 8, item_id = 46},
+        {slot = 10, item_id = 45},
+        {slot = 15, item_id = 47},
+    }
+    open_folded(h, "Passport")
+    local rcard = s.desk.slots[2].cards[2]
+    local enchant_fs = {rcard.diff, rcard.credit, rcard.extra}
+    for _, extra_fs in ipairs(rcard.more or {}) do
+        if extra_fs:IsShown() then enchant_fs[#enchant_fs + 1] = extra_fs end
+    end
+    eq(#enchant_fs, 7, "all 7 missing enchants render as individual colored lines")
+    eq(enchant_fs[3].color[1], q3[1], "item 3 keeps Rare color")
+    eq(enchant_fs[4].color[1], q5[1], "item 4 Thunderfury keeps Legendary orange color")
+    eq(enchant_fs[4].color[2], q5[2], "item 4 Thunderfury green channel matches Legendary")
+    local step12 = (-enchant_fs[2].point[5]) - (-enchant_fs[1].point[5])
+    eq(step12, 16, "single-line step 1->2 is 16u")
+    eq((-enchant_fs[3].point[5]) - (-enchant_fs[2].point[5]), step12, "uniform spacing lines 2->3")
+    eq((-enchant_fs[4].point[5]) - (-enchant_fs[3].point[5]), step12, "uniform spacing lines 3->4")
+    eq((-enchant_fs[5].point[5]) - (-enchant_fs[4].point[5]), 30, "wrapped 2-line Thunderfury step 4->5 is 30u (2*14 + 2)")
+    eq((-enchant_fs[6].point[5]) - (-enchant_fs[5].point[5]), step12, "uniform spacing lines 5->6")
+    eq((-enchant_fs[7].point[5]) - (-enchant_fs[6].point[5]), step12, "uniform spacing lines 6->7")
+    local last_fs = enchant_fs[7]
+    local last_bottom = (-last_fs.point[5]) + last_fs:GetStringHeight()
+    local card_margin = rcard.frame.height - last_bottom
+    assert(card_margin >= 10, "Passport card bottom margin >= 10u with 7 enchants + wrapped Thunderfury, got " .. tostring(card_margin))
+end)
+
+check("Opus R2 #9: Work Orders footer status and waiting share one baseline without desk_bar", function()
+    local h, _, s = boot_measured()
+    local UI = h.ns.UI
+    h:command("settings")
+    s.db.orders = {v = 1, opt_in = true, binding_id = binding, queue = {{op = "create", recipe = "Flask", quantity = 1}}}
+    h.ns.app.handle_action("open_orders")
+    local v = h.ns.app.view
+    assert(v.desk_bar == nil, "desk_bar removed")
+    local waiting_y = UI.PAGE.TOP + (-v._orders_waiting.point[5])
+    local status_y = UI.PAGE.TOP + (-v._orders_status.point[5])
+    eq(status_y, waiting_y, "Work Orders status and waiting share exact y (" .. status_y .. " vs " .. waiting_y .. ")")
+end)
+
+check("Opus R2 #10: Overview Me first raid checklist Dismiss vertically aligned with card title", function()
+    local h, _, s = boot_measured()
+    s.db.welcome_done = false
+    h.ns.app.open_route("overview", "me")
+    local ov = h.ns.app.raid_tools.overview
+    local title_fs = ov.welcome_box.fonts[1]
+    local title_center = (-title_fs.point[5]) + (title_fs.font_size or 12) / 2
+    local dismiss_btn = ov.welcome_dismiss.button
+    local dismiss_center = (-dismiss_btn.point[5]) + dismiss_btn.height / 2
+    eq(dismiss_center, title_center, "Overview Me Dismiss centerline matches card title (" .. dismiss_center .. " vs " .. title_center .. ")")
+end)
+
+check("Opus R2 #11: Duties callout spacing stays consistent across short, medium, and long duties text", function()
+    local h, api, s = boot_measured()
+    api.TigerQuartermasterStrategies = {duties = {
+        {boss = "Short Boss", raid_id = 512, position = "primary", text = "Keep boss faced away from the raid."},
+        {boss = "Medium Boss", raid_id = 512, position = "backup", text = "Stand near the left pillar, dispel magic debuffs on the melee group, and move out immediately when the AoE mark appears on your frame."},
+        {boss = "Long Boss", raid_id = 512, position = "primary", text = "Hold threat on the north add during phase one, rotate defensive cooldowns with the second tank every thirty seconds, kite to the east corner when stacks hit four, and call for an external cooldown on the transition."},
+    }}
+    open_folded(h, "Duties")
+    local gaps = {}
+    for di = 1, 3 do
+        local ds = s.desk.slots[di + 1]
+        local body_bottom = (-ds.body.point[5]) + ds.body:GetStringHeight()
+        local callout_top = -ds.cols[1].point[5]
+        gaps[di] = callout_top - body_bottom
+        assert(gaps[di] >= 6 and gaps[di] <= 12, "Duty " .. di .. " callout gap clean (6..12), got " .. tostring(gaps[di]))
+    end
+    local variance = math.max(gaps[1], gaps[2], gaps[3]) - math.min(gaps[1], gaps[2], gaps[3])
+    assert(variance <= 2, "Duty callout gap variance <= 2u across short/med/long, got " .. tostring(variance))
+end)
+
+check("Opus R2 #12: Pull check notice text stops cleanly left of the 20x20 top-right lock icon", function()
+    local h = boot_measured()
+    local rt = h.ns.app.raid_tools
+    h.ns.app.handle_action("demo_toggle")
+    rt.actions.run_check({})
+    local notice_frame = h:find_frame("TigerQuartermasterCheckNotice")
+    assert(notice_frame, "TigerQuartermasterCheckNotice created")
+    local lock_btn
+    for _, ch in ipairs(notice_frame.children or {}) do
+        if ch.tq_mover_lock then lock_btn = ch; break end
+    end
+    assert(lock_btn, "Pull check notice lock button found")
+    local notice_text = notice_frame.fonts[1]
+    local text_right = (notice_text.point[4] or 0) + (notice_text.w or 0)
+    local lock_left = notice_frame.width + (lock_btn.point[4] or -4) - (lock_btn.width or 20)
+    assert(text_right <= lock_left - 4, "Pull check notice text stops left of lock icon (" .. text_right .. " vs lock_left " .. lock_left .. ")")
+    assert(notice_frame.width - text_right >= 28, "Pull check notice right inset >= 28u, got " .. tostring(notice_frame.width - text_right))
+    assert(notice_text.w >= 292, "Pull check notice text keeps full width >= 292u so message fits")
+end)
+
+check("Opus R3 #1: Catalog Thunderfury with wide winner names fits without truncation or overlap", function()
+    local h, _, s = boot_measured()
+    s.ledger.prized_catalog = {
+        {item_id = 19019, name = "Thunderfury, Blessed Blade of the Windseeker"},
+    }
+    for _, winner in ipairs({"Bartholomewx", "Shadowmend", "Bloodhammer", "Emberwhisper"}) do
+        s.drops[19019] = {count = 1, at = 1, winner = winner}
+        open_folded(h, "Catalog")
+        local tf_row = s.desk.slots[2]
+        eq(tf_row.right_fs.text, "Dropped 1x · Last won by " .. winner, "Catalog lore matches winner " .. winner)
+        assert(tf_row.title.w >= 243, "Catalog Thunderfury title_w >= 243 for " .. winner .. ", got " .. tostring(tf_row.title.w))
+        assert(tf_row.title.w >= tf_row.title:GetUnboundedStringWidth(), "Thunderfury title fits without truncation for " .. winner)
+        local title_right = tf_row.title.point[4] + tf_row.title.w
+        local lore_left = tf_row.right_fs.point[4]
+        assert(title_right <= lore_left - 8, "Thunderfury title never overlaps lore for " .. winner .. " (" .. title_right .. " vs " .. lore_left .. ")")
+    end
+
+    -- Exact proportional QuartermasterSans widths at 1.07x live: Thunderfury = 258.9u, Bartholomewx lore = 200.2u in 498u available.
+    s.drops[19019] = {count = 1, at = 1, winner = "Bartholomewx"}
+    open_folded(h, "Catalog")
+    local tf_row = s.desk.slots[2]
+    local orig_title_uw = tf_row.title.GetUnboundedStringWidth
+    local orig_lore_uw = tf_row.right_fs.GetUnboundedStringWidth
+    tf_row.title.GetUnboundedStringWidth = function() return 242.0 end
+    tf_row.right_fs.GetUnboundedStringWidth = function() return 187.1 end
+    s.desk.render()
+    tf_row.title.GetUnboundedStringWidth = orig_title_uw
+    tf_row.right_fs.GetUnboundedStringWidth = orig_lore_uw
+    assert(tf_row.title.w >= 259, "Proportional Thunderfury title_w >= 259 (1.07x live), got " .. tostring(tf_row.title.w))
+    assert(tf_row.right_fs.w >= 201, "Proportional Bartholomewx lore right_w >= 201 (1.07x live), got " .. tostring(tf_row.right_fs.w))
+    local prop_title_right = tf_row.title.point[4] + tf_row.title.w
+    local prop_lore_left = tf_row.right_fs.point[4]
+    assert(prop_title_right <= prop_lore_left - 8, "Proportional Thunderfury title never overlaps lore (" .. prop_title_right .. " vs " .. prop_lore_left .. ")")
+end)
+
+check("Opus R3 #4: Loot status line hides immediately on first render when switching to folded tabs", function()
+    local h = boot_measured()
+    h:command("settings")
+    -- Open Loot twice so loot_active is already true, then verify Loot -> Passport and Loot -> Catalog.
+    h.ns.app.handle_action("open_loot")
+    h.ns.app.handle_action("open_loot")
+    local v = h.ns.app.view
+    assert(v and v.footer_status, "footer_status FontString exists")
+    assert(v.loot_active == true, "Loot page is active")
+    assert(v.footer_status:IsShown(), "Loot status line is visible on Loot page")
+
+    open_folded(h, "Passport")
+    eq(v.sub, "Passport")
+    assert(not v.footer_status:IsShown(), "Loot status line must hide on first render when switching Loot -> Passport")
+
+    h.ns.app.handle_action("open_loot")
+    assert(v.loot_active == true, "Loot page active again")
+    assert(v.footer_status:IsShown(), "Loot status line must show on first render when switching Passport -> Loot")
+
+    h.ns.app.handle_action("open_history")
+    assert(v.history_open == true, "History page is open")
+    assert(not v.footer_status:IsShown(), "Loot status line must hide on first render when switching Loot -> History")
+
+    open_folded(h, "Catalog")
+    eq(v.sub, "Catalog")
+    assert(not v.footer_status:IsShown(), "Loot status line must remain hidden on Loot -> Catalog")
+end)
+
+check("Unified IA: every one of the 16 folded pages has exactly one canonical route in UI.ROUTES", function()
+    local h = boot_measured()
+    local UI = h.ns.UI
+    local expected = {
+        Catalog = {page = "loot", key = "catalog", word = "catalog", officer = false},
+        Closeout = {page = "loot", key = "closeout", word = "closeout", officer = true},
+        Simulator = {page = "standings", key = "simulator", word = "simulator", officer = false},
+        Passport = {page = "passport", key = "passport", word = "passport", officer = false},
+        Coach = {page = "passport", key = "coach", word = "coach", officer = false},
+        Duties = {page = "strategy", key = "duties", word = "duties", officer = false},
+        Summons = {page = "checks", key = "summons", word = "summons", officer = false},
+        Bench = {page = "groups", key = "bench", word = "bench", officer = true},
+        Autopsy = {page = "recap", key = "autopsy", word = "autopsy", officer = false},
+        Survival = {page = "recap", key = "survival", word = "survival", officer = false},
+        Market = {page = "crafts", key = "market", word = "market", officer = false},
+        Bank = {page = "crafts", key = "bank", word = "bank", officer = false},
+        Lockouts = {page = "calendar", key = "lockouts", word = "lockouts", officer = false},
+        Bounties = {page = "calendar", key = "bounties", word = "bounties", officer = false},
+        Directory = {page = "directory", key = "directory", word = "directory", officer = false},
+        News = {page = "directory", key = "news", word = nil, officer = false},
+    }
+    local counts = {}
+    for _, route in ipairs(UI.ROUTES) do
+        for _, tab in ipairs(route.tabs or {}) do
+            if tab.view then
+                counts[tab.view] = (counts[tab.view] or 0) + 1
+                local want = assert(expected[tab.view], "unexpected folded view: " .. tab.view)
+                eq(route.page, want.page, "host page for " .. tab.view)
+                eq(tab.key, want.key, "tab key for " .. tab.view)
+                eq(tab.word, want.word, "slash word for " .. tab.view)
+                eq(tab.officer == true, want.officer, "officer flag for " .. tab.view)
+            end
+        end
+    end
+    local total = 0
+    for view_name in pairs(expected) do
+        eq(counts[view_name], 1, "folded page appears exactly once in UI.ROUTES: " .. view_name)
+        assert(UI.ROUTE_BY_VIEW[view_name], "UI.ROUTE_BY_VIEW contains " .. view_name)
+        total = total + 1
+    end
+    eq(total, 16)
+    eq(UI.ROUTE_BY_WORD.stock and UI.ROUTE_BY_WORD.stock.tab.view, "Bank")
+    eq(UI.ROUTE_BY_WORD.news, nil, "/qm news must not be bound in UI.ROUTE_BY_WORD")
+end)
+
+check("Unified IA: officer rail <= 492, raider rail <= 436, 8u rail marks, and zero hub header overlap", function()
+    local h, api, s = boot_measured()
+    local UI = h.ns.UI
+    local C = UI.kit.tokens.color
+    -- Populate officer records, pending give-out item, unready duty, spec mismatch, and work orders.
+    h.ns.app.state.records = {{id = "r1", kind = "incident", created_at = api.time(), text = "Note"}}
+    h.ns.app.state.night_awards = {{slot_key = "g1", winner = "Birch", name = "Band of Accuria", item_id = 42, status = "give_to"}}
+    h.ns.app.state.delivered_slots = {}
+    api.TigerQuartermasterStrategies = {duties = {
+        {boss = "Ragnaros", raid_id = 512, position = "primary", text = "Banish left Son."},
+        {boss = "Golemagg", raid_id = 512, position = "backup", text = "Curse of Elements."},
+    }}
+    s.ledger.you_profile.spec = "Destruction"
+    s.ledger.you_profile.active_spec = "Affliction"
+    s.db.orders = {v = 1, opt_in = true, binding_id = binding, queue = {},
+        snapshot = {available = {{order_id = "o1", recipe_name = "Flask", state = "open"}}}}
+    h.ns.app.handle_action("open_loot")
+    local v = h.ns.app.view
+    assert(v.rail_bottom <= 492, "officer rail ends at <= 492, got " .. tostring(v.rail_bottom))
+    eq(v.rail_bottom, 492, "exact officer rail bottom with records")
+    local guide_top = UI.BASE_HEIGHT - v.sidebar.guide.button.point[5] - v.sidebar.guide.button.height
+    eq(guide_top, 504, "Guide starts at y = 504")
+    assert(guide_top - v.rail_bottom >= 12, "at least 12u clearance between rail bottom and Guide")
+
+    -- Verify rail marks and 8u right inset (-UI.RAIL_ICON_INSET).
+    local marks = v.rail_marks_ui
+    assert(marks.loot.badge:IsShown(), "Loot rail mark shown for officer with pending give-out")
+    eq(marks.loot.text.text, "1")
+    eq(marks.loot.badge.point[4], -UI.RAIL_ICON_INSET)
+    eq(marks.loot.text.color[1], C.warn[1])
+    assert(marks.strategy.badge:IsShown(), "Strategy rail mark shown for unready duties")
+    eq(marks.strategy.text.text, "2")
+    eq(marks.strategy.badge.point[4], -UI.RAIL_ICON_INSET)
+    eq(marks.strategy.text.color[1], C.warn[1])
+    assert(marks.passport.dot:IsShown(), "Passport 6x6 warn dot shown when spec differs from profile")
+    eq(marks.passport.dot.w, 6)
+    eq(marks.passport.dot.h, 6)
+    eq(marks.passport.dot.point[4], -UI.RAIL_ICON_INSET)
+    assert(marks.orders.badge:IsShown(), "Work Orders mut count shown")
+    eq(marks.orders.badge.point[4], -UI.RAIL_ICON_INSET)
+    assert(marks.records.badge:IsShown(), "Records mut count shown")
+    eq(marks.records.badge.point[4], -UI.RAIL_ICON_INSET)
+
+    -- Matching spec hides Passport dot.
+    s.ledger.you_profile.active_spec = "Destruction"
+    s.ledger.you_profile.differs_from_me = false
+    h.ns.app.handle_action("open_loot")
+    assert(not marks.passport.dot:IsShown(), "Passport dot hides when spec matches profile")
+
+    -- Raider rail (no records, no groups) ends at <= 436 and hides Loot officer mark.
+    local hr = boot(false)
+    hr.ns.app.state.records = {}
+    hr.ns.app.state.in_raid = false
+    hr.api.mock.in_raid = false
+    hr.api.IsInRaid = function() return false end
+    hr.api.GetNumGroupMembers = function() return 0 end
+    hr.ns.ClientAdapter.invalidate_roster(hr.api)
+    hr.ns.app.handle_action("open_loot")
+    local vr = hr.ns.app.view
+    assert(vr.rail_bottom <= 436, "raider rail ends at <= 436, got " .. tostring(vr.rail_bottom))
+    assert(not vr.rail_marks_ui.loot.badge:IsShown(), "Loot mark stays hidden for non-officers")
+
+    -- Zero header overlap check across Professions (5 tabs + Online + Search) and Events (4 tabs + 3 buttons).
+    h.ns.app.open_route("crafts", "recipes")
+    local cp = v.crafts_panel
+    local crafts_strip_right = v.strip_right
+    local online_left = UI.PAGE.W + cp.online_btn.button.point[4] - cp.online_btn.button.width
+    assert(crafts_strip_right + 4 <= online_left,
+        string.format("Professions strip (%d) clears Online button (%d)", crafts_strip_right, online_left))
+
+    -- M6: populate real TigerQuartermasterCalendar before h:ready() so Events header buttons actually show.
+    local hc, apic, sc = boot_measured(function(a)
+        a.TigerQuartermasterCalendar = {
+            schema = 1, seq = 1795651400000, generated_at = a.time(),
+            revision = "k1-0000000000000000000000000000000000000000000000000000000000000001",
+            covers_from = "2026-11-01", covers_to = "2027-01-25",
+            viewer = {can_create = {"raid", "dungeon", "battleground", "general"}, can_manage = true},
+            events = {{
+                id = "abcdef0123456789", title = "Molten Core", kind = "raid", status = "published",
+                day = "2026-11-24", local_date = "2026-11-24", local_time = "18:00",
+                time_zone = "America/Chicago", starts_at = start + 3600, ends_at = start + 10800,
+                signup_closes_at = start + 1800, capacity = 40, version = 1,
+                options = {{
+                    id = "dps", label = "DPS", allowed = true, capacity = 25,
+                    confirmed_count = 1, waiting_count = 0, confirmed = {"Oak"}, waiting = {},
+                }},
+            }},
+        }
+    end)
+    hc.ns.app.open_route("calendar", "list")
+    sc.db.calendar = sc.db.calendar or {v = 1, queue = {}}
+    sc.db.calendar.queue = {{command_id = "cmd-test-0001", op = "away", from = "2026-12-10", to = "2026-12-11"}}
+    hc.ns.app.calendar_poll = {kind = "used_up"}
+    hc.ns.app.open_route("calendar", "list")
+    local vc = hc.ns.app.view
+    local cal = vc.calendar_panel
+    assert(cal.new_event.button:IsShown(), "Events New event header button is visible")
+    assert(cal.away.button:IsShown(), "Events Away days header button is visible")
+    assert(cal.check.button:IsShown(), "Events Check again header button is visible")
+    local cal_strip_right = vc.strip_right
+    local leftmost_cal_btn = UI.PAGE.W
+    for _, btn in ipairs({cal.new_event.button, cal.away.button, cal.check.button}) do
+        if btn:IsShown() then
+            local bx = UI.PAGE.W + btn.point[4] - btn.width
+            if bx < leftmost_cal_btn then leftmost_cal_btn = bx end
+        end
+    end
+    assert(cal_strip_right + 4 <= leftmost_cal_btn,
+        string.format("Events strip (%d) clears right buttons (%d)", cal_strip_right, leftmost_cal_btn))
+
+    -- Host right controls hide when a folded tab opens on Professions and Events.
+    h.ns.app.open_route("crafts", "market")
+    assert(not cp.panel:IsShown(), "Professions host body and header controls hide on Market")
+    hc.ns.app.open_route("calendar", "bounties")
+    assert(not cal.panel:IsShown(), "Events host body and header controls hide on Bounties")
+end)
+
+check("Unified IA: every new /qm word routes accurately, keeps /qm news and /qm strategy, refuses officer words for raiders", function()
+    local h, api = boot_measured()
+    h.ns.app.handle_action("open_loot")
+    local v = h.ns.app.view
+    local cases = {
+        {"catalog", "loot", "Catalog"},
+        {"closeout", "loot", "Closeout"},
+        {"simulator", "standings", "Simulator"},
+        {"passport", "passport", "Passport"},
+        {"coach", "passport", "Coach"},
+        {"duties", "strategy", "Duties"},
+        {"summons", "checks", "Summons"},
+        {"bench", "groups", "Bench"},
+        {"autopsy", "recap", "Autopsy"},
+        {"survival", "recap", "Survival"},
+        {"market", "crafts", "Market"},
+        {"bank", "crafts", "Bank"},
+        {"stock", "crafts", "Bank"},
+        {"lockouts", "calendar", "Lockouts"},
+        {"bounties", "calendar", "Bounties"},
+        {"directory", "directory", "Directory"},
+    }
+    for _, c in ipairs(cases) do
+        h:command(c[1])
+        eq(v.active_page, c[2], "/qm " .. c[1] .. " activates host page " .. c[2])
+        eq(v.sub, c[3], "/qm " .. c[1] .. " opens folded view " .. c[3])
+        -- SavedVariables last_page saves host page only (never a folded view name).
+        eq(h.ns.app.live_state.db.ui.last_page, c[2], "last_page saves host page for /qm " .. c[1])
+    end
+
+    -- /qm desk opens Overview -> Me.
+    h:command("desk")
+    eq(v.active_page, "overview", "/qm desk activates Overview")
+    eq(v.sub, nil, "/qm desk clears folded sub")
+    eq(h.ns.app.raid_tools:current_view(), "me", "/qm desk opens Overview > Me")
+
+    -- /qm news opens patch notes popup (not Directory -> News).
+    h.ns.app.handle_action("open_loot")
+    h:command("news")
+    assert(h.ns.app.news_popup and h.ns.app.news_popup:is_shown(), "/qm news opens patch notes")
+    eq(v.sub, nil, "/qm news does not open Directory > News")
+
+    -- /qm strategy toggles floating Strategy window (not Strategy -> Duties).
+    h:command("strategy")
+    eq(v.sub, nil, "/qm strategy does not open Duties")
+
+    -- Officer words refused for raiders with one clear chat line.
+    local hr, apir = boot(false)
+    hr.ns.app.handle_action("open_loot")
+    for _, word in ipairs({"closeout", "bench"}) do
+        local before = #apir.messages
+        hr:command(word)
+        eq(hr.ns.app.view.sub, nil, "raider cannot open /qm " .. word)
+        eq(#apir.messages, before + 1, "/qm " .. word .. " prints one chat line to raider")
+        contains(apir.messages[#apir.messages], "officers and raid leads")
+    end
+end)
+
+check("Unified IA: module-off resilience, officer rank loss, demo gating, Guide checklist reopen, and pager hide", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    app.handle_action("open_loot")
+    local v = app.view
+
+    -- Disable each Raid Tools module and verify every folded tab stays reachable and rail row stays shown.
+    app.set_module("strategy", false)
+    assert(v.sidebar.strategy.button:IsShown(), "Strategy rail row stays visible when module off because Duties works")
+    assert(app.open_route("strategy"), "clicking Strategy opens Duties when Strategy module is off")
+    eq(v.active_page, "strategy")
+    eq(v.sub, "Duties")
+    assert(not v.strip.frame:IsShown(), "single available tab hides strip and shows title")
+
+    app.set_module("pull_check", false)
+    app.set_module("gear_check", false)
+    assert(v.sidebar.checks.button:IsShown(), "Checks rail row stays visible when modules off because Summons works")
+    assert(app.open_route("checks"), "clicking Checks opens Summons when check modules are off")
+    eq(v.active_page, "checks")
+    eq(v.sub, "Summons")
+    assert(not v.strip.frame:IsShown(), "single Summons tab hides strip and shows title")
+
+    app.set_module("groups", false)
+    assert(v.sidebar.groups.button:IsShown(), "Groups rail row stays visible for officer when module off because Bench works")
+    assert(app.open_route("groups"), "clicking Groups opens Bench for officer when Groups module is off")
+    eq(v.active_page, "groups")
+    eq(v.sub, "Bench")
+    assert(not v.strip.frame:IsShown(), "single Bench tab hides strip and shows title")
+
+    app.set_module("recap", false)
+    assert(v.sidebar.recap.button:IsShown(), "Recap rail row stays visible when module off because Autopsy & Survival work")
+    assert(app.open_route("recap"), "clicking Recap opens Autopsy when Recap module is off")
+    eq(v.active_page, "recap")
+    eq(v.sub, "Autopsy")
+    assert(v.strip.frame:IsShown(), "Autopsy + Survival shows 2-tab strip when Recap module is off")
+    assert(app.open_route("recap", "survival"), "Survival remains reachable when Recap module is off")
+    eq(v.sub, "Survival")
+
+    -- Re-enable modules for subsequent checks.
+    for _, m in ipairs({"strategy", "pull_check", "gear_check", "groups", "recap"}) do app.set_module(m, true) end
+
+    -- Pager < / > hides when all rows fit on one page.
+    api.TigerQuartermasterNewsData = {news = {{title = "Single item", summary = "Short note.", classes = {"WARLOCK"}}}}
+    open_folded(h, "News")
+    assert(not s.desk.prev_btn.button:IsShown(), "Prev button hides when all rows fit")
+    assert(not s.desk.next_btn.button:IsShown(), "Next button hides when all rows fit")
+
+    -- Officer rank lost while on Closeout falls back to Loot -> Tonight.
+    open_folded(h, "Closeout")
+    eq(v.active_page, "loot")
+    eq(v.sub, "Closeout")
+    local orig_roster = api.GetGuildRosterInfo
+    api.GetGuildRosterInfo = function(i)
+        local n, g, _, lvl, c1, c2, c3, c4, on, c5, cl = orig_roster(i)
+        return n, g, 2, lvl, c1, c2, c3, c4, on, c5, cl
+    end
+    api.mock.roster[1].rank = 0
+    h.ns.ClientAdapter.invalidate_roster(api)
+    h:fire("GUILD_RANKS_UPDATE")
+    eq(v.active_page, "loot", "losing officer rank on Closeout stays on Loot")
+    eq(v.sub, nil, "losing officer rank on Closeout falls back to Tonight")
+    api.GetGuildRosterInfo = orig_roster
+    api.mock.roster[1].rank = 2
+    h.ns.ClientAdapter.invalidate_roster(api)
+    h:fire("GUILD_RANKS_UPDATE")
+
+    -- Demo mode hides folded tabs and grays out Passport/Directory with exact tooltip.
+    open_folded(h, "Passport")
+    eq(v.active_page, "passport")
+    h:command("demo")
+    assert(not v.passport_open, "entering demo leaves Passport")
+    eq(v.sub, nil, "entering demo clears folded sub")
+    app.handle_action("open_loot")
+    assert(v.active_page ~= "passport", "demo hub opens off Passport")
+    assert(not v.sidebar.passport.button:IsEnabled(), "Passport rail row disabled in demo")
+    assert(not v.sidebar.directory.button:IsEnabled(), "Directory rail row disabled in demo")
+    local tip_lines = {}
+    local tip = api.GameTooltip
+    local orig_st, orig_al, orig_so = tip.SetText, tip.AddLine, tip.SetOwner
+    tip.SetOwner = function() end
+    tip.SetText = function(_, t) tip_lines[#tip_lines + 1] = t end
+    tip.AddLine = function(_, t) tip_lines[#tip_lines + 1] = t end
+    if v.sidebar.passport.button.scripts and v.sidebar.passport.button.scripts.OnEnter then
+        v.sidebar.passport.button.scripts.OnEnter(v.sidebar.passport.button)
+    end
+    tip.SetText, tip.AddLine, tip.SetOwner = orig_st, orig_al, orig_so
+    contains(table.concat(tip_lines, " "), "Exit demo or practice mode to use this feature.")
+    h:command("demo off")
+    assert(v.sidebar.passport.button:IsEnabled(), "Passport re-enables after demo")
+
+    -- First raid checklist Dismiss + Guide "First raid checklist" topic reopens it in Overview > Me.
+    s.db.welcome_done = false
+    app.open_route("overview", "me")
+    assert(app.raid_tools.overview.welcome_box:IsShown(), "First raid checklist shown on Overview > Me")
+    app.raid_tools.overview.welcome_dismiss.button.scripts.OnClick(app.raid_tools.overview.welcome_dismiss.button)
+    assert(s.db.welcome_done == true, "Dismiss sets welcome_done")
+    assert(not app.raid_tools.overview.welcome_box:IsShown(), "Checklist hides after Dismiss")
+    app.handle_action("open_guide")
+    app.handle_action("select_guide_section", "raiders")
+    local gp = v.guide_panel
+    local found_topic
+    for i, item in ipairs(gp.items or {}) do
+        if item.id == "First raid checklist" then found_topic = i; break end
+    end
+    assert(found_topic, "Guide has First raid checklist topic")
+    gp.select(found_topic)
+    assert(gp.checklist_btn and gp.checklist_btn.button:IsShown(), "Show first raid checklist button visible in Guide")
+    gp.checklist_btn.button.scripts.OnClick(gp.checklist_btn.button)
+    eq(v.active_page, "overview")
+    eq(app.raid_tools:current_view(), "me")
+    assert(s.db.welcome_done == false, "Reopen clears welcome_done")
+    assert(app.raid_tools.overview.welcome_box:IsShown(), "Checklist visible again in Overview > Me")
+end)
+
+check("Round 1 B1: Loot status line clears hub.strip tabs and 30 award rows at y = -580", function()
+    local h, api = boot_measured()
+    local UI = h.ns.UI
+    local app = h.ns.app
+    app.state.night_awards = {}
+    for i = 1, 30 do
+        app.state.night_awards[i] = {
+            slot_key = "s" .. i, winner = "Birch", name = "Item " .. i,
+            item_id = 42, quality = 4, ledger = "ordinary", status = "delivered",
+        }
+    end
+    app.state.delivered_slots = {s1 = false}
+    app.handle_action("open_loot")
+    local v = app.view
+    assert(v.strip.frame:IsShown(), "hub.strip is visible on live Loot page")
+    assert(v.footer_status:IsShown(), "Loot status line is visible on Loot page")
+    assert((v.footer_status.text or "") ~= "", "Loot status line has active text")
+
+    local fp = v.footer_status.point
+    local fx = fp[4] or 0
+    local fy = -(fp[5] or 0)
+    if fp[1] == "LEFT" then fy = fy - 6 end
+    local fw = v.footer_status.w or 330
+    local fh = 12
+    for _, tb in ipairs(v.strip.buttons) do
+        if tb.button:IsShown() then
+            local tx = UI.PAGE.X + (tb.button.point[4] or 0)
+            local ty = UI.PAGE.TOP
+            local tw, th = tb.button.width, tb.button.height
+            local overlaps = fx < tx + tw and fx + fw > tx and fy < ty + th and fy + fh > ty
+            assert(not overlaps, string.format(
+                "Loot status line (%.0f..%.0f, %.0f..%.0f) overlaps hub.strip tab %s (%.0f..%.0f, %.0f..%.0f)",
+                fx, fx + fw, fy, fy + fh, tostring(tb.label.text), tx, tx + tw, ty, ty + th))
+        end
+    end
+    eq(fp[1], "TOPLEFT", "Loot status line anchors TOPLEFT")
+    eq(fp[4], UI.PAGE.X, "Loot status line aligns with content_x")
+    eq(fp[5], -(UI.PAGE.TOP + UI.PAGE.BOX_END + UI.PAGE.FOOT), "Loot status line sits at y = -580")
+    for _, row in ipairs(v.idle.rows) do
+        if row.item:IsShown() then
+            local ry = UI.PAGE.TITLED - (row.item.point[5] or 0)
+            assert(ry + 18 <= fy, string.format("Loot award row bottom (%d) clears footer_status top (%d)", ry + 18, fy))
+        end
+    end
+end)
+
+check("Round 1 M5: Loot hides page title when hub.strip shows Tonight", function()
+    local h, api = boot_measured()
+    local app = h.ns.app
+    app.state.night_awards = {{
+        slot_key = "s1", winner = "Birch", name = "Band of Accuria",
+        item_id = 42, quality = 4, ledger = "ordinary", status = "delivered",
+    }}
+    app.state.delivered_slots = {s1 = true}
+    app.handle_action("open_loot")
+    local v = app.view
+    assert(v.strip.frame:IsShown(), "hub.strip is visible on live Loot page")
+    local tonight_count = 0
+    for _, f in ipairs(api.frames) do
+        if f:IsVisible() then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs:IsShown() and fs.text == "Tonight" then tonight_count = tonight_count + 1 end
+            end
+        end
+    end
+    assert(tonight_count <= 2, "Loot page must not repeat Tonight three times when strip is shown, got " .. tostring(tonight_count))
+    assert(v.empty_title and not v.empty_title:IsShown(), "Loot empty_title hides when hub.strip shows Tonight")
+end)
+
+check("Round 1 M1: Every rail label fits at 1.07x live width with >= 2u clearance before rail marks", function()
+    local h, api, s = boot_measured()
+    local UI = h.ns.UI
+    local app = h.ns.app
+    local duties = {}
+    for i = 1, 12 do duties[i] = {boss = "B" .. i, raid_id = 512, position = "primary", text = "Do job"} end
+    api.TigerQuartermasterStrategies = {duties = duties}
+    app.state.night_awards = {}
+    for i = 1, 12 do app.state.night_awards[i] = {slot_key = "c" .. i, winner = "Birch", name = "Item " .. i, item_id = 42, status = "give_to"} end
+    app.state.delivered_slots = {}
+    app.state.records = {}
+    for i = 1, 12 do app.state.records[i] = {kind = "incident", item = "Item " .. i, at = start + i} end
+    local avail = {}
+    for i = 1, 12 do avail[i] = {order_id = "o" .. i, recipe_name = "Flask " .. i, state = "open", quantity = 1} end
+    s.db.orders = {v = 1, opt_in = true, binding_id = binding, queue = {}, snapshot = {available = avail}}
+    s.ledger.you_profile.differs_from_me = true
+    s.ledger.you_profile.active_spec = "Frost"
+
+    for _, route in ipairs(UI.ROUTES) do
+        app.open_route(route.page)
+        local v = app.view
+        local btn = v.sidebar[route.page]
+        if btn.button:IsShown() then
+            local live_w = btn.label:GetUnboundedStringWidth() * 1.07
+            local box_w = btn.label.w or 0
+            assert(live_w <= box_w, string.format(
+                "rail label '%s' live width %.1fu clips inside %.1fu box",
+                tostring(btn.label.text), live_w, box_w))
+            local mark = v.rail_marks_ui[route.page]
+            if mark then
+                local mark_left
+                if mark.badge and mark.badge:IsShown() then
+                    local mw = mark.text:GetUnboundedStringWidth() * 1.07
+                    mark_left = btn.button.width + (mark.badge.point[4] or -8) - mw
+                elseif mark.dot and mark.dot:IsShown() then
+                    mark_left = btn.button.width + (mark.dot.point[4] or -8) - (mark.dot.w or 6)
+                end
+                if mark_left then
+                    local label_right = (btn.label.point[4] or 32) + live_w
+                    assert(mark_left - label_right >= 2, string.format(
+                        "rail label '%s' right (%.1f) leaves < 2u clearance before mark (%.1f)",
+                        tostring(btn.label.text), label_right, mark_left))
+                end
+            end
+        end
+    end
+end)
+
+check("Round 1 S4: Selected rail row count badge meets 7.0:1 WCAG AAA contrast on C.sel", function()
+    local h, _, s = boot_measured()
+    local C = h.ns.UI.kit.C
+    local app = h.ns.app
+    app.state.records = {{kind = "incident", item = "Item 1", at = start + 1}}
+    s.db.orders = {v = 1, opt_in = true, binding_id = binding, queue = {}, snapshot = {
+        available = {
+            {order_id = "o1", recipe_name = "Flask 1", state = "open", quantity = 1},
+            {order_id = "o2", recipe_name = "Flask 2", state = "open", quantity = 1},
+        },
+    }}
+
+    local function srgb_lum(rgb)
+        local function chan(c) return c <= 0.04045 and (c / 12.92) or (((c + 0.055) / 1.055) ^ 2.4) end
+        return 0.2126 * chan(rgb[1]) + 0.7152 * chan(rgb[2]) + 0.0722 * chan(rgb[3])
+    end
+    local function contrast_ratio(fg, bg)
+        local l1, l2 = srgb_lum(fg), srgb_lum(bg)
+        if l1 < l2 then l1, l2 = l2, l1 end
+        return (l1 + 0.05) / (l2 + 0.05)
+    end
+
+    app.open_route("loot")
+    app.open_route("orders")
+    local orders_mark = app.view.rail_marks_ui.orders
+    assert(orders_mark.badge:IsShown(), "Orders badge is visible when selected")
+    local cr_orders = contrast_ratio(orders_mark.text.color, C.sel)
+    assert(cr_orders >= 7.0, string.format("Selected Orders badge contrast %.2f:1 < 7.0:1 AAA", cr_orders))
+
+    app.open_route("records")
+    local records_mark = app.view.rail_marks_ui.records
+    assert(records_mark.badge:IsShown(), "Records badge is visible when selected")
+    local cr_records = contrast_ratio(records_mark.text.color, C.sel)
+    assert(cr_records >= 7.0, string.format("Selected Records badge contrast %.2f:1 < 7.0:1 AAA", cr_records))
+end)
+
+check("Round 1 S1: Catalog Thunderfury and 12-letter winner fit at 1.07x live width without clipping or overlap", function()
+    local h, _, s = boot_measured()
+    s.ledger.prized_catalog = {{item_id = 19019, name = "Thunderfury, Blessed Blade of the Windseeker"}}
+    s.drops[19019] = {count = 1, at = 1, winner = "Bartholomewx"}
+    open_folded(h, "Catalog")
+    local tf_row = s.desk.slots[2]
+    local lore_live = tf_row.right_fs:GetUnboundedStringWidth() * 1.07
+    assert(tf_row.right_fs.w >= lore_live, string.format(
+        "Catalog lore box (%.1f) clips '%s' at 1.07x live width (%.1f)", tf_row.right_fs.w, tf_row.right_fs.text, lore_live))
+    assert(tf_row.title.point[4] + tf_row.title.w <= tf_row.right_fs.point[4] - 8, "Catalog title and lore keep >= 8u gap")
+
+    -- Exact QuartermasterSans TTF widths at 1.0x (mock) and 1.07x (live).
+    local orig_tuw, orig_luw = tf_row.title.GetUnboundedStringWidth, tf_row.right_fs.GetUnboundedStringWidth
+    local plain_title, live_title = 242.0, 242.0 * 1.07
+    local plain_lore = (#tf_row.right_fs.text <= 38) and 187.1 or 241.6
+    local live_lore = plain_lore * 1.07
+    tf_row.title.GetUnboundedStringWidth = function() return plain_title end
+    tf_row.right_fs.GetUnboundedStringWidth = function() return plain_lore end
+    s.desk.render()
+    assert(tf_row.title.w >= live_title, string.format("1.0x-measured Thunderfury box (%.1f) clips at 1.07x live (%.1f)", tf_row.title.w, live_title))
+    assert(tf_row.right_fs.w >= live_lore, string.format("1.0x-measured lore box (%.1f) clips at 1.07x live (%.1f)", tf_row.right_fs.w, live_lore))
+    assert(tf_row.title.point[4] + tf_row.title.w <= tf_row.right_fs.point[4] - 8, "1.0x-measured gap >= 8u")
+
+    tf_row.title.GetUnboundedStringWidth = function() return live_title end
+    tf_row.right_fs.GetUnboundedStringWidth = function() return live_lore end
+    s.desk.render()
+    tf_row.title.GetUnboundedStringWidth, tf_row.right_fs.GetUnboundedStringWidth = orig_tuw, orig_luw
+    assert(tf_row.title.w >= live_title, string.format("1.07x-live Thunderfury box (%.1f) clips at 1.07x live (%.1f)", tf_row.title.w, live_title))
+    assert(tf_row.right_fs.w >= live_lore, string.format("1.07x-live lore box (%.1f) clips at 1.07x live (%.1f)", tf_row.right_fs.w, live_lore))
+    assert(tf_row.title.point[4] + tf_row.title.w <= tf_row.right_fs.point[4] - 8, "1.07x-live gap >= 8u")
+end)
+
+check("Round 1 S2: Events Updated footer aligns with Work Orders at y = 580", function()
+    local h, api, s = boot_measured(function(a)
+        a.TigerQuartermasterCalendar = {
+            schema = 1, seq = 1795651400000, generated_at = a.time() - 120,
+            revision = "k1-0000000000000000000000000000000000000000000000000000000000000001",
+            covers_from = "2026-11-01", covers_to = "2027-01-25",
+            viewer = {can_create = {"raid"}, can_manage = true},
+            events = {{
+                id = "abcdef0123456789", title = "Molten Core", kind = "raid", status = "published",
+                day = "2026-11-24", local_date = "2026-11-24", local_time = "18:00",
+                time_zone = "America/Chicago", starts_at = start + 3600, ends_at = start + 10800,
+                signup_closes_at = start + 1800, capacity = 40, version = 1,
+                options = {{id = "dps", label = "DPS", allowed = true, capacity = 25, confirmed_count = 1, waiting_count = 0, confirmed = {"Oak"}, waiting = {}}},
+            }},
+        }
+    end)
+    local UI = h.ns.UI
+    local app = h.ns.app
+    app.open_route("calendar", "list")
+    local cal_y = UI.PAGE.TOP - app.view.calendar_panel.fresh.point[5]
+    s.db.orders = {v = 1, opt_in = true, binding_id = binding, queue = {}, snapshot = {refreshed_at = api.time() - 120, available = {}}}
+    app.open_route("orders")
+    local ord_y = UI.PAGE.TOP - app.view._orders_status.point[5]
+    eq(cal_y, 580, "Events Updated footer sits at y = 580")
+    eq(ord_y, 580, "Work Orders Updated footer sits at y = 580")
+end)
+
+check("Round 1 S3: Closeout Thunderfury row gives >= 260u item width with zero overlap", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    app.state.night_awards = {{
+        slot_key = "tf1", winner = "Bartholomewx",
+        name = "Thunderfury, Blessed Blade of the Windseeker", item_id = 19019, quality = 5, status = "give_to",
+    }}
+    app.state.delivered_slots = {}
+    api.C_Container = {
+        GetContainerNumSlots = function(b) return b == 0 and 1 or 0 end,
+        GetContainerItemInfo = function() return {itemID = 19019, stackCount = 1} end,
+    }
+    open_folded(h, "Closeout")
+    local close_row
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.title == "Thunderfury, Blessed Blade of the Windseeker" then
+            close_row = sl; break
+        end
+    end
+    assert(close_row, "Closeout Thunderfury row rendered")
+    assert(close_row.title.w >= 260, "Closeout Thunderfury width >= 260u for 1.07x live width, got " .. tostring(close_row.title.w))
+    local close_title_right = close_row.title.point[4] + close_row.title.w
+    local close_tag_left = close_row.tag.point[4]
+    local close_give_left = close_row.btn2.button.point[4]
+    local close_reassign_left = close_row.btn1.button.point[4]
+    assert(close_title_right <= close_tag_left - 4, "Closeout item title clears bag status tag")
+    assert(close_tag_left + close_row.tag.w <= close_give_left - 4, "Closeout bag tag clears Give button")
+    assert(close_give_left + close_row.btn2.button.width <= close_reassign_left - 4, "Closeout Give clears Reassign button")
+    assert(close_row.tag.w >= 80, "Closeout bag tag fits 'Not in your bags' at 1.07x live width (79.8u)")
+    assert(close_row.btn2.label.w >= 26, "Closeout Give fits label at 1.07x live width (24.9u)")
+    assert(close_row.btn1.label.w >= 52, "Closeout Reassign fits label at 1.07x live width (50.4u)")
+end)
+
+check("Round 1 Autopsy: nil source does not drop spell, target, or extra fields", function()
+    local h, api, s = boot_measured()
+    api.TigerQuartermasterRecapData = {schema = 1, pulls = {{
+        boss = "Sulfuron Harbinger", result = "wipe", started_at = start,
+        causal_chain = {
+            {t = 1000, kind = "cc_break", spell = "Polymorph"},
+            {t = 2000, kind = "death", target = "Oak", extra = "overkill 400"},
+        },
+    }}}
+    open_folded(h, "Autopsy")
+    local beat_details = {}
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "beat" then
+            beat_details[#beat_details + 1] = sl.body.text
+        end
+    end
+    eq(#beat_details, 2, "Autopsy renders both beats")
+    contains(beat_details[1], "Polymorph", "Autopsy keeps spell when source is nil")
+    contains(beat_details[2], "Oak", "Autopsy keeps target when source is nil")
+    contains(beat_details[2], "overkill 400", "Autopsy keeps extra when source is nil")
+end)
+
+check("Round 1 Astra M1: Folded pages opened in combat render after combat and fall back on in-combat rank loss", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local protected_violations = 0
+    local orig_invite = api.InviteUnit
+    api.InviteUnit = function(...)
+        if api.mock.in_combat then protected_violations = protected_violations + 1 end
+        return orig_invite(...)
+    end
+    local orig_subgroup = api.SetRaidSubgroup
+    api.SetRaidSubgroup = function(...)
+        if api.mock.in_combat then protected_violations = protected_violations + 1 end
+        return orig_subgroup(...)
+    end
+    s.ledger.prized_catalog = {{item_id = 19019, name = "Thunderfury, Blessed Blade of the Windseeker"}}
+    app.state.night_awards = {{slot_key = "c1", winner = "Birch", name = "Band of Accuria", item_id = 42, status = "give_to"}}
+    app.state.delivered_slots = {}
+
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(app.open_route("loot", "catalog"), "Catalog opens during combat")
+    assert(s.desk.empty_card.frame:IsShown(), "Catalog shows roster wait card during combat")
+    eq(protected_violations, 0, "no protected calls opening Catalog in combat")
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    assert(not s.desk.empty_card.frame:IsShown(), "Catalog wait card hides after combat ends")
+    assert(s.desk.slots[2].frame:IsShown() and s.desk.slots[2].title.text == "Thunderfury, Blessed Blade of the Windseeker",
+        "Catalog renders real items after PLAYER_REGEN_ENABLED")
+
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(app.open_route("groups", "bench"), "Bench opens during combat for officer")
+    assert(s.desk.empty_card.frame:IsShown(), "Bench shows roster wait card during combat")
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    assert(not s.desk.empty_card.frame:IsShown(), "Bench wait card hides after combat ends")
+    assert(#s.desk.rows > 0, "Bench renders real content after PLAYER_REGEN_ENABLED")
+
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(app.open_route("loot", "closeout"), "Closeout opens during combat")
+    local orig_roster = api.GetGuildRosterInfo
+    api.GetGuildRosterInfo = function(i)
+        local n, g, _, lvl, c1, c2, c3, c4, on, c5, cl = orig_roster(i)
+        return n, g, 2, lvl, c1, c2, c3, c4, on, c5, cl
+    end
+    api.mock.roster[1].rank = 0
+    h.ns.ClientAdapter.invalidate_roster(api)
+    h:fire("GUILD_RANKS_UPDATE")
+    eq(protected_violations, 0, "zero protected calls on in-combat rank loss")
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    eq(app.view.active_page, "loot", "Closeout rank loss in combat stays on Loot")
+    eq(app.view.sub, nil, "Closeout falls back to Tonight after leaving combat")
+    assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Officer Loot badge hides after leaving combat")
+
+    api.GetGuildRosterInfo = orig_roster
+    api.mock.roster[1].rank = 2
+    h.ns.ClientAdapter.invalidate_roster(api)
+    h:fire("GUILD_RANKS_UPDATE")
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(app.open_route("groups", "bench"), "Bench opens during combat before rank loss")
+    api.GetGuildRosterInfo = function(i)
+        local n, g, _, lvl, c1, c2, c3, c4, on, c5, cl = orig_roster(i)
+        return n, g, 2, lvl, c1, c2, c3, c4, on, c5, cl
+    end
+    api.mock.roster[1].rank = 0
+    h.ns.ClientAdapter.invalidate_roster(api)
+    h:fire("GUILD_RANKS_UPDATE")
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    eq(app.view.sub, nil, "Bench falls back out of officer sub after leaving combat")
+    eq(protected_violations, 0, "zero protected calls across entire combat lifecycle")
+end)
+
+check("Round 1 Astra M2: /qm practice from any folded page restores visible host panel without empty hub", function()
+    local h = boot_measured()
+    local app = h.ns.app
+    local cases = {
+        {"checks", "summons", "checks_panel"},
+        {"groups", "bench", "groups_panel"},
+        {"strategy", "duties", "strategy_panel"},
+        {"recap", "autopsy", "recap_panel"},
+    }
+    for _, c in ipairs(cases) do
+        assert(app.open_route(c[1], c[2]), "open folded " .. c[2])
+        assert(app.view.sub_panel and app.view.sub_panel:IsShown(), c[2] .. " folded panel is shown")
+        h:command("practice")
+        eq(app.view.sub, nil, "/qm practice clears sub from " .. c[2])
+        assert(not app.view.sub_panel:IsShown(), "/qm practice hides sub_panel from " .. c[2])
+        local host_panel = app.view[c[3]]
+        assert(host_panel and host_panel:IsShown(), "/qm practice restores visible " .. c[3] .. " (no empty hub)")
+        h:command("practice off")
+    end
+end)
+
+check("Round 1 Astra M3: Demoting guild officer on native Loot and Groups immediately hides officer tabs and Loot badge", function()
+    local h, api = boot_measured()
+    local app = h.ns.app
+    api.mock.roster[1].rank = 0
+    h.ns.ClientAdapter.invalidate_roster(api)
+    app.state.night_awards = {{slot_key = "c1", winner = "Birch", name = "Band of Accuria", item_id = 42, status = "give_to"}}
+    app.state.delivered_slots = {}
+
+    local function strip_has(label)
+        for _, tb in ipairs(app.view.strip.buttons) do
+            if tb.button:IsShown() and tb.label.text == label then return true end
+        end
+        return false
+    end
+    local orig_roster = api.GetGuildRosterInfo
+    local function set_oak_guild_rank(rank)
+        api.GetGuildRosterInfo = function(i)
+            local n, g, r, lvl, c1, c2, c3, c4, on, c5, cl = orig_roster(i)
+            return n, g, i == 1 and rank or r, lvl, c1, c2, c3, c4, on, c5, cl
+        end
+    end
+
+    app.open_route("loot")
+    eq(app.view.sub, nil)
+    assert(strip_has("Closeout"), "Closeout tab visible on native Loot for guild officer")
+    assert(app.view.rail_marks_ui.loot.badge:IsShown(), "Loot officer badge visible before demotion")
+
+    set_oak_guild_rank(2)
+    h:fire("GUILD_RANKS_UPDATE")
+    assert(h.ns.Store.is_confirmed_guild_roster(app.crafts.roster, app.crafts.key), "guild roster stays confirmed after demotion")
+    assert(not strip_has("Closeout"), "Closeout tab disappears immediately on native Loot after demotion")
+    assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Loot officer badge disappears immediately on native Loot after demotion")
+
+    set_oak_guild_rank(1)
+    h:fire("GUILD_RANKS_UPDATE")
+    assert(h.ns.Store.is_confirmed_guild_roster(app.crafts.roster, app.crafts.key), "guild roster stays confirmed after promotion")
+    app.open_route("groups")
+    eq(app.view.sub, nil)
+    assert(strip_has("Bench"), "Bench tab visible on native Groups for guild officer")
+    assert(app.view.rail_marks_ui.loot.badge:IsShown(), "Loot officer badge visible on native Groups before demotion")
+
+    set_oak_guild_rank(2)
+    h:fire("GUILD_RANKS_UPDATE")
+    assert(h.ns.Store.is_confirmed_guild_roster(app.crafts.roster, app.crafts.key), "guild roster stays confirmed after Groups demotion")
+    assert(not strip_has("Bench"), "Bench tab disappears immediately on native Groups after demotion")
+    assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Loot officer badge disappears immediately on native Groups after demotion")
+end)
+
+check("Round 1 Astra L4: Leaving Work Orders New order clears order_recipe_browse so Bank and Market tabs appear", function()
+    local h = boot_measured()
+    local app = h.ns.app
+    local function strip_has(label)
+        for _, tb in ipairs(app.view.strip.buttons) do
+            if tb.button:IsShown() and tb.label.text == label then return true end
+        end
+        return false
+    end
+
+    app.open_route("loot")
+    app.handle_action("open_orders")
+    app.handle_action("orders_browse_recipes")
+    assert(app.view.order_recipe_browse == true, "New order sets order_recipe_browse")
+    assert(not strip_has("Market") and not strip_has("Bank"), "New order recipe picker hides Market and Bank tabs")
+
+    app.handle_action("open_loot")
+    assert(not app.view.order_recipe_browse, "Leaving New order to Loot clears order_recipe_browse")
+    h:command("stock")
+    eq(app.view.sub, "Bank")
+    assert(strip_has("Bank") and strip_has("Market"), "/qm stock shows Bank and Market tabs in hub.strip")
+
+    app.handle_action("open_orders")
+    app.handle_action("orders_browse_recipes")
+    h:command("market")
+    eq(app.view.sub, "Market")
+    assert(not app.view.order_recipe_browse, "/qm market clears order_recipe_browse")
+    assert(strip_has("Bank") and strip_has("Market"), "/qm market shows Bank and Market tabs in hub.strip")
+end)
+
+check("Round 2 Opus N1: Loot Tonight clears Open claim window button with and without standing row", function()
+    local h, api = boot_measured()
+    local UI = h.ns.UI
+    local app = h.ns.app
+    app.state.mode = "raider"
+    app.state.role = "following"
+    app.state.night_awards = {}
+    for i = 1, 8 do
+        app.state.night_awards[i] = {
+            slot_key = "s" .. i, winner = "Birch", name = "Band of Accuria " .. i,
+            item_id = 42, quality = 4, ledger = "ordinary", status = "delivered",
+        }
+    end
+    app.state.delivered_slots = {}
+    app.state.raider_window = {
+        status = "open", hidden = true, batch_id = "b1", closes_at = api.time() + 25,
+        all_items = {{slot_key = "s9", item_id = 42, name = "Band of Accuria", quality = 4}},
+        visible_items = {{slot_key = "s9", item_id = 42, name = "Band of Accuria", quality = 4}},
+        choices = {},
+    }
+
+    local function find_reopen_btn()
+        for _, f in ipairs(api.frames) do
+            if f.parent == app.view.empty_panel and f.kind == "Button" then
+                for _, fs in ipairs(f.fonts or {}) do
+                    if fs.text == "Open claim window" then return f end
+                end
+            end
+        end
+    end
+    local function rect_in_empty(f)
+        local p = assert(f.point, "widget has anchor point")
+        local w, ht = f.width or 0, f.height or 0
+        if p[1] == "TOPLEFT" then
+            local x = p[4] or 0
+            local y = -(p[5] or 0)
+            return x, y, x + w, y + ht
+        elseif p[1] == "TOPRIGHT" then
+            local rel = p[2]
+            local rx = (rel == app.view.empty_panel) and UI.PAGE.W or select(1, rect_in_empty(rel))
+            local ry = (rel == app.view.empty_panel) and 0 or select(2, rect_in_empty(rel))
+            local right = rx + (p[4] or 0)
+            local top = ry - (p[5] or 0)
+            return right - w, top, right, top + ht
+        end
+        error("unexpected anchor " .. tostring(p[1]))
+    end
+    local function overlaps(a1, a2, a3, a4, b1, b2, b3, b4)
+        return a1 < b3 and a3 > b1 and a2 < b4 and a4 > b2
+    end
+
+    local saved_ledgers = api.TigerQuartermasterLedgerData.ledgers
+    api.TigerQuartermasterLedgerData.ledgers = {}
+    app.ledger_raw = nil
+    app.open_route("loot")
+    local v = app.view
+    local reopen = assert(find_reopen_btn(), "Open claim window button exists")
+    assert(v.strip.frame:IsShown(), "hub.strip is shown so empty_title hides")
+    assert(reopen:IsShown(), "Open claim window button is visible when claim window is hidden")
+    assert(not v.idle.strip.button:IsShown(), "standing strip is hidden without standing row")
+    local r1, r2, r3, r4 = rect_in_empty(reopen)
+    for _, link in ipairs(v.idle.links) do
+        assert(link.button:IsShown(), tostring(link.label.text) .. " link is visible")
+        local l1, l2, l3, l4 = rect_in_empty(link.button)
+        assert(not overlaps(r1, r2, r3, r4, l1, l2, l3, l4),
+            string.format("Open claim window (%.0f..%.0f, %.0f..%.0f) overlaps %s (%.0f..%.0f, %.0f..%.0f)",
+                r1, r3, r2, r4, tostring(link.label.text), l1, l3, l2, l4))
+        assert(l2 - r4 >= 14, string.format(
+            "Open claim window bottom (%.0f) must clear %s top (%.0f) by >= 14u without standing row",
+            r4, tostring(link.label.text), l2))
+    end
+    eq(-(v.idle.scrollbar.track.point[5] or 0), -(v.idle.rows[1].item.point[5] or 0),
+        "idle scrollbar top matches first award row without standing row")
+
+    api.TigerQuartermasterLedgerData.ledgers = saved_ledgers
+    app.ledger_raw = nil
+    app.open_route("loot")
+    assert(reopen:IsShown(), "Open claim window button stays visible with standing row")
+    assert(v.idle.strip.button:IsShown(), "standing strip is visible with standing row")
+    r1, r2, r3, r4 = rect_in_empty(reopen)
+    local s1, s2, s3, s4 = rect_in_empty(v.idle.strip.button)
+    assert(not overlaps(r1, r2, r3, r4, s1, s2, s3, s4),
+        string.format("Open claim window (%.0f..%.0f, %.0f..%.0f) overlaps standing strip (%.0f..%.0f, %.0f..%.0f)",
+            r1, r3, r2, r4, s1, s3, s2, s4))
+    for _, link in ipairs(v.idle.links) do
+        assert(link.button:IsShown(), tostring(link.label.text) .. " link is visible with standing row")
+        local l1, l2, l3, l4 = rect_in_empty(link.button)
+        assert(not overlaps(r1, r2, r3, r4, l1, l2, l3, l4),
+            "Open claim window must not overlap " .. tostring(link.label.text) .. " with standing row")
+        assert(not overlaps(s1, s2, s3, s4, l1, l2, l3, l4),
+            "standing strip must not overlap " .. tostring(link.label.text))
+        assert(l2 - r4 >= 14, string.format(
+            "Open claim window bottom (%.0f) clears %s top (%.0f) by >= 14u with standing row",
+            r4, tostring(link.label.text), l2))
+    end
+    eq(-(v.idle.scrollbar.track.point[5] or 0), -(v.idle.rows[1].item.point[5] or 0),
+        "idle scrollbar top matches first award row with standing row")
+end)
+
+check("Round 2 Astra M3: Officer promotion/demotion via scheduled roster refresh and standalone RAID_ROSTER_UPDATE updates Loot and Groups", function()
+    local h, api = boot_measured()
+    local app = h.ns.app
+    local orig_roster = api.GetGuildRosterInfo
+    local oak_guild_rank = 1
+    api.GetGuildRosterInfo = function(i)
+        local n, g, r, lvl, c1, c2, c3, c4, on, c5, cl = orig_roster(i)
+        return n, g, i == 1 and oak_guild_rank or r, lvl, c1, c2, c3, c4, on, c5, cl
+    end
+    app.state.night_awards = {{slot_key = "c1", winner = "Birch", name = "Band of Accuria", item_id = 42, status = "give_to"}}
+    app.state.delivered_slots = {}
+
+    local function strip_has(label)
+        for _, tb in ipairs(app.view.strip.buttons) do
+            if tb.button:IsShown() and tb.label.text == label then return true end
+        end
+        return false
+    end
+
+    for _, case in ipairs({{"loot", "Closeout"}, {"groups", "Bench"}}) do
+        api.mock.roster[1].rank = 0
+        oak_guild_rank = 2
+        h.ns.ClientAdapter.invalidate_roster(api)
+        h:fire("GUILD_RANKS_UPDATE")
+        app.open_route(case[1])
+        eq(app.view.sub, nil)
+        assert(h.ns.Store.is_confirmed_guild_roster(app.crafts.roster, app.crafts.key), "confirmed non-officer roster on " .. case[1])
+        assert(not strip_has(case[2]), case[2] .. " hidden for regular member on " .. case[1])
+        assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Loot badge hidden for regular member on " .. case[1])
+
+        oak_guild_rank = 1
+        h:fire("GUILD_ROSTER_UPDATE")
+        h:tick(31)
+        h:fire("BAG_UPDATE_DELAYED")
+        h:tick(1)
+        h:fire("GUILD_RANKS_UPDATE")
+        assert(h.ns.Store.is_confirmed_guild_roster(app.crafts.roster, app.crafts.key), "confirmed officer roster after promotion on " .. case[1])
+        assert(strip_has(case[2]), case[2] .. " appears on " .. case[1] .. " after promotion sequence")
+        assert(app.view.rail_marks_ui.loot.badge:IsShown(), "Loot badge appears on " .. case[1] .. " after promotion sequence")
+    end
+
+    for _, case in ipairs({{"loot", "Closeout"}, {"groups", "Bench"}}) do
+        api.mock.roster[1].rank = 0
+        oak_guild_rank = 1
+        h.ns.ClientAdapter.invalidate_roster(api)
+        h:fire("GUILD_RANKS_UPDATE")
+        app.open_route(case[1])
+        assert(strip_has(case[2]), case[2] .. " shown before scheduled-refresh demotion on " .. case[1])
+        assert(app.view.rail_marks_ui.loot.badge:IsShown(), "Loot badge shown before scheduled-refresh demotion on " .. case[1])
+
+        oak_guild_rank = 2
+        h:fire("GUILD_ROSTER_UPDATE")
+        h:tick(31)
+        assert(h.ns.Store.is_confirmed_guild_roster(app.crafts.roster, app.crafts.key), "confirmed roster after scheduled-refresh demotion on " .. case[1])
+        assert(not strip_has(case[2]), case[2] .. " disappears after scheduled roster refresh demotion on " .. case[1])
+        assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Loot badge disappears after scheduled roster refresh demotion on " .. case[1])
+    end
+
+    oak_guild_rank = 2
+    api.mock.roster[1].rank = 0
+    h.ns.ClientAdapter.invalidate_roster(api)
+    h:fire("GUILD_RANKS_UPDATE")
+    for _, case in ipairs({{"loot", "Closeout"}, {"groups", "Bench"}}) do
+        app.open_route(case[1])
+        assert(not strip_has(case[2]), case[2] .. " hidden before RAID_ROSTER_UPDATE promotion on " .. case[1])
+        assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Loot badge hidden before RAID_ROSTER_UPDATE promotion on " .. case[1])
+
+        api.mock.roster[1].rank = 2
+        h:fire("RAID_ROSTER_UPDATE")
+        assert(strip_has(case[2]), case[2] .. " appears on standalone RAID_ROSTER_UPDATE raid-lead promotion on " .. case[1])
+        assert(app.view.rail_marks_ui.loot.badge:IsShown(), "Loot badge appears on standalone RAID_ROSTER_UPDATE raid-lead promotion on " .. case[1])
+
+        api.mock.roster[1].rank = 0
+        h:fire("RAID_ROSTER_UPDATE")
+        assert(not strip_has(case[2]), case[2] .. " disappears on standalone RAID_ROSTER_UPDATE raid-lead demotion on " .. case[1])
+        assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Loot badge disappears on standalone RAID_ROSTER_UPDATE raid-lead demotion on " .. case[1])
+    end
+end)
+
+check("Round 2 Astra Low: Short 1-item Loot collection and decision screens do not scroll into empty space", function()
+    local h, api = boot_measured()
+    local UI = h.ns.UI
+    local app = h.ns.app
+    local loot_scroll_h = UI.PAGE.TOP + UI.PAGE.BOX_END - UI.PAGE.TITLED
+
+    api.mock.loot = {{
+        slot = 1, item_id = 42, name = "Band of Accuria",
+        link = "|cffa335ee|Hitem:42::::::::60:::::::|h[Band of Accuria]|h|r",
+        quality = 4, icon = 133345, guid = "Creature-0-1:1",
+    }}
+    h:fire("LOOT_OPENED")
+    app.handle_action("open_loot")
+    local v = app.view
+    assert(v.collect_panel and v.collect_panel:IsShown(), "1-item Loot collection screen is visible")
+    local collect_scroll = v.collect_panel.parent
+    eq(collect_scroll.height, loot_scroll_h + 2, "collection scroll viewport keeps 1u top/bottom border inset")
+    assert(v.collect_panel.height <= collect_scroll.height, string.format(
+        "1-item collection panel height (%d) exceeds viewport (%d), creating %du empty scroll",
+        v.collect_panel.height, collect_scroll.height, v.collect_panel.height - collect_scroll.height))
+
+    local summary = h.ns.Store.claim_window_summary(app.state, api.time())
+    local sk = assert(summary and summary.items and summary.items[1] and summary.items[1].slot_key,
+        "1-item claim window has slot_key")
+    app.handle_action("lm_claim", sk, "main")
+    h:tick(31)
+    assert(v.loot_panel and v.loot_panel:IsShown(), "1-item Loot decision screen is visible")
+    local loot_scroll = v.loot_panel.parent
+    eq(loot_scroll.height, loot_scroll_h + 2, "decision scroll viewport keeps 1u top/bottom border inset")
+    assert(v.loot_panel.height <= loot_scroll.height, string.format(
+        "1-item decision panel height (%d) exceeds viewport (%d), creating %du empty scroll",
+        v.loot_panel.height, loot_scroll.height, v.loot_panel.height - loot_scroll.height))
+end)
+
+check("Round 3 Astra perf: Unchanged RAID_ROSTER_UPDATE causes zero renders, UI ops, and protected combat calls", function()
+    local ui_ops, renders, raid_scans, protected_violations = 0, 0, 0, 0
+    local counting = false
+    local wrapped = setmetatable({}, {__mode = "k"})
+    local function wrap_fs(fs)
+        if not fs or wrapped[fs] then return fs end
+        wrapped[fs] = true
+        for _, method in ipairs({"SetText", "SetPoint", "Show", "Hide"}) do
+            local orig = fs[method]
+            if type(orig) == "function" then
+                fs[method] = function(...)
+                    if counting then ui_ops = ui_ops + 1 end
+                    return orig(...)
+                end
+            end
+        end
+        return fs
+    end
+    local function wrap_frame(fr)
+        if not fr or wrapped[fr] then return fr end
+        wrapped[fr] = true
+        for _, method in ipairs({"Show", "Hide", "SetPoint", "SetText"}) do
+            local orig = fr[method]
+            if type(orig) == "function" then
+                fr[method] = function(...)
+                    if counting then ui_ops = ui_ops + 1 end
+                    return orig(...)
+                end
+            end
+        end
+        for _, fs in ipairs(fr.fonts or {}) do wrap_fs(fs) end
+        local orig_cfs = fr.CreateFontString
+        if type(orig_cfs) == "function" then
+            fr.CreateFontString = function(...)
+                return wrap_fs(orig_cfs(...))
+            end
+        end
+        return fr
+    end
+
+    local h, api = boot_measured()
+    local app = h.ns.app
+    local orig_guild_roster = api.GetGuildRosterInfo
+    local oak_guild_rank = 1
+    api.GetGuildRosterInfo = function(i)
+        local n, g, r, lvl, c1, c2, c3, c4, on, c5, cl = orig_guild_roster(i)
+        return n, g, i == 1 and oak_guild_rank or r, lvl, c1, c2, c3, c4, on, c5, cl
+    end
+    local orig_raid_info = api.GetRaidRosterInfo
+    api.GetRaidRosterInfo = function(...)
+        if counting then raid_scans = raid_scans + 1 end
+        return orig_raid_info(...)
+    end
+    for _, name in ipairs({"InviteUnit", "SetRaidSubgroup", "SendChatMessage", "ReloadUI"}) do
+        local orig = api[name]
+        api[name] = function(...)
+            if api.mock.in_combat then protected_violations = protected_violations + 1 end
+            if type(orig) == "function" then return orig(...) end
+        end
+    end
+    for _, fr in ipairs(api.frames) do wrap_frame(fr) end
+    local orig_create = api.CreateFrame
+    api.CreateFrame = function(...) return wrap_frame(orig_create(...)) end
+
+    app.state.night_awards = {{slot_key = "c1", winner = "Birch", name = "Band of Accuria", item_id = 42, status = "give_to"}}
+    app.state.delivered_slots = {}
+
+    local function strip_has(label)
+        for _, tb in ipairs(app.view.strip.buttons) do
+            if tb.button:IsShown() and tb.label.text == label then return true end
+        end
+        return false
+    end
+
+    app.open_route("groups")
+    local orig_render = app.view.render
+    app.view.render = function(...)
+        if counting then renders = renders + 1 end
+        return orig_render(...)
+    end
+    assert(strip_has("Bench"), "Bench tab shown on Groups for guild officer")
+    ui_ops, renders, raid_scans = 0, 0, 0
+    counting = true
+    for _ = 1, 20 do h:fire("RAID_ROSTER_UPDATE") end
+    counting = false
+    eq(renders, 0, "20 unchanged RAID_ROSTER_UPDATE events on Groups cause 0 full renders")
+    eq(ui_ops, 0, "20 unchanged RAID_ROSTER_UPDATE events on Groups cause 0 UI operations")
+    eq(raid_scans, 0, "20 unchanged RAID_ROSTER_UPDATE events for guild officer avoid raid roster scans")
+
+    local leader = false
+    api.UnitIsGroupLeader = function() return leader end
+    oak_guild_rank = 2
+    api.mock.roster[1].rank = 0
+    h.ns.ClientAdapter.invalidate_roster(api)
+    h:fire("GUILD_RANKS_UPDATE")
+    app.open_route("groups")
+    assert(not strip_has("Bench"), "Bench hidden for non-officer member on Groups")
+    assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Loot badge hidden for non-officer member")
+
+    ui_ops, renders, raid_scans = 0, 0, 0
+    counting = true
+    for _ = 1, 20 do h:fire("RAID_ROSTER_UPDATE") end
+    counting = false
+    eq(renders, 0, "20 unchanged RAID_ROSTER_UPDATE events for non-officer cause 0 full renders")
+    eq(ui_ops, 0, "20 unchanged RAID_ROSTER_UPDATE events for non-officer cause 0 UI operations")
+    eq(raid_scans, 0, "20 unchanged RAID_ROSTER_UPDATE events use UnitIsGroupLeader without scanning GetRaidRosterInfo")
+
+    leader = true
+    api.mock.roster[1].rank = 2
+    ui_ops, renders, raid_scans = 0, 0, 0
+    counting = true
+    h:fire("RAID_ROSTER_UPDATE")
+    counting = false
+    eq(renders, 1, "standalone RAID_ROSTER_UPDATE raid-lead promotion renders once")
+    assert(ui_ops > 0, "standalone RAID_ROSTER_UPDATE raid-lead promotion updates visible UI")
+    assert(strip_has("Bench"), "Bench appears on standalone RAID_ROSTER_UPDATE promotion")
+    assert(app.view.rail_marks_ui.loot.badge:IsShown(), "Loot badge appears on standalone RAID_ROSTER_UPDATE promotion")
+
+    ui_ops, renders, raid_scans = 0, 0, 0
+    counting = true
+    for _ = 1, 20 do h:fire("RAID_ROSTER_UPDATE") end
+    counting = false
+    eq(renders, 0, "20 unchanged RAID_ROSTER_UPDATE events while promoted raid lead cause 0 full renders")
+    eq(ui_ops, 0, "20 unchanged RAID_ROSTER_UPDATE events while promoted raid lead cause 0 UI operations")
+    eq(raid_scans, 0, "20 unchanged RAID_ROSTER_UPDATE events while promoted raid lead avoid GetRaidRosterInfo scans")
+
+    leader = false
+    api.mock.roster[1].rank = 0
+    ui_ops, renders, raid_scans = 0, 0, 0
+    counting = true
+    h:fire("RAID_ROSTER_UPDATE")
+    counting = false
+    eq(renders, 1, "standalone RAID_ROSTER_UPDATE raid-lead demotion renders once")
+    assert(ui_ops > 0, "standalone RAID_ROSTER_UPDATE raid-lead demotion updates visible UI")
+    assert(not strip_has("Bench"), "Bench disappears on standalone RAID_ROSTER_UPDATE demotion")
+    assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Loot badge disappears on standalone RAID_ROSTER_UPDATE demotion")
+
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    ui_ops, renders, raid_scans, protected_violations = 0, 0, 0, 0
+    counting = true
+    for _ = 1, 20 do h:fire("RAID_ROSTER_UPDATE") end
+    leader = true
+    api.mock.roster[1].rank = 2
+    h:fire("RAID_ROSTER_UPDATE")
+    counting = false
+    eq(protected_violations, 0, "zero protected calls during combat RAID_ROSTER_UPDATE")
+    eq(renders, 0, "zero renders during combat RAID_ROSTER_UPDATE")
+    eq(ui_ops, 0, "zero UI operations during combat RAID_ROSTER_UPDATE")
+    eq(raid_scans, 0, "zero raid roster scans during combat RAID_ROSTER_UPDATE")
+
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    eq(protected_violations, 0, "zero protected violations across combat exit")
+    assert(strip_has("Bench"), "deferred raid-lead promotion applies on PLAYER_REGEN_ENABLED")
+    assert(app.view.rail_marks_ui.loot.badge:IsShown(), "deferred Loot badge applies on PLAYER_REGEN_ENABLED")
+end)
+
+check("Round 4 Astra #1: Queued work order skips unchanged RAID_ROSTER_UPDATE renders and still refreshes on send condition change", function()
+    local ui_ops, renders, protected_violations = 0, 0, 0
+    local counting = false
+    local wrapped = setmetatable({}, {__mode = "k"})
+    local function wrap_fs(fs)
+        if not fs or wrapped[fs] then return fs end
+        wrapped[fs] = true
+        for _, method in ipairs({"SetText", "SetPoint", "Show", "Hide"}) do
+            local orig = fs[method]
+            if type(orig) == "function" then
+                fs[method] = function(...)
+                    if counting then ui_ops = ui_ops + 1 end
+                    return orig(...)
+                end
+            end
+        end
+        return fs
+    end
+    local function wrap_frame(fr)
+        if not fr or wrapped[fr] then return fr end
+        wrapped[fr] = true
+        for _, method in ipairs({"Show", "Hide", "SetPoint", "SetText", "Enable", "Disable"}) do
+            local orig = fr[method]
+            if type(orig) == "function" then
+                fr[method] = function(...)
+                    if counting then ui_ops = ui_ops + 1 end
+                    return orig(...)
+                end
+            end
+        end
+        for _, fs in ipairs(fr.fonts or {}) do wrap_fs(fs) end
+        local orig_cfs = fr.CreateFontString
+        if type(orig_cfs) == "function" then
+            fr.CreateFontString = function(...)
+                return wrap_fs(orig_cfs(...))
+            end
+        end
+        return fr
+    end
+
+    local h, api = boot_measured()
+    local app = h.ns.app
+    for _, name in ipairs({"InviteUnit", "SetRaidSubgroup", "SendChatMessage", "ReloadUI"}) do
+        local orig = api[name]
+        api[name] = function(...)
+            if api.mock.in_combat then protected_violations = protected_violations + 1 end
+            if type(orig) == "function" then return orig(...) end
+        end
+    end
+    for _, fr in ipairs(api.frames) do wrap_frame(fr) end
+    local orig_create = api.CreateFrame
+    api.CreateFrame = function(...) return wrap_frame(orig_create(...)) end
+
+    app.open_route("groups")
+    app.handle_action("open_orders")
+    app.handle_action("orders_queue", {op = "claim", order_id = "wo_" .. string.rep("1", 32)})
+    app.open_route("groups")
+    local orig_render = app.view.render
+    app.view.render = function(...)
+        if counting then renders = renders + 1 end
+        return orig_render(...)
+    end
+
+    eq(app.orders_reload_pending, true, "work order queued with reload pending")
+    local send = assert(app.send_button, "floating send prompt created")
+    assert(send.button:IsShown() and not send.button:IsEnabled(), "send prompt disabled while in raid")
+    assert(send.label.text:find("Leave the raid to send (1 queued)", 1, true), "send prompt shows raid block reason")
+
+    ui_ops, renders = 0, 0
+    counting = true
+    for _ = 1, 5 do h:fire("RAID_ROSTER_UPDATE") end
+    counting = false
+    eq(renders, 0, "5 unchanged out-of-combat RAID_ROSTER_UPDATE events with queued order cause 0 full renders")
+    eq(ui_ops, 0, "5 unchanged out-of-combat RAID_ROSTER_UPDATE events with queued order cause 0 UI ops")
+
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    ui_ops, renders, protected_violations = 0, 0, 0
+    counting = true
+    for _ = 1, 5 do h:fire("RAID_ROSTER_UPDATE") end
+    counting = false
+    eq(renders, 0, "5 unchanged combat RAID_ROSTER_UPDATE events with queued order cause 0 full renders")
+    eq(ui_ops, 0, "5 unchanged combat RAID_ROSTER_UPDATE events with queued order cause 0 UI ops")
+    eq(protected_violations, 0, "0 protected calls during combat RAID_ROSTER_UPDATE with queued order")
+
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    assert(not send.button:IsEnabled(), "send prompt stays disabled while still in raid after combat")
+
+    api.mock.in_raid = false
+    ui_ops, renders = 0, 0
+    counting = true
+    h:fire("RAID_ROSTER_UPDATE")
+    counting = false
+    eq(renders, 1, "leaving raid with queued order refreshes once on RAID_ROSTER_UPDATE")
+    assert(ui_ops > 0, "leaving raid updates floating send prompt UI")
+    assert(send.button:IsEnabled(), "send prompt enables when raid ends")
+    assert(send.label.text:find("Reload and send (1 queued)", 1, true), "send prompt updates label to Reload and send")
+
+    ui_ops, renders = 0, 0
+    counting = true
+    for _ = 1, 5 do h:fire("RAID_ROSTER_UPDATE") end
+    counting = false
+    eq(renders, 0, "5 unchanged ready-to-send RAID_ROSTER_UPDATE events cause 0 full renders")
+    eq(ui_ops, 0, "5 unchanged ready-to-send RAID_ROSTER_UPDATE events cause 0 UI ops")
+
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(not send.button:IsEnabled(), "entering combat disables send prompt")
+    assert(send.label.text:find("Wait for combat to end (1 queued)", 1, true), "entering combat updates send prompt label")
+
+    ui_ops, renders, protected_violations = 0, 0, 0
+    counting = true
+    for _ = 1, 5 do h:fire("RAID_ROSTER_UPDATE") end
+    counting = false
+    eq(renders, 0, "5 combat RAID_ROSTER_UPDATE events out of raid cause 0 full renders")
+    eq(ui_ops, 0, "5 combat RAID_ROSTER_UPDATE events out of raid cause 0 UI ops")
+    eq(protected_violations, 0, "0 protected calls during combat RAID_ROSTER_UPDATE out of raid")
+
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    assert(send.button:IsEnabled(), "leaving combat re-enables send prompt")
+    assert(send.label.text:find("Reload and send (1 queued)", 1, true), "leaving combat restores Reload and send label")
+end)
+
+check("Round 4 Astra #2: Cross-realm same-name raid leader does not grant local player officer tabs when UnitIsGroupLeader is restricted", function()
+    local h, api, ops = boot_measured(function(a)
+        a.GetNormalizedRealmName = function() return "HomeRealm" end
+        a.GetRealmName = function() return "Home Realm" end
+    end)
+    local Client = h.ns.ClientAdapter
+    local app = h.ns.app
+    local orig_guild_roster = api.GetGuildRosterInfo
+    api.GetGuildRosterInfo = function(i)
+        local n, g, r, lvl, c1, c2, c3, c4, on, c5, cl = orig_guild_roster(i)
+        return n, g, i == 1 and 2 or r, lvl, c1, c2, c3, c4, on, c5, cl
+    end
+    app.state.night_awards = {{slot_key = "c1", winner = "Birch", name = "Band of Accuria", item_id = 42, status = "give_to"}}
+    app.state.delivered_slots = {}
+
+    local function strip_has(label)
+        for _, tb in ipairs(app.view.strip.buttons) do
+            if tb.button:IsShown() and tb.label.text == label then return true end
+        end
+        return false
+    end
+
+    api.UnitIsGroupLeader = nil
+    api.mock.roster = {
+        {name = "Oak-OtherRealm", class = "WARRIOR", rank = 2, online = true, zone = "Cave"},
+        {name = "Oak", class = "WARLOCK", rank = 0, online = true, zone = "Cave"},
+    }
+    Client.invalidate_roster(api)
+    h:fire("GUILD_RANKS_UPDATE")
+    h:fire("RAID_ROSTER_UPDATE")
+
+    eq(Client.is_raid_leader(api), false, "cross-realm same-name rank 2 does not match local player when UnitIsGroupLeader is nil")
+    eq(ops:is_officer(), false, "Ops:is_officer stays false when only cross-realm same-name player is raid leader")
+    assert(ops:roster(), "Ops:roster succeeds with cross-realm same-name raid leader")
+    eq(ops.officer, false, "Ops:roster keeps officer false when only cross-realm same-name player is raid leader")
+    eq(Client.can_view_groups(api, true), false, "can_view_groups stays false for local rank 0 when cross-realm namesake is rank 2")
+
+    app.open_route("groups")
+    assert(not strip_has("Bench"), "Bench officer tab hidden when cross-realm namesake is raid leader")
+    assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Loot officer badge hidden when cross-realm namesake is raid leader")
+    app.open_route("loot")
+    assert(not strip_has("Closeout"), "Closeout officer tab hidden when cross-realm namesake is raid leader")
+
+    api.issecretvalue = function(v) return v == "secret_leader" end
+    api.UnitIsGroupLeader = function() return "secret_leader" end
+    h:fire("RAID_ROSTER_UPDATE")
+    eq(Client.is_raid_leader(api), false, "cross-realm same-name rank 2 does not match when UnitIsGroupLeader is restricted")
+    eq(ops:is_officer(), false, "Ops:is_officer stays false when UnitIsGroupLeader is restricted")
+    app.open_route("groups")
+    assert(not strip_has("Bench"), "Bench officer tab stays hidden when UnitIsGroupLeader is restricted")
+
+    api.mock.roster = {
+        {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, zone = "Cave"},
+        {name = "Oak", class = "WARLOCK", rank = 2, online = true, zone = "Cave"},
+    }
+    Client.invalidate_roster(api)
+    h:fire("RAID_ROSTER_UPDATE")
+    eq(Client.is_raid_leader(api), true, "bare local player name at rank 2 matches even after cross-realm namesake at rank 0")
+    eq(ops:is_officer(), true, "Ops:is_officer returns true when bare local player is rank 2")
+    assert(strip_has("Bench"), "Bench officer tab appears when local player is raid leader")
+
+    api.mock.roster = {
+        {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, zone = "Cave"},
+        {name = "Oak-HomeRealm", class = "WARLOCK", rank = 2, online = true, zone = "Cave"},
+    }
+    Client.invalidate_roster(api)
+    h:fire("RAID_ROSTER_UPDATE")
+    eq(Client.is_raid_leader(api), true, "local player name with matching HomeRealm suffix at rank 2 returns true")
+    eq(ops:is_officer(), true, "Ops:is_officer returns true for local player with HomeRealm suffix at rank 2")
+
+    api.GetNormalizedRealmName = nil
+    api.GetRealmName = function() return "Home Realm" end
+    eq(Client.is_raid_leader(api), true, "normalized GetRealmName fallback matches Oak-HomeRealm")
+    api.mock.roster = {
+        {name = "Oak-OtherRealm", class = "WARRIOR", rank = 2, online = true, zone = "Cave"},
+        {name = "Oak", class = "WARLOCK", rank = 0, online = true, zone = "Cave"},
+    }
+    eq(Client.is_raid_leader(api), false, "normalized GetRealmName fallback still rejects Oak-OtherRealm")
+end)
+
+check("Part A Astra: cross-realm same-name ML or RL never sets self_is_lm", function()
+    local h, api = boot_measured(function(a)
+        a.GetNormalizedRealmName = function() return "HomeRealm" end
+        a.GetRealmName = function() return "Home Realm" end
+    end)
+    local Client = h.ns.ClientAdapter
+
+    local function read_info(roster, leader_fn, loot_method)
+        api.UnitIsGroupLeader = leader_fn
+        api.mock.loot_method = loot_method or "master"
+        api.mock.master_raid_id = nil
+        api.mock.roster = roster
+        Client.invalidate_roster(api)
+        local ok, _, info = Client.read_roster(api)
+        assert(ok and info, "read_roster succeeds")
+        return info
+    end
+
+    api.issecretvalue = function(v) return v == "secret_leader" end
+    for _, mode in ipairs({"nil", "secret"}) do
+        local leader_fn = mode == "secret" and function() return "secret_leader" end or nil
+        -- Cross-realm ML in both roster orders.
+        local info1 = read_info({
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, is_ml = true, zone = "Cave"},
+            {name = "Oak", class = "WARLOCK", rank = 0, online = true, is_ml = false, zone = "Cave"},
+        }, leader_fn, "master")
+        eq(info1.self_is_lm, false, "cross-realm ML first must not set self_is_lm")
+
+        local info2 = read_info({
+            {name = "Oak", class = "WARLOCK", rank = 0, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, is_ml = true, zone = "Cave"},
+        }, leader_fn, "master")
+        eq(info2.self_is_lm, false, "cross-realm ML second must not set self_is_lm")
+
+        -- Cross-realm RL fallback (no ML) in both roster orders.
+        local info3 = read_info({
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 2, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak", class = "WARLOCK", rank = 0, online = true, is_ml = false, zone = "Cave"},
+        }, leader_fn, "group")
+        eq(info3.self_is_lm, false, "cross-realm RL first must not set self_is_lm")
+
+        local info4 = read_info({
+            {name = "Oak", class = "WARLOCK", rank = 0, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 2, online = true, is_ml = false, zone = "Cave"},
+        }, leader_fn, "group")
+        eq(info4.self_is_lm, false, "cross-realm RL second must not set self_is_lm")
+
+        -- Local player bare name and HomeRealm suffix set self_is_lm true for both ML and RL fallback.
+        local info5 = read_info({
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak", class = "WARLOCK", rank = 0, online = true, is_ml = true, zone = "Cave"},
+        }, leader_fn, "master")
+        eq(info5.self_is_lm, true, "bare local ML sets self_is_lm")
+
+        local info6 = read_info({
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak-HomeRealm", class = "WARLOCK", rank = 0, online = true, is_ml = true, zone = "Cave"},
+        }, leader_fn, "master")
+        eq(info6.self_is_lm, true, "HomeRealm local ML sets self_is_lm")
+
+        local info7 = read_info({
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak-HomeRealm", class = "WARLOCK", rank = 2, online = true, is_ml = false, zone = "Cave"},
+        }, leader_fn, "group")
+        eq(info7.self_is_lm, true, "HomeRealm local RL fallback sets self_is_lm")
+    end
+end)
+
+check("Astra R1 #1: cross-realm same-name ML or RL never grants deciding role or loot_master mode on GROUP_ROSTER_UPDATE + LOOT_OPENED", function()
+    local function run_case(roster, loot_method, leader_fn, want_deciding, label)
+        local h, api = boot_measured(function(a)
+            a.GetNormalizedRealmName = function() return "HomeRealm" end
+            a.GetRealmName = function() return "Home Realm" end
+            a.UnitIsGroupLeader = leader_fn
+            a.issecretvalue = function(v) return v == "secret_leader" end
+            a.mock.in_raid = true
+            a.mock.loot_method = loot_method
+            a.mock.master_raid_id = nil
+            a.mock.roster = roster
+        end)
+        local app = h.ns.app
+        h.ns.ClientAdapter.invalidate_roster(api)
+        h:fire("GROUP_ROSTER_UPDATE")
+        if want_deciding then
+            eq(app.state.role, "deciding", label .. " GROUP_ROSTER_UPDATE role")
+            eq(app.state.mode, "loot_master", label .. " GROUP_ROSTER_UPDATE mode")
+        else
+            assert(app.state.role ~= "deciding", label .. " GROUP_ROSTER_UPDATE must not set role=deciding")
+            assert(app.state.mode ~= "loot_master", label .. " GROUP_ROSTER_UPDATE must not set mode=loot_master")
+        end
+        api.mock.loot = {{
+            slot = 1, item_id = 42, name = "Band of Accuria",
+            link = "|cffa335ee|Hitem:42::::::::60:::::::|h[Band of Accuria]|h|r",
+            quality = 4, icon = 133345, guid = "Creature-0-1:1",
+        }}
+        h:fire("LOOT_OPENED")
+        if want_deciding then
+            eq(app.state.role, "deciding", label .. " LOOT_OPENED role")
+            eq(app.state.mode, "loot_master", label .. " LOOT_OPENED mode")
+            assert(app.state.claim_window ~= nil, label .. " local LM opens claim window")
+        else
+            assert(app.state.role ~= "deciding", label .. " LOOT_OPENED must not set role=deciding")
+            assert(app.state.mode ~= "loot_master", label .. " LOOT_OPENED must not set mode=loot_master")
+            eq(app.state.claim_window, nil, label .. " cross-realm ML/RL must not open claim window")
+        end
+    end
+
+    for _, mode in ipairs({"nil", "secret"}) do
+        local leader_fn = mode == "secret" and function() return "secret_leader" end or nil
+        run_case({
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, is_ml = true, zone = "Cave"},
+            {name = "Oak", class = "WARLOCK", rank = 0, online = true, is_ml = false, zone = "Cave"},
+        }, "master", leader_fn, false, "remote ML first (" .. mode .. ")")
+        run_case({
+            {name = "Oak", class = "WARLOCK", rank = 0, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, is_ml = true, zone = "Cave"},
+        }, "master", leader_fn, false, "remote ML second (" .. mode .. ")")
+        run_case({
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 2, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak", class = "WARLOCK", rank = 0, online = true, is_ml = false, zone = "Cave"},
+        }, "group", leader_fn, false, "remote RL first (" .. mode .. ")")
+        run_case({
+            {name = "Oak", class = "WARLOCK", rank = 0, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 2, online = true, is_ml = false, zone = "Cave"},
+        }, "group", leader_fn, false, "remote RL second (" .. mode .. ")")
+        run_case({
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak-HomeRealm", class = "WARLOCK", rank = 0, online = true, is_ml = true, zone = "Cave"},
+        }, "master", leader_fn, true, "local HomeRealm ML (" .. mode .. ")")
+        run_case({
+            {name = "Oak-OtherRealm", class = "WARRIOR", rank = 0, online = true, is_ml = false, zone = "Cave"},
+            {name = "Oak-HomeRealm", class = "WARLOCK", rank = 2, online = true, is_ml = false, zone = "Cave"},
+        }, "group", leader_fn, true, "local HomeRealm RL (" .. mode .. ")")
+    end
+end)
+
+check("Opus #1: /qm news opens in DIALOG strata raised above the open hub while loot claims still block it", function()
+    local h, api = boot_measured()
+    local app = h.ns.app
+    app.handle_action("open_loot")
+    local hub = assert(app.view and app.view.frame, "hub frame open")
+    assert(hub:IsShown(), "hub is visible")
+
+    api.front = nil
+    app.command("news")
+    local news = assert(app.news_popup, "news popup created")
+    assert(news:is_shown(), "news popup opens on /qm news")
+    eq(news.frame:GetFrameStrata(), "DIALOG", "news popup uses DIALOG strata like hub")
+    assert(news.frame:GetFrameLevel() > hub:GetFrameLevel() + 12,
+        string.format("news popup level (%d) must sit above hub header level (%d)",
+            news.frame:GetFrameLevel(), hub:GetFrameLevel() + 12))
+    eq(api.front, news.frame, "news popup calls Raise() above hub")
+
+    -- Open loot claims still block /qm news.
+    app.loot_open = true
+    app.command("news")
+    assert(not news:is_shown(), "open loot claims still hide/block /qm news")
+end)
+
+check("Opus #2: Bank pager pins search/header, counts only data rows, and advances by full page", function()
+    local h, api, s = boot_measured()
+    local reagents = {}
+    for i = 1, 50 do
+        reagents[i] = {item_id = 5000 + i, count = i}
+    end
+    api.GetItemInfo = function(id)
+        local n = string.format("Reagent %02d", (tonumber(id) or 5000) - 5000)
+        return n, "|Hitem:" .. tostring(id) .. "|h[" .. n .. "]|h", 1, 60, 60, "Trade Goods", "", 1, "", 134400
+    end
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Banker", reagents = reagents}}}
+    open_folded(h, "Bank")
+
+    assert(s.desk.slots[1].search and s.desk.slots[1].search:IsShown(), "Bank page 1 shows search box in slot 1")
+    eq(s.desk.slots[2].row.meta.kind, "section", "Bank page 1 shows column header in slot 2")
+    eq(s.desk.status.text, "1 to 15 of 50", "Bank total excludes search and header rows")
+    assert(not s.desk.prev_btn.button:IsEnabled(), "prev disabled on page 1")
+    assert(s.desk.next_btn.button:IsEnabled(), "next enabled on page 1")
+
+    -- Advance one page: full page of 15 data rows, search and header stay pinned.
+    s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
+    eq(s.desk.status.text, "16 to 30 of 50", "next advances by one full page of data rows")
+    assert(s.desk.slots[1].search and s.desk.slots[1].search:IsShown(), "search box stays visible on page 2")
+    eq(s.desk.slots[2].row.meta.kind, "section", "column header stays visible on page 2")
+    eq(s.desk.slots[3].row.title, "Reagent 16", "page 2 starts at item 16")
+
+    -- Advance to last page and step cleanly back.
+    s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
+    eq(s.desk.status.text, "31 to 45 of 50", "page 3 shows 31 to 45 of 50")
+    s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
+    eq(s.desk.status.text, "46 to 50 of 50", "page 4 shows final 5 items")
+    assert(not s.desk.next_btn.button:IsEnabled(), "next disabled on last page")
+    s.desk.prev_btn.button.scripts.OnClick(s.desk.prev_btn.button)
+    eq(s.desk.status.text, "31 to 45 of 50", "prev from short last page returns to full page 3")
+end)
+
+check("Astra R1 #2: shrinking Bank stock clamps offset to a valid page start and shows all available items", function()
+    local h, api, s = boot_measured()
+    local function make_reagents(n)
+        local list = {}
+        for i = 1, n do list[i] = {item_id = 5000 + i, count = i} end
+        return list
+    end
+    api.GetItemInfo = function(id)
+        local n = string.format("Reagent %02d", (tonumber(id) or 5000) - 5000)
+        return n, "|Hitem:" .. tostring(id) .. "|h[" .. n .. "]|h", 1, 60, 60, "Trade Goods", "", 1, "", 134400
+    end
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Banker", reagents = make_reagents(50)}}}
+    open_folded(h, "Bank")
+    -- Advance to page 4 (46 to 50 of 50).
+    for _ = 1, 3 do s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button) end
+    eq(s.desk.status.text, "46 to 50 of 50", "reached page 4 with 50 items")
+
+    -- Shrink stock to 10 items and refresh: must clamp to page 1 start (offset 0) and display all 10 items (1 to 10 of 10).
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Banker", reagents = make_reagents(10)}}}
+    s.desk.render()
+    eq(s.desk.offset, 0, "shrinking 50 -> 10 clamps offset to 0")
+    eq(s.desk.shown_data, 10, "shrinking 50 -> 10 displays all 10 items")
+    eq(s.desk.slots[3].row.title, "Reagent 01", "first displayed item is Reagent 01")
+    eq(s.desk.slots[12].row.title, "Reagent 10", "tenth displayed item is Reagent 10")
+    assert(not s.desk.prev_btn.button:IsShown() and not s.desk.next_btn.button:IsShown(), "pager hides on single page of 10")
+    eq(s.desk.status.text, "", "status does not show stale 10 to 10 of 10 range")
+
+    -- Shrink from page 4 (50 items) to 20 items: must clamp to page 2 start (offset 15) and show 16 to 20 of 20.
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Banker", reagents = make_reagents(50)}}}
+    open_folded(h, "Bank")
+    for _ = 1, 3 do s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button) end
+    eq(s.desk.status.text, "46 to 50 of 50", "re-reached page 4 with 50 items")
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Banker", reagents = make_reagents(20)}}}
+    s.desk.render()
+    eq(s.desk.offset, 15, "shrinking 50 -> 20 clamps offset to page 2 start (15)")
+    eq(s.desk.shown_data, 5, "shrinking 50 -> 20 displays all 5 items on page 2")
+    eq(s.desk.status.text, "16 to 20 of 20", "shrinking 50 -> 20 shows 16 to 20 of 20")
+    eq(s.desk.slots[3].row.title, "Reagent 16", "page 2 starts at Reagent 16")
+end)
+
+check("Opus #3: Recap pull list rows clear the scrollbar track on the right", function()
+    local h, api = boot_measured()
+    local app = h.ns.app
+    local pulls = {}
+    for i = 1, 20 do
+        pulls[i] = {id = i, number = i, boss = "Sulfuron Harbinger", clock = "20:00", date = "2026-12-29",
+            date_label = "Tue Dec 29", result = "wipe", duration = 90, boss_pct = 25, deaths = {}, bres = {}}
+    end
+    api.TigerQuartermasterDB.ui.recap = {pulls = pulls, next = 21}
+    app.handle_action("open_recap")
+    app.raid_tools:render_recap()
+    local panel = app.view.recap_panel
+    local list_frame
+    for _, f in ipairs(api.frames) do
+        if f.parent == panel and f.kind == "Frame" and f.width == 156 then list_frame = f; break end
+    end
+    assert(list_frame, "Recap pull list frame found")
+    local track
+    for _, c in ipairs(list_frame.children or {}) do
+        if c.kind == "Frame" and c.width == 4 and c.point and c.point[1] == "TOPRIGHT" then track = c; break end
+    end
+    assert(track and track:IsShown(), "Recap scrollbar track shown for 20 pulls")
+    local track_left = list_frame.width + (track.point[4] or 0) - track.width
+    local checked = 0
+    for _, c in ipairs(list_frame.children or {}) do
+        if c.kind == "Button" and c.height == 40 and c:IsShown() then
+            checked = checked + 1
+            local row_right = (c.point[4] or 0) + c.width
+            assert(row_right < track_left,
+                string.format("Recap row right (%d) must stay left of scrollbar (%d)", row_right, track_left))
+            for _, fs in ipairs(c.fonts or {}) do
+                assert((fs.point[4] or 0) + (fs.w or 0) <= c.width,
+                    string.format("Recap row text (%d + %d) fits inside row width (%d)", fs.point[4] or 0, fs.w or 0, c.width))
+            end
+        end
+    end
+    assert(checked >= 5, "checked visible Recap pull rows")
+end)
+
+check("Opus #4: Autopsy empty state says No wipe report yet even when Recap has pulls", function()
+    local h, api, s = boot_measured()
+    api.TigerQuartermasterDB.ui.recap = {pulls = {{id = 1, number = 1, boss = "Lucifron", clock = "20:00", result = "wipe", duration = 60, log_on = false, deaths = {}, bres = {}}}, next = 2}
+    api.TigerQuartermasterRecapData = nil
+    open_folded(h, "Autopsy")
+    assert(s.desk.empty_card.frame:IsShown(), "Autopsy shows empty state when no synced wipe report exists")
+    eq(s.desk.empty_card.title.text, "No wipe report yet", "Autopsy empty title explains missing wipe report")
+    assert(s.desk.empty_card.body.text:lower():find("guild data update", 1, true), "Autopsy empty body mentions guild data update")
+    assert(not s.desk.empty_card.body.text:lower():find("companion", 1, true), "Autopsy empty body avoids companion jargon")
+end)
+
+check("Opus #5 & #8: Events list keeps full start time without truncation and stale Reload has clean clearance and alignment", function()
+    local now = 1798588800
+    local start_ts = now + 7200
+    local h, api = boot_measured(function(a)
+        a.mock.now = now
+        a.time = function() return now end
+        a.date = function(fmt, ts) return os.date("!" .. fmt, ts) end
+        a.TigerQuartermasterCalendar = {
+            schema = 1,
+            seq = now * 1000,
+            generated_at = now - 3600,
+            revision = "k1-0000000000000000000000000000000000000000000000000000000000000001",
+            covers_from = "2026-12-01",
+            covers_to = "2027-01-31",
+            viewer = {can_create = {"raid"}, can_manage = true},
+            events = {
+                {
+                    id = "1111111111111111", kind = "raid", title = "Molten Core Optional", optional = true,
+                    status = "published", starts_at = start_ts, ends_at = start_ts + 7200,
+                    signup_closes_at = start_ts - 1800,
+                    day = "2026-12-30", local_date = "2026-12-30", local_time = "21:00",
+                    time_zone = "America/Chicago", capacity = 40, version = 1,
+                    mine = {status = "waiting", option = "dps"},
+                    options = {{id = "dps", label = "DPS", allowed = true, confirmed_count = 10, waiting_count = 1, capacity = 25, confirmed = {}, waiting = {"Oak"}}},
+                },
+                {
+                    id = "2222222222222222", kind = "general", title = "Guild Meeting", optional = false,
+                    status = "published", starts_at = start_ts + 86400, ends_at = start_ts + 90000,
+                    signup_closes_at = start_ts + 84600,
+                    day = "2026-12-31", local_date = "2026-12-31", local_time = "21:00",
+                    time_zone = "America/Chicago", capacity = 40, version = 1,
+                    mine = {status = "confirmed", option = "going"},
+                    options = {{id = "going", label = "Going", allowed = true, confirmed_count = 12, waiting_count = 0, capacity = 40, confirmed = {"Oak"}, waiting = {}}},
+                },
+            },
+        }
+    end)
+    local app = h.ns.app
+    local UI = h.ns.UI
+    app.open_route("calendar", "list")
+    local cp = assert(app.view and app.view.calendar_panel, "calendar panel built")
+    local row1 = cp.rows[1]
+    assert(row1.button:IsShown(), "first calendar row shown")
+    assert(not row1.kind.text:find("(optional)", 1, true), "narrow list row omits (optional)")
+    assert(row1.meta.text:find(":%d%d"), "list row includes full clock time: " .. tostring(row1.meta.text))
+    assert(not row1.meta.text:find("%.%.%."), "list row start time never ellipsizes")
+    local kind_w = row1.kind:GetUnboundedStringWidth() * 1.07
+    local meta_w = row1.meta:GetUnboundedStringWidth() * 1.07
+    local ans_w = row1.answer:GetUnboundedStringWidth() * 1.07
+    assert(8 + kind_w + 6 + meta_w + 4 + ans_w + 8 <= row1.button.width,
+        string.format("Events row line 2 fits at 1.07x: %.1f > %d (%s / %s / %s)",
+            8 + kind_w + 6 + meta_w + 4 + ans_w + 8, row1.button.width, row1.kind.text, row1.meta.text, row1.answer.text))
+    assert(cp.meta.text:find("Optional run: free roll, no attendance.", 1, true), "detail view keeps optional note")
+
+    -- Opus #8: stale Reload button clearance >= 10u from hub bottom and freshness centered on button.
+    assert(cp.reload.button:IsShown(), "stale calendar shows Reload button")
+    local reload_top_in_panel = -(cp.reload.button.point[5] or 0)
+    local reload_bot_in_hub = UI.PAGE.TOP + reload_top_in_panel + cp.reload.button.height
+    local bottom_clearance = UI.BASE_HEIGHT - reload_bot_in_hub
+    assert(bottom_clearance >= 10, "Events Reload button bottom clearance >= 10u, got " .. tostring(bottom_clearance))
+    local list_bottom_in_panel = -(cp.list.point[5] or 0) + cp.list.height
+    eq(list_bottom_in_panel, UI.PAGE.BOX_END - 8, "Events list ends 8u higher when Reload button shows")
+    local detail_bottom_in_panel = -(cp.detail.point[5] or 0) + cp.detail.height
+    eq(detail_bottom_in_panel, UI.PAGE.BOX_END - 8, "Events detail ends 8u higher when Reload button shows")
+    assert(cp.fresh.point and cp.fresh.point[1] == "RIGHT" and cp.fresh.point[3] == "LEFT",
+        "freshness text anchors vertically centered (RIGHT->LEFT) beside reload row")
+    eq(cp.fresh.point[5] or 0, 0, "freshness vertical center offset <= 1u from button center")
+end)
+
+check("Opus #6: Settings borders keep positive thickness >= 1u with pixel-grid snap and stay inside ScrollFrame clip bounds at 1.3x scale", function()
+    local orig_phys = _G.GetPhysicalScreenSize
+    _G.GetPhysicalScreenSize = function() return 2560, 1440 end
+    local ok, err = pcall(function()
+        local h, api = boot_measured(function(a)
+            local orig_cf = a.CreateFrame
+            a.CreateFrame = function(...)
+                local fr = orig_cf(...)
+                fr.GetEffectiveScale = function() return 1.3 end
+                local orig_ct = fr.CreateTexture
+                if orig_ct then
+                    fr.CreateTexture = function(self, ...)
+                        local t = orig_ct(self, ...)
+                        function t:SetSnapToPixelGrid(v) self.snap_grid = v end
+                        function t:SetTexelSnappingBias(v) self.snap_bias = v end
+                        return t
+                    end
+                end
+                return fr
+            end
+        end)
+        local app = h.ns.app
+        app.open_route("loot")
+        app.handle_action("open_settings")
+        local sp = assert(app.view and app.view.settings and app.view.settings.panel, "settings panel built")
+        local scroll
+        for _, c in ipairs(sp.children or {}) do
+            if c.kind == "ScrollFrame" then scroll = c; break end
+        end
+        assert(scroll and scroll.children and scroll.children[1], "Settings ScrollFrame exists")
+        local content = scroll.children[1]
+        local scroll_left = scroll.point[4] or 0
+        local br = scroll.points and scroll.points.BOTTOMRIGHT
+        assert(br, "Settings ScrollFrame has BOTTOMRIGHT point")
+        local clip_right_in_panel = h.ns.UI.PAGE.W + 16 + (br[4] or 0)
+
+        local function check_four_edges(frame, label)
+            local edges = {}
+            for _, t in ipairs(frame.textures or {}) do
+                if t.layer == "BORDER" and t.point then
+                    local thick = t.w or t.h or 0
+                    assert(thick >= 1, label .. " border thickness >= 1u at 1.3x/1440p, got " .. tostring(thick))
+                    eq(t.snap_grid, true, label .. " edge calls SetSnapToPixelGrid(true)")
+                    eq(t.snap_bias, 0, label .. " edge calls SetTexelSnappingBias(0)")
+                    edges[#edges + 1] = t
+                end
+            end
+            assert(#edges >= 4, label .. " has all 4 border edges, got " .. #edges)
+        end
+
+        local function find_by_label(root, text)
+            local found
+            local function walk(f)
+                if found then return end
+                for _, fs in ipairs(f.fonts or {}) do
+                    if fs.text == text then found = f; return end
+                end
+                for _, c in ipairs(f.children or {}) do walk(c) end
+            end
+            walk(root)
+            return found
+        end
+
+        local move_btn = assert(find_by_label(sp, "Move frames"), "Move frames button found in Settings")
+        check_four_edges(move_btn, "Move frames")
+
+        -- Right-side card ("Window") sits strictly inside scroll clip right bound.
+        local window_card = assert(find_by_label(sp, "Window"), "Window card found")
+        check_four_edges(window_card, "Window card")
+        local page_main = content.children[1]
+        local page_dx = (page_main and page_main.point and page_main.point[4]) or 0
+        local card_left_in_scroll = page_dx + (window_card.point[4] or 0)
+        local card_right_in_panel = scroll_left + card_left_in_scroll + window_card.width
+        assert(card_left_in_scroll >= 1, "left/top cards inset from scroll clip left edge")
+        assert(card_right_in_panel <= clip_right_in_panel - 1,
+            string.format("Window card right (%d) sits strictly inside scroll clip right (%d)", card_right_in_panel, clip_right_in_panel))
+
+        -- Raid Tools tab: check Text size well borders and right-side Strategy window card.
+        app.handle_action("settings_tab", "raid")
+        local strat_card = assert(find_by_label(sp, "Strategy window"), "Strategy window card found")
+        check_four_edges(strat_card, "Strategy window card")
+        local text_well
+        for _, f in ipairs(api.frames) do
+            if f.kind == "Frame" and f.width == 96 and f.height == 24 and f.point and f.point[4] == 436 then
+                text_well = f
+            end
+        end
+        assert(text_well, "Text size stepper well found")
+        check_four_edges(text_well, "Text size well")
+    end)
+    _G.GetPhysicalScreenSize = orig_phys
+    if not ok then error(err, 0) end
+end)
+
+check("Opus #7: Page settings gear icon has no stray orange hover_line", function()
+    local h, api = boot_measured()
+    local app = h.ns.app
+    app.handle_action("open_recap")
+    local mf = app.view.frame
+    local cfg_btn
+    for _, f in ipairs(api.frames) do
+        if f.parent == mf and f.kind == "Button" and f.qmDestination == "Page settings" then
+            cfg_btn = f; break
+        end
+    end
+    assert(cfg_btn and cfg_btn:IsShown(), "Page settings gear button shown")
+    if cfg_btn.scripts.OnEnter then cfg_btn.scripts.OnEnter(cfg_btn) end
+    for _, t in ipairs(cfg_btn.textures or {}) do
+        if t.layer == "HIGHLIGHT" and t.visible and t.color and (t.color[4] or 1) > 0 then
+            error("Page settings gear icon must not have any visible HIGHLIGHT texture (orange dot)", 0)
+        end
+    end
+end)
+
+check("Opus #9: Crafter profession button does not truncate Leatherworking 300 at 16 characters", function()
+    local h, api = boot_measured()
+    local app = h.ns.app
+    local now = api.time()
+    app.open_route("crafts")
+    local crafts = assert(app.crafts, "crafts session initialized")
+    crafts.own.scans[crafts.key] = {
+        leatherworking = {
+            rank = {character = "Oak", skill = 300, max_skill = 300, scanned_at = now - 60},
+            book = {character = "Oak", scanned_at = now - 60, recipes = {{recipe_name = "Devilsaur Gauntlets", recipe_id = 19084}}},
+        },
+    }
+    app.open_route("crafts", "crafters")
+    local cp = assert(app.view.crafts_panel, "crafts panel built")
+    local found = false
+    for _, pill in ipairs(cp.crafter_prof_pills or {}) do
+        if pill.button:IsShown() and pill.code == "leatherworking" then
+            found = true
+            eq(pill.label.text, "Leatherworking 300", "Leatherworking 300 not truncated at 16 chars")
+        end
+    end
+    assert(found, "Leatherworking profession pill rendered")
+end)
+
+check("Opus Polish C1-C10: header icons, Professions alignment, Groups title, tab hover, button weights, empty top, Market ?, Closeout copy, Guide URL, History Boss column", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local T = UI.kit.tokens
+
+    -- C1: Page settings gear and hub close X center vertically in the 40u header (y = -8, center = 20).
+    app.open_route("recap")
+    local mf = app.view.frame
+    local cfg_btn, close_btn
+    for _, f in ipairs(api.frames) do
+        if f.parent == mf and f.kind == "Button" then
+            if f.qmDestination == "Page settings" then cfg_btn = f
+            elseif f.width == 24 and f.height == 24 and f.point and f.point[1] == "TOPRIGHT" then close_btn = f end
+        end
+    end
+    assert(cfg_btn and close_btn, "header gear and close buttons exist")
+    eq(cfg_btn.point[5], -UI.PAGE.HEAD_ACTION_Y, "gear icon centered in 40u header at y = -8")
+    eq(close_btn.point[5], -UI.PAGE.HEAD_ACTION_Y, "close X centered in 40u header at y = -8")
+
+    -- C2: Professions Online aligns with search box (y = HEAD_ACTION_OFF = 4, hub y = 8..32) and Clear height is 24.
+    app.handle_action("open_crafts")
+    local cp = app.view.crafts_panel
+    eq(cp.clear.button.height, 24, "Professions Clear button height matches 24u dropdowns")
+    eq(cp.online_btn.button.point[5], UI.PAGE.HEAD_ACTION_OFF, "Professions Online toggle aligns with search box at y = 4")
+
+    -- C3: Groups outside a raid (only Bench tab) displays Groups as header title.
+    app.set_module("groups", false)
+    app.open_route("groups")
+    local header_fs
+    for _, fs in ipairs(mf.fonts or {}) do
+        if fs.point and fs.point[4] == UI.PAGE.X and fs.point[5] == -20 then header_fs = fs; break end
+    end
+    assert(header_fs, "hub header_section found")
+    eq(header_fs.text, "Groups", "Groups route outside raid shows Groups title instead of Bench")
+    app.set_module("groups", true)
+
+    -- C4: Selected view tab hides grey hover underline so it never covers orange brand underline.
+    local tab = UI.make_view_tab(api, mf, "Pulls", function() end)
+    UI.kit.style_choice_button(tab, "segment", true)
+    assert(tab.hover_under, "view tab stores hover_under")
+    assert(not tab.hover_under:IsShown(), "selected view tab hides grey hover underline")
+    UI.kit.style_choice_button(tab, "segment", false)
+    assert(tab.hover_under:IsShown(), "unselected view tab shows grey hover underline")
+
+    -- C5: Action buttons (My gear, Auto-log, Log out · Copy) keep bold action weight (>= 600).
+    app.open_route("overview", "me")
+    local my_gear_btn
+    for _, card in ipairs(app.raid_tools.overview.pool.cards or {}) do
+        for _, b in ipairs(card.buttons or {}) do
+            if b.button:IsShown() and b.label.text == "My gear" then my_gear_btn = b end
+        end
+    end
+    assert(my_gear_btn, "Overview My gear button visible")
+    assert((my_gear_btn.label.weight or 0) >= T.type.action.weight,
+        "My gear uses bold action weight, got " .. tostring(my_gear_btn.label.weight))
+    api.TigerQuartermasterDB.ui.recap = {pulls = {{id = 1, number = 1, boss = "Lucifron", clock = "20:00", result = "wipe", duration = 60, log_on = false, deaths = {}, bres = {}}}, next = 2}
+    app.live_state.db.ui = app.live_state.db.ui or {}
+    app.live_state.db.ui.auto_combat_log = false
+    app.open_route("recap")
+    app.raid_tools:render_recap()
+    local auto_log_btn
+    for _, f in ipairs(api.frames) do
+        if f.kind == "Button" and f:IsVisible() and f.fonts[1] and f.fonts[1].text == "Auto-log" then
+            auto_log_btn = f; break
+        end
+    end
+    assert(auto_log_btn, "Recap Auto-log button visible")
+    assert((auto_log_btn.fonts[1].weight or 0) >= T.type.action.weight,
+        "Auto-log uses bold action weight, got " .. tostring(auto_log_btn.fonts[1].weight))
+    open_folded(h, "Closeout")
+    local logout_btn
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.btn1.button:IsShown() and sl.btn1.label.text:find("Log out", 1, true) then
+            logout_btn = sl.btn1; break
+        end
+    end
+    assert(logout_btn, "Closeout Log out · Copy button visible")
+    assert((logout_btn.label.weight or 0) >= T.type.action.weight,
+        "Log out · Copy uses bold action weight, got " .. tostring(logout_btn.label.weight))
+
+    -- C6: Empty state card has no extra 24u top offset.
+    eq(s.desk.empty_card.frame.point[5], 0, "empty state card sits at top y = 0")
+
+    -- C7: Market Best price shows - (not Buy) when neither Buy nor Craft has a price.
+    api.TigerQuartermasterMarketData = {
+        items = {{item_id = 13458}},
+        disenchant = {},
+    }
+    open_folded(h, "Market")
+    local mkt_row
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.price then mkt_row = sl; break end
+    end
+    assert(mkt_row, "Market unknown-price row rendered")
+    assert(mkt_row.cols[6].text ~= "Buy", "Market unknown price must not say Buy, got " .. tostring(mkt_row.cols[6].text))
+    eq(mkt_row.cols[6].text, "-", "Market unknown price shows dash")
+
+    -- C8: Closeout copy replaces flush SavedVariables.
+    local close_txt = page(s, "Closeout")
+    assert(not close_txt:find("flush SavedVariables", 1, true), "Closeout drops SavedVariables jargon")
+    contains(close_txt, "Log out to upload tonight's records.")
+
+    -- C9: Guide footer URL renders in muted grey (no orange brand color escape).
+    app.handle_action("open_guide")
+    local gp = app.view.guide_panel
+    local footer_fs
+    for _, fs in ipairs(gp.panel.fonts or {}) do
+        if fs.text and fs.text:find("tigerteam.gg/loot-system", 1, true) then footer_fs = fs; break end
+    end
+    assert(footer_fs, "Guide footer URL exists")
+    assert(not footer_fs.text:find("|cff", 1, true), "Guide footer URL has no orange color escape")
+    eq(footer_fs.color[1], UI.kit.C.mut[1], "Guide footer URL painted muted grey")
+
+    -- C10: History hides empty Boss column and gives its width to Item; keeps Boss when present.
+    local base_awards = {
+        {id = "a1", at = api.time() - 60, raid = "MC", boss = "", item_id = 42, item_name = "Band of Accuria", quality = 4, winner = "Oak", winner_class = "WARLOCK", kind = "ordinary", n = 1, change_dec = -1},
+    }
+    api.TigerQuartermasterLedgerData = {
+        schema = 1, you = "m1", season = {name = "S1"},
+        ledgers = {ordinary = {{name = "Oak", member_id = "m1", credit_dec = 1, turn = 1}}},
+        awards = base_awards,
+    }
+    app.ledger = h.ns.Ledger.load(api.TigerQuartermasterLedgerData)
+    app.handle_action("open_history")
+    local hp = app.view.history_page
+    assert(not hp.head[7]:IsShown(), "History hides Boss header when no rows have boss data")
+    assert(hp.rows[1].item.w >= 260, "History widens Item column when Boss is hidden, got " .. tostring(hp.rows[1].item.w))
+    base_awards[1].boss = "Lucifron"
+    app.ledger = h.ns.Ledger.load(api.TigerQuartermasterLedgerData)
+    app.handle_action("open_history")
+    assert(hp.head[7]:IsShown(), "History shows Boss header when rows have boss data")
+    eq(hp.rows[1].item.w, 136, "History restores standard Item width when Boss is shown")
+end)
+
+-- WCAG 2.1 relative luminance and contrast helpers for permanent Pass 2C and AAA guards.
+local function srgb_lin(c)
+    if c <= 0.04045 then return c / 12.92 end
+    return ((c + 0.055) / 1.055) ^ 2.4
+end
+local function wcag_contrast(fg, bg)
+    local l1 = 0.2126 * srgb_lin(fg[1]) + 0.7152 * srgb_lin(fg[2]) + 0.0722 * srgb_lin(fg[3])
+    local l2 = 0.2126 * srgb_lin(bg[1]) + 0.7152 * srgb_lin(bg[2]) + 0.0722 * srgb_lin(bg[3])
+    if l2 > l1 then l1, l2 = l2, l1 end
+    return (l1 + 0.05) / (l2 + 0.05)
+end
+local function blend_rgb(base, over, a)
+    return {base[1] * (1 - a) + over[1] * a, base[2] * (1 - a) + over[2] * a, base[3] * (1 - a) + over[3] * a}
+end
+local function rgb_near(actual, want, label)
+    assert(actual and want, (label or "rgb") .. ": color table present")
+    assert(math.abs(actual[1] - want[1]) < 0.01 and math.abs(actual[2] - want[2]) < 0.01 and math.abs(actual[3] - want[3]) < 0.01,
+        string.format("%s: got (%.3f,%.3f,%.3f) want (%.3f,%.3f,%.3f)",
+            label or "rgb", actual[1], actual[2], actual[3], want[1], want[2], want[3]))
+end
+
+check("WCAG AAA: Carved Stone non-class tokens, fills, selected-row hover suppression, edit-box borders, and locked game class colors", function()
+    local h, api = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local C, T = UI.kit.C, UI.kit.tokens
+    local hover = T.alpha.hover
+    local function at_least(fg, bg, minimum, label)
+        local ratio = wcag_contrast(fg, bg)
+        assert(ratio >= minimum, string.format("%s is %.2f:1, below %.1f:1", label, ratio, minimum))
+    end
+
+    -- 1. General non-class UI text tokens and item qualities achieve >= 7.0:1 WCAG AAA on all flat and hover surfaces.
+    local flat = {}
+    for _, key in ipairs({"base", "rail", "panel", "head", "control", "lift", "sel", "ready"}) do flat[key] = C[key] end
+    flat["base hover"] = blend_rgb(C.base, C.white, hover)
+    flat["panel hover"] = blend_rgb(C.panel, C.white, hover)
+    for name, bg in pairs(flat) do
+        for _, key in ipairs({"ink", "selInk", "dim", "mut", "accent", "brandHover", "glow", "ok", "warn", "fail", "info", "uncommon", "epic"}) do
+            at_least(C[key], bg, 7.0, "C." .. key .. " on " .. name)
+        end
+        for quality, color in pairs(T.quality) do
+            at_least(color, bg, 7.0, "quality " .. quality .. " on " .. name)
+        end
+    end
+
+    -- 2. Control hover, track, and dark text on primary/brand fills achieve >= 7.0:1 WCAG AAA.
+    local control_hover = blend_rgb(C.control, C.white, hover)
+    at_least(C.ink, control_hover, 7.0, "C.ink on control hover")
+    at_least(C.dim, control_hover, 7.0, "C.dim on control hover")
+    at_least(C.dim, C.track, 7.0, "C.dim on track")
+    for _, key in ipairs({"brand", "brandHover", "ink", "fail"}) do
+        at_least(C.dark, C[key], 7.0, "C.dark on C." .. key)
+    end
+
+    -- 3. Groups seats (12%), Cooldown bars (20%/25%), Loot timer bars (25%), warning/calendar/analysis/healing tints, passive panel (95%).
+    for class, color in pairs(T.class) do
+        at_least(C.ink, blend_rgb(C.control, color, T.alpha.classTint), 7.0, "C.ink on " .. class .. " 12% seat")
+        at_least(C.ink, blend_rgb(C.panel, color, T.alpha.barReady), 7.0, "C.ink on " .. class .. " 20% cooldown bar")
+    end
+    at_least(C.ink, blend_rgb(C.panel, C.glow, T.alpha.barActive), 7.0, "C.ink on glow 25% active cooldown bar")
+    for _, key in ipairs({"ok", "brandHover", "fail"}) do
+        at_least(C.ink, blend_rgb(C.panel, C[key], T.alpha.barTimer), 7.0, "C.ink on " .. key .. " 25% loot timer bar")
+    end
+    at_least(C.fail, blend_rgb(C.panel, C.fail, T.alpha.tint), 7.0, "C.fail on 8% scam warning tint")
+    at_least(C.mut, blend_rgb(C.panel, C.brand, T.alpha.tint), 7.0, "C.mut on 8% expanded analysis tint")
+    for _, key in ipairs({"accent", "info", "epic", "mut"}) do
+        local chip_bg = blend_rgb(C.panel, C[key], T.alpha.tint)
+        at_least(C.ink, chip_bg, 7.0, "C.ink on " .. key .. " 8% calendar chip")
+        at_least(C.dim, chip_bg, 7.0, "C.dim on " .. key .. " 8% calendar chip")
+        at_least(C.mut, chip_bg, 7.0, "C.mut on " .. key .. " 8% calendar chip")
+    end
+    local heal_bg = blend_rgb(blend_rgb(C.panel, C.white, 0.06), C.ok, T.alpha.eff)
+    at_least(C.dim, heal_bg, 7.0, "C.dim on healing row 6% + 6% eff fill")
+    at_least(C.mut, blend_rgb(C.white, C.panel, T.alpha.passive), 7.0, "C.mut on 95% passive panel over white")
+
+    -- 4. WCAG 1.4.11 >= 3.0:1 for edit-box borders, control outlines, and icons.
+    for name, bg in pairs({base = C.base, rail = C.rail, panel = C.panel, control = C.control, lift = C.lift, sel = C.sel}) do
+        at_least(C.controlEdge, bg, 3.0, "C.controlEdge on " .. name)
+        at_least(C.edge, bg, 3.0, "C.edge on " .. name)
+        at_least(C.brand, bg, 3.0, "C.brand on " .. name)
+        at_least(C.mut, bg, 3.0, "C.mut icon on " .. name)
+    end
+
+    -- 5. All 9 WoW class colors remain strictly unchanged from game values.
+    local locked_classes = {
+        WARRIOR = "c69b6d", PALADIN = "f48cba", HUNTER = "aad372",
+        ROGUE = "fff468", PRIEST = "ffffff", SHAMAN = "2f8fff",
+        MAGE = "3fc7eb", WARLOCK = "8788ee", DRUID = "ff7c0a",
+    }
+    for cls, hex in pairs(locked_classes) do
+        local col = assert(T.class[cls], "T.class." .. cls)
+        local got = string.format("%02x%02x%02x", math.floor(col[1] * 255 + 0.5), math.floor(col[2] * 255 + 0.5), math.floor(col[3] * 255 + 0.5))
+        eq(got, hex, "WoW class color " .. cls .. " must remain unchanged")
+    end
+
+    -- 6. Selected rows suppress HIGHLIGHT hover wash so hover never drops contrast on C.sel.
+    app.handle_action("open_loot")
+    app.handle_action("open_standings")
+    local sp = app.view.standings_page
+    assert(sp.rows[1].bg:IsShown(), "Standings own row shows C.sel background")
+    assert(not sp.rows[1].hover:IsShown() or (sp.rows[1].hover.color and sp.rows[1].hover.color[4] == 0),
+        "Selected/own Standings row suppresses hover wash")
+
+    -- 7. Edit boxes use C.controlEdge (>= 3.0:1) resting borders.
+    app.handle_action("open_history")
+    local hp = app.view.history_page
+    assert(hp.box, "History search EditBox exists")
+    local saw_edge = false
+    for _, t in ipairs(hp.box.textures or {}) do
+        if t.layer == "BORDER" and t.color then
+            saw_edge = true
+            rgb_near(t.color, C.controlEdge, "History search EditBox border uses C.controlEdge")
+        end
+    end
+    assert(saw_edge, "History search EditBox border inspected")
+end)
+
+check("Pass 2C A1-A12: WCAG AAA contrast, white Groups names on class fills, offline clarity, selected surfaces, and cooldown controls", function()
+    local h, api = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local Client = h.ns.ClientAdapter
+    local C = UI.kit.C
+    local T = UI.kit.tokens
+
+    -- Core WCAG AAA >= 7.0:1 text contrast and >= 3:1 icon contrast proofs on actual tokens.
+    assert(wcag_contrast(C.dim, C.sel) >= 7.0, string.format("C.dim on C.sel >= 7.0:1 (got %.2f)", wcag_contrast(C.dim, C.sel)))
+    assert(wcag_contrast(C.mut, C.control) >= 7.0, string.format("C.mut on C.control >= 7.0:1 (got %.2f)", wcag_contrast(C.mut, C.control)))
+    assert(wcag_contrast(C.mut, C.panel) >= 7.0, string.format("C.mut on C.panel >= 7.0:1 (got %.2f)", wcag_contrast(C.mut, C.panel)))
+    assert(wcag_contrast(C.mut, C.well) >= 7.0, string.format("C.mut on C.well >= 7.0:1 (got %.2f)", wcag_contrast(C.mut, C.well)))
+    assert(wcag_contrast(C.ink, C.sel) >= 7.0, string.format("C.ink on C.sel >= 7.0:1 (got %.2f)", wcag_contrast(C.ink, C.sel)))
+    assert(wcag_contrast(C.mut, C.control) >= 3.0, "A12: C.mut icon on C.control >= 3.0:1")
+    for _, cls in ipairs({"WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID"}) do
+        local cc = assert(UI.class_color(cls), "UI.class_color(" .. cls .. ")")
+        local bg = blend_rgb(C.control, cc, 0.12)
+        local ratio = wcag_contrast(C.ink, bg)
+        assert(ratio >= 7.0, string.format("A1: C.ink on %s 12%% class cell >= 7.0:1 (got %.2f)", cls, ratio))
+    end
+
+    -- A1, A2, A3, A6: Groups online seat white C.ink (no |cff class code) + class tint, offline muted alpha 1 untinted, empty group alpha 1.
+    local roster = {
+        {name = "Oak", class = "SHAMAN", rank = 2, subgroup = 1, online = true, is_ml = true, zone = "MC"},
+        {name = "Alder", class = "WARRIOR", rank = 0, subgroup = 1, online = false, zone = "Offline"},
+        {name = "ShamOff", class = "SHAMAN", rank = 0, subgroup = 1, online = false, zone = "Offline"},
+    }
+    local hr = H.craft({now = start + 120, player = "Oak", player_class = "SHAMAN", in_raid = true, data = H.data(), roster = roster})
+    hr.api.GetRaidRosterInfo = function(i)
+        local r = roster[i]
+        if not r then return nil end
+        return r.name, r.rank, r.subgroup, 60, r.class, r.class, r.zone, r.online, false, nil, r.is_ml
+    end
+    hr:ready()
+    local rapp = hr.ns.app
+    rapp.handle_action("open_groups")
+    local gp = rapp.raid_tools.groups
+    local g1 = gp.boxes[1]
+    local online_row, offline_row
+    for _, r in ipairs(g1.rows) do
+        if r._member and r._member.name == "Oak" then online_row = r end
+        if r._member and r._member.name == "Alder" then offline_row = r end
+    end
+    assert(online_row and offline_row, "Groups online and offline seats rendered")
+    assert(not (online_row.label.text or ""):find("|cff", 1, true), "A1: online Groups seat uses white C.ink without |cff class escape: " .. tostring(online_row.label.text))
+    assert((online_row.label.text or ""):find("Media\\lead", 1, true), "A1: online Groups lead seat keeps lead icon")
+    rgb_near(online_row.label.color, C.ink, "A1: online Groups seat label color")
+    eq(online_row.button.alpha or 1, 1, "A1: online Groups seat alpha = 1")
+    assert(online_row.tint and online_row.tint.visible and math.abs((online_row.tint.color[4] or 0) - 0.12) < 0.01, "A1: online Groups seat keeps 12% class tint")
+    local off_hex = assert((offline_row.label.text or ""):match("|cff(%x%x%x%x%x%x)"), "A2: offline Groups seat has explicit color escape")
+    local off_rgb = {
+        tonumber(off_hex:sub(1, 2), 16) / 255,
+        tonumber(off_hex:sub(3, 4), 16) / 255,
+        tonumber(off_hex:sub(5, 6), 16) / 255,
+    }
+    eq(offline_row.button.alpha or 1, 1, "A2: offline Groups seat keeps alpha = 1")
+    assert(not offline_row.tint or not offline_row.tint.visible or (offline_row.tint.color[4] or 0) == 0, "A2: offline Groups seat drops class tint")
+    local idle_hover_a = (offline_row.hover and offline_row.hover:IsShown() and offline_row.hover.color and offline_row.hover.color[4]) or 0
+    assert(idle_hover_a > 0, "A2: idle offline Groups seat keeps hover fill enabled")
+    local off_idle_cr = wcag_contrast(off_rgb, offline_row.bg.color)
+    local off_hover_cr = wcag_contrast(off_rgb, blend_rgb(offline_row.bg.color, C.white, idle_hover_a))
+    local grp_issues = {}
+    if off_idle_cr < 7.0 then grp_issues[#grp_issues + 1] = string.format("idle=%.2f:1", off_idle_cr) end
+    if off_hover_cr < 7.0 then grp_issues[#grp_issues + 1] = string.format("hovered=%.2f:1", off_hover_cr) end
+
+    offline_row.button.scripts.OnClick(offline_row.button)
+    rgb_near(offline_row.bg.color, C.sel, "A2: selected offline Groups seat uses C.sel")
+    local sel_hover_shown = offline_row.hover and offline_row.hover:IsShown()
+    local sel_hover_a = (offline_row.hover and offline_row.hover.color and offline_row.hover.color[4]) or 0
+    if sel_hover_shown or sel_hover_a ~= 0 then
+        grp_issues[#grp_issues + 1] = string.format("selected_hover_active(shown=%s,alpha=%.2f)", tostring(sel_hover_shown), sel_hover_a)
+    end
+    local eff_sel_hover_a = sel_hover_shown and sel_hover_a or 0
+    local off_sel_cr = wcag_contrast(off_rgb, blend_rgb(offline_row.bg.color, C.white, eff_sel_hover_a))
+    if off_sel_cr < 7.0 then grp_issues[#grp_issues + 1] = string.format("selected=%.2f:1", off_sel_cr) end
+
+    offline_row.button.scripts.OnClick(offline_row.button)
+    assert(offline_row.hover and offline_row.hover:IsShown() and (offline_row.hover.color[4] or 0) > 0,
+        "A2: deselected Groups seat restores hover wash")
+
+    online_row.button.scripts.OnClick(online_row.button)
+    if (online_row.hover and online_row.hover:IsShown()) or ((online_row.hover and online_row.hover.color and online_row.hover.color[4]) or 0) ~= 0 then
+        grp_issues[#grp_issues + 1] = "selected_online_hover_active"
+    end
+    rgb_near(offline_row.bg.color, C.lift, "A2: unselected offline swap target uses C.lift")
+    local tgt_hover_a = (offline_row.hover and offline_row.hover:IsShown() and offline_row.hover.color and offline_row.hover.color[4]) or 0
+    local off_tgt_hover_cr = wcag_contrast(off_rgb, blend_rgb(offline_row.bg.color, C.white, tgt_hover_a))
+    if off_tgt_hover_cr < 7.0 then grp_issues[#grp_issues + 1] = string.format("target_hovered=%.2f:1", off_tgt_hover_cr) end
+    online_row.button.scripts.OnClick(online_row.button)
+    assert(online_row.hover and online_row.hover:IsShown() and (online_row.hover.color[4] or 0) > 0,
+        "A2: deselected online Groups seat restores hover wash")
+    assert(#grp_issues == 0, "A2: Groups seat hover/AAA violations: " .. table.concat(grp_issues, ", "))
+    eq(off_hex, "c4c0b7", "A2: offline Groups seat uses C.dim escape")
+
+    rgb_near(online_row.target.color, C.ink, "A3: Groups 'to N' target label uses C.ink")
+    eq(gp.boxes[2].box.alpha or 1, 1, "A6: empty group box keeps alpha = 1")
+
+    -- A4: Overview roster offline row uses alpha 1, C.mut color, and no class tint.
+    rapp.open_route("overview", "raid")
+    local ov = rapp.raid_tools.overview
+    local found_ov_off = false
+    for _, f in ipairs(hr.api.frames) do
+        if f.kind == "Frame" and f:IsVisible() and f.parent == ov.panel and f.fonts and f.fonts[1] and (f.fonts[1].text or ""):find("Alder", 1, true) then
+            found_ov_off = true
+            eq(f.alpha or 1, 1, "A4: Overview offline row keeps alpha = 1")
+            rgb_near(f.fonts[1].color, C.mut, "A4: Overview offline row name uses C.mut")
+            local saw_tint = false
+            for _, t in ipairs(f.textures or {}) do
+                if t.layer == "BORDER" and t.all_points == f then
+                    saw_tint = true
+                    eq(t.color and (t.color[4] or 0) or 0, 0, "A4: Overview offline row class tint alpha = 0")
+                end
+            end
+            assert(saw_tint, "A4: Overview offline row tint texture inspected")
+        end
+    end
+    assert(found_ov_off, "A4: Overview offline row found and checked")
+
+    -- A5: Totems offline Shaman uses alpha 1 and C.mut color.
+    rapp.handle_action("open_groups")
+    gp:select_mode("totems")
+    local found_totem_off = false
+    for _, f in ipairs(hr.api.frames) do
+        if f.parent == gp.panel and f:IsVisible() then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs.text == "ShamOff" then
+                    found_totem_off = true
+                    eq(fs.alpha or 1, 1, "A5: Totems offline shaman name alpha = 1")
+                    rgb_near(fs.color, C.mut, "A5: Totems offline shaman name color = C.mut")
+                end
+            end
+        end
+    end
+    assert(found_totem_off, "A5: Totems offline shaman row rendered")
+
+    -- A7: Selected Standings cells, Standings own row, History selected row, Loot idle own row use C.dim on C.sel.
+    app.handle_action("open_loot")
+    app.handle_action("open_standings")
+    local sp = app.view.standings_page
+    rgb_near(sp.cells[1].name_fs.color, C.dim, "A7: selected Standings cell title uses C.dim")
+    rgb_near(sp.cells[1].credit_name.color, C.dim, "A7: selected Standings credit label uses C.dim")
+    assert(sp.rows[1].name.text:find("|cffc4c0b7 (you)|r", 1, true), "A7: Standings own row (you) uses C.dim")
+    app.state.night_awards = {{
+        slot_key = "boss:1", item_id = 42, name = "Band of Accuria", quality = 4,
+        winner = "Oak", ledger = "ordinary", status = "awarded", order = 1,
+    }}
+    app.handle_action("open_loot")
+    assert(app.view.idle.rows[1] and app.view.idle.rows[1].bar:IsShown(), "A7: Loot idle own award bar is visible")
+    eq(app.view.idle.rows[1].winner.text, "Oak|cffc4c0b7 (you)|r", "A7: Loot idle own row shows winner Oak and C.dim (you)")
+
+    -- A8: Events calendar cell chip uses LP.CODE.dim (#c4c0b7) for clock.
+    local ev_day = os.date("%Y-%m-%d", api.time() + 3600)
+    assert(h.ns.Calendar.load({
+        schema = 1, revision = "r1", seq = 1, generated_at = api.time(),
+        events = {{
+            id = "1000000000000001", version = 1, kind = "raid", title = "MC", status = "published",
+            starts_at = api.time() + 3600, ends_at = api.time() + 7200, day = ev_day, capacity = 40,
+            options = {{id = "dps", label = "DPS", allowed = true, confirmed_count = 1, waiting_count = 0, capacity = 25, confirmed = {}, waiting = {}}},
+        }},
+        viewer = {can_create = {"raid"}},
+    }))
+    app.handle_action("open_calendar")
+    app.view.calendar_month = ev_day:sub(1, 7)
+    app.handle_action("calendar_view", "month")
+    local cp = app.view.calendar_panel
+    local found_dim_clock = false
+    for _, cell in ipairs(cp.days or {}) do
+        if cell.button:IsShown() then
+            for _, chip in ipairs(cell.chips or {}) do
+                if chip.button:IsShown() and (chip.label.text or ""):find("|cffc4c0b7", 1, true) then found_dim_clock = true end
+            end
+        end
+    end
+    assert(found_dim_clock, "A8: Events calendar cell chip uses LP.CODE.dim for clock")
+
+    -- A9: UI.paint_claim count uses LP.CODE.count (#e8e6e1) and -0.5u boxed label drop.
+    local function mk_choice_btn()
+        local b = UI.kit.make_button(api, app.view.frame, 80, 24, "", nil, function() end)
+        b.receipt = b.button:CreateTexture(nil, "OVERLAY")
+        return b
+    end
+    local claim_row = {b_need = mk_choice_btn(), b_off = mk_choice_btn(), b_pass = mk_choice_btn()}
+    UI.paint_claim(claim_row, "main", false, 3, 2)
+    assert((claim_row.b_need.label.text or ""):find("|cffe8e6e13|r", 1, true), "A9: Need count uses LP.CODE.count: " .. tostring(claim_row.b_need.label.text))
+    assert((claim_row.b_off.label.text or ""):find("|cffe8e6e12|r", 1, true), "A9: Offspec count uses LP.CODE.count: " .. tostring(claim_row.b_off.label.text))
+    eq(claim_row.b_need.label.point[5], -0.5, "A9: paint_claim preserves -0.5u boxed label drop")
+
+    -- A10 & A12: Cooldowns gear icon uses C.mut (>= 3:1) and own_next state uses C.ink bold.
+    local cd = rapp.raid_tools.cooldowns
+    assert(cd and cd.gear, "A12: Cooldowns gear button exists")
+    rgb_near(cd.gear.textures[1].vertex, C.mut, "A12: Cooldowns gear icon uses C.mut at rest")
+    cd:render({{label = "Rebirth", right = "1/1", rows = {{name = "Oak", class = "DRUID", state = "ready", ratio = 1, text = "Next", own_next = true}}}}, true)
+    local next_fs
+    for _, f in ipairs(hr.api.frames) do
+        if f.parent == cd.frame and f:IsVisible() then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs.text == "Next" then next_fs = fs; break end
+            end
+        end
+    end
+    assert(next_fs, "A10: Cooldowns own_next state FontString rendered")
+    rgb_near(next_fs.color, C.ink, "A10: Cooldowns own_next uses C.ink")
+    assert((next_fs.weight or 0) >= T.type.section.weight, "A10: Cooldowns own_next uses bold weight")
+end)
+
+check("Pass 2C B1-B6: boxed button weight 600, monochrome empty icons, Records date/dedup, Market icon without item_id", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local Client = h.ns.ClientAdapter
+    local Store = h.ns.Store
+    local T = UI.kit.tokens
+
+    -- B1-B2: Boxed button kinds get weight 600 while segment/row keep body 400.
+    app.handle_action("open_loot")
+    local mf = app.view.frame
+    for _, kind in ipairs({"primary", "secondary", "choice", "muted"}) do
+        local b = UI.kit.make_button(api, mf, 90, 24, "Act", nil, function() end)
+        UI.kit.style_choice_button(b, kind, false)
+        assert((b.label.weight or 0) >= T.type.action.weight, "B1: style_choice_button(" .. kind .. ") weight >= 600, got " .. tostring(b.label.weight))
+        UI.kit.style_choice_button(b, kind, true)
+        assert((b.label.weight or 0) >= T.type.action.weight, "B1: selected style_choice_button(" .. kind .. ") weight >= 600")
+    end
+    for _, kind in ipairs({"segment", "row"}) do
+        local b = UI.kit.make_button(api, mf, 90, 24, "Item", nil, function() end)
+        UI.kit.style_choice_button(b, kind, false)
+        eq(b.label.weight, T.type.body.weight, "B1: style_choice_button(" .. kind .. ") keeps body weight 400")
+    end
+    app.handle_action("open_groups")
+    local gp = app.raid_tools.groups
+    local found_grp_btns = 0
+    for _, f in ipairs(api.frames) do
+        if f.kind == "Button" and f.parent == gp.panel and f.fonts and f.fonts[1] then
+            local txt = f.fonts[1].text or ""
+            if txt == "Apply layout" or txt == "Reset plan" then
+                found_grp_btns = found_grp_btns + 1
+                assert((f.fonts[1].weight or 0) >= T.type.action.weight, "B2: Groups " .. txt .. " uses weight >= 600, got " .. tostring(f.fonts[1].weight))
+            end
+        end
+    end
+    assert(found_grp_btns >= 2, "B2: verified Groups Apply layout and Reset plan button weights")
+
+    -- B3: Survival and Bounties empty icons use monochrome line icons (recap/groups), never colored role icons.
+    api.TigerQuartermasterRecapData = nil
+    open_folded(h, "Survival")
+    assert(s.desk.empty_card.frame:IsShown(), "B3: Survival empty card shown")
+    assert((s.desk.empty_card.icon.texture or ""):find("Media\\recap", 1, true), "B3: Survival empty icon uses Media\\recap, got " .. tostring(s.desk.empty_card.icon.texture))
+    api.TigerQuartermasterBountyData = nil
+    open_folded(h, "Bounties")
+    assert(s.desk.empty_card.frame:IsShown(), "B3: Bounties empty card shown")
+    assert((s.desk.empty_card.icon.texture or ""):find("Media\\groups", 1, true), "B3: Bounties empty icon uses Media\\groups, got " .. tostring(s.desk.empty_card.icon.texture))
+
+    -- B4 & B5: Records note dedup, No details fallback, and entry.at date fallback in row + tooltip.
+    local norm = Store.normalize_records({
+        {kind = "loot", member = "Band of Accuria", summary = "Band of Accuria: Need won", at = start - 86400},
+        {kind = "incident", foo = "bar", count = 3},
+    })
+    eq(#norm, 2, "B5: two records normalized")
+    eq(norm[1].summary, "Need won", "B5: doubled subject prefix stripped from summary")
+    eq(norm[1].display_line, "[Loot] Band of Accuria: Need won", "B5: display_line has single subject prefix")
+    eq(norm[2].summary, "No details", "B5: unstructured table falls back to No details instead of key=value")
+
+    app.live_state.records = norm
+    app.handle_action("open_records")
+    local rp = app.view.records_panel
+    local expected_day = Client.format_day(api, start - 86400)
+    assert(expected_day and expected_day ~= "", "B4: format_day produces non-empty date")
+    eq(rp.rows[1].meta.text, expected_day, "B4: Records date cell falls back to Client.format_day(api, entry.at)")
+    local tip_lines = {}
+    api.GameTooltip.SetText = function(_, txt) tip_lines = {txt} end
+    api.GameTooltip.AddLine = function(_, txt) tip_lines[#tip_lines + 1] = txt end
+    rp.rows[1].frame.scripts.OnEnter(rp.rows[1].frame)
+    eq(tip_lines[2], expected_day, "B4: Records tooltip falls back to Client.format_day(api, entry.at)")
+
+    -- B6: Market price row draws icon even when item_id is absent (using item_name lookup / loot fallback).
+    api.GetItemIcon = nil
+    api.GetItemInfo = nil
+    api.C_Item = nil
+    api.TigerQuartermasterMarketData = {
+        items = {{item_name = "Greater Nature Protection Potion", buy_copper = 50000, craft_copper = 42000, bags = 2}},
+        disenchant = {},
+    }
+    open_folded(h, "Market")
+    local mslot
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.price then mslot = sl; break end
+    end
+    assert(mslot, "B6: Market price row without item_id rendered")
+    assert(mslot.icon:IsShown(), "B6: Market row icon is shown without item_id")
+    assert((mslot.icon.texture or ""):find("Media\\loot", 1, true), "B6: Market row falls back to Media\\loot icon when client lookup returns nil")
+end)
+
+check("Pass 2C D1-D8: 1.07x live-width fit checks across Recap, Events, Orders, Pull Check, Market, Bounties, and Catalog", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local RT = h.ns.RaidTools
+    local T = h.ns.UI.kit.tokens
+    app.handle_action("open_loot")
+
+    local function assert_fits_107(fs, box_w, label)
+        local w = (fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth()) or fs:GetStringWidth() or 0
+        assert(w * 1.07 <= box_w + 0.5,
+            string.format("%s: 1.07x width %.1f exceeds box %.1f (text='%s')", label, w * 1.07, box_w, tostring(fs.text)))
+    end
+
+    -- D1: Empty Last pull copy in both Overview card and empty Recap card.
+    local pull_card = RT.overview_cards({lead = true, view = "raid", recap_on = true, roster = {}, pulls = {}})
+    local found_d1 = false
+    for _, c in ipairs(pull_card) do
+        if c.key == "pull" then
+            for _, ln in ipairs(c.lines or {}) do
+                local t = type(ln) == "table" and ln.text or tostring(ln)
+                if t:find("The recap starts by itself at the first boss pull.", 1, true) then found_d1 = true end
+            end
+        end
+    end
+    assert(found_d1, "D1: Empty Last pull Overview card uses concise copy")
+    local empty_recap = RT.recap_empty_card({lead = true})
+    eq(empty_recap.lines[1], "The recap starts by itself at the first boss pull.", "D1: Empty Recap card uses concise copy")
+
+    -- D2: Cancelled Stratholme in Events list fits CALENDAR_LIST_W - 80 at 1.07x.
+    assert(h.ns.Calendar.load({
+        schema = 1, revision = "r1", seq = 1, generated_at = api.time(),
+        events = {{
+            id = "2000000000000001", version = 1, kind = "dungeon", title = "Stratholme", status = "cancelled",
+            starts_at = api.time() + 3600, ends_at = api.time() + 7200, day = os.date("!%Y-%m-%d", api.time() + 3600), capacity = 5,
+            options = {{id = "dps", label = "DPS", allowed = true, confirmed_count = 0, waiting_count = 0, capacity = 5, confirmed = {}, waiting = {}}},
+        }},
+        viewer = {can_create = {"dungeon"}},
+    }))
+    app.handle_action("open_calendar")
+    app.handle_action("calendar_view", "list")
+    local ev_row = app.view.calendar_panel.rows[1]
+    assert(ev_row and ev_row.button:IsShown(), "D2: Stratholme (Cancelled) row shown")
+    assert_fits_107(ev_row.label, ev_row.label.w, "D2: Stratholme (Cancelled)")
+
+    -- D3: Long Orders item name truncates BEFORE appending " x5" so quantity stays visible at 1.07x.
+    app.live_state.db.orders = {
+        v = 1, opt_in = true, binding_id = string.rep("a", 32),
+        snapshot = {
+            available = {{
+                order_id = "ord-long", state = "open", profession = "alchemy",
+                recipe_name = "Greater Nature Protection Potion of the Endless Horizon",
+                quantity = 5, requester_name = "Oak", expires_at = api.time() + 7200,
+            }},
+            mine = {}, requested = {}, refreshed_at = api.time(),
+        },
+    }
+    app.handle_action("open_orders")
+    local ord_btn
+    for _, f in ipairs(api.frames) do
+        if f.kind == "Button" and f:IsVisible() and f.height == 56 and f.fonts and f.fonts[1] and (f.fonts[1].text or ""):find("x5", 1, true) then
+            ord_btn = f; break
+        end
+    end
+    assert(ord_btn, "D3: Orders row keeps ' x5' suffix on long recipe name")
+    local ord_plain = (ord_btn.fonts[1].text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    assert(ord_plain:sub(-3) == " x5", "D3: Orders label ends with ' x5', got " .. ord_plain)
+    assert_fits_107(ord_btn.fonts[1], ord_btn.fonts[1].w, "D3: Orders long item + x5")
+
+    -- D4 & D5: Recap overheal copy and Pull check notice copy.
+    local pull_notice = RT.check_notice_text({fix = 3}, app.view.frame)
+    assert(pull_notice:find("Not ready. 3 problems. Click to see.", 1, true), "D5: Pull check notice uses compact copy: " .. tostring(pull_notice))
+    assert(not pull_notice:find("Check problems", 1, true), "D5: Old 'Check problems' copy removed")
+
+    -- D6: All 6 Market columns fit headers and wide-price fixtures at real TTF 1.07x scale with zero overlap.
+    local ttf_cache = {}
+    local function measure_ttf_width(font_file, text, size)
+        local font = ttf_cache[font_file]
+        if not font then
+            local f = assert(io.open("addon/TigerQuartermaster/Media/" .. font_file, "rb"), "open " .. font_file)
+            local data = f:read("*a")
+            f:close()
+            local function u16(o) local a, b = data:byte(o, o + 1); return a * 256 + b end
+            local function u32(o) local a, b, c, d = data:byte(o, o + 3); return ((a * 256 + b) * 256 + c) * 256 + d end
+            local tables = {}
+            for i = 0, u16(5) - 1 do
+                local off = 13 + i * 16
+                tables[data:sub(off, off + 3)] = u32(off + 8) + 1
+            end
+            local upem = u16(tables.head + 18)
+            local num_hmetrics = u16(tables.hhea + 34)
+            local cmap_off = tables.cmap
+            local sub_off
+            for i = 0, u16(cmap_off + 2) - 1 do
+                local rec = cmap_off + 4 + i * 8
+                local plat = u16(rec)
+                local off = cmap_off + u32(rec + 4)
+                if u16(off) == 4 and (plat == 3 or plat == 0) then sub_off = off; break end
+            end
+            assert(sub_off, "TTF cmap format 4 table present in " .. font_file)
+            local seg_count = u16(sub_off + 6) / 2
+            local end_off = sub_off + 14
+            local start_off = end_off + seg_count * 2 + 2
+            local delta_off = start_off + seg_count * 2
+            local range_off = delta_off + seg_count * 2
+            local hmtx_off = tables.hmtx
+            local last_adv = u16(hmtx_off + (num_hmetrics - 1) * 4)
+            local function gid(cp)
+                for i = 0, seg_count - 1 do
+                    if cp <= u16(end_off + i * 2) then
+                        local sc = u16(start_off + i * 2)
+                        if cp < sc then return 0 end
+                        local ro = u16(range_off + i * 2)
+                        local d = u16(delta_off + i * 2)
+                        if ro == 0 then return (cp + d) % 65536 end
+                        local g = u16(range_off + i * 2 + ro + (cp - sc) * 2)
+                        return g == 0 and 0 or (g + d) % 65536
+                    end
+                end
+                return 0
+            end
+            font = function(str, pt)
+                local plain = tostring(str or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+                local total, i = 0, 1
+                while i <= #plain do
+                    local b = plain:byte(i)
+                    local cp = b
+                    if b >= 192 and b < 224 then
+                        cp = (b - 192) * 64 + (plain:byte(i + 1) - 128); i = i + 2
+                    elseif b >= 224 and b < 240 then
+                        cp = ((b - 224) * 64 + (plain:byte(i + 1) - 128)) * 64 + (plain:byte(i + 2) - 128); i = i + 3
+                    else
+                        i = i + 1
+                    end
+                    local g = gid(cp)
+                    total = total + (g < num_hmetrics and u16(hmtx_off + g * 4) or last_adv)
+                end
+                return total * pt / upem
+            end
+            ttf_cache[font_file] = font
+        end
+        return font(text, size)
+    end
+
+    local prev_item_count = api.GetItemCount
+    api.GetItemCount = function(id) return id == 13444 and 999 or 0 end
+    api.TigerQuartermasterMarketData = {
+        items = {
+            {
+                item_id = 13458, item_name = "Greater Nature Protection Potion",
+                buyout = 11875000, craft_cost = 9845000, trend_pct = 250, savesByCrafting = 2030000,
+            },
+            {
+                item_id = 13444,
+                buyout = 999999900, craft_cost = 876544300, trend_pct = 112.5,
+            },
+            {
+                item_id = 13445,
+                buyout = 999999900, trend_pct = 100,
+            },
+            {
+                item_id = 13446,
+                buyout = 199999900, craft_cost = 100000000, trend_pct = 12, savesByCrafting = 99999900,
+            },
+            {
+                item_id = 13447,
+                buyout = 1234565000, craft_cost = 1000004900, trend_pct = 5,
+            },
+        },
+        disenchant = {},
+    }
+    open_folded(h, "Market")
+    api.GetItemCount = prev_item_count
+    local mhdr, mslots = nil, {}
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta then
+            if sl.row.meta.kind == "section" and sl.row.meta.cols and #sl.row.meta.cols == 6 then mhdr = sl end
+            if sl.row.meta.price then mslots[#mslots + 1] = sl end
+        end
+    end
+    assert(mhdr and #mslots == 5, "D6: Market header and all five wide-price rows rendered")
+    local col_names = {"Item", "Bags", "Buy", "Craft", "7 days", "Best price"}
+    local ttf_issues = {}
+    local function check_ttf_col(fs, label)
+        local font_file = ((fs.weight or 400) >= 600) and "QuartermasterSans-SemiBold.ttf" or "QuartermasterSans-Regular.ttf"
+        local w = measure_ttf_width(font_file, fs.text, fs.font_size or T.type.body.size)
+        if w * 1.07 > fs.w then
+            ttf_issues[#ttf_issues + 1] = string.format("%s ('%s'): %.2f > %.1f", label, tostring(fs.text), w * 1.07, fs.w)
+        end
+    end
+    for ci = 1, 6 do
+        check_ttf_col(mhdr.cols[ci], "header " .. col_names[ci])
+    end
+    for ri, sl in ipairs(mslots) do
+        assert(sl.icon.point[4] + sl.icon.w <= sl.cols[1].point[4] - 2,
+            "D6: row " .. ri .. " icon clears Item column by >= 2u")
+        for ci = 1, 6 do
+            eq(mhdr.cols[ci].point[4], sl.cols[ci].point[4], "D6: header and row " .. ri .. " col " .. ci .. " x aligned")
+            eq(mhdr.cols[ci].w, sl.cols[ci].w, "D6: header and row " .. ri .. " col " .. ci .. " width aligned")
+            check_ttf_col(sl.cols[ci], "row" .. ri .. " " .. col_names[ci])
+        end
+        for ci = 1, 5 do
+            assert(sl.cols[ci + 1].point[4] - (sl.cols[ci].point[4] + sl.cols[ci].w) >= 3,
+                "D6: Market row " .. ri .. " gutter " .. ci .. " >= 3u")
+        end
+        assert(sl.cols[6].point[4] + sl.cols[6].w <= h.ns.UI.PAGE.W - 4,
+            "D6: Market row " .. ri .. " keeps >= 4u right margin inside " .. tostring(h.ns.UI.PAGE.W))
+    end
+    assert(#ttf_issues == 0, "D6: Market 1.07x real TTF overflow: " .. table.concat(ttf_issues, "; "))
+    eq(mslots[1].cols[1].text, "Greater Nature Protection Potion", "D6: row 1 item text")
+    eq(mslots[1].cols[1].weight, T.type.body.weight, "D6: Market name uses regular weight 400")
+    eq(mslots[2].cols[2].text, "999", "D6: wide Bags count rendered")
+    eq(mslots[2].cols[3].text, "99999g 99s", "D6: wide Buy price rendered")
+    eq(mslots[2].cols[4].text, "87654g 43s", "D6: wide Craft price rendered")
+    eq(mslots[2].cols[5].text, "+112.5%", "D6: wide 7 days trend rendered")
+    eq(mslots[2].cols[6].text, "Craft · Save 12346g", "D6: computed >= 10000g savings rounds to whole gold")
+    eq(mslots[3].cols[3].text, "99999g 99s", "D6: wide SemiBold Buy-win price rendered")
+    assert((mslots[3].cols[3].weight or 0) >= 600, "D6: Buy-win row uses SemiBold weight")
+    eq(mslots[4].cols[6].text, "Craft · Save 9999g 99s", "D6: exact 9999g 99s savings keeps silver precision")
+    eq(mslots[5].cols[3].text, "123457g", "D6: >= 100000g Buy price rounds to whole gold")
+    eq(mslots[5].cols[4].text, "100000g", "D6: >= 100000g Craft price rounds to whole gold")
+    eq(mslots[5].cols[6].text, "Craft · Save 23456g", "D6: computed >= 10000g savings on 6-digit prices rounds to whole gold")
+
+    -- D7: Long Bounty goals compact to first goal + "+2" and fit at 1.07x.
+    api.TigerQuartermasterBountyData = {
+        my_goals = {},
+        runs = {{
+            run_id = "b1", label = "Stratholme Live",
+            goals = {
+                "Righteous Orbs for guild bank",
+                "Tier 0.5 dungeon quest chain",
+                "Crusade patterns for raid",
+            },
+            participants = {},
+        }},
+    }
+    open_folded(h, "Bounties")
+    local bslot
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "bounty_card" then bslot = sl; break end
+    end
+    assert(bslot, "D7: Bounty card rendered")
+    assert((bslot.body.text or ""):find("+2", 1, true), "D7: Long bounty goals compact with '+2', got " .. tostring(bslot.body.text))
+    assert_fits_107(bslot.body, bslot.body.w, "D7: Compacted bounty goals")
+
+    -- D8: Long Catalog source and Worn by lines compact with "+N" and fit at 1.07x while keeping full tooltip.
+    api.TigerQuartermasterLedgerData.bis_lists = {{
+        class = "Mage", spec = "Frost", slot = "Head", rank = 1,
+        source = "Ragnaros, Onyxia, Nefarian, C'Thun",
+        item_id = 43, item_name = "Mish'undare, Circlet of the Mind Flayer",
+    }}
+    api.TigerQuartermasterLedgerData.worn_items = {["43"] = {"Alder", "Birch", "Blair", "Cedar", "Thornmantle"}}
+    app.ledger = h.ns.Ledger.load(api.TigerQuartermasterLedgerData)
+    open_folded(h, "Catalog")
+    local cslot
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "catalog_row" and sl.row.meta.item_id == 43 then cslot = sl; break end
+    end
+    assert(cslot, "D8: Catalog item rendered")
+    assert((cslot.tag.text or ""):find("+4", 1, true), "D8: Catalog Worn by compacts with '+4', got " .. tostring(cslot.tag.text))
+    assert_fits_107(cslot.tag, cslot.tag.w, "D8: Catalog Worn by tag")
+    assert_fits_107(cslot.body, cslot.body.w, "D8: Catalog subtitle")
+end)
+assert(failed == 0, failed .. " companion regressions")

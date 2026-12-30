@@ -14,18 +14,24 @@ const MAX_V1_DIAGNOSTICS_BYTES = 2_048;
 
 export const SHIPPED_FILES: ReadonlySet<string> = new Set([
   "Rule.lua", "Crafts.lua", "Talents.lua", "Gear.lua", "WorkOrders.lua", "Calendar.lua", "Ledger.lua", "Strategy.lua", "Totems.lua",
-  "Store.lua", "SyncBus.lua", "Demo.lua", "ClientAdapter.lua", "GuideData.lua", "UI.lua", "RaidTools.lua", "Data.lua",
-  "CraftsData.lua", "StrategyData.lua", "CalendarData.lua", "RecapData.lua", "LedgerData.lua", "Main.lua",
+  "Store.lua", "SyncBus.lua", "Demo.lua", "ClientAdapter.lua", "GuideData.lua", "UI.lua", "RaidTools.lua",
+  "Courier.lua", "GuildOps.lua", "MemberPages.lua", "RaidPages.lua", "OrderChecks.lua", "HubPages.lua",
+  "Data.lua", "CraftsData.lua", "StrategyData.lua", "CalendarData.lua", "RecapData.lua", "LedgerData.lua",
+  "MarketData.lua", "CoachData.lua", "NewsData.lua", "BountyData.lua", "GuildBankData.lua", "LockoutData.lua", "Main.lua",
 ]);
 
 export const CONTEXT_LABELS: ReadonlySet<string> = new Set([
   "action", "slash", "minimap", "OnUpdate", "raid_tools_tick", "raid_tools_event", "ui_callback", "ui_setup", "startup",
-  "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT", "GROUP_ROSTER_UPDATE", "RAID_ROSTER_UPDATE", "ZONE_CHANGED_NEW_AREA", "UNIT_CONNECTION",
-  "PARTY_LOOT_METHOD_CHANGED", "LOOT_OPENED", "LOOT_SLOT_CLEARED", "LOOT_CLOSED", "CHAT_MSG_LOOT", "CHAT_MSG_WHISPER", "BAG_UPDATE_DELAYED", "TRADE_SHOW",
-  "TRADE_PLAYER_ITEM_CHANGED", "TRADE_ACCEPT_UPDATE", "TRADE_CLOSED", "UI_INFO_MESSAGE", "UI_ERROR_MESSAGE", "CHAT_MSG_ADDON", "CHAT_MSG_SYSTEM",
-  "GET_ITEM_INFO_RECEIVED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "GUILD_ROSTER_UPDATE", "PLAYER_GUILD_UPDATE",
-  "GUILD_RANKS_UPDATE", "TRADE_SKILL_SHOW", "TRADE_SKILL_UPDATE", "TRADE_SKILL_CLOSE", "TRADE_SKILL_DATA_SOURCE_CHANGED",
-  "TRADE_SKILL_LIST_UPDATE", "CRAFT_SHOW", "CRAFT_UPDATE", "CRAFT_CLOSE", "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED",
+  "TRADE_TARGET_ITEM_CHANGED", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_SEND_INFO_UPDATE", "MAIL_INBOX_UPDATE",
+  "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "UPDATE_INSTANCE_INFO",
+  "BOSS_KILL", "ENCOUNTER_START", "ENCOUNTER_END",
+  "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT", "GROUP_ROSTER_UPDATE", "RAID_ROSTER_UPDATE",
+  "ZONE_CHANGED_NEW_AREA", "UNIT_CONNECTION", "PARTY_LOOT_METHOD_CHANGED", "LOOT_OPENED", "LOOT_SLOT_CLEARED", "LOOT_CLOSED",
+  "CHAT_MSG_LOOT", "CHAT_MSG_WHISPER", "BAG_UPDATE_DELAYED", "TRADE_SHOW", "TRADE_PLAYER_ITEM_CHANGED", "TRADE_CLOSED",
+  "UI_INFO_MESSAGE", "UI_ERROR_MESSAGE", "CHAT_MSG_ADDON", "CHAT_MSG_SYSTEM", "GET_ITEM_INFO_RECEIVED",
+  "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "GUILD_ROSTER_UPDATE", "PLAYER_GUILD_UPDATE", "GUILD_RANKS_UPDATE",
+  "TRADE_SKILL_SHOW", "TRADE_SKILL_UPDATE", "TRADE_SKILL_CLOSE", "TRADE_SKILL_DATA_SOURCE_CHANGED", "TRADE_SKILL_LIST_UPDATE",
+  "CRAFT_SHOW", "CRAFT_UPDATE", "CRAFT_CLOSE", "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED",
   "CHARACTER_POINTS_CHANGED", "PLAYER_EQUIPMENT_CHANGED", "UNIT_INVENTORY_CHANGED",
 ]);
 

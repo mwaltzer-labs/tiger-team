@@ -985,3 +985,217 @@ test("reagents do not change the observation hash, so old scans stay valid", fun
     local event = assert(Crafts.observation(book, "Frost-Realm", NOW))
     equal(event.hash, before)
 end)
+
+test("overview(skip_recipes=true) matches base zero counts and searches never mutate retained entries", function()
+    local saved = Crafts.saved()
+    local session = Crafts.new_session(saved, "Oak", "Realm", 0, NOW)
+    Crafts.set_roster(session, {
+        key = "realm:tiger team",
+        name = "Tiger Team",
+        officer = false,
+        members = {
+            ["oak-realm"] = {name = "Oak-Realm", officer = false, rank = 2, online = true},
+        },
+    }, NOW)
+    assert(Crafts.record_scan(session, assert(Crafts.observation({op = "rank", profession = "blacksmithing", skill = 300, max_skill = 300}, "Oak-Realm", NOW))))
+    assert(Crafts.record_scan(session, assert(Crafts.observation({op = "book", profession = "blacksmithing", recipes = {
+        {recipe_name = "Lionheart Helm", recipe_id = 123, item_id = 12640, category = "Helms"},
+    }}, "Oak-Realm", NOW))))
+    local full = Crafts.overview(session, NOW, false)
+    equal(full.total_recipes, 1)
+    equal(full.counts.blacksmithing.recipes, 1)
+    equal(full.counts.blacksmithing.unique_recipes, 1)
+
+    local skipped = Crafts.overview(session, NOW, true)
+    equal(skipped.total_recipes, 0)
+    equal(skipped.counts.blacksmithing.recipes, 0)
+    equal(skipped.counts.blacksmithing.unique_recipes, 0)
+    equal(skipped.counts.blacksmithing.crafters, 1)
+    equal(skipped.total_crafters, 1)
+
+    local r1 = Crafts.grouped_recipes(session, "lionheart", nil, NOW, function() return "MainAlpha" end)
+    equal(#r1, 1)
+    local q1 = r1[1].quality
+    local m1 = r1[1].crafters[1].main
+    equal(q1, 2)
+    equal(m1, "MainAlpha")
+
+    local r2 = Crafts.grouped_recipes(session, "heart", nil, NOW, function() return "MainBeta" end)
+    equal(#r2, 1)
+    equal(r2[1].quality, 3)
+    equal(r2[1].crafters[1].main, "MainBeta")
+    -- Retained result from the first search must not be mutated in place.
+    equal(r1[1].quality, q1)
+    equal(r1[1].crafters[1].main, m1)
+end)
+
+test("Astra R2: subsequent non-lazy search never mutates retained lazy crafters list in place", function()
+    local saved = Crafts.saved()
+    local session = Crafts.new_session(saved, "Birch", "Realm", 0, NOW)
+    Crafts.set_roster(session, {
+        key = "realm:tiger team",
+        name = "Tiger Team",
+        officer = false,
+        members = {
+            ["birch-realm"] = {name = "Birch-Realm", officer = false, rank = 2, online = true},
+            ["alder-realm"] = {name = "Alder-Realm", officer = false, rank = 2, online = false},
+            ["frost-realm"] = {name = "Frost-Realm", officer = false, rank = 2, online = true},
+        },
+    }, NOW)
+    assert(Crafts.record_scan(session, assert(Crafts.observation({op = "rank", profession = "alchemy", skill = 300, max_skill = 300}, "Birch-Realm", NOW))))
+    assert(Crafts.record_scan(session, assert(Crafts.observation({op = "book", profession = "alchemy", recipes = {
+        {recipe_name = "Flask of the Titans", recipe_id = 17635, item_id = 13510, category = "Flasks"},
+    }}, "Birch-Realm", NOW))))
+    assert(Crafts.merge(session.cache, "alder-realm", assert(Crafts.observation({op = "rank", profession = "alchemy", skill = 300, max_skill = 300}, "Alder-Realm", NOW)), "peer"))
+    assert(Crafts.merge(session.cache, "alder-realm", assert(Crafts.observation({op = "book", profession = "alchemy", recipes = {
+        {recipe_name = "Flask of the Titans", recipe_id = 17635, item_id = 13510, category = "Flasks"},
+    }}, "Alder-Realm", NOW)), "peer"))
+    assert(Crafts.merge(session.cache, "frost-realm", assert(Crafts.observation({op = "rank", profession = "alchemy", skill = 300, max_skill = 300}, "Frost-Realm", NOW)), "peer"))
+    assert(Crafts.merge(session.cache, "frost-realm", assert(Crafts.observation({op = "book", profession = "alchemy", recipes = {
+        {recipe_name = "Flask of the Titans", recipe_id = 17635, item_id = 13510, category = "Flasks"},
+    }}, "Frost-Realm", NOW)), "peer"))
+
+    local function names(list)
+        local out = {}
+        for i = 1, #list do out[i] = list[i].character end
+        return table.concat(out, ",")
+    end
+
+    -- First search uses lazy_crafters = true and retains the returned group and crafters list.
+    local r1 = Crafts.grouped_recipes(session, "flask", nil, NOW, nil, {lazy_crafters = true})
+    equal(#r1, 1)
+    local retained_group = r1[1]
+    local retained_crafters = retained_group.crafters
+    local before_order = names(retained_crafters)
+
+    -- Second search sorts crafters (online first, then skill/name -> Birch,Frost,Alder).
+    local r2 = Crafts.grouped_recipes(session, "flask", nil, NOW)
+    equal(#r2, 1)
+    equal(names(r2[1].crafters), "Birch,Frost,Alder")
+
+    -- The retained crafters table from search 1 must remain completely untouched in place.
+    equal(names(retained_crafters), before_order)
+    equal(names(retained_group.crafters), before_order)
+end)
+
+test("Astra R3: two lazy searches sharing cached recipe keep search 1 crafters intact after search 2 sorts", function()
+    local saved = Crafts.saved()
+    local session = Crafts.new_session(saved, "Frost", "Realm", 0, NOW)
+    Crafts.set_roster(session, {
+        key = "realm:tiger team",
+        name = "Tiger Team",
+        officer = false,
+        members = {
+            ["frost-realm"] = {name = "Frost-Realm", officer = false, rank = 2, online = true},
+            ["alder-realm"] = {name = "Alder-Realm", officer = false, rank = 2, online = false},
+            ["birch-realm"] = {name = "Birch-Realm", officer = false, rank = 2, online = true},
+        },
+    }, NOW)
+    assert(Crafts.record_scan(session, assert(Crafts.observation({op = "rank", profession = "alchemy", skill = 200, max_skill = 300}, "Frost-Realm", NOW))))
+    assert(Crafts.record_scan(session, assert(Crafts.observation({op = "book", profession = "alchemy", recipes = {
+        {recipe_name = "Flask of the Titans", recipe_id = 17635, item_id = 13510, category = "Flasks"},
+    }}, "Frost-Realm", NOW))))
+    assert(Crafts.merge(session.cache, "alder-realm", assert(Crafts.observation({op = "rank", profession = "alchemy", skill = 300, max_skill = 300}, "Alder-Realm", NOW)), "peer"))
+    assert(Crafts.merge(session.cache, "alder-realm", assert(Crafts.observation({op = "book", profession = "alchemy", recipes = {
+        {recipe_name = "Flask of the Titans", recipe_id = 17635, item_id = 13510, category = "Flasks"},
+    }}, "Alder-Realm", NOW)), "peer"))
+    assert(Crafts.merge(session.cache, "birch-realm", assert(Crafts.observation({op = "rank", profession = "alchemy", skill = 300, max_skill = 300}, "Birch-Realm", NOW)), "peer"))
+    assert(Crafts.merge(session.cache, "birch-realm", assert(Crafts.observation({op = "book", profession = "alchemy", recipes = {
+        {recipe_name = "Flask of the Titans", recipe_id = 17635, item_id = 13510, category = "Flasks"},
+    }}, "Birch-Realm", NOW)), "peer"))
+
+    local function names(list)
+        local out = {}
+        for i = 1, #list do out[i] = list[i].character end
+        return table.concat(out, ",")
+    end
+
+    local r1 = Crafts.grouped_recipes(session, "flask", nil, NOW, nil, {lazy_crafters = true})
+    equal(#r1, 1)
+    local retained_group = r1[1]
+    local retained_crafters = retained_group.crafters
+    local before_order = names(retained_crafters)
+    assert(before_order ~= "Birch,Frost,Alder", "initial lazy order must differ from sorted order: " .. before_order)
+
+    local r2 = Crafts.grouped_recipes(session, "flask", nil, NOW, nil, {lazy_crafters = true})
+    equal(#r2, 1)
+    local sorted = Crafts.sort_group_crafters(session, r2[1])
+    equal(retained_group.crafters, retained_crafters)
+    equal(names(retained_crafters), before_order)
+    equal(names(retained_group.crafters), before_order)
+    assert(type(sorted) == "table", "sort_group_crafters must return the sorted crafters list")
+    equal(names(sorted), "Birch,Frost,Alder")
+
+    local sorted_again = Crafts.sort_group_crafters(session, r2[1])
+    equal(names(sorted_again), "Birch,Frost,Alder")
+    equal(names(retained_group.crafters), before_order)
+
+    local r3 = Crafts.grouped_recipes(session, "flask", nil, NOW, nil, {lazy_crafters = true})
+    equal(names(r3[1].crafters), "Birch,Frost,Alder")
+    equal(names(retained_group.crafters), before_order)
+end)
+
+test("Astra R4 #4: separate into buffers keep search 1 crafters intact after search 2 sorts", function()
+    local saved = Crafts.saved()
+    local session = Crafts.new_session(saved, "Birch", "Realm", 0, NOW)
+    Crafts.set_roster(session, {
+        key = "realm:tiger team",
+        name = "Tiger Team",
+        officer = false,
+        members = {
+            ["birch-realm"] = {name = "Birch-Realm", officer = false, rank = 2, online = true},
+            ["alder-realm"] = {name = "Alder-Realm", officer = false, rank = 2, online = false},
+            ["frost-realm"] = {name = "Frost-Realm", officer = false, rank = 2, online = true},
+        },
+    }, NOW)
+    assert(Crafts.record_scan(session, assert(Crafts.observation({op = "rank", profession = "alchemy", skill = 300, max_skill = 300}, "Birch-Realm", NOW))))
+    assert(Crafts.record_scan(session, assert(Crafts.observation({op = "book", profession = "alchemy", recipes = {
+        {recipe_name = "Flask of the Titans", recipe_id = 17635, item_id = 13510, category = "Flasks"},
+    }}, "Birch-Realm", NOW))))
+    assert(Crafts.merge(session.cache, "alder-realm", assert(Crafts.observation({op = "rank", profession = "alchemy", skill = 300, max_skill = 300}, "Alder-Realm", NOW)), "peer"))
+    assert(Crafts.merge(session.cache, "alder-realm", assert(Crafts.observation({op = "book", profession = "alchemy", recipes = {
+        {recipe_name = "Flask of the Titans", recipe_id = 17635, item_id = 13510, category = "Flasks"},
+    }}, "Alder-Realm", NOW)), "peer"))
+    assert(Crafts.merge(session.cache, "frost-realm", assert(Crafts.observation({op = "rank", profession = "alchemy", skill = 300, max_skill = 300}, "Frost-Realm", NOW)), "peer"))
+    assert(Crafts.merge(session.cache, "frost-realm", assert(Crafts.observation({op = "book", profession = "alchemy", recipes = {
+        {recipe_name = "Flask of the Titans", recipe_id = 17635, item_id = 13510, category = "Flasks"},
+    }}, "Frost-Realm", NOW)), "peer"))
+
+    local function names(list)
+        local out = {}
+        for i = 1, #list do out[i] = list[i].character end
+        return table.concat(out, ",")
+    end
+
+    local buf1, buf2, buf3 = {}, {}, {}
+    local r1 = Crafts.grouped_recipes(session, "flask", nil, NOW, nil, {lazy_crafters = true, into = buf1})
+    equal(r1.n, 1)
+    local retained_group = r1.rows[1]
+    local retained_crafters = retained_group.crafters
+    local before_order = names(retained_crafters)
+    assert(before_order ~= "Birch,Frost,Alder", "initial lazy order must differ from sorted order: " .. before_order)
+
+    local r2 = Crafts.grouped_recipes(session, "flask", nil, NOW, nil, {lazy_crafters = true, into = buf2})
+    equal(r2.n, 1)
+    local sorted = Crafts.sort_group_crafters(session, r2.rows[1])
+    equal(names(sorted), "Birch,Frost,Alder", "sort_group_crafters returns sorted crafters")
+    equal(retained_group.crafters, retained_crafters, "search 1 retained group keeps its crafters table reference")
+    equal(names(retained_group.crafters), before_order, "search 1 retained group stays " .. before_order .. " after search 2 sorts")
+
+    local r3 = Crafts.grouped_recipes(session, "flask", nil, NOW, nil, {into = buf3})
+    equal(r3.n, 1)
+    equal(names(r3.rows[1].crafters), "Birch,Frost,Alder", "search 3 receives sorted crafters")
+    equal(names(retained_group.crafters), before_order, "search 1 retained group stays untouched after search 3")
+
+    local orig_title = r1.rows[1].title
+    local orig_recipe_name = r1.rows[1].recipe.recipe_name
+    r2.rows[1].title = "MUTATED_TITLE"
+    r2.rows[1].recipe.recipe_name = "MUTATED_RECIPE"
+    equal(r1.rows[1].title, orig_title, "mutating search 2 title must not mutate search 1 retained group")
+    equal(r1.rows[1].recipe.recipe_name, orig_recipe_name, "mutating search 2 recipe must not mutate search 1 retained recipe")
+    local buf4 = {}
+    local r4 = Crafts.grouped_recipes(session, "flask", nil, NOW, nil, {lazy_crafters = true, into = buf4})
+    equal(r4.n, 1)
+    equal(r4.rows[1].title, orig_title, "mutating search 2 title must not corrupt subsequent searches")
+    equal(r4.rows[1].recipe.recipe_name, orig_recipe_name, "mutating search 2 recipe must not corrupt subsequent searches")
+end)

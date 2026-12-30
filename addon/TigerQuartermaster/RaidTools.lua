@@ -14,6 +14,9 @@ local Rule = (type(ns) == "table" and ns.Rule) or assert(dofile("addon/TigerQuar
 local ui = (type(ns) == "table" and ns.UI) or assert(dofile("addon/TigerQuartermaster/UI.lua"))
 local C, CODE = ui.kit.C, ui.kit.codes
 local EMPTY_LIST = {}
+local RTC = {}
+RTC.roster_status_keys = {"fix", "none", "look", "ready"}
+RTC.cmp_group_number = function(a, b) return a.number < b.number end
 local RaidTools = {}
 
 RaidTools.PREFIX = "TigerQMT"
@@ -189,9 +192,15 @@ function RaidTools.active(st)
     return st.pull ~= nil or st.flash ~= nil or st["break"] ~= nil or #st.custom > 0 or st.fight ~= nil
 end
 
+RTC.clock_cache = {}
+do
+    local cc = RTC.clock_cache
+    for s = 0, 600 do cc[s] = string.format("%d:%02d", math.floor(s / 60), s % 60) end
+end
+
 function RaidTools.clock(secs)
     secs = math.max(0, math.floor(secs + 0.5))
-    return string.format("%d:%02d", math.floor(secs / 60), secs % 60)
+    return RTC.clock_cache[secs] or string.format("%d:%02d", math.floor(secs / 60), secs % 60)
 end
 
 local function cmp_custom_ends(a, b) return a.ends < b.ends end
@@ -288,12 +297,13 @@ for _, known in pairs(CONSUMABLES) do AURA_USERS[known.aura] = (AURA_USERS[known
 -- Local edits keep the database ID. Bind the ordered checks to the reply as well, without sending item counts.
 -- IDs above the confirmed strategy range identify edited plans or plans with synced game IDs.
 local function check_id(item, check)
-    if not item.edited and not (check.consumable_ids and check.consumable_ids[1]) then return item.id end
+    local ids = check.plain_consumable_ids or check.consumable_ids or {}
+    if not item.edited and not ids[1] then return item.id end
     local fields = {"v1", item.id, check.min_durability_pct or RaidTools.BASE_DURABILITY}
     for _, buff in ipairs(check.buffs or {}) do fields[#fields + 1] = "b" .. buff end
     for _, name in ipairs(check.consumables or {}) do fields[#fields + 1] = "c" .. name end
-    for _, entry in ipairs(check.consumable_ids or {}) do
-        fields[#fields + 1] = "i" .. entry.name .. ":" .. entry.item_id .. ":" .. (entry.aura_spell_id or 0)
+    for _, entry in ipairs(ids) do
+        fields[#fields + 1] = "i" .. entry.name .. ":" .. (entry.item_id or 0) .. ":" .. (entry.aura_spell_id or 0)
     end
     for _, res in ipairs(check.resistances or {}) do fields[#fields + 1] = "r" .. res.school .. res.min end
     local text, hash = table.concat(fields, "\0"), 0
@@ -306,7 +316,7 @@ function RaidTools.rules_for(item)
     local check = type(item) == "table" and type(item.pull_check) == "table" and item.pull_check or nil
     if not check then return {buffs = {}, consumables = {}, resistances = {}, durability = RaidTools.BASE_DURABILITY, base = true} end
     return {
-        buffs = check.buffs or {}, consumables = check.consumables or {}, consumable_ids = check.consumable_ids,
+        buffs = check.buffs or {}, links = check.links, consumables = check.consumables or {}, consumable_ids = check.consumable_ids,
         resistances = check.resistances or {}, durability = check.min_durability_pct or RaidTools.BASE_DURABILITY,
         id = check_id(item, check), strategy_id = item.id, boss = item.boss, night = item.night, boss_key = item.boss_key,
     }
@@ -343,7 +353,7 @@ local function has_consumable(item, facts, ids)
     -- The strategy reader validates the IDs. Look up the exact name because the list can be partial or reordered.
     for _, entry in ipairs(ids or {}) do
         if entry.name == item then
-            if facts.item_count and (facts.item_count(entry.item_id) or 0) > 0 then return true end
+            if entry.item_id and facts.item_count and (facts.item_count(entry.item_id) or 0) > 0 then return true end
             local spell = entry.aura_spell_id
             if not spell then
                 local known = CONSUMABLES[item:lower()]
@@ -468,7 +478,12 @@ end
 function RaidTools.evaluate(rules, facts)
     local out = {bmask = "", cmask = "", res = {}, dur = facts.durability, lines = {}, fix = 0}
     for _, buff in ipairs(rules.buffs) do
+        local link = rules.links and rules.links["BUFF:" .. buff]
+        local spell = link and tonumber(link:match("^spell:(%d+)$"))
         local ok = has_buff(buff, facts.buffs or {})
+        if spell then
+            for _, id in pairs(facts.buff_ids or {}) do if id == spell then ok = true end end
+        end
         out.bmask = out.bmask .. (ok and "1" or "0")
         out.lines[#out.lines + 1] = {ok = ok, label = buff, value = ok and "" or "Missing"}
         if not ok then out.fix = out.fix + 1 end
@@ -898,7 +913,7 @@ end
 -- The role of a player, from the first source that gives one. The order of this table is the rank.
 -- sources: {overrides = {[lower name] = role}, roster = {[lower name] = role}}.
 RaidTools.ROLE_SOURCES = {
-    {key = "override", tip = "Set by you. Click to change.",
+    {key = "override", tip = "Set by a raid lead. Click to change.",
         find = function(m, s) return RaidTools.normalize_role(s.overrides and s.overrides[lower_key(m.name)]) end},
     {key = "maintank", tip = "Main tank in the game. Click to change.",
         find = function(m) return m.role == "MAINTANK" and "tank" or nil end},
@@ -969,20 +984,22 @@ end
 
 function RaidTools.assignment_icon(role, size, drop)
     if not ROLE_LETTERS[role] then return muted("?") end
+    local d = type(drop) == "number" and drop or Client.icon_drop(drop, 2.5)
     if type(ns) == "table" and ns.UI then
-        return string.format([[|TInterface\AddOns\TigerQuartermaster\Media\%s:%d:%d:0:%d|t]], role, size or 14, size or 14, drop or -3)
+        return string.format([[|TInterface\AddOns\TigerQuartermaster\Media\%s:%d:%d:0:%d|t]], role, size or 14, size or 14, d)
     end
-    return RaidTools.role_icon(role, size)
+    return RaidTools.role_icon(role, size, d)
 end
 
-function RaidTools.role_icon(role, size)
+function RaidTools.role_icon(role, size, drop)
     if not ROLE_LETTERS[role] then return muted("?") end
-    if type(ns) == "table" and ns.UI then return RaidTools.assignment_icon(role, size) end
+    local d = type(drop) == "number" and drop or Client.icon_drop(drop, 2.5)
+    if type(ns) == "table" and ns.UI then return RaidTools.assignment_icon(role, size, d) end
     local set = active_icon_set
     if not set then return ROLE_LETTERS[role] end
     size = size or 14
     local c = set.icons and set.crop or set[role]
-    return string.format("|T%s:%d:%d:0:-3:%d:%d:%d:%d:%d:%d|t", set.icons and set[role] or set.path, size, size, set.tex, set.tex,
+    return string.format("|T%s:%d:%d:0:%d:%d:%d:%d:%d:%d:%d|t", set.icons and set[role] or set.path, size, size, d, set.tex, set.tex,
         c[1], c[2], c[3], c[4])
 end
 
@@ -1109,28 +1126,37 @@ local function buff_giver(m, b, specs)
     if m.online == false or m.class ~= b.class then return false end
     if not b.talent then return true end
     local spec = m.spec or (specs and specs[lower_key(m.name)])
-    return b.spec ~= nil and type(spec) == "string" and spec:lower():find(b.spec, 1, true) ~= nil
+    return b.spec ~= nil and type(spec) == "string" and string.find(string.lower(spec), b.spec, 1, true) ~= nil
 end
 
 -- True or false for a member that was scanned; nil for a member with no scan.
 local function buff_seen(auras, m, b)
     local set = auras and auras[m.key or m.name]
     if not set then return nil end
-    for _, name in ipairs(b.auras) do if set[name] then return true end end
+    local ba = b.auras
+    for i = 1, #ba do if set[ba[i]] then return true end end
     return false
 end
 
 -- How many of the members have the buff, how many were scanned, and who can give it.
-local function buff_tally(list, b, auras, specs)
-    local e = {buff = b, have = 0, total = 0, givers = {}}
-    for _, m in ipairs(list) do
+local function buff_tally(list, b, auras, specs, into)
+    local e = into or {buff = b, have = 0, total = 0, givers = {}}
+    e.buff, e.have, e.total = b, 0, 0
+    local givers = e.givers
+    local gn = 0
+    for i = 1, #list do
+        local m = list[i]
         local seen = buff_seen(auras, m, b)
         if seen ~= nil then
             e.total = e.total + 1
             if seen then e.have = e.have + 1 end
         end
-        if buff_giver(m, b, specs) then e.givers[#e.givers + 1] = m.name end
+        if buff_giver(m, b, specs) then
+            gn = gn + 1
+            givers[gn] = m.name
+        end
     end
+    for i = gn + 1, #givers do givers[i] = nil end
     return e
 end
 
@@ -1142,61 +1168,154 @@ end
 --   paladins = how many Paladins are here.
 local RAID_BUFF_ORDER = {none = 0, ready = 1, up = 2}
 
-function RaidTools.buff_coverage(members, auras, specs)
-    members = members or {}
-    local out = {raid = {}, groups = {}, paladins = 0, missing = 0}
-    local by_group = {}
-    for _, m in ipairs(members) do
+RTC.raid_buffs, RTC.party_buffs = {}, {}
+do
+    local rb, pb = RTC.raid_buffs, RTC.party_buffs
+    for i = 1, #RaidTools.BUFFS do
+        local b = RaidTools.BUFFS[i]
+        if b.scope == "party" then pb[#pb + 1] = b else rb[#rb + 1] = b end
+    end
+end
+function RTC.cmp_raid_buff(a, b)
+    local ra, rb = RAID_BUFF_ORDER[a.state] or 9, RAID_BUFF_ORDER[b.state] or 9
+    if ra ~= rb then return ra < rb end
+    return a.order < b.order
+end
+function RTC.cmp_party_rank(a, b)
+    return party_rank[a.buff.key] < party_rank[b.buff.key]
+end
+function RTC.cmp_party_entry(a, b)
+    if a.state ~= b.state then return a.state == "up" end
+    return party_rank[a.buff.key] < party_rank[b.buff.key]
+end
+
+function RaidTools.buff_coverage(members, auras, specs, scratch)
+    members = members or EMPTY_LIST
+    local raid_buffs, party_buffs = RTC.raid_buffs, RTC.party_buffs
+    local out, by_group, used_groups
+    if scratch then
+        out = scratch.out
+        if not out then
+            out = {raid = {}, groups = {}, paladins = 0, missing = 0}
+            scratch.out = out
+            scratch.by_group = {}
+            scratch.used_groups = {}
+            scratch.raid_pool = {}
+            scratch.party_pool = {}
+            scratch.fam_pool = {}
+            scratch.group_entries = {}
+        end
+        out.paladins, out.missing = 0, 0
+        by_group = scratch.by_group
+        used_groups = scratch.used_groups
+        for i = 1, #used_groups do
+            local g = used_groups[i]
+            local gl = by_group[g]
+            for j = 1, #gl do gl[j] = nil end
+            used_groups[i] = nil
+        end
+        for g in pairs(out.groups) do out.groups[g] = nil end
+    else
+        out = {raid = {}, groups = {}, paladins = 0, missing = 0}
+        by_group = {}
+    end
+    local ug_n = 0
+    for i = 1, #members do
+        local m = members[i]
         if m.class == "PALADIN" and m.online ~= false then out.paladins = out.paladins + 1 end
         local g = m.subgroup or 1
-        by_group[g] = by_group[g] or {}
-        table.insert(by_group[g], m)
-    end
-    local raid_idx = 0
-    for _, b in ipairs(RaidTools.BUFFS) do
-        if b.scope ~= "party" then
-            raid_idx = raid_idx + 1
-            local e = buff_tally(members, b, auras, specs)
-            e.state = e.have > 0 and "up" or (#e.givers > 0 and "ready" or "none")
-            e.order = raid_idx
-            if e.state == "none" then out.missing = out.missing + 1 end
-            out.raid[#out.raid + 1] = e
+        local gl = by_group[g]
+        if not gl then
+            gl = {}
+            by_group[g] = gl
         end
+        if scratch and #gl == 0 then
+            ug_n = ug_n + 1
+            used_groups[ug_n] = g
+        end
+        gl[#gl + 1] = m
     end
-    table.sort(out.raid, function(a, b)
-        local ra, rb = RAID_BUFF_ORDER[a.state] or 9, RAID_BUFF_ORDER[b.state] or 9
-        if ra ~= rb then return ra < rb end
-        return a.order < b.order
-    end)
-    for g, list in pairs(by_group) do
-        local entries, families = {}, {}
-        for _, b in ipairs(RaidTools.BUFFS) do
-            if b.scope == "party" then
-                local e = buff_tally(list, b, auras, specs)
-                e.state = e.have > 0 and "up" or (#e.givers > 0 and "ready" or "none")
-                local family = PARTY_FAMILY[b.key]
-                if family then
-                    families[family] = families[family] or {}
-                    table.insert(families[family], e)
-                elseif e.state ~= "none" then
-                    entries[#entries + 1] = e
+    local out_raid = out.raid
+    local n_rb = #raid_buffs
+    for i = 1, n_rb do
+        local b = raid_buffs[i]
+        local slot
+        if scratch then
+            slot = scratch.raid_pool[i]
+            if not slot then slot = {buff = b, have = 0, total = 0, givers = {}}; scratch.raid_pool[i] = slot end
+        end
+        local e = buff_tally(members, b, auras, specs, slot)
+        e.state = e.have > 0 and "up" or (#e.givers > 0 and "ready" or "none")
+        e.order = i
+        if e.state == "none" then out.missing = out.missing + 1 end
+        out_raid[i] = e
+    end
+    for i = n_rb + 1, #out_raid do out_raid[i] = nil end
+    table.sort(out_raid, RTC.cmp_raid_buff)
+    local n_pb = #party_buffs
+    local function process_group(g, list)
+        local entries, families
+        if scratch then
+            entries = scratch.group_entries[g]
+            if not entries then entries = {}; scratch.group_entries[g] = entries else for j = 1, #entries do entries[j] = nil end end
+            families = scratch.fam_pool[g]
+            if not families then families = {}; scratch.fam_pool[g] = families else
+                for _, fl in pairs(families) do for j = 1, #fl do fl[j] = nil end end
+            end
+        else
+            entries, families = {}, {}
+        end
+        local en = 0
+        local pp = scratch and scratch.party_pool[g] or nil
+        if scratch and not pp then pp = {}; scratch.party_pool[g] = pp end
+        for i = 1, n_pb do
+            local b = party_buffs[i]
+            local slot
+            if pp then
+                slot = pp[i]
+                if not slot then slot = {buff = b, have = 0, total = 0, givers = {}}; pp[i] = slot end
+                slot.family = nil
+            end
+            local e = buff_tally(list, b, auras, specs, slot)
+            e.state = e.have > 0 and "up" or (#e.givers > 0 and "ready" or "none")
+            local family = PARTY_FAMILY[b.key]
+            if family then
+                local fl = families[family]
+                if not fl then fl = {}; families[family] = fl end
+                fl[#fl + 1] = e
+            elseif e.state ~= "none" then
+                en = en + 1
+                entries[en] = e
+            end
+        end
+        for _, fl in pairs(families) do
+            if #fl > 0 then
+                table.sort(fl, RTC.cmp_party_rank)
+                local selected
+                for j = 1, #fl do
+                    local e = fl[j]
+                    if e.state == "up" then selected = e; break end
+                    if not selected and e.state == "ready" then selected = e end
+                end
+                if selected then
+                    selected.family = fl
+                    en = en + 1
+                    entries[en] = selected
                 end
             end
         end
-        for _, family in pairs(families) do
-            table.sort(family, function(a, b) return party_rank[a.buff.key] < party_rank[b.buff.key] end)
-            local selected
-            for _, e in ipairs(family) do
-                if e.state == "up" then selected = e; break end
-                if not selected and e.state == "ready" then selected = e end
-            end
-            if selected then selected.family = family; entries[#entries + 1] = selected end
-        end
-        table.sort(entries, function(a, b)
-            if a.state ~= b.state then return a.state == "up" end
-            return party_rank[a.buff.key] < party_rank[b.buff.key]
-        end)
+        table.sort(entries, RTC.cmp_party_entry)
         out.groups[g] = entries
+    end
+    if scratch then
+        for i = 1, ug_n do
+            local g = used_groups[i]
+            process_group(g, by_group[g])
+        end
+    else
+        for g, list in pairs(by_group) do
+            process_group(g, list)
+        end
     end
     return out
 end
@@ -1700,8 +1819,9 @@ local CARD = {LINE = 20, HEAD = 28, PAD = 10, BUTTON = 28, BUTTON_TOP = 26, MIN 
 
 function RaidTools.card_height(card)
     if card.height then return card.height end
+    local hero = card.hero_value and 24 or 0
     local buttons = #(card.actions or {})
-    return math.max(CARD.HEAD + CARD.LINE * #card.lines + CARD.PAD, CARD.BUTTON_TOP + CARD.BUTTON * buttons + CARD.PAD, CARD.MIN)
+    return math.max(CARD.HEAD + hero + CARD.LINE * #card.lines + CARD.PAD, CARD.BUTTON_TOP + CARD.BUTTON * buttons + CARD.PAD, CARD.MIN)
 end
 
 -- Each card has a pool of 7 font strings: up to 6 lines and the "+ N more." line.
@@ -2054,6 +2174,8 @@ local function readiness_card(input)
     end
     local s = RaidTools.readiness_summary(input.check, input.now or 0, input.offline_names)
     card.right = fact("Last run", s.clock or "")
+    card.hero_value = tostring(s.ready) .. "/" .. tostring(s.ready + s.fix + s.none)
+    card.hero_label = s.word
     local word = s.word
     if s.fix == 0 and s.none == 0 and s.ready > 0 then
         card.lines[1] = R.ready .. " All " .. s.ready .. " " .. word
@@ -2076,7 +2198,7 @@ local function pull_card(input)
     local last = list[#list]
     if not last then
         card.summary = false
-        card.lines = {muted("Fight Recap starts automatically on the first boss pull.")}
+        card.lines = {muted("The recap starts by itself at the first boss pull.")}
         return card
     end
     local R = RaidTools.READY_ICONS
@@ -2236,10 +2358,16 @@ end
 function RaidTools.roster_groups(members, sources, check, now, colored)
     local found = {}
     if check then
-        for _, entry in ipairs(RaidTools.problem_list(check, now, true).rows) do found[entry.data.name] = entry end
+        local rows = RaidTools.problem_list(check, now, true).rows
+        for i = 1, #rows do
+            local entry = rows[i]
+            found[entry.data.name] = entry
+        end
     end
     local by_number, groups = {}, {}
-    for _, m in ipairs(members) do
+    local status_keys = RTC.roster_status_keys
+    for i = 1, #members do
+        local m = members[i]
         local number = m.subgroup or 1
         local group = by_number[number]
         if not group then
@@ -2247,10 +2375,12 @@ function RaidTools.roster_groups(members, sources, check, now, colored)
             by_number[number], groups[#groups + 1] = group, group
         end
         local entry, role = found[m.name], RaidTools.role_of(m, sources)
-        group[#group + 1] = {name = colored(m.name, m.class), offline = m.online == false, row = entry and entry.data, warnings = entry and entry.warnings,
+        group[#group + 1] = {name = colored(m.name, m.class), raw_name = m.name, class = m.class, role = role,
+            offline = m.online == false, row = entry and entry.data, warnings = entry and entry.warnings,
+            status_key = entry and status_keys[entry.group] or nil,
             icon = entry and RaidTools.GROUP_ICONS[entry.group] or role and role ~= "dps" and RaidTools.role_icon(role, 14) or ""}
     end
-    table.sort(groups, function(a, b) return a.number < b.number end)
+    table.sort(groups, RTC.cmp_group_number)
     return groups
 end
 
@@ -2270,17 +2400,21 @@ function RaidTools.overview_cards(input)
     RaidTools.layout_cards({pull}, RaidTools.RAID_CARD_H, 26)
     local right, y = O.COL + O.GAP, O.TOP
     if input.view == "me" then
+        if input.welcome then
+            parts.welcome = {y = y, h = 96}
+            y = y + 96 + O.GAP
+        end
         local me = me_card(input)
         RaidTools.layout_cards({me}, 188, 26)
         local h = math.max(RaidTools.card_height(me), RaidTools.card_height(pull))
         me.rect, pull.rect = {x = 0, y = y, w = O.COL, h = h}, {x = right, y = y, w = O.COL, h = h}
         y = y + h + O.GAP
-        local tiles = math.min(input.gear_problems or 0, input.below and O.TILES_TOTEMS or O.TILES)
+        local tiles = math.min(input.gear_problems or 0, (input.below or input.welcome) and O.TILES_TOTEMS or O.TILES)
         if tiles > 0 then
             parts.gear = {y = y, tiles = tiles}
             y = y + RaidTools.PEOPLE.HEAD + math.ceil(tiles / 2) * O.TILE_H + O.GAP
         end
-        RaidTools.layout_cards({lines}, O.END - y - (input.below or 0), 26)
+        RaidTools.layout_cards({lines}, math.max(64, O.END - y - (input.below or 0)), 26)
         lines.rect = {x = 0, y = y, w = O.W, h = RaidTools.card_height(lines)}
         parts.below = y + lines.rect.h + O.GAP
         return {me, pull, lines}, parts
@@ -2346,6 +2480,10 @@ RaidTools.DEFAULT_POINTS = {lead_bar = {"TOP", 0, -96}, timers = {"TOP", 0, -176
 RaidTools.NOTICE_Y = {check = 160, pull = 218}
 local function apply_saved_point(api, frame, saved, default_point, dx, dy)
     Client.method(frame, "ClearAllPoints")
+    if not saved and frame.tq_dock then
+        Client.method(frame, "SetPoint", "TOPLEFT", frame.tq_dock, "TOPRIGHT", 12, 0)
+        return
+    end
     local point = type(saved) == "table" and POINTS[saved.point] and saved.point or default_point
     local rel = type(saved) == "table" and POINTS[saved.rel] and saved.rel or point
     local x = type(saved) == "table" and tonumber(saved.x) or dx
@@ -2356,15 +2494,15 @@ end
 local function save_point(frame, prefs, key)
     local point, _, rel, x, y = Client.method(frame, "GetPoint")
     if not point then return end
-    prefs[key] = {point = point, rel = rel, x = math.floor((x or 0) + 0.5), y = math.floor((y or 0) + 0.5)}
+    prefs[key] = {point = point, rel = rel, x = Client.snap_pixel(frame, x or 0), y = Client.snap_pixel(frame, y or 0)}
 end
 
 ----------------------------------------------------------------------------------------------
--- Edit mode: a grid on the screen, a name on each frame, and snap to the grid.
+-- Edit mode: sparse grid, panel plates with coordinates, alignment guides, and arrow-key nudge.
 ----------------------------------------------------------------------------------------------
 
 RaidTools.GRID_SIZES = {8, 16, 32}
-local EDIT = {on = false, combat = false, movers = {}}
+local EDIT = {on = false, combat = false, movers = {}, selected = nil, guides = nil}
 local function combat_locked(api)
     return EDIT.combat == true or Client.in_combat(api)
 end
@@ -2383,25 +2521,213 @@ function RaidTools.snap_offset(value, grid)
     return math.floor(value / grid + 0.5) * grid
 end
 
-local function snap_frame(api, frame, grid)
+local function horizontal_anchor(point)
+    return point:find("LEFT") and 0 or point:find("RIGHT") and 1 or 0.5
+end
+
+-- The grid starts at the screen center in UIParent units.
+local function snap_frame(api, frame, grid, handle)
     local parent = api.UIParent
     local pw, ph = Client.method(parent, "GetWidth"), Client.method(parent, "GetHeight")
     local left, top = Client.method(frame, "GetLeft"), Client.method(frame, "GetTop")
     if not (pw and ph and left and top) then return end
-    local x = RaidTools.snap_offset(left - pw / 2, grid)
-    local y = RaidTools.snap_offset(top - ph / 2, grid)
+    local scale = Client.method(frame, "GetScale") or 1
+    local x = RaidTools.snap_offset(left * scale - pw / 2, grid) / scale
+    local y = RaidTools.snap_offset(top * scale - ph / 2, grid) / scale
+    if handle then x = x + horizontal_anchor(handle) * Client.method(frame, "GetWidth") end
     Client.method(frame, "ClearAllPoints")
-    Client.method(frame, "SetPoint", "TOPLEFT", parent, "CENTER", x, y)
+    Client.method(frame, "SetPoint", handle or "TOPLEFT", parent, "CENTER", x, y)
 end
 
--- Every movable frame ends a drag here.
--- A demo drag moves the frame and calls keep_temporary. It saves nothing.
-local function finish_drag(api, frame, prefs, key, keep_temporary)
-    if key == "lead_bar_frame" and combat_locked(api) then return end
-    Client.method(frame, "StopMovingOrSizing")
+local function update_plate_coords(m)
+    if not m or not m.coords or not m.frame then return end
+    local _, _, _, x, y = Client.method(m.moving_plate or m.frame, "GetPoint")
+    if type(x) == "number" and type(y) == "number" then
+        Client.method(m.coords, "SetText", string.format("%d, %d", math.floor(x + 0.5), math.floor(y + 0.5)))
+    end
+end
+
+local function hide_align_guides()
+    if not EDIT.guides then return end
+    if EDIT.guides.v then Client.method(EDIT.guides.v, "Hide") end
+    if EDIT.guides.h then Client.method(EDIT.guides.h, "Hide") end
+end
+
+local ALIGN_A, ALIGN_B = {}, {}
+
+local function update_align_guides(api, active_m)
+    if not EDIT.guides or not active_m or not active_m.frame then hide_align_guides(); return end
+    local l1, t1 = Client.method(active_m.frame, "GetLeft"), Client.method(active_m.frame, "GetTop")
+    local w1, h1 = Client.method(active_m.frame, "GetWidth"), Client.method(active_m.frame, "GetHeight")
+    if not (l1 and t1 and w1 and h1) then hide_align_guides(); return end
+    local r1, b1, cx1, cy1 = l1 + w1, t1 - h1, l1 + w1 / 2, t1 - h1 / 2
+    local best_x, best_y
+    for _, other in ipairs(EDIT.movers) do
+        if other ~= active_m and other.frame and Client.method(other.frame, "IsShown") then
+            local l2, t2 = Client.method(other.frame, "GetLeft"), Client.method(other.frame, "GetTop")
+            local w2, h2 = Client.method(other.frame, "GetWidth"), Client.method(other.frame, "GetHeight")
+            if l2 and t2 and w2 and h2 then
+                local r2, b2, cx2, cy2 = l2 + w2, t2 - h2, l2 + w2 / 2, t2 - h2 / 2
+                ALIGN_A[1], ALIGN_A[2], ALIGN_A[3] = l1, cx1, r1
+                ALIGN_B[1], ALIGN_B[2], ALIGN_B[3] = l2, cx2, r2
+                for i = 1, 3 do
+                    for j = 1, 3 do
+                        if math.abs(ALIGN_A[i] - ALIGN_B[j]) <= 2 then best_x = ALIGN_B[j]; break end
+                    end
+                    if best_x then break end
+                end
+                ALIGN_A[1], ALIGN_A[2], ALIGN_A[3] = t1, cy1, b1
+                ALIGN_B[1], ALIGN_B[2], ALIGN_B[3] = t2, cy2, b2
+                for i = 1, 3 do
+                    for j = 1, 3 do
+                        if math.abs(ALIGN_A[i] - ALIGN_B[j]) <= 2 then best_y = ALIGN_B[j]; break end
+                    end
+                    if best_y then break end
+                end
+            end
+        end
+    end
+    local pw, ph = Client.method(api.UIParent, "GetWidth") or 0, Client.method(api.UIParent, "GetHeight") or 0
+    if best_x and EDIT.guides.v then
+        Client.method(EDIT.guides.v, "ClearAllPoints")
+        Client.method(EDIT.guides.v, "SetPoint", "TOPLEFT", api.UIParent, "BOTTOMLEFT", best_x, ph)
+        Client.method(EDIT.guides.v, "SetPoint", "BOTTOMLEFT", api.UIParent, "BOTTOMLEFT", best_x, 0)
+        Client.method(EDIT.guides.v, "Show")
+    elseif EDIT.guides.v then
+        Client.method(EDIT.guides.v, "Hide")
+    end
+    if best_y and EDIT.guides.h then
+        Client.method(EDIT.guides.h, "ClearAllPoints")
+        Client.method(EDIT.guides.h, "SetPoint", "BOTTOMLEFT", api.UIParent, "BOTTOMLEFT", 0, best_y)
+        Client.method(EDIT.guides.h, "SetPoint", "BOTTOMRIGHT", api.UIParent, "BOTTOMLEFT", pw, best_y)
+        Client.method(EDIT.guides.h, "Show")
+    elseif EDIT.guides.h then
+        Client.method(EDIT.guides.h, "Hide")
+    end
+end
+
+local function paint_mover_plate(m)
+    local K = kit()
+    if not m or not m.plate_border or not K then return end
+    local hot = m == EDIT.selected or m.plate_hovered or m.plate_dragging
+    K.set_border_color(m.plate_border, unpack(hot and C.brand or C.controlEdge))
+    if m.coords then
+        local show_coords = m == EDIT.selected or m.plate_dragging
+        Client.method(m.coords, show_coords and "Show" or "Hide")
+        if show_coords then update_plate_coords(m) end
+    end
+end
+
+local function select_mover(m)
+    local prev = EDIT.selected
+    EDIT.selected = m
+    if prev and prev ~= m then paint_mover_plate(prev) end
+    if m then paint_mover_plate(m) end
+end
+
+local function nudge_mover(api, key)
+    if not EDIT.on or combat_locked(api) then return false end
+    local m = EDIT.selected
+    if not m or not m.frame then return false end
+    local dx, dy = 0, 0
+    if key == "LEFT" then dx = -1
+    elseif key == "RIGHT" then dx = 1
+    elseif key == "UP" then dy = 1
+    elseif key == "DOWN" then dy = -1
+    else return false end
+    local step = Client.shift_down(api) and edit_prefs(m.prefs()).grid or Client.px(m.frame, 1)
+    local point, rel_to, rel, x, y = Client.method(m.frame, "GetPoint")
+    point = point or m.point or "CENTER"
+    rel = rel or point
+    local nx = (x or 0) + dx * step
+    local ny = (y or 0) + dy * step
+    Client.method(m.frame, "ClearAllPoints")
+    Client.method(m.frame, "SetPoint", point, rel_to or api.UIParent, rel, nx, ny)
+    if m.demo and m.demo() then
+        m.demo_moved = true
+    else
+        save_point(m.frame, m.prefs(), m.key)
+    end
+    update_plate_coords(m)
+    return true
+end
+
+local function anchor_plate(m, plate)
+    Client.method(plate, "ClearAllPoints")
+    if m.handle then Client.method(plate, "SetPoint", m.handle, m.frame, m.handle, 0, 0)
+    else Client.method(plate, "SetAllPoints", m.frame) end
+end
+
+local function stop_moving(api, m)
+    local plate = m.moving_plate
+    Client.method(plate or m.frame, "StopMovingOrSizing")
+    if not plate then return end
+    m.moving_plate = nil
+    local point, relative, rel, x, y = Client.method(plate, "GetPoint")
+    if point and relative ~= m.frame then
+        local handle = m.handle or "TOPLEFT"
+        local plate_scale = Client.method(plate, "GetEffectiveScale") or Client.method(plate, "GetScale") or 1
+        local frame_scale = Client.method(m.frame, "GetEffectiveScale") or Client.method(m.frame, "GetScale") or 1
+        local ratio = plate_scale / frame_scale
+        local left, top = Client.method(plate, "GetLeft"), Client.method(plate, "GetTop")
+        local width = m.handle and Client.method(plate, "GetWidth") or Client.method(m.frame, "GetWidth") / ratio
+        if left and top then
+            rel, x, y = "BOTTOMLEFT", left, top
+        else
+            -- The client can choose a different anchor when the drag stops.
+            local height = m.handle and Client.method(plate, "GetHeight") or Client.method(m.frame, "GetHeight") / ratio
+            x = x - horizontal_anchor(point) * width
+            y = y + (point:find("TOP") and 0 or point:find("BOTTOM") and height or height / 2)
+        end
+        x = x + horizontal_anchor(handle) * width
+        Client.method(m.frame, "ClearAllPoints")
+        Client.method(m.frame, "SetPoint", handle, api.UIParent, rel, x * ratio, y * ratio)
+    end
+    anchor_plate(m, plate)
+end
+
+local function finish_drag(api, m)
+    stop_moving(api, m)
+    local prefs = m.prefs()
     local e = edit_prefs(prefs)
-    if EDIT.on and e.snap and not Client.shift_down(api) then snap_frame(api, frame, e.grid) end
-    if keep_temporary then keep_temporary() else save_point(frame, prefs, key) end
+    if EDIT.on and e.snap and not Client.shift_down(api) then snap_frame(api, m.frame, e.grid, m.handle) end
+    if m.demo and m.demo() then m.demo_moved = true else save_point(m.frame, prefs, m.key) end
+end
+
+local function defer_combat_drag(mover)
+    mover.dragging = false
+    mover.plate_dragging = false
+    if mover.frame and mover.frame.qmRoot then mover.frame.qmRoot.dragging = nil end
+    mover.pending_stop = true
+    if mover.demo and mover.demo() then
+        mover.demo_moved = true
+    else
+        mover.pending_save = true
+    end
+end
+
+local function flush_pending_combat_moves(api)
+    if Client.in_combat(api) then return false end
+    EDIT.combat = false
+    for _, mover in ipairs(EDIT.movers) do
+        if mover.pending_stop then
+            Client.method(mover.frame, "StopMovingOrSizing")
+            mover.pending_stop = nil
+            mover.dragging = false
+            mover.plate_dragging = false
+            if mover.frame and mover.frame.qmRoot then mover.frame.qmRoot.dragging = nil end
+        end
+        if mover.pending_restore then
+            apply_saved_point(api, mover.frame, mover.prefs()[mover.key], mover.point, mover.x, mover.y)
+            mover.demo_moved = nil
+            mover.pending_restore = nil
+            mover.pending_save = nil
+        elseif mover.pending_save then
+            save_point(mover.frame, mover.prefs(), mover.key)
+            mover.pending_save = nil
+        end
+    end
+    return true
 end
 
 -- Build a mover plate lazily on UIParent so it never becomes a child of a protected frame or allocates at login.
@@ -2411,28 +2737,72 @@ local function ensure_mover_plate(api, m)
     if not m.frame or not K then return nil end
     local plate = Client.create_frame(api, "Frame", nil, api.UIParent)
     if not plate then return nil end
-    Client.method(plate, "SetAllPoints", m.frame)
+    -- Claim and Loot Master use the same default position. Keep both handles in reach.
+    m.handle = ({claim_frame = "TOPLEFT", loot_master_frame = "TOPRIGHT", chain_offer_frame = "TOP"})[m.key]
+    if m.handle then Client.method(plate, "SetSize", 104, 28) end
+    if m.loot then Client.method(plate, "SetMovable", true) end
+    anchor_plate(m, plate)
     -- Above the hub and the other frames, so the name and the drag area are never hidden.
     Client.method(plate, "SetFrameStrata", "FULLSCREEN_DIALOG")
     Client.method(plate, "SetFrameLevel", (Client.method(m.frame, "GetFrameLevel") or 1) + 30)
-    local tint = Client.safe_color_texture(plate, "BACKGROUND", Client.channels(C.brand, 0.28))
+    local tint = Client.safe_color_texture(plate, "BACKGROUND", Client.channels(C.panel, 0.85))
     Client.method(tint, "SetAllPoints", plate)
-    K.add_border(plate, unpack(C.brandHover))
-    K.make_icon(plate, "move", 16)
-    local name = K.make_font(api, plate, "GameFontNormalSmall", "CENTER")
-    Client.method(name, "SetPoint", "BOTTOM", plate, "TOP", 0, 3)
-    Client.method(name, "SetText", CODE.brand .. m.label .. "|r  " .. CODE.mut .. "drag to move|r")
+    local plate_border = K.add_border(plate, unpack(C.controlEdge))
+    local name = K.make_font(api, plate, "GameFontNormal", "LEFT")
+    Client.apply_font(name, K.tokens.type.section)
+    Client.method(name, "SetPoint", "TOPLEFT", plate, "TOPLEFT", 8, -6)
+    Client.safe_text_color(name, unpack(C.ink))
+    Client.method(name, "SetText", m.label)
+    local coords = K.make_font(api, plate, "GameFontHighlightSmall", "CENTER")
+    Client.apply_font(coords, K.tokens.type.small)
+    Client.method(coords, "SetPoint", "TOP", plate, "BOTTOM", 0, -2)
+    Client.safe_text_color(coords, unpack(C.dim))
+    Client.method(coords, "Hide")
     Client.method(plate, "EnableMouse", true)
     Client.method(plate, "RegisterForDrag", "LeftButton")
+    Client.method(plate, "SetScript", "OnMouseDown", function()
+        if not combat_locked(api) then select_mover(m) end
+    end)
+    Client.method(plate, "SetScript", "OnEnter", function()
+        m.plate_hovered = true
+        paint_mover_plate(m)
+    end)
+    Client.method(plate, "SetScript", "OnLeave", function()
+        m.plate_hovered = false
+        paint_mover_plate(m)
+    end)
     Client.method(plate, "SetScript", "OnDragStart", function()
-        if not combat_locked(api) then Client.method(m.frame, "StartMoving") end
+        if not combat_locked(api) then
+            m.plate_dragging = true
+            if m.demo and m.demo() then m.demo_moved = true end
+            select_mover(m)
+            -- The game cannot move a hidden loot window. Keep its offer closed.
+            if m.loot and not Client.method(m.frame, "IsShown") then m.moving_plate = plate end
+            Client.method(m.moving_plate or m.frame, "StartMoving")
+        end
     end)
     Client.method(plate, "SetScript", "OnDragStop", function()
-        local temporary = m.demo and m.demo()
-        finish_drag(api, m.frame, m.prefs(), m.key, temporary and function() m.demo_moved = true end or nil)
+        local was_dragging = m.plate_dragging
+        m.plate_dragging = false
+        if m.key == "lead_bar_frame" and combat_locked(api) then
+            if was_dragging then defer_combat_drag(m) end
+        elseif was_dragging then
+            finish_drag(api, m)
+        end
+        hide_align_guides()
+        paint_mover_plate(m)
+    end)
+    Client.method(plate, "SetScript", "OnUpdate", function()
+        if m.plate_dragging then
+            update_plate_coords(m)
+            update_align_guides(api, m)
+        end
     end)
     Client.method(plate, "Hide")
     m.plate = plate
+    m.plate_border = plate_border
+    m.plate_name = name
+    m.coords = coords
     return plate
 end
 
@@ -2442,24 +2812,20 @@ local function register_mover(api, frame, label, key, prefs_fn, default_point, d
     local m = {frame = frame, label = label, plate = nil, key = key, prefs = prefs_fn,
         point = default_point, x = dx, y = dy, demo = demo}
     EDIT.movers[#EDIT.movers + 1] = m
+    if prefs_fn().raid_scale and ns.UI then Client.method(frame, "SetScale", ns.UI.raid_window_scale(api)) end
     -- A window can open before the player uses Move frames for the first time.
     Client.method(frame, "EnableMouse", true)
     local button = Client.create_frame(api, "Button", nil, frame)
     Client.method(button, "SetSize", 20, 20)
-    if key == "cooldowns_frame" or key == "my_totems_frame" then
-        Client.method(button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -2, -2)
-    elseif key == "check_popup_frame" then
-        Client.method(button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -176, -10)
-    else
-        Client.method(frame, "SetClampRectInsets", 0, 22, 0, 0)
-        Client.method(button, "SetPoint", "TOPLEFT", frame, "TOPRIGHT", 2, 0)
-    end
+    -- Uniform top-right inside corner on every movable window.
+    Client.method(button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -4, -4)
     Client.method(button, "SetFrameLevel", (Client.method(frame, "GetFrameLevel") or 1) + 5)
     Client.method(button, "EnableMouse", true)
     local function unlocked()
         if demo and demo() and m.demo_unlocked ~= nil then return m.demo_unlocked end
         local locks = prefs_fn().frame_unlocked
-        return type(locks) == "table" and locks[m.key] == true
+        if type(locks) == "table" and locks[m.key] ~= nil then return locks[m.key] == true end
+        return m.loot == true
     end
     local K = kit()
     local icon = K.make_icon(button, "lock", 16)
@@ -2473,7 +2839,7 @@ local function register_mover(api, frame, label, key, prefs_fn, default_point, d
             Client.method(icon, "SetTexture", "Interface\\AddOns\\TigerQuartermaster\\Media\\" .. (moving and "unlock" or "lock"))
             if m.on_lock_changed then m.on_lock_changed(moving) end
         end
-        local r, g, b = Client.channels(C.edge)
+        local r, g, b = Client.channels(C.mut)
         if moving then r, g, b = Client.channels(C.brandHover)
         elseif hovered then r, g, b = Client.channels(C.ink) end
         local dim = combat and 0.4 or 1
@@ -2514,18 +2880,23 @@ local function register_mover(api, frame, label, key, prefs_fn, default_point, d
         if not unlocked() or m.key == "lead_bar_frame" and combat_locked(api) then return end
         if on_drag then on_drag() end
         m.dragging = true
+        if demo and demo() then m.demo_moved = true end
         if frame.qmRoot then frame.qmRoot.dragging = true end
         Client.method(frame, "StartMoving")
     end)
     Client.method(frame, "SetScript", "OnDragStop", function()
         if not m.dragging then return end
+        if m.key == "lead_bar_frame" and combat_locked(api) then
+            defer_combat_drag(m)
+            return
+        end
         m.dragging = false
         if frame.qmRoot then frame.qmRoot.dragging = nil end
         if demo and demo() then
             Client.method(frame, "StopMovingOrSizing")
             m.demo_moved = true
         else
-            finish_drag(api, frame, prefs_fn(), m.key)
+            finish_drag(api, m)
         end
     end)
     return m
@@ -2538,72 +2909,116 @@ local function create_edit_grid(api, ctx)
     Client.method(grid, "SetAllPoints", api.UIParent)
     -- Under every Raid Tools frame, over the world.
     Client.method(grid, "SetFrameStrata", "BACKGROUND")
-    local dim = Client.safe_color_texture(grid, "BACKGROUND", Client.channels(C.black, 0.30))
+    local dim = Client.safe_color_texture(grid, "BACKGROUND", Client.channels(C.black, 0.45))
     Client.method(dim, "SetAllPoints", grid)
+    local guide_v = K.make_line(grid, "v", 1, C.glow, "OVERLAY", 0.85)
+    local guide_h = K.make_line(grid, "h", 1, C.glow, "OVERLAY", 0.85)
+    if guide_v then Client.method(guide_v, "Hide") end
+    if guide_h then Client.method(guide_h, "Hide") end
+    EDIT.guides = {v = guide_v, h = guide_h}
+    local function set_propagate_keyboard(target, propagate)
+        if type(target) ~= "table" and type(target) ~= "userdata" then return false end
+        if type(target.SetPropagateKeyboardInput) ~= "function" then
+            if type(target.EnableKeyboard) == "function" then pcall(target.EnableKeyboard, target, false) end
+            return false
+        end
+        local ok = pcall(target.SetPropagateKeyboardInput, target, propagate)
+        if not ok then
+            if type(target.EnableKeyboard) == "function" then pcall(target.EnableKeyboard, target, false) end
+            return false
+        end
+        return true
+    end
+    -- Arrow-key 1px nudging (strictly outside combat; fails closed if propagation API is absent or throws).
+    Client.method(grid, "SetScript", "OnKeyDown", function(self, key)
+        if combat_locked(api) or not EDIT.on or not Client.is_active(api) then
+            Client.method(self, "EnableKeyboard", false)
+            set_propagate_keyboard(self, true)
+            return
+        end
+        if key == "UP" or key == "DOWN" or key == "LEFT" or key == "RIGHT" then
+            if not set_propagate_keyboard(self, false) then return end
+            nudge_mover(api, key)
+        else
+            set_propagate_keyboard(self, true)
+        end
+    end)
+    Client.method(grid, "SetScript", "OnHide", function(self)
+        Client.method(self, "EnableKeyboard", false)
+        set_propagate_keyboard(self, true)
+    end)
     local lines = {}
     local view = {frame = grid}
     function view:draw(size)
         for _, l in ipairs(lines) do Client.method(l, "Hide") end
         local w = Client.method(api.UIParent, "GetWidth") or 0
         local h = Client.method(api.UIParent, "GetHeight") or 0
+        local px = Client.px(grid, 1)
         local n = 0
         local function line(vertical, offset, center)
             n = n + 1
             local l = lines[n]
             if not l then
-                l = Client.safe_color_texture(grid, "ARTWORK", Client.channels(C.white, 0.08))
+                l = Client.safe_color_texture(grid, "ARTWORK", Client.channels(C.white, 0.06))
+                if l and l.SetSnapToPixelGrid then Client.method(l, "SetSnapToPixelGrid", true) end
+                if l and l.SetTexelSnappingBias then Client.method(l, "SetTexelSnappingBias", 0) end
                 lines[n] = l
             end
-            if center then K.set_bg_color(l, Client.channels(C.brandHover, 0.75)) else K.set_bg_color(l, Client.channels(C.white, 0.08)) end
+            if center then K.set_bg_color(l, Client.channels(C.brand, 0.60)) else K.set_bg_color(l, Client.channels(C.white, 0.06)) end
             Client.method(l, "ClearAllPoints")
             if vertical then
-                Client.method(l, "SetSize", center and 2 or 1, h)
+                Client.method(l, "SetSize", px, h)
                 Client.method(l, "SetPoint", "TOP", grid, "TOP", offset, 0)
             else
-                Client.method(l, "SetSize", w, center and 2 or 1)
+                Client.method(l, "SetSize", w, px)
                 Client.method(l, "SetPoint", "LEFT", grid, "LEFT", 0, offset)
             end
             Client.method(l, "Show")
         end
         line(true, 0, true)
         line(false, 0, true)
-        for o = size, w / 2, size do line(true, o) line(true, -o) end
-        for o = size, h / 2, size do line(false, o) line(false, -o) end
+        -- Draw every 4th grid line cleanly; snap still uses the full grid step.
+        local step = size * 4
+        for o = step, w / 2, step do line(true, o) line(true, -o) end
+        for o = step, h / 2, step do line(false, o) line(false, -o) end
     end
-    -- The tool bar at the top of the screen.
+    -- The tool bar at the top of the screen: title 16, single hint, Grid, Snap, Reset, orange Done at far right.
     local bar = Client.create_frame(api, "Frame", nil, api.UIParent)
-    Client.method(bar, "SetSize", 540, 40)
+    Client.method(bar, "SetSize", 668, 40)
     Client.method(bar, "SetPoint", "TOP", api.UIParent, "TOP", 0, -24)
     Client.method(bar, "SetFrameStrata", "FULLSCREEN_DIALOG")
     Client.method(bar, "EnableMouse", true)
     K.make_surface(bar)
-    local title = K.make_font(api, bar, "GameFontNormal", "LEFT")
+    local title = K.make_font(api, bar, "GameFontNormalLarge", "LEFT")
+    Client.apply_font(title, K.tokens.type.title)
     Client.method(title, "SetPoint", "LEFT", bar, "LEFT", 12, 0)
     Client.method(title, "SetText", "Edit mode")
     local hint = K.make_font(api, bar, "GameFontDisableSmall", "LEFT")
-    Client.method(hint, "SetPoint", "LEFT", title, "RIGHT", 16, 0)
-    Client.method(hint, "SetText", "Hold Shift to place freely.")
+    Client.method(hint, "SetPoint", "LEFT", title, "RIGHT", 12, 0)
+    Client.method(hint, "SetWidth", 296)
+    Client.method(hint, "SetWordWrap", false)
+    Client.method(hint, "SetText", "Drag or arrow keys to move. Hold Shift for free placement.")
     local size_btn, snap_btn
-    size_btn = K.make_button(api, bar, 70, 22, "Grid 16", nil, function()
+    local done = K.make_button(api, bar, 56, 24, "Done", nil, function() ctx.done() end)
+    Client.method(done.button, "SetPoint", "RIGHT", bar, "RIGHT", -8, 0)
+    K.set_primary(done)
+    local reset = K.make_button(api, bar, 56, 24, "Reset", nil)
+    K.make_confirm(api, reset, function() ctx.reset() end)
+    Client.method(reset.button, "SetPoint", "RIGHT", done.button, "LEFT", -4, 0)
+    snap_btn = K.make_button(api, bar, 56, 24, "Snap", nil, function()
+        local e = edit_prefs(ctx.prefs())
+        e.snap = not e.snap
+        view:render()
+    end)
+    Client.method(snap_btn.button, "SetPoint", "RIGHT", reset.button, "LEFT", -4, 0)
+    size_btn = K.make_button(api, bar, 70, 24, "Grid 16", nil, function()
         local e = edit_prefs(ctx.prefs())
         for i, g in ipairs(RaidTools.GRID_SIZES) do
             if g == e.grid then e.grid = RaidTools.GRID_SIZES[i % #RaidTools.GRID_SIZES + 1] break end
         end
         view:render()
     end)
-    Client.method(size_btn.button, "SetPoint", "LEFT", bar, "LEFT", 288, 0)
-    snap_btn = K.make_button(api, bar, 56, 22, "Snap", nil, function()
-        local e = edit_prefs(ctx.prefs())
-        e.snap = not e.snap
-        view:render()
-    end)
-    Client.method(snap_btn.button, "SetPoint", "LEFT", size_btn.button, "RIGHT", 4, 0)
-    local reset = K.make_button(api, bar, 56, 22, "Reset", nil)
-    K.make_confirm(api, reset, function() ctx.reset() end)
-    Client.method(reset.button, "SetPoint", "LEFT", snap_btn.button, "RIGHT", 4, 0)
-    local done = K.make_button(api, bar, 50, 22, "Done", nil, function() ctx.done() end)
-    Client.method(done.button, "SetPoint", "LEFT", reset.button, "RIGHT", 4, 0)
-    K.set_primary(done)
+    Client.method(size_btn.button, "SetPoint", "RIGHT", snap_btn.button, "LEFT", -4, 0)
     view.bar = bar
     function view:render()
         local e = edit_prefs(ctx.prefs())
@@ -2614,13 +3029,25 @@ local function create_edit_grid(api, ctx)
     function view:show(on)
         Client.method(grid, on and "Show" or "Hide")
         Client.method(bar, on and "Show" or "Hide")
-        if on then self:render() end
+        if on and not combat_locked(api) then
+            if type(grid.SetPropagateKeyboardInput) == "function" then
+                Client.method(grid, "EnableKeyboard", true)
+                set_propagate_keyboard(grid, true)
+            else
+                Client.method(grid, "EnableKeyboard", false)
+            end
+            self:render()
+        else
+            Client.method(grid, "EnableKeyboard", false)
+            set_propagate_keyboard(grid, true)
+            hide_align_guides()
+        end
     end
     view:show(false)
     return view
 end
 
--- The Timers frame: the pull countdown on top, then one row for each timer.
+-- The Timers frame: 24u pull clock over a 6u shared bar, then 22u shared bars with name left and time right inside.
 local function create_timers(api, ctx)
     local K = kit()
     local frame = Client.create_frame(api, "Frame", "TigerQuartermasterTimers", api.UIParent)
@@ -2633,44 +3060,70 @@ local function create_timers(api, ctx)
     Client.method(frame, "RegisterForDrag", "LeftButton")
     local first = RaidTools.DEFAULT_POINTS.timers
     apply_saved_point(api, frame, prefs.timers_frame, first[1], first[2], first[3])
-    register_mover(api, frame, "Raid timers", "timers_frame", ctx.prefs, first[1], first[2], first[3], ctx.demo)
+    local mover = register_mover(api, frame, "Raid timers", "timers_frame", ctx.prefs, first[1], first[2], first[3], ctx.demo)
     local view = {frame = frame, locked = true}
-    local border = K.make_passive(api, frame)
-    local BAR = 216
-    local function make_bar()
-        local track, fill = K.make_cut(frame, C.track), K.make_cut(frame, C.ok)
-        Client.method(track, "SetWidth", BAR)
-        Client.method(fill, "SetPoint", "TOPLEFT", track, "TOPLEFT", 0, 0)
-        return track, fill
+    local timer_hover = {}
+    local function update_timer_lock(animate)
+        if not mover or not mover.lock_button then return end
+        local over = next(timer_hover) ~= nil
+            or Client.method(frame, "IsMouseOver") == true
+            or Client.method(mover.lock_button, "IsMouseOver") == true
+        local show_lock = not view.locked or (mover.unlocked and mover.unlocked()) or over
+        if show_lock then
+            local was = Client.method(mover.lock_button, "IsShown") == true
+            Client.method(mover.lock_button, "Show")
+            if animate and not was then Client.play_fade_in(api, mover.lock_button, 0.08)
+            else Client.method(mover.lock_button, "SetAlpha", 1) end
+        else
+            Client.method(mover.lock_button, "Hide")
+        end
     end
+    for _, widget in ipairs({frame, mover and mover.lock_button}) do
+        if widget then
+            Client.method(widget, "HookScript", "OnEnter", function(self) timer_hover[self] = true; update_timer_lock(true) end)
+            Client.method(widget, "HookScript", "OnLeave", function(self) timer_hover[self] = nil; update_timer_lock(false) end)
+        end
+    end
+    Client.method(frame, "HookScript", "OnHide", function() for k in pairs(timer_hover) do timer_hover[k] = nil end end)
+    if mover then mover.on_lock_changed = function() update_timer_lock(false) end end
+    update_timer_lock(false)
+    local border = K.make_passive(api, frame)
+    local BAR = 224
     local pull_text = K.make_font(api, frame, "GameFontNormalLarge", "CENTER")
-    Client.method(pull_text, "SetPoint", "TOP", frame, "TOP", 0, -8)
+    Client.method(pull_text, "SetPoint", "TOP", frame, "TOP", 0, -6)
     Client.method(pull_text, "SetWidth", 228)
     Client.apply_font(pull_text, K.tokens.type.clock)
-    local track, fill = make_bar()
-    Client.method(track, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 12, -34)
+    Client.apply_hud_shadow(pull_text, false)
+    local pull_bar = K.make_bar(api, frame, BAR, 6)
+    Client.method(pull_bar.frame, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 8, -36)
     local rows = {}
     for i = 1, 5 do
-        local name = K.make_font(api, frame, "GameFontHighlight", "LEFT")
-        local time = K.make_font(api, frame, "GameFontNormal", "RIGHT")
-        local rtrack, rfill = make_bar()
-        Client.method(name, "SetWidth", 160)
+        local sb = K.make_bar(api, frame, BAR, 22)
+        local name = K.make_font(api, sb.frame, "GameFontNormal", "LEFT")
+        Client.apply_font(name, K.tokens.type.section)
+        Client.apply_hud_shadow(name, false)
+        Client.method(name, "SetPoint", "LEFT", sb.frame, "LEFT", 8, 0)
+        Client.method(name, "SetWidth", 154)
         Client.method(name, "SetWordWrap", false)
-        Client.method(time, "SetWidth", 50)
-        Client.method(name, "Hide"); Client.method(time, "Hide")
-        Client.method(rtrack, "Hide"); Client.method(rfill, "Hide")
-        rows[i] = {name = name, time = time, track = rtrack, fill = rfill, shown = false}
+        local time = K.make_font(api, sb.frame, "GameFontNormal", "RIGHT")
+        Client.apply_font(time, K.tokens.type.section)
+        Client.apply_hud_shadow(time, false)
+        Client.method(time, "SetPoint", "RIGHT", sb.frame, "RIGHT", -8, 0)
+        Client.method(time, "SetWidth", 52)
+        Client.method(sb.frame, "Hide")
+        rows[i] = {bar = sb, name = name, time = time, shown = false}
     end
-    Client.method(pull_text, "Hide"); Client.method(track, "Hide"); Client.method(fill, "Hide")
+    Client.method(pull_text, "Hide"); Client.method(pull_bar.frame, "Hide")
 
     function view:set_locked(value)
         self.locked = value
         Client.method(frame, "EnableMouse", true)
-        K.set_border_color(border, Client.channels(value and C.line or C.brand, 1))
+        K.set_border_color(border, Client.channels(value and C.stroke or C.brand, 1))
+        update_timer_lock(false)
     end
 
     local rows_buf = {}
-    local last_pull_shown, last_pull_text, last_pull_fail, last_track_shown, last_fill_w = false, nil, nil, false, nil
+    local last_pull_shown, last_pull_text, last_pull_fail, last_track_shown, last_pull_sec = false, nil, nil, false, nil
     local last_height, last_frame_shown = nil, false
 
     function view:render(st, now)
@@ -2678,11 +3131,13 @@ local function create_timers(api, ctx)
         local pull_shown = (st.pull or st.flash) ~= nil
         if pull_shown then
             local text
-            local ratio, fail = 0, false
+            local ratio, fail, left_sec = 0
             if st.pull then
-                local left = st.pull.ends - now
-                text = "Pull in " .. math.max(1, math.ceil(left))
+                local left = math.max(0, st.pull.ends - now)
+                left_sec = math.max(1, math.ceil(left))
+                text = "Pull in " .. left_sec
                 ratio = math.max(0, math.min(1, left / st.pull.len))
+                fail = left <= 5
             else
                 text, fail = st.flash.text, st.flash.fail == true
             end
@@ -2694,6 +3149,12 @@ local function create_timers(api, ctx)
                 last_pull_fail = fail
                 Client.safe_text_color(pull_text, unpack(fail and C.fail or C.ink))
             end
+            if st.pull and left_sec and left_sec <= 5 and last_pull_sec ~= left_sec then
+                last_pull_sec = left_sec
+                Client.play_clock_pulse(api, pull_text)
+            elseif not st.pull or (left_sec and left_sec > 5) then
+                last_pull_sec = left_sec
+            end
             if not last_pull_shown then
                 last_pull_shown = true
                 Client.method(pull_text, "Show")
@@ -2701,20 +3162,19 @@ local function create_timers(api, ctx)
             if st.pull then
                 if not last_track_shown then
                     last_track_shown = true
-                    Client.method(track, "Show"); Client.method(fill, "Show")
+                    Client.method(pull_bar.frame, "Show")
                 end
-                local fw = math.floor(math.max(1, BAR * ratio) * 2 + 0.5) * 0.5
-                if last_fill_w ~= fw then
-                    last_fill_w = fw
-                    K.burn(fill, BAR, ratio, K.loot_tone(st.pull.ends - now))
-                end
-                top = 44
+                local tone = K.loot_tone(st.pull.ends - now)
+                pull_bar:set_color(Client.channels(tone, 0.90))
+                pull_bar:set_fill_shown(true)
+                pull_bar:set_ratio(ratio)
+                top = 48
             else
                 if last_track_shown then
                     last_track_shown = false
-                    Client.method(track, "Hide"); Client.method(fill, "Hide")
+                    Client.method(pull_bar.frame, "Hide")
                 end
-                top = 34
+                top = 38
             end
         else
             if last_pull_shown then
@@ -2723,23 +3183,22 @@ local function create_timers(api, ctx)
             end
             if last_track_shown then
                 last_track_shown = false
-                Client.method(track, "Hide"); Client.method(fill, "Hide")
+                Client.method(pull_bar.frame, "Hide")
             end
-            top = 6
+            last_pull_sec = nil
+            top = 8
         end
         local list, list_n = fill_timer_rows(rows_buf, st, now)
         for i = 1, #rows do
             local row = rows[i]
             local item = i <= list_n and list[i] or nil
             if item then
-                local y = -(top + (i - 1) * 26)
+                local y = -(top + (i - 1) * 24)
                 local is_up = item.up ~= nil
                 if row.last_y ~= y then
                     row.last_y = y
-                    Client.method(row.name, "ClearAllPoints"); Client.method(row.name, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 12, y - 4)
-                    Client.method(row.time, "ClearAllPoints")
-                    Client.method(row.time, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -12, y - 4)
-                    Client.method(row.track, "ClearAllPoints"); Client.method(row.track, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 12, y - 21)
+                    Client.method(row.bar.frame, "ClearAllPoints")
+                    Client.method(row.bar.frame, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 8, y)
                 end
                 if row.last_name ~= item.name then
                     row.last_name = item.name
@@ -2751,40 +3210,31 @@ local function create_timers(api, ctx)
                         row.last_sec = sec
                         Client.method(row.time, "SetText", RaidTools.clock(sec))
                     end
-                    if row.bar_shown then
-                        row.bar_shown = false
-                        Client.method(row.track, "Hide"); Client.method(row.fill, "Hide")
-                    end
+                    row.bar:set_fill_shown(false)
+                    row.bar:set_ratio(0)
                 else
                     local sec = math.max(0, math.floor(item.left + 0.5))
                     if row.last_sec ~= sec then
                         row.last_sec = sec
                         Client.method(row.time, "SetText", RaidTools.clock(sec))
                     end
-                    if not row.bar_shown then
-                        row.bar_shown = true
-                        Client.method(row.track, "Show"); Client.method(row.fill, "Show")
-                    end
                     local ratio = math.max(0, math.min(1, item.left / item.len))
-                    local fw = math.floor(math.max(1, BAR * ratio) * 2 + 0.5) * 0.5
-                    if row.last_fw ~= fw then
-                        row.last_fw = fw
-                        K.burn(row.fill, BAR, ratio, K.loot_tone(item.left))
-                    end
+                    local tone = K.loot_tone(item.left)
+                    row.bar:set_color(Client.channels(tone, K.tokens.alpha.barTimer))
+                    row.bar:set_fill_shown(true)
+                    row.bar:set_ratio(ratio)
                 end
                 if not row.shown then
                     row.shown = true
-                    Client.method(row.name, "Show"); Client.method(row.time, "Show")
+                    Client.method(row.bar.frame, "Show")
                 end
             elseif row.shown then
                 row.shown = false
-                row.bar_shown = false
-                Client.method(row.name, "Hide"); Client.method(row.time, "Hide")
-                Client.method(row.track, "Hide"); Client.method(row.fill, "Hide")
+                Client.method(row.bar.frame, "Hide")
             end
         end
         local active = RaidTools.active(st)
-        local height = math.max(active and 30 or 40, top + list_n * 26 + (list_n > 0 and 6 or 0))
+        local height = math.max(active and 36 or 40, top + list_n * 24 + (list_n > 0 and 8 or 0))
         if last_height ~= height then
             last_height = height
             Client.method(frame, "SetHeight", height)
@@ -2851,21 +3301,45 @@ end
 -- A button of 148 x 24 on a card, or of any size: label, primary or plain border, a caret for a menu, a
 -- tooltip, and a disabled state with the reason as the tooltip.
 local function set_card_button(api, b, action)
-    Client.method(b.label, "SetText", action.label)
+    b._action = action
+    if b._cb_label ~= action.label then
+        b._cb_label = action.label
+        Client.method(b.label, "SetText", action.label)
+    end
     local boss_menu = action.key == "choose_boss" or action.key == "change_boss"
-    Client.method(b.label, "ClearAllPoints")
-    Client.method(b.label, "SetPoint", boss_menu and "LEFT" or "CENTER", b.button, boss_menu and "LEFT" or "CENTER", boss_menu and 8 or 0, 0)
-    Client.method(b.label, "SetJustifyH", boss_menu and "LEFT" or "CENTER")
-    Client.method(b.label, "SetWidth", boss_menu and 128 or 148)
-    local K = kit()
-    if action.primary and not action.menu then K.set_primary(b) else K.style_choice_button(b, "main", false) end
-    Client.method(b.button, action.disabled and "Disable" or "Enable")
-    Client.method(b.button, "SetAlpha", action.disabled and 0.45 or 1)
-    if b.caret then Client.method(b.caret, action.menu and "Show" or "Hide") end
-    Client.method(b.button, "SetScript", "OnEnter", function(self)
-        if action.tip then tooltip(api, self, action.label, action.tip) end
-    end)
-    Client.method(b.button, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
+    if b._cb_boss ~= boss_menu then
+        b._cb_boss = boss_menu
+        local K = kit()
+        Client.method(b.label, "ClearAllPoints")
+        Client.method(b.label, "SetPoint", boss_menu and "LEFT" or "CENTER", b.button, boss_menu and "LEFT" or "CENTER", boss_menu and 8 or 0, K.label_drop(b.label, true))
+        Client.method(b.label, "SetJustifyH", boss_menu and "LEFT" or "CENTER")
+        Client.method(b.label, "SetWidth", boss_menu and 128 or 148)
+    end
+    local is_primary = action.primary == true and not action.menu
+    if b._cb_primary ~= is_primary then
+        b._cb_primary = is_primary
+        local K = kit()
+        if is_primary then K.set_primary(b) else K.style_choice_button(b, "action", false) end
+    end
+    local is_dis = action.disabled == true
+    if b._cb_dis ~= is_dis then
+        b._cb_dis = is_dis
+        Client.method(b.button, is_dis and "Disable" or "Enable")
+        Client.method(b.button, "SetAlpha", is_dis and 0.45 or 1)
+    end
+    local is_menu = action.menu == true
+    if b.caret and b._cb_menu ~= is_menu then
+        b._cb_menu = is_menu
+        Client.method(b.caret, is_menu and "Show" or "Hide")
+    end
+    if not b._cb_scripts then
+        b._cb_scripts = true
+        Client.method(b.button, "SetScript", "OnEnter", function(self)
+            local act = b._action
+            if act and act.tip then tooltip(api, self, act.label, act.tip) end
+        end)
+        Client.method(b.button, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
+    end
 end
 
 -- The two columns of a row: the label column is 112 px wide, the value column starts 8 px after it. A mana bar sits at
@@ -2887,7 +3361,7 @@ local function create_card_pool(api, parent, count, hooks, overview)
         Client.method(b.label, "Hide")
         local card = {frame = b.button, button = b, lines = {}, buttons = {}}
         card.title = K.make_font(api, b.button, "GameFontNormal", "LEFT")
-        Client.method(card.title, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 0, -8)
+        Client.method(card.title, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 8, -8)
         Client.method(card.title, "SetWordWrap", false)
         Client.safe_text_color(card.title, unpack(C.ink))
         card.right = K.make_font(api, b.button, "GameFontDisableSmall", "RIGHT")
@@ -2895,7 +3369,7 @@ local function create_card_pool(api, parent, count, hooks, overview)
         Client.method(card.right, "SetWordWrap", false)
         card.go = K.make_caret(b.button, 10)
         if card.go then
-            Client.method(card.go, "SetPoint", "TOPRIGHT", b.button, "TOPRIGHT", 0, -11)
+            Client.method(card.go, "SetPoint", "TOPRIGHT", b.button, "TOPRIGHT", -8, -11)
             Client.method(card.go, "SetRotation", math.pi / 2)
         end
         Client.method(b.button, "SetScript", "OnClick", function()
@@ -2908,14 +3382,17 @@ local function create_card_pool(api, parent, count, hooks, overview)
         Client.method(b.button, "SetScript", "OnLeave", function()
             if card.go then K.set_caret_color(card.go, Client.channels(C.mut)) end
         end)
-        -- Every line uses the small font. Only the first line of a card with a status can use the large font.
+        -- Every line uses the small font. Only the first line of a card with a status can use the large font (or 24u hero figure).
         card.values = {}
         card.large = K.make_font(api, b.button, "GameFontHighlight", "LEFT")
-        Client.method(card.large, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 0, card_line_y(1))
+        Client.method(card.large, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 8, card_line_y(1))
         Client.method(card.large, "SetWordWrap", false)
+        card.hero = K.make_hero_figure(api, b.button, "")
+        Client.method(card.hero.frame, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 8, -28)
+        Client.method(card.hero.frame, "Hide")
         for l = 1, (overview and 26 or hooks.line_capacity or CARD_LINES) do
             local fs = K.make_font(api, b.button, "GameFontHighlightSmall", "LEFT")
-            Client.method(fs, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 0, card_line_y(l))
+            Client.method(fs, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 8, card_line_y(l))
             Client.method(fs, "SetWordWrap", false)
             card.lines[l] = fs
             local value = K.make_font(api, b.button, "GameFontHighlightSmall", "LEFT")
@@ -2925,7 +3402,7 @@ local function create_card_pool(api, parent, count, hooks, overview)
         -- One row of facts at most: up to 4 slots of make_fact, 95 px apart.
         card.facts = {}
         for slot = 1, 4 do
-            local name, value = K.make_fact(api, b.button, "", (slot - 1) * 95, 0, 28)
+            local name, value = K.make_fact(api, b.button, "", 8 + (slot - 1) * 95, 0, 28)
             Client.method(name, "Hide"); Client.method(value, "Hide")
             card.facts[slot] = {name = name, value = value}
         end
@@ -2934,7 +3411,7 @@ local function create_card_pool(api, parent, count, hooks, overview)
                 Client.hide_item_tooltip(api)
                 hooks.action(card.spec, card.spec.actions[j], card.buttons[j].button)
             end)
-            Client.method(btn.button, "SetPoint", "TOPRIGHT", b.button, "TOPRIGHT", 0, -26 - (j - 1) * 28)
+            Client.method(btn.button, "SetPoint", "TOPRIGHT", b.button, "TOPRIGHT", -8, -26 - (j - 1) * 28)
             Client.method(btn.button, "SetMotionScriptsWhileDisabled", true)
             btn.caret = K.make_caret(btn.button, 10)
             if btn.caret then Client.method(btn.caret, "SetPoint", "RIGHT", btn.button, "RIGHT", -7, 0) end
@@ -2957,89 +3434,209 @@ local function create_card_pool(api, parent, count, hooks, overview)
     end
     -- Stacks the cards from y, 8 px apart. It returns the y after the last card.
     function pool:render(specs, y)
-        for i, card in ipairs(self.cards) do
+        for i = 1, #self.cards do
+            local card = self.cards[i]
             local spec = specs[i]
             card.spec = spec
             if not spec then
-                Client.method(card.frame, "Hide")
+                if card._shown ~= false then
+                    card._shown = false
+                    Client.method(card.frame, "Hide")
+                end
             else
                 local height = RaidTools.card_height(spec)
                 local rect = overview and spec.rect
                 local card_width = rect and rect.w or K.PAGE.W
                 if rect then height = rect.h end
-                Client.method(card.frame, "SetSize", card_width, height)
-                Client.method(card.frame, "ClearAllPoints")
-                Client.method(card.frame, "SetPoint", "TOPLEFT", parent, "TOPLEFT", rect and rect.x or 0, -(rect and rect.y or y))
-                y = y + height + 8
-                Client.method(card.title, "SetText", spec.title)
-                if card.go then Client.method(card.go, spec.target and (not overview or #(spec.actions or {}) == 0) and "Show" or "Hide") end
-                Client.method(card.right, "ClearAllPoints")
-                Client.method(card.right, "SetPoint", "TOPRIGHT", card.frame, "TOPRIGHT", spec.target and -18 or 0, -10)
-                Client.method(card.right, "SetText", spec.right or "")
-                local width = overview and card_width or (#(spec.actions or {}) > 0 and K.PAGE.W - 176 or K.PAGE.W - 26)
-                if overview then
-                    Client.method(card.title, "SetWidth", #(spec.actions or {}) > 1 and 78 or card_width - 182)
-                    Client.method(card.right, "SetWidth", 100)
-                    Client.method(card.right, "ClearAllPoints")
-                    -- Buttons take the title row. Without them, the text stands there and stays clear of a long first line.
-                    local buttons = #(spec.actions or {}) > 0
-                    Client.method(card.right, "SetPoint", "TOPRIGHT", card.frame, "TOPRIGHT", buttons and 0 or -18, buttons and card_line_y(1) or -10)
+                local cx = rect and rect.x or 0
+                local cy = -(rect and rect.y or y)
+                if card._cw ~= card_width or card._ch ~= height then
+                    card._cw, card._ch = card_width, height
+                    Client.method(card.frame, "SetSize", card_width, height)
                 end
-                for l, fs in ipairs(card.lines) do
+                if card._cx ~= cx or card._cy ~= cy then
+                    card._cx, card._cy = cx, cy
+                    Client.method(card.frame, "ClearAllPoints")
+                    Client.method(card.frame, "SetPoint", "TOPLEFT", parent, "TOPLEFT", cx, cy)
+                end
+                y = y + height + 8
+                if card._title ~= spec.title then
+                    card._title = spec.title
+                    Client.method(card.title, "SetText", spec.title)
+                end
+                local n_actions = spec.actions and #spec.actions or 0
+                local has_target = spec.target ~= nil
+                if card._has_target ~= has_target then
+                    card._has_target = has_target
+                    K.set_bg_color(card.button.hover, Client.channels(C.white, has_target and K.tokens.alpha.hover or 0))
+                end
+                local go_shown = has_target and (not overview or n_actions == 0)
+                if card.go and card._go_shown ~= go_shown then
+                    card._go_shown = go_shown
+                    Client.method(card.go, go_shown and "Show" or "Hide")
+                end
+                local right_txt = spec.right or ""
+                if card._right ~= right_txt then
+                    card._right = right_txt
+                    Client.method(card.right, "SetText", right_txt)
+                end
+                local width = (overview and card_width or (n_actions > 0 and K.PAGE.W - 176 or K.PAGE.W - 26)) - 16
+                if overview then
+                    local title_w = n_actions > 1 and 78 or card_width - 182
+                    if card._title_w ~= title_w then
+                        card._title_w = title_w
+                        Client.method(card.title, "SetWidth", title_w)
+                    end
+                    if card._right_w ~= 100 then
+                        card._right_w = 100
+                        Client.method(card.right, "SetWidth", 100)
+                    end
+                    -- Buttons take the title row. Without them, the text stands there and stays clear of a long first line.
+                    local buttons = n_actions > 0
+                    local rx, ry = buttons and -8 or -22, buttons and card_line_y(1) or -10
+                    if card._rx ~= rx or card._ry ~= ry then
+                        card._rx, card._ry = rx, ry
+                        Client.method(card.right, "ClearAllPoints")
+                        Client.method(card.right, "SetPoint", "TOPRIGHT", card.frame, "TOPRIGHT", rx, ry)
+                    end
+                else
+                    local rx = spec.target and -22 or -8
+                    if card._rx ~= rx or card._ry ~= -10 then
+                        card._rx, card._ry = rx, -10
+                        Client.method(card.right, "ClearAllPoints")
+                        Client.method(card.right, "SetPoint", "TOPRIGHT", card.frame, "TOPRIGHT", rx, -10)
+                    end
+                end
+                local has_hero = spec.hero_value ~= nil
+                if card._has_hero ~= has_hero then
+                    card._has_hero = has_hero
+                    Client.method(card.hero.frame, has_hero and "Show" or "Hide")
+                    for l = 1, #card.lines do
+                        local fs = card.lines[l]
+                        local line_y = card_line_y(l) - (has_hero and 24 or 0)
+                        Client.method(fs, "ClearAllPoints")
+                        Client.method(fs, "SetPoint", "TOPLEFT", card.frame, "TOPLEFT", 8, line_y)
+                        if l == 1 then
+                            Client.method(card.large, "ClearAllPoints")
+                            Client.method(card.large, "SetPoint", "TOPLEFT", card.frame, "TOPLEFT", 8, line_y)
+                        end
+                    end
+                end
+                if has_hero then
+                    local hl = spec.hero_label or ""
+                    if card._hero_v ~= spec.hero_value then
+                        card._hero_v = spec.hero_value
+                        Client.method(card.hero.value, "SetText", spec.hero_value)
+                    end
+                    if card._hero_l ~= hl then
+                        card._hero_l = hl
+                        Client.method(card.hero.label, "SetText", hl)
+                    end
+                end
+                local line_width = math.max(10, width)
+                local val_w = math.max(10, line_width - RaidTools.CARD_VALUE_X)
+                local value_x = RaidTools.CARD_VALUE_X + 8
+                local hero_shift = has_hero and 24 or 0
+                local fact_l, fact_row_spec
+                local clines, cvals = card.lines, card.values
+                local l_w, l_t, v_y, v_w, v_t = card._lw, card._lt, card._vy, card._vw, card._vt
+                if not l_w then
+                    l_w, l_t, v_y, v_w, v_t = {}, {}, {}, {}, {}
+                    card._lw, card._lt, card._vy, card._vw, card._vt = l_w, l_t, v_y, v_w, v_t
+                end
+                for l = 1, #clines do
+                    local fs = clines[l]
                     local line = spec.lines[l]
-                    local line_width = width
                     local row = type(line) == "table" and line or nil
+                    if row and row.facts then fact_l, fact_row_spec = l, row.facts end
                     local big = l == 1 and spec.summary == true and not row
                     local text = row and (row.left or "") or line or ""
-                    Client.method(fs, "SetWidth", row and RaidTools.CARD_LEFT_W or line_width)
-                    Client.method(fs, "SetText", big and "" or text)
+                    local lw = row and RaidTools.CARD_LEFT_W or line_width
+                    local lt = big and "" or text
+                    if l_w[l] ~= lw then l_w[l] = lw; Client.method(fs, "SetWidth", lw) end
+                    if l_t[l] ~= lt then l_t[l] = lt; Client.method(fs, "SetText", lt) end
                     if l == 1 then
-                        Client.method(card.large, "SetWidth", line_width)
-                        Client.method(card.large, "SetText", big and text or "")
+                        local bt = big and text or ""
+                        if card._big_w ~= line_width then card._big_w = line_width; Client.method(card.large, "SetWidth", line_width) end
+                        if card._big_t ~= bt then card._big_t = bt; Client.method(card.large, "SetText", bt) end
                     end
-                    local value = card.values[l]
-                    local value_x = RaidTools.CARD_VALUE_X
-                    Client.method(value, "ClearAllPoints")
-                    Client.method(value, "SetPoint", "TOPLEFT", card.frame, "TOPLEFT", value_x, card_line_y(l))
-                    Client.method(value, "SetWidth", math.max(10, line_width - value_x))
-                    Client.method(value, "SetText", row and row.right or "")
+                    local value = cvals[l]
+                    local line_y = card_line_y(l) - hero_shift
+                    if v_y[l] ~= line_y then
+                        v_y[l] = line_y
+                        Client.method(value, "ClearAllPoints")
+                        Client.method(value, "SetPoint", "TOPLEFT", card.frame, "TOPLEFT", value_x, line_y)
+                    end
+                    if v_w[l] ~= val_w then v_w[l] = val_w; Client.method(value, "SetWidth", val_w) end
+                    local rt_val = row and row.right or ""
+                    if v_t[l] ~= rt_val then v_t[l] = rt_val; Client.method(value, "SetText", rt_val) end
                 end
-                local fact_l, fact_row_spec
-                for l = 1, #card.lines do
-                    local line = spec.lines[l]
-                    if type(line) == "table" and line.facts then fact_l, fact_row_spec = l, line.facts end
-                end
-                for slot, f in ipairs(card.facts) do
+                for slot = 1, #card.facts do
+                    local f = card.facts[slot]
                     local spec_f = fact_row_spec and fact_row_spec[slot]
+                    local f_shown = spec_f ~= nil
                     if spec_f then
-                        Client.method(f.name, "ClearAllPoints")
-                        Client.method(f.name, "SetPoint", "TOPLEFT", card.frame, "TOPLEFT", (slot - 1) * 95, card_line_y(fact_l))
-                        Client.method(f.name, "SetText", spec_f[1])
-                        Client.method(f.value, "SetWidth", spec_f[3] or 28)
-                        Client.method(f.value, "SetText", spec_f[2])
+                        local fy = card_line_y(fact_l) - hero_shift
+                        if f._fy ~= fy then
+                            f._fy = fy
+                            Client.method(f.name, "ClearAllPoints")
+                            Client.method(f.name, "SetPoint", "TOPLEFT", card.frame, "TOPLEFT", 8 + (slot - 1) * 95, fy)
+                        end
+                        if f._fn ~= spec_f[1] then f._fn = spec_f[1]; Client.method(f.name, "SetText", spec_f[1]) end
+                        local fw = spec_f[3] or 28
+                        if f._fw ~= fw then f._fw = fw; Client.method(f.value, "SetWidth", fw) end
+                        if f._fv ~= spec_f[2] then f._fv = spec_f[2]; Client.method(f.value, "SetText", spec_f[2]) end
                     end
-                    Client.method(f.name, spec_f and "Show" or "Hide"); Client.method(f.value, spec_f and "Show" or "Hide")
+                    if f._shown ~= f_shown then
+                        f._shown = f_shown
+                        Client.method(f.name, f_shown and "Show" or "Hide")
+                        Client.method(f.value, f_shown and "Show" or "Hide")
+                    end
                 end
-                for j, btn in ipairs(card.buttons) do
+                for j = 1, #card.buttons do
+                    local btn = card.buttons[j]
                     local action = spec.actions and spec.actions[j]
-                    Client.method(btn.button, action and "Show" or "Hide")
+                    local b_shown = action ~= nil
+                    if btn._shown ~= b_shown then
+                        btn._shown = b_shown
+                        Client.method(btn.button, b_shown and "Show" or "Hide")
+                    end
                     if action then
                         if overview then
-                            Client.method(btn.button, "ClearAllPoints")
                             local first_w = 82
-                            Client.method(btn.button, "SetSize", #spec.actions == 1 and 140 or j == 1 and first_w or 108, 24)
-                            Client.method(btn.button, "SetPoint", "TOPRIGHT", card.frame, "TOPRIGHT", -(j - 1) * (first_w + 4), -6)
+                            local bw = n_actions == 1 and 140 or j == 1 and first_w or 108
+                            local bx = -8 - (j - 1) * (first_w + 4)
+                            if btn._bw ~= bw then
+                                btn._bw = bw
+                                Client.method(btn.button, "SetSize", bw, 24)
+                            end
+                            if btn._bx ~= bx then
+                                btn._bx = bx
+                                Client.method(btn.button, "ClearAllPoints")
+                                Client.method(btn.button, "SetPoint", "TOPRIGHT", card.frame, "TOPRIGHT", bx, -6)
+                            end
                         end
                         set_card_button(api, btn, action)
                     end
                 end
                 local link = spec.link
-                Client.method(card.link.button, link and "Show" or "Hide")
-                if link then
-                    Client.method(card.link.button, "ClearAllPoints")
-                    Client.method(card.link.button, "SetPoint", "TOPLEFT", card.frame, "TOPLEFT", 0, card_line_y(link.line) + 2)
+                local l_shown = link ~= nil
+                if card._link_shown ~= l_shown then
+                    card._link_shown = l_shown
+                    Client.method(card.link.button, l_shown and "Show" or "Hide")
                 end
-                Client.method(card.frame, "Show")
+                if link then
+                    local ly = card_line_y(link.line) - hero_shift + 2
+                    if card._link_y ~= ly then
+                        card._link_y = ly
+                        Client.method(card.link.button, "ClearAllPoints")
+                        Client.method(card.link.button, "SetPoint", "TOPLEFT", card.frame, "TOPLEFT", 0, ly)
+                    end
+                end
+                if card._shown ~= true then
+                    card._shown = true
+                    Client.method(card.frame, "Show")
+                end
             end
         end
         return y
@@ -3066,7 +3663,8 @@ local function create_lead_bar(api, ctx, actions)
     apply_saved_point(api, frame, ctx.prefs().lead_bar_frame, first[1], first[2], first[3])
     register_mover(api, frame, "Lead bar", "lead_bar_frame", ctx.prefs, first[1], first[2], first[3], ctx.demo)
     local view = {frame = frame, locked = true}
-    local _, border = K.make_surface(frame)
+    -- E1 ground at 0.90 alpha; no 24u hub shadow on a combat HUD bar.
+    local _, border = K.make_panel_surface(frame, 0.90)
     local menu = ctx.menu or kit().menu(api)
     view.menu = menu
     -- Buttons keep the neutral label color of the hub. Only the Pull button is highlighted.
@@ -3102,8 +3700,9 @@ local function create_lead_bar(api, ctx, actions)
         if view.long_boss then return {view.boss_name, "Use the mouse wheel to read the name."} end
         return view.night or "Choose a raid strategy."
     end)
+    Client.apply_font(boss.label, K.tokens.type.section)
     Client.method(boss.label, "ClearAllPoints")
-    Client.method(boss.label, "SetPoint", "LEFT", boss.button, "LEFT", 8, 0)
+    Client.method(boss.label, "SetPoint", "LEFT", boss.button, "LEFT", 8, K.label_drop(boss.label, true))
     Client.method(boss.label, "SetWidth", BOSS_W - 34)
     Client.method(boss.label, "SetJustifyH", "LEFT")
     Client.method(boss.label, "SetWordWrap", false)
@@ -3171,7 +3770,7 @@ local function create_lead_bar(api, ctx, actions)
         if path:find("TigerQuartermaster", 1, true) then Client.method(icon, "SetVertexColor", unpack(C.ink)) end
         return icon
     end
-    action_icon(timer, "Raid timers", "Interface\\AddOns\\TigerQuartermaster\\Media\\timer")
+    local timer_icon = action_icon(timer, "Raid timers", "Interface\\AddOns\\TigerQuartermaster\\Media\\timer")
     local ready_icon = action_icon(ready, "Ready check", "Interface\\AddOns\\TigerQuartermaster\\Media\\ready")
     local check_icon = action_icon(pull_check, "Pull check", "Interface\\AddOns\\TigerQuartermaster\\Media\\pullcheck")
     -- Reserve the label space once, before the secure buttons get their anchors.
@@ -3185,7 +3784,7 @@ local function create_lead_bar(api, ctx, actions)
     for _, action in ipairs({ready, pull_check, timer}) do ACTION_W = math.max(ACTION_W, action.fallback or 0) end
     local RIGHT_X = PAD + BOSS_W + 8
     local RIGHT_W = 3 * ACTION_W + 2 * GAP
-    Client.method(frame, "SetWidth", RIGHT_X + RIGHT_W + PAD)
+    Client.method(frame, "SetWidth", RIGHT_X + RIGHT_W + PAD + 24)
     local function place(b, x, y, w)
         Client.method(b.button, "SetPoint", "TOPLEFT", frame, "TOPLEFT", x, -y)
         Client.method(b.button, "SetWidth", w)
@@ -3219,8 +3818,21 @@ local function create_lead_bar(api, ctx, actions)
         view.boss_start = pos
     end)
     -- Secure buttons of the game, because the client blocks raid markers from addon code.
+    -- Draw one connected control strip behind the 9 marker cells with crisp 1px black gaps between them.
+    local marker_strip = Client.safe_color_texture(frame, "BORDER", unpack(C.control))
+    if marker_strip then
+        Client.method(marker_strip, "SetPoint", "TOPLEFT", frame, "TOPLEFT", PAD, -ROW2)
+        Client.method(marker_strip, "SetSize", BOSS_W, BTN_H)
+    end
     local markers = {}
     local MARK_W = BOSS_W / (#RaidTools.MARKERS + 1)
+    for slot = 1, #RaidTools.MARKERS do
+        local gap = K.make_line(frame, "v", 1, C.stroke, "ARTWORK")
+        if gap then
+            Client.method(gap, "SetPoint", "TOPLEFT", frame, "TOPLEFT", PAD + slot * MARK_W, -ROW2)
+            Client.method(gap, "SetHeight", BTN_H)
+        end
+    end
     local function marker_button(index, slot, title, icon_path, tip_line)
         local b = Client.create_marker_button(api, frame, index)
         if not b then return end
@@ -3247,6 +3859,7 @@ local function create_lead_bar(api, ctx, actions)
             Client.hide_item_tooltip(api)
         end)
         markers[#markers + 1] = {button = b, icon = icon, glyph = glyph}
+        if view._hook_marker_hover then view._hook_marker_hover(b) end
     end
     function view:ensure_markers()
         if #markers > 0 or combat_locked(api) then return end
@@ -3254,13 +3867,13 @@ local function create_lead_bar(api, ctx, actions)
             marker_button(marker.index, i, marker.name, "Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. marker.index)
         end
         marker_button(0, #RaidTools.MARKERS + 1, "Clear target marker", nil, "Clear the marker on your current target.")
-        view._last_target = nil
+        view._quiet, view._last_target = nil, nil
     end
     view:ensure_markers()
 
     function view:set_locked(value)
         self.locked = value
-        K.set_border_color(border, Client.channels(value and C.line or C.brand, 1))
+        K.set_border_color(border, Client.channels(value and C.stroke or C.brand, 1))
         if not combat_locked(api) and not self._mouse_enabled then
             self._mouse_enabled = true
             Client.method(frame, "EnableMouse", true)
@@ -3271,12 +3884,74 @@ local function create_lead_bar(api, ctx, actions)
     local function set_marker_alpha(m, alpha)
         if m.icon then Client.method(m.icon, "SetAlpha", alpha) end
         if m.glyph then
+            if type(m.glyph.SetAlpha) == "function" then Client.method(m.glyph, "SetAlpha", alpha) end
             if m.glyph.lines then
                 for _, line in ipairs(m.glyph.lines) do Client.method(line, "SetAlpha", alpha) end
             end
             if m.glyph.text then Client.method(m.glyph.text, "SetAlpha", alpha) end
         end
     end
+
+    local function set_region_alpha(control, alpha)
+        if control.label then Client.method(control.label, "SetAlpha", alpha) end
+        if control.bg then Client.method(control.bg, "SetAlpha", alpha) end
+    end
+
+    local hover_set = {}
+    local bar_controls = {boss, pull, pull_len, ready, pull_check, timer}
+    local function mouse_over_bar()
+        if next(hover_set) ~= nil then return true end
+        if Client.method(frame, "IsMouseOver") == true then return true end
+        for i = 1, #bar_controls do
+            if Client.method(bar_controls[i].button, "IsMouseOver") == true then return true end
+        end
+        for i = 1, #markers do
+            if Client.method(markers[i].button, "IsMouseOver") == true then return true end
+        end
+        return false
+    end
+
+    local function apply_quiet_state(quiet, target)
+        if view._quiet == quiet and view._last_target == target then return end
+        view._quiet = quiet
+        view._last_target = target
+        local region_alpha = quiet and 0.60 or 1
+        for i = 1, #bar_controls do
+            set_region_alpha(bar_controls[i], region_alpha)
+        end
+        if boss_arrow then Client.method(boss_arrow, "SetAlpha", region_alpha) end
+        if pull_len_caret then Client.method(pull_len_caret, "SetAlpha", region_alpha) end
+        if ready_icon then Client.method(ready_icon, "SetAlpha", region_alpha) end
+        if check_icon then Client.method(check_icon, "SetAlpha", region_alpha) end
+        if timer_icon then Client.method(timer_icon, "SetAlpha", region_alpha) end
+        local marker_alpha = target and 1 or (quiet and 0.45 * 0.60 or 0.45)
+        for i = 1, #markers do set_marker_alpha(markers[i], marker_alpha) end
+    end
+    function view:refresh_quiet()
+        local target = ctx.has_target() == true
+        local over = mouse_over_bar()
+        local menu_open = menu and menu.frame and Client.method(menu.frame, "IsShown") == true
+        local quiet = self.locked and not target and not self._last_has_timer and not over and not menu_open
+        apply_quiet_state(quiet, target)
+    end
+    local function hook_hover(widget)
+        Client.method(widget, "HookScript", "OnEnter", function(self)
+            hover_set[self] = true
+            view:refresh_quiet()
+        end)
+        Client.method(widget, "HookScript", "OnLeave", function(self)
+            hover_set[self] = nil
+            view:refresh_quiet()
+        end)
+    end
+    hook_hover(frame)
+    Client.method(frame, "HookScript", "OnHide", function()
+        for k in pairs(hover_set) do hover_set[k] = nil end
+    end)
+    for i = 1, #bar_controls do hook_hover(bar_controls[i].button) end
+    for i = 1, #markers do hook_hover(markers[i].button) end
+    view.is_quiet = function() return view._quiet == true end
+    view._hook_marker_hover = hook_hover
 
     function view:render(st, now)
         local pick = ctx.current_pick()
@@ -3338,12 +4013,9 @@ local function create_lead_bar(api, ctx, actions)
             view._last_ready_cooling = cooling
             Client.method(ready.button, cooling and "Disable" or "Enable")
         end
-        local target = ctx.has_target() == true
-        if view._last_target ~= target then
-            view._last_target = target
-            local alpha = target and 1 or 0.45
-            for _, b in ipairs(markers) do set_marker_alpha(b, alpha) end
-        end
+        local has_timer = running or st["break"] ~= nil or #(st.custom or {}) > 0 or checking
+        self._last_has_timer = has_timer
+        self:refresh_quiet()
     end
 
     Client.method(frame, "Hide")
@@ -4083,25 +4755,43 @@ local function fit(text, max) return RaidTools.utf8_fit(text, max) end
 local function seconds_text(x) return string.format("%.1f", x) end
 
 -- Keep the last seconds of health of one player: at most HP_KEEP samples inside HP_SPAN seconds.
-function RaidTools.hp_push(list, t, pct)
-    local recycled
+function RaidTools.hp_push(list, t, pct, pool)
+    local keep, span = RaidTools.HP_KEEP, RaidTools.HP_SPAN
     local n = #list
-    while n >= RaidTools.HP_KEEP or (n > 0 and t - list[1].t > RaidTools.HP_SPAN) do
-        recycled = table.remove(list, 1)
-        n = n - 1
+    local drop = 0
+    while drop < n and (n - drop >= keep or t - list[drop + 1].t > span) do
+        drop = drop + 1
     end
-    if recycled then
-        recycled.t, recycled.pct = t, pct
-        list[n + 1] = recycled
+    local slot
+    if drop > 0 then
+        slot = list[1]
+        if pool then
+            local pn = #pool
+            for i = 2, drop do
+                pn = pn + 1
+                pool[pn] = list[i]
+            end
+        end
+        local remain = n - drop
+        for i = 1, remain do list[i] = list[i + drop] end
+        for i = remain + 1, n do list[i] = nil end
+        n = remain
+    elseif pool and #pool > 0 then
+        local pn = #pool
+        slot = pool[pn]
+        pool[pn] = nil
     else
-        list[n + 1] = {t = t, pct = pct}
+        slot = {}
     end
+    slot.t, slot.pct = t, pct
+    list[n + 1] = slot
 end
 
 -- The cause of a death from the health samples that end in the death (last sample is 0%). It gives
 -- {kind, text}: burst (40% or more to 0% in 1 s), low (under 35% for 2 s) or drop. Nil with no earlier sample.
 function RaidTools.classify_death(hist)
-    local last = hist and hist[#hist]
+    if not hist then return nil end
+    local last = hist[#hist]
     if not last or #hist < 2 then return nil end
     local td, eps = last.t, 0.001
     local peak, peak_t
@@ -4129,14 +4819,70 @@ function RaidTools.classify_death(hist)
     return {kind = "drop", text = "drop " .. top .. "% > 0% in " .. seconds_text(td - top_t) .. " s"}
 end
 
+local debuff_seen_scratch = {}
+local debuff_tmp_scratch = {}
+RTC.debuff_stacks = {}
+for i = 2, 99 do RTC.debuff_stacks[i] = " x" .. i end
+
 -- Harmful auras as short texts ("Name" or "Name x3"), without the noise that every raid has. At most max.
-function RaidTools.debuff_texts(list, max)
-    local out, seen = {}, {}
-    for _, d in ipairs(list or {}) do
-        if type(d.name) == "string" and not RaidTools.DEBUFF_NOISE[d.name] and not seen[d.name] and #out < (max or 3) then
-            seen[d.name] = true
-            out[#out + 1] = (d.stacks or 1) > 1 and (d.name .. " x" .. d.stacks) or d.name
+function RaidTools.debuff_texts(list, max, prev, reuse)
+    local lim = max or 3
+    if not list or #list == 0 then
+        if prev then
+            if #prev == 0 then return prev end
+            if reuse then
+                for i = #prev, 1, -1 do prev[i] = nil end
+                return prev
+            end
         end
+        return {}
+    end
+    local n = 0
+    local stacks_cache = RTC.debuff_stacks
+    for i = 1, #list do
+        local d = list[i]
+        local name = d and d.name
+        if type(name) == "string" and not RaidTools.DEBUFF_NOISE[name] and not debuff_seen_scratch[name] and n < lim then
+            debuff_seen_scratch[name] = true
+            n = n + 1
+            local stacks = d.stacks or 1
+            debuff_tmp_scratch[n] = stacks > 1 and (name .. (stacks_cache[stacks] or (" x" .. stacks))) or name
+        end
+    end
+    for k in pairs(debuff_seen_scratch) do debuff_seen_scratch[k] = nil end
+    if n == 0 then
+        if prev then
+            if #prev == 0 then return prev end
+            if reuse then
+                for i = #prev, 1, -1 do prev[i] = nil end
+                return prev
+            end
+        end
+        return {}
+    end
+    if prev and #prev == n then
+        local same = true
+        for i = 1, n do
+            if prev[i] ~= debuff_tmp_scratch[i] then same = false; break end
+        end
+        if same then
+            for i = 1, n do debuff_tmp_scratch[i] = nil end
+            return prev
+        end
+    end
+    if reuse and prev then
+        local old_n = #prev
+        for i = 1, n do
+            prev[i] = debuff_tmp_scratch[i]
+            debuff_tmp_scratch[i] = nil
+        end
+        for i = n + 1, old_n do prev[i] = nil end
+        return prev
+    end
+    local out = {}
+    for i = 1, n do
+        out[i] = debuff_tmp_scratch[i]
+        debuff_tmp_scratch[i] = nil
     end
     return out
 end
@@ -4395,7 +5141,7 @@ local function death_lines(p, l2, open, add)
                 cell(76, 98, death_name(d, 11)),
                 cell(178, 128, cause_fit(d, e, 52)),
                 cell(310, 56, pace_col, "RIGHT"),
-                cell(372, 14, (open[i] and CODE.brand .. "-|r" or CODE.mut .. "+|r"), "CENTER"),
+                cell(372, 14, (open[i] and CODE.accent .. "-|r" or CODE.mut .. "+|r"), "CENTER"),
             },
         }
         add(head)
@@ -4457,7 +5203,7 @@ local function death_lines(p, l2, open, add)
             cells = {
                 cell(10, 210, MUTED .. label .. "|r"),
                 cell(224, 144, MUTED .. count_lbl .. "|r", "RIGHT"),
-                cell(372, 14, (open["late"] and CODE.brand .. "-|r" or CODE.mut .. "+|r"), "CENTER"),
+                cell(372, 14, (open["late"] and CODE.accent .. "-|r" or CODE.mut .. "+|r"), "CENTER"),
             },
         })
         if open["late"] then
@@ -4575,7 +5321,7 @@ local function breakdown_row(add, open, key, label, primary, secondary, flag, bo
             cell(10, 104, MUTED .. label .. "|r"),
             cell(v_x, v_w, primary:find("|c", 1, true) and primary or fit(primary, 54)),
             cell(258, 110, MUTED .. fit(secondary or "", 20) .. "|r", "RIGHT"),
-            cell(372, 14, (is_open and CODE.brand .. "-|r" or CODE.mut .. "+|r"), "CENTER"),
+            cell(372, 14, (is_open and CODE.accent .. "-|r" or CODE.mut .. "+|r"), "CENTER"),
         },
     })
     if is_open and body_fn then body_fn() end
@@ -4892,7 +5638,7 @@ function RaidTools.recap_lines(p, pulls, opts)
         local oh_sum, oh_n = 0, 0
         for _, h in ipairs(list) do if h.over_pct then oh_sum = oh_sum + h.over_pct; oh_n = oh_n + 1 end end
         local avg_oh = oh_n > 0 and math.floor(oh_sum / oh_n + 0.5) or 0
-        breakdown_row(add, open, "l:heal", "Healing", RaidTools.short_amount(sum), avg_oh .. "% average overheal", false, function()
+        breakdown_row(add, open, "l:heal", "Healing", RaidTools.short_amount(sum), avg_oh .. "% overheal", false, function()
             add({cells = {cell(20, 128, MUTED .. "Name|r"), cell(152, 62, MUTED .. "Healing|r", "RIGHT"), cell(218, 52, MUTED .. "HPS|r", "RIGHT"), cell(274, 52, MUTED .. "Overheal|r", "RIGHT"), cell(330, 52, MUTED .. "Share|r", "RIGHT")}})
             local max_total = 1
             local function raw_of(h)
@@ -5290,7 +6036,7 @@ local function create_my_totems(api, ctx)
         Client.method(row, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 8, -TOP - (i - 1) * ROW)
         Client.method(row, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -8, -TOP - (i - 1) * ROW)
         local label = K.make_font(api, row, "GameFontDisableSmall", "LEFT")
-        Client.method(label, "SetPoint", "LEFT", row, "LEFT", 0, 0)
+        Client.method(label, "SetPoint", "LEFT", row, "LEFT", 0, K.label_drop(label))
         local name = K.make_font(api, row, "GameFontHighlight", "LEFT")
         Client.method(name, "SetWordWrap", false)
         local icons = {}
@@ -5385,8 +6131,8 @@ local function create_my_totems(api, ctx)
                 Client.method(row.name, "SetText", raid_view and item.name or pick and pick.name:gsub(" Totem$", "") or "None")
                 K.paint(row.name, raid_view and K.tokens.class.SHAMAN or pick and C.ink or C.mut)
                 Client.method(row.name, "ClearAllPoints")
-                Client.method(row.name, "SetPoint", "LEFT", row.frame, "LEFT", raid_view and 24 or 68, 0)
-                Client.method(row.name, "SetPoint", "RIGHT", row.frame, "RIGHT", raid_view and -4 * (ICON + 2) - 4 or 0, 0)
+                Client.method(row.name, "SetPoint", "LEFT", row.frame, "LEFT", raid_view and 24 or 68, K.label_drop(row.name))
+                Client.method(row.name, "SetPoint", "RIGHT", row.frame, "RIGHT", raid_view and -4 * (ICON + 2) - 4 or 0, K.label_drop(row.name))
                 for slot, icon in ipairs(row.icons) do
                     local shown
                     if raid_view then shown = item.picks[slot] else shown = slot == 1 and pick end
@@ -5477,34 +6223,98 @@ local function create_cooldowns(api, ctx)
         if view.last_groups then view:render(view.last_groups, view.last_visible) end
     end
     mover.on_lock_changed(mover.unlocked())
-    local border = K.make_passive(api, frame, "Raid cooldowns")
+    local border, title_fs, title_rule = K.make_passive(api, frame, "Raid cooldowns")
+    view.title_fs, view.title_rule = title_fs, title_rule
+    local labels, bars = {}, {}
+    local cd_hover = {}
+    local function cd_is_hovered()
+        if next(cd_hover) ~= nil then return true end
+        if Client.method(frame, "IsMouseOver") == true then return true end
+        if view.gear and Client.method(view.gear, "IsMouseOver") == true then return true end
+        if mover.lock_button and Client.method(mover.lock_button, "IsMouseOver") == true then return true end
+        return false
+    end
+    local function update_cd_controls(animate)
+        local show_ctrl = not view.locked or view.grip_visible == true or cd_is_hovered()
+        local changed = view._cd_ctrl_shown ~= show_ctrl
+        view._cd_ctrl_shown = show_ctrl
+        for _, btn in ipairs({view.gear, mover.lock_button}) do
+            if btn then
+                if show_ctrl then
+                    local was = Client.method(btn, "IsShown") == true
+                    Client.method(btn, "Show")
+                    if animate and not was then
+                        Client.play_fade_in(api, btn, 0.08)
+                    else
+                        Client.method(btn, "SetAlpha", 1)
+                    end
+                else
+                    Client.method(btn, "Hide")
+                end
+            end
+        end
+        if changed and view.last_groups and labels[1] then
+            local right_x = (view.locked and show_ctrl) and -48 or -8
+            if labels[1]._rx ~= right_x and labels[1]._y then
+                labels[1]._rx = right_x
+                Client.method(labels[1].right, "ClearAllPoints")
+                Client.method(labels[1].right, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", right_x, -labels[1]._y)
+            end
+        end
+    end
+    local function hook_cd_hover(widget)
+        if not widget then return end
+        Client.method(widget, "HookScript", "OnEnter", function(self)
+            cd_hover[self] = true
+            update_cd_controls(true)
+        end)
+        Client.method(widget, "HookScript", "OnLeave", function(self)
+            cd_hover[self] = nil
+            update_cd_controls(false)
+        end)
+    end
+    Client.method(frame, "HookScript", "OnHide", function()
+        for k in pairs(cd_hover) do cd_hover[k] = nil end
+    end)
     local gear = Client.create_frame(api, "Button", nil, frame)
     Client.method(gear, "SetSize", 20, 20)
-    Client.method(gear, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -22, -2)
+    Client.method(gear, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -26, -4)
     local gear_icon = K.make_icon(gear, "settings", 16)
-    Client.method(gear_icon, "SetVertexColor", unpack(C.edge))
+    Client.method(gear_icon, "SetVertexColor", unpack(C.mut))
     Client.method(gear, "SetScript", "OnClick", ctx.choose)
     Client.method(gear, "SetScript", "OnEnter", function(self)
-        Client.method(gear_icon, "SetVertexColor", unpack(C.mut))
+        Client.method(gear_icon, "SetVertexColor", unpack(C.ink))
         tooltip(api, self, "Choose cooldowns", "Select the spells to show on your screen.")
     end)
-    Client.method(gear, "SetScript", "OnLeave", function() Client.method(gear_icon, "SetVertexColor", unpack(C.edge)); Client.hide_item_tooltip(api) end)
+    Client.method(gear, "SetScript", "OnLeave", function() Client.method(gear_icon, "SetVertexColor", unpack(C.mut)); Client.hide_item_tooltip(api) end)
     view.gear = gear
-    local labels, bars = {}, {}
+    view.update_controls = update_cd_controls
+    hook_cd_hover(frame)
+    hook_cd_hover(gear)
+    hook_cd_hover(mover.lock_button)
+    mover.on_lock_changed = function(moving)
+        Client.method(grip, moving and "Show" or "Hide")
+        view.grip_visible = moving
+        update_cd_controls(false)
+        if view.last_groups then view:render(view.last_groups, view.last_visible) end
+    end
     for i = 1, 4 do
         local fs = K.make_font(api, frame, "GameFontNormalSmall", "LEFT")
         Client.method(fs, "SetWidth", 140)
-        Client.safe_text_color(fs, unpack(C.mut))
+        Client.safe_text_color(fs, unpack(C.dim))
+        Client.apply_hud_shadow(fs, false)
         local right = K.make_font(api, frame, "GameFontDisableSmall", "RIGHT")
         Client.method(right, "SetWidth", 70)
+        Client.safe_text_color(right, unpack(C.dim))
+        Client.apply_hud_shadow(right, false)
         labels[i] = {text = fs, right = right}
     end
     local MAX_BARS = 32
     local function ensure_bar(i)
         if bars[i] then return bars[i] end
         if i > MAX_BARS then return nil end
-        local bar = Client.create_frame(api, "Frame", nil, frame)
-        Client.method(bar, "SetSize", 212, 18)
+        local sb = K.make_bar(api, frame, 212, 20)
+        local bar = sb.frame
         Client.method(bar, "EnableMouse", true)
         Client.method(bar, "EnableMouseWheel", true)
         Client.method(bar, "RegisterForDrag", "LeftButton")
@@ -5515,38 +6325,54 @@ local function create_cooldowns(api, ctx)
             end)
         end
         Client.method(bar, "SetScript", "OnEnter", function(self)
+            cd_hover[self] = true
+            update_cd_controls(true)
             if self.tq_tooltip then tooltip(api, self, self.tq_tooltip) end
         end)
-        Client.method(bar, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
-        local track = Client.safe_color_texture(bar, "BACKGROUND", Client.channels(C.rail, 0.95))
-        Client.method(track, "SetAllPoints", bar)
-        local fill = Client.safe_color_texture(bar, "BORDER", Client.channels(C.ready, 0.85))
-        Client.method(fill, "SetPoint", "TOPLEFT", bar, "TOPLEFT", 0, 0)
-        Client.method(fill, "SetPoint", "BOTTOMLEFT", bar, "BOTTOMLEFT", 0, 0)
-        local icon = Client.safe_icon_texture(bar, "ARTWORK")
-        Client.method(icon, "SetSize", 16, 16)
-        Client.method(icon, "SetPoint", "LEFT", bar, "LEFT", 3, 0)
-        local name = K.make_font(api, bar, "GameFontHighlightSmall", "LEFT")
-        Client.method(name, "SetPoint", "LEFT", bar, "LEFT", 23, 0)
+        Client.method(bar, "SetScript", "OnLeave", function(self)
+            cd_hover[self] = nil
+            update_cd_controls(false)
+            Client.hide_item_tooltip(api)
+        end)
+        local icon_box = Client.create_frame(api, "Frame", nil, bar)
+        Client.method(icon_box, "SetSize", 18, 18)
+        Client.method(icon_box, "SetPoint", "LEFT", bar, "LEFT", 1, 0)
+        local icon_border = K.add_border(icon_box, unpack(C.stroke))
+        local icon = Client.safe_icon_texture(icon_box, "ARTWORK")
+        Client.method(icon, "SetPoint", "TOPLEFT", icon_box, "TOPLEFT", 1, -1)
+        Client.method(icon, "SetPoint", "BOTTOMRIGHT", icon_box, "BOTTOMRIGHT", -1, 1)
+        local name = K.make_font(api, bar, "GameFontHighlight", "LEFT")
+        Client.apply_font(name, K.tokens.type.body)
+        Client.apply_hud_shadow(name, false)
+        Client.method(name, "SetPoint", "LEFT", bar, "LEFT", 22, K.label_drop(name))
         Client.method(name, "SetWidth", 132)
         Client.method(name, "SetWordWrap", false)
-        local detail = K.make_font(api, bar, "GameFontHighlightSmall", "LEFT")
+        local detail = K.make_font(api, bar, "GameFontHighlight", "LEFT")
+        Client.apply_font(detail, K.tokens.type.body)
+        Client.apply_hud_shadow(detail, false)
         Client.method(detail, "SetPoint", "LEFT", name, "RIGHT", 4, 0)
         Client.method(detail, "SetWordWrap", false)
-        local state = K.make_font(api, bar, "GameFontHighlightSmall", "RIGHT")
-        Client.method(state, "SetPoint", "RIGHT", bar, "RIGHT", -4, 0)
+        local state = K.make_font(api, bar, "GameFontHighlight", "RIGHT")
+        Client.apply_font(state, K.tokens.type.body)
+        Client.apply_hud_shadow(state, false)
+        Client.method(state, "SetPoint", "RIGHT", bar, "RIGHT", -4, K.label_drop(state))
         Client.method(state, "SetWidth", 56)
-        bars[i] = {frame = bar, fill = fill, icon = icon, name = name, detail = detail, state = state}
+        bars[i] = {frame = bar, sb = sb, fill = sb.fill, icon = icon, icon_border = icon_border, name = name, detail = detail, state = state}
         return bars[i]
     end
 
     function view:set_locked(value)
         self.locked = value
         Client.method(frame, "EnableMouse", true)
-        K.set_border_color(border, Client.channels(value and C.line or C.brand, 1))
+        K.set_border_color(border, Client.channels(value and C.stroke or C.brand, 1))
+        -- Hide "Raid cooldowns" title when locked (keep group labels visible).
+        if title_fs then Client.method(title_fs, value and "Hide" or "Show") end
+        if title_rule then Client.method(title_rule, value and "Hide" or "Show") end
+        update_cd_controls(false)
     end
+    view:set_locked(true)
 
-    -- groups: {{label, right, rows = {{icon, name, state, ratio, text, own_next}}}}
+    -- groups: {{label, right, rows = {{icon, name, class, state, ratio, text, own_next}}}}
     local flat_kind, flat_a, flat_b = {}, {}, {}
     function view:render(groups, visible)
         self.last_groups, self.last_visible = groups, visible
@@ -5572,29 +6398,31 @@ local function create_cooldowns(api, ctx)
                 end
             end
         end
+        local top_y = self.locked and 6 or K.PASSIVE_TOP
         local limit_h = self.max_h or (self.grip_visible and K.tokens.panel.moving[2] or K.tokens.panel.cooldown[2])
-        local available = limit_h - K.PASSIVE_TOP - (self.grip_visible and 14 or 4)
+        local available = limit_h - top_y - (self.grip_visible and 14 or 4)
         self.max_scroll = flat_n
         for idx = flat_n, 1, -1 do
-            available = available - (flat_kind[idx] == "head" and 14 or 20)
+            available = available - (flat_kind[idx] == "head" and 16 or 21)
             if available < 0 then break end
             self.max_scroll = idx - 1
         end
         self.scroll = math.max(0, math.min(self.max_scroll, self.scroll))
-        local y, li, bi = K.PASSIVE_TOP, 1, 1
+        local y, li, bi = top_y, 1, 1
         for idx = 1 + self.scroll, flat_n do
             local kind = flat_kind[idx]
-            local need = kind == "head" and 14 or 20
+            local need = kind == "head" and 16 or 21
             if y + need + (self.grip_visible and 14 or 4) > limit_h then break end
             if kind == "head" then
                 local label = labels[li]
                 if label then
                     li = li + 1
                     put(label, "_w", label_w, label.text, "SetWidth")
-                    if label._y ~= y then
-                        label._y = y
+                    local right_x = (li == 2 and self.locked and self._cd_ctrl_shown) and -48 or -8
+                    if label._y ~= y or label._rx ~= right_x then
+                        label._y, label._rx = y, right_x
                         Client.method(label.text, "ClearAllPoints"); Client.method(label.text, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 8, -y)
-                        Client.method(label.right, "ClearAllPoints"); Client.method(label.right, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -8, -y)
+                        Client.method(label.right, "ClearAllPoints"); Client.method(label.right, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", right_x, -y)
                     end
                     local lt, rt_txt = flat_a[idx], flat_b[idx]
                     put(label, "_text", lt, label.text, "SetText")
@@ -5604,7 +6432,7 @@ local function create_cooldowns(api, ctx)
                         Client.method(label.text, "Show"); Client.method(label.right, "Show")
                     end
                 end
-                y = y + 14
+                y = y + 16
             else
                 local b = ensure_bar(bi)
                 if not b then break end
@@ -5612,9 +6440,12 @@ local function create_cooldowns(api, ctx)
                 local r = flat_a[idx]
                 put(b, "_wheel", self.max_scroll > 0, b.frame, "EnableMouseWheel")
                 b.frame.tq_tooltip = r.tooltip or r.name
-                put(b, "_w", bar_w, b.frame, "SetWidth")
-                local state_w = r.own_next and 56 or (bar_w < 200 and 32 or 40)
-                local avail = bar_w - 31 - state_w
+                if b._w ~= bar_w then
+                    b._w = bar_w
+                    b.sb:set_size(bar_w, 20)
+                end
+                local state_w = r.own_next and 56 or (bar_w < 200 and 30 or 40)
+                local avail = bar_w - 29 - state_w
                 local name_w = math.min(84, math.floor(avail * 0.43))
                 local detail = r.detail or ""
                 if b._detail_measure_text ~= detail then
@@ -5644,29 +6475,57 @@ local function create_cooldowns(api, ctx)
                 put(b, "_name", K.player_name(r.name), b.name, "SetText")
                 put(b, "_text", r.text, b.state, "SetText")
                 local ratio = math.max(0, math.min(1, r.ratio or 0))
-                local fill_w = math.max(0.1, math.floor(bar_w * ratio * 2 + 0.5) * 0.5)
-                put(b, "_fill_w", fill_w, b.fill, "SetWidth")
-                local color_state = r.state == "ready" and "ready" or r.state == "active" and "active" or "other"
-                if b._color_state ~= color_state then
-                    b._color_state = color_state
-                    K.set_bg_color(b.fill, unpack(color_state == "ready" and C.ready or C.track))
+                local st_key = r.state or "unknown"
+                local fill_shown = not (st_key == "unknown" or st_key == "offline")
+                local r_class = r.class or false
+                if b._st_key ~= st_key or b._r_class ~= r_class then
+                    b._st_key, b._r_class = st_key, r_class
+                    if st_key == "ready" then
+                        local cc = (r.class and K.tokens.class[r.class]) or C.ok
+                        b.sb:set_color(Client.channels(cc, K.tokens.alpha.barReady))
+                        K.paint(b.name, C.ink)
+                        K.set_border_color(b.icon_border, unpack(C.stroke))
+                        Client.method(b.icon, "SetDesaturated", false)
+                        Client.method(b.icon, "SetAlpha", 1)
+                    elseif st_key == "active" then
+                        b.sb:set_color(Client.channels(C.glow, K.tokens.alpha.barActive))
+                        K.paint(b.name, C.ink)
+                        K.set_border_color(b.icon_border, unpack(C.glow))
+                        Client.method(b.icon, "SetDesaturated", false)
+                        Client.method(b.icon, "SetAlpha", 1)
+                    elseif st_key == "cooldown" then
+                        b.sb:set_color(Client.channels(C.track, 1))
+                        K.paint(b.name, C.dim)
+                        K.set_border_color(b.icon_border, unpack(C.stroke))
+                        Client.method(b.icon, "SetDesaturated", true)
+                        Client.method(b.icon, "SetAlpha", 0.75)
+                    else
+                        K.paint(b.name, C.dim)
+                        K.set_border_color(b.icon_border, unpack(C.stroke))
+                        Client.method(b.icon, "SetDesaturated", true)
+                        Client.method(b.icon, "SetAlpha", 0.45)
+                    end
                 end
-                local fill_shown = not (r.state == "unknown" or r.state == "offline")
-                if b._fill_shown ~= fill_shown then
-                    b._fill_shown = fill_shown
-                    Client.method(b.fill, fill_shown and "Show" or "Hide")
+                b.sb:set_fill_shown(fill_shown)
+                b.sb:set_ratio(st_key == "ready" and 1 or ratio)
+                local own_next = r.own_next == true
+                if b._own_next ~= own_next or b._next_st ~= st_key then
+                    b._own_next, b._next_st = own_next, st_key
+                    if own_next then
+                        Client.apply_font(b.state, K.tokens.type.section)
+                        Client.apply_hud_shadow(b.state, false)
+                        K.paint(b.state, C.ink)
+                    else
+                        Client.apply_font(b.state, K.tokens.type.body)
+                        Client.apply_hud_shadow(b.state, false)
+                        K.paint(b.state, (st_key == "unknown" or st_key == "offline") and C.dim or C.ink)
+                    end
                 end
-                if b._next ~= r.own_next then
-                    b._next = r.own_next
-                    K.paint(b.state, r.own_next and K.C.brand or K.C.ink)
-                end
-                local alpha = fill_shown and 1 or 0.6
-                put(b, "_alpha", alpha, b.frame, "SetAlpha")
                 if b._shown ~= true then
                     b._shown = true
                     Client.method(b.frame, "Show")
                 end
-                y = y + 20
+                y = y + 21
             end
         end
         for i = li, #labels do
@@ -5698,13 +6557,29 @@ local function create_cooldowns(api, ctx)
     return view
 end
 
-local READY_ICONS = {
-    ready = "|TInterface\\AddOns\\TigerQuartermaster\\Media\\ready:14:14:0:-3|t",
-    fix = "|TInterface\\AddOns\\TigerQuartermaster\\Media\\fix:14:14:0:-3|t",
-    none = "|TInterface\\AddOns\\TigerQuartermaster\\Media\\none:14:14:0:-3|t",
-    look = "|TInterface\\AddOns\\TigerQuartermaster\\Media\\look:14:14:0:-3|t",
-}
-local GROUP_ICONS = {READY_ICONS.fix, READY_ICONS.none, READY_ICONS.look, READY_ICONS.ready}
+local icon_drop_cache = {}
+local function icons_for_drop(drop)
+    local c = icon_drop_cache[drop]
+    if c then return c end
+    local ready = string.format("|TInterface\\AddOns\\TigerQuartermaster\\Media\\ready:14:14:0:%d|t", drop)
+    local fix = string.format("|TInterface\\AddOns\\TigerQuartermaster\\Media\\fix:14:14:0:%d|t", drop)
+    local none = string.format("|TInterface\\AddOns\\TigerQuartermaster\\Media\\none:14:14:0:%d|t", drop)
+    local look = string.format("|TInterface\\AddOns\\TigerQuartermaster\\Media\\look:14:14:0:%d|t", drop)
+    local flag_fix = string.format("|TInterface\\AddOns\\TigerQuartermaster\\Media\\fix:12:12:0:%d|t", drop)
+    local flag_look = CODE.warn .. "!|r"
+    c = {
+        ready = ready, fix = fix, none = none, look = look,
+        groups = {fix, none, look, ready},
+        flag = {fix = flag_fix, look = flag_look},
+        addon = {ready = ready, look = flag_look, waiting = none, none = fix},
+        lead = string.format(" |TInterface\\AddOns\\TigerQuartermaster\\Media\\lead:12:12:0:%d|t", drop),
+        assist = string.format(" |TInterface\\AddOns\\TigerQuartermaster\\Media\\assist:12:12:0:%d|t", drop),
+    }
+    icon_drop_cache[drop] = c
+    return c
+end
+local READY_ICONS = icons_for_drop(Client.icon_drop(nil, 2.5))
+local GROUP_ICONS = READY_ICONS.groups
 RaidTools.READY_ICONS, RaidTools.GROUP_ICONS = READY_ICONS, GROUP_ICONS
 
 -- A small bar that shows one line for 12 seconds. The pull check notice and the last pull notice use it.
@@ -5715,7 +6590,7 @@ local function create_notice(api, ctx, spec)
     local K = kit()
     local frame = Client.create_frame(api, "Button", spec.name, api.UIParent)
     if not frame or not K then return nil end
-    Client.method(frame, "SetSize", 310, 34)
+    Client.method(frame, "SetSize", 340, 34)
     Client.method(frame, "SetFrameStrata", "HIGH")
     Client.method(frame, "SetClampedToScreen", true)
     Client.method(frame, "SetMovable", true)
@@ -5728,10 +6603,10 @@ local function create_notice(api, ctx, spec)
     K.make_surface(frame)
     local rule = K.make_cut(frame, C.ok)
     Client.method(rule, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 10, 4)
-    Client.method(rule, "SetWidth", 290)
+    Client.method(rule, "SetWidth", 320)
     local text = K.make_font(api, frame, "GameFontHighlight", "LEFT")
     Client.method(text, "SetPoint", "LEFT", frame, "LEFT", 10, 1)
-    Client.method(text, "SetWidth", 292)
+    Client.method(text, "SetWidth", 300)
     local notice = {frame = frame}
     Client.method(frame, "SetScript", "OnClick", function()
         if dragged then dragged = false return end
@@ -5754,16 +6629,18 @@ local function create_notice(api, ctx, spec)
 end
 
 -- The raider's notice after a pull check: green when ready, red with the count of problems.
-function RaidTools.check_notice_text(result)
-    if result.fix == 0 then return READY_ICONS.ready .. "  Pull check: you are ready." end
-    return READY_ICONS.fix .. "  Pull check: you are not ready. " .. count_text(result.fix, "problem", "problems") .. ". Click to see."
+function RaidTools.check_notice_text(result, frame)
+    local ic = icons_for_drop(Client.icon_drop(frame, 2.5))
+    if result.fix == 0 then return ic.ready .. "  Pull check: you are ready." end
+    return ic.fix .. "  Not ready. " .. count_text(result.fix, "problem", "problems") .. ". Click to see."
 end
 
-local QUALITY_HEX = {[0] = "9d9d9d", [1] = "ffffff", [2] = "1eff00", [3] = "0070dd", [4] = "a335ee", [5] = "ff8000"}
-local FLAG_ICON = {
-    fix = "|TInterface\\AddOns\\TigerQuartermaster\\Media\\fix:12:12:0:-3|t",
-    look = CODE.warn .. "!|r",
-}
+-- Quality colors come from the single shared T.quality table in UI.lua.
+local function quality_hex(q)
+    local K = kit()
+    if K and K.quality_hex then return K.quality_hex(q) end
+    return nil
+end
 
 -- 17 slot rows: Slot, Item, Lvl, Enchant (and flags). Row height 15.
 local function create_slot_table(api, parent, x, y, w, row_h)
@@ -5771,12 +6648,10 @@ local function create_slot_table(api, parent, x, y, w, row_h)
     local box = Client.create_frame(api, "Frame", nil, parent)
     Client.method(box, "SetPoint", "TOPLEFT", parent, "TOPLEFT", x, -y)
     Client.method(box, "SetSize", w, 24 + 17 * row_h)
-    local bg = Client.safe_color_texture(box, "BACKGROUND", unpack(C.base))
-    Client.method(bg, "SetAllPoints", box)
     K.make_well(box)
     local cols = {{"Slot", 72}, {"Item", math.floor((w - 72 - 40) * 0.50)}, {"Level", 40}}
-    cols[4] = {"Enchant", w - 72 - cols[2][2] - 40 - 8}
-    local cx = 6
+    cols[4] = {"Enchant", w - 72 - cols[2][2] - 40 - 12}
+    local cx = 8
     for _, c in ipairs(cols) do
         local fs = K.make_font(api, box, "GameFontDisableSmall", "LEFT")
         Client.method(fs, "SetPoint", "TOPLEFT", box, "TOPLEFT", cx, -5)
@@ -5812,6 +6687,7 @@ local function create_slot_table(api, parent, x, y, w, row_h)
     local tbl = {box = box}
     -- entries: {slot, item_id, link, name, color, level, enchant_text, enchant_muted, flags, buff}
     function tbl:render(entries)
+        local flag_icon = icons_for_drop(Client.icon_drop(box, 2.5)).flag
         for i, row in ipairs(rows) do
             local e = entries[i]
             if e then
@@ -5822,7 +6698,7 @@ local function create_slot_table(api, parent, x, y, w, row_h)
                 Client.method(row.cells[3], "SetText", e.level and tostring(e.level) or "")
                 local parts = {}
                 for _, f in ipairs(e.flags or {}) do
-                    parts[#parts + 1] = FLAG_ICON[f.level] .. " " .. (f.level == "fix" and CODE.fail or CODE.warn) .. f.text .. "|r"
+                    parts[#parts + 1] = flag_icon[f.level] .. " " .. (f.level == "fix" and CODE.fail or CODE.warn) .. f.text .. "|r"
                 end
                 local ench = e.enchant_text and ((e.enchant_muted and CODE.mut or CODE.ok) .. e.enchant_text .. "|r") or nil
                 if ench then parts[#parts + 1] = ench end
@@ -5841,14 +6717,15 @@ local function create_slot_table(api, parent, x, y, w, row_h)
 end
 
 -- My gear: one tile for each slot in two columns, the slots with a problem first. The border of the icon has the state.
-function RaidTools.create_gear_tiles(api, parent, y)
+function RaidTools.create_gear_tiles(api, parent, y, inset)
     local K = kit()
-    local TILE_W, TILE_H = K.PAGE.COLUMNS[2][1], 54
+    local pad = inset or 0
+    local TILE_W, TILE_H = math.floor((K.PAGE.W - pad * 2 - K.PAGE.GAP) / 2), 54
     local tiles = {}
     for i = 1, 17 do
         local tile = Client.create_frame(api, "Frame", nil, parent)
         Client.method(tile, "SetSize", TILE_W, TILE_H)
-        Client.method(tile, "SetPoint", "TOPLEFT", parent, "TOPLEFT", (i - 1) % 2 * (TILE_W + K.PAGE.GAP), -y - math.floor((i - 1) / 2) * TILE_H)
+        Client.method(tile, "SetPoint", "TOPLEFT", parent, "TOPLEFT", pad + (i - 1) % 2 * (TILE_W + K.PAGE.GAP), -y - math.floor((i - 1) / 2) * TILE_H)
         Client.method(tile, "EnableMouse", true)
         local box = Client.create_frame(api, "Frame", nil, tile)
         Client.method(box, "SetPoint", "LEFT", tile, "LEFT", 0, 0)
@@ -5908,7 +6785,7 @@ end
 
 -- Recap panel in the hub: pulls on the left, the selected pull on the right; or boss stats.
 local TONE_COLOR = {kill = CODE.ok, wipe = CODE.fail, live = CODE.warn}
-local HEAD_H, LIST_HEAD, STRIP_Y, LINE_STEP = 106, 34, 49, 18
+local HEAD_H, LIST_HEAD, STRIP_Y, LINE_STEP = 120, 34, 62, 18
 local LIST_FILTERS = {{"all", "All pulls"}, {"wipe", "Wipes"}, {"kill", "Kills"}}
 local LIST_SCOPES = {{"tonight", "Tonight"}, {"all", "All saved"}}
 local BOSS_ROW_H, BOSS_ROWS, BOSS_BARS, BOSS_MARKS = 24, 10, 30, 14
@@ -5920,27 +6797,28 @@ local function create_recap_panel(api, parent, ctx)
     Client.method(panel, "SetPoint", "BOTTOMRIGHT", parent, "BOTTOMRIGHT", -16, K.PAGE.BOTTOM)
     Client.method(panel, "SetFrameLevel", (Client.method(parent, "GetFrameLevel") or 1) + 2)
     local view = {panel = panel, tab = "pulls", filter = "all", scroll = 0, dscroll = 0, open = {}}
-    local BOX_Y = 32
+    local BOX_Y = K.PAGE.HEAD_UP
     local BOX_H = K.PAGE.BOX_END - BOX_Y
     local BOX_BELOW = BOX_Y + 28 -- a tall panel keeps the boxes 28 px above its bottom edge, where the hint stands
-    local tabs = {}
-    for i, spec in ipairs({{"pulls", "Pulls"}, {"bosses", "Bosses"}}) do
-        local t = K.make_view_tab(api, panel, spec[2], function() view.tab = spec[1]; view:render() end)
-        Client.method(t.button, "SetPoint", "TOPLEFT", panel, "TOPLEFT", (i - 1) * 60, 0)
-        tabs[spec[1]] = t
+    function view:select_tab(key)
+        if key == "pulls" or key == "bosses" then
+            view.tab = key
+            view:render()
+        end
     end
     local summary = K.make_font(api, panel, "GameFontHighlight", "RIGHT")
-    Client.method(summary, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, -8)
+    Client.method(summary, "SetPoint", "RIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, K.PAGE.TOP - K.PAGE.HEAD_MID)
     -- Show the latest pull first. Date headers use 16 px. Pulls use 40 px.
     local list = Client.create_frame(api, "Frame", nil, panel)
     Client.method(list, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -BOX_Y)
     Client.method(list, "SetSize", 156, BOX_H)
     Client.method(list, "SetFrameLevel", (Client.method(panel, "GetFrameLevel") or 1) + 2)
-    local lbg = Client.safe_color_texture(list, "BACKGROUND", unpack(C.base))
-    Client.method(lbg, "SetAllPoints", list)
-    local list_rule = Client.safe_color_texture(list, "ARTWORK", Client.channels(C.rule, 0.86))
-    Client.method(list_rule, "SetPoint", "TOPLEFT", list, "TOPLEFT", 1, -LIST_HEAD)
-    Client.method(list_rule, "SetSize", 154, 1)
+    K.make_well(list)
+    local list_rule = K.make_line(list, "h", 1, C.rule, "ARTWORK", 0.86)
+    if list_rule then
+        Client.method(list_rule, "SetPoint", "TOPLEFT", list, "TOPLEFT", 1, -LIST_HEAD)
+        Client.method(list_rule, "SetWidth", 154)
+    end
     -- One control for what the list shows. Its menu has the two choices: which pulls, and from when.
     local function pick(field, value)
         view[field] = value
@@ -5961,7 +6839,7 @@ local function create_recap_panel(api, parent, ctx)
     view.show = show
     local rows = {}
     for i = 1, 18 do
-        local b = K.make_button(api, list, 152, 40, "", "GameFontHighlightSmall", nil)
+        local b = K.make_button(api, list, 144, 40, "", "GameFontHighlightSmall", nil)
         Client.method(b.button, "SetFrameLevel", (Client.method(list, "GetFrameLevel") or 1) + 2)
         K.add_hover(b)
         Client.method(b.button, "SetScript", "OnClick", function()
@@ -5969,14 +6847,14 @@ local function create_recap_panel(api, parent, ctx)
             view.pick = b.pull_id; view.dscroll = 0; view:render()
         end)
         Client.method(b.label, "ClearAllPoints")
-        Client.method(b.label, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 6, -5)
+        Client.method(b.label, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 6, -7)
         -- The label takes the width of the row. The name is not cut by the addon.
-        Client.method(b.label, "SetWidth", 142)
+        Client.method(b.label, "SetWidth", 132)
         Client.method(b.label, "SetJustifyH", "LEFT")
         Client.method(b.label, "SetWordWrap", false)
         local line2 = K.make_font(api, b.button, "GameFontHighlightSmall", "LEFT")
-        Client.method(line2, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 6, -21)
-        Client.method(line2, "SetWidth", 140)
+        Client.method(line2, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 6, -23)
+        Client.method(line2, "SetWidth", 130)
         Client.method(line2, "SetWordWrap", false)
         b.line2 = line2
         rows[i] = b
@@ -5997,41 +6875,42 @@ local function create_recap_panel(api, parent, ctx)
     local detail = Client.create_frame(api, "Frame", nil, panel)
     Client.method(detail, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 164, -BOX_Y)
     Client.method(detail, "SetSize", 400, BOX_H)
-    local dbg = Client.safe_color_texture(detail, "BACKGROUND", unpack(C.base))
-    Client.method(dbg, "SetAllPoints", detail)
-    K.make_split(detail)
+    K.make_well(detail)
     view.detail = detail
-    local reload = K.make_button(api, detail, 150, 20, "", "GameFontHighlightSmall", function() view:reload_for_log() end)
-    Client.method(reload.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -130, 0)
+    local reload = K.make_button(api, detail, 150, K.PAGE.ACTION_H, "", "GameFontHighlightSmall", function() view:reload_for_log() end)
+    Client.method(reload.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -130, -4)
     Client.method(reload.button, "SetMotionScriptsWhileDisabled", true)
-    local reload_note = K.make_reload_note(api, detail, "right")
+    local reload_note = K.make_reload_note(api, detail, "right", true)
     K.place_reload_note(reload_note, reload.button, "right")
     local reload_status = K.make_font(api, detail, "GameFontDisableSmall", "RIGHT")
-    Client.method(reload_status, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -32, -83)
+    Client.method(reload_status, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -32, -97)
     Client.method(reload_status, "SetWidth", 140)
     Client.method(reload_status, "SetWordWrap", false)
-    local auto_log_btn = K.make_button(api, detail, 70, 20, "Auto-log", "GameFontHighlightSmall", function()
+    local auto_log_btn = K.make_button(api, detail, 70, K.PAGE.ACTION_H, "Auto-log", "GameFontHighlightSmall", function()
         ctx.enable_auto_log(); view:render()
     end)
-    Client.method(auto_log_btn.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -130, 0)
+    Client.method(auto_log_btn.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -130, -4)
     Client.method(auto_log_btn.button, "Hide")
-    local strategy_btn = K.make_button(api, detail, 112, 20, "", "GameFontHighlightSmall", function() view:open_strategy() end)
-    Client.method(strategy_btn.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -10, 0)
+    local strategy_btn = K.make_button(api, detail, 112, K.PAGE.ACTION_H, "", "GameFontHighlightSmall", function() view:open_strategy() end)
+    Client.method(strategy_btn.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -10, -4)
     Client.method(strategy_btn.button, "SetMotionScriptsWhileDisabled", true)
 
-    local head_line = Client.safe_color_texture(detail, "ARTWORK", Client.channels(C.rule, 0.86))
-    Client.method(head_line, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 1, -(HEAD_H + 1))
-    Client.method(head_line, "SetSize", 398, 1)
+    local head_line = K.make_line(detail, "h", 1, C.bevel, "ARTWORK", 0.86)
+    if head_line then
+        Client.method(head_line, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 1, -(HEAD_H + 1))
+        Client.method(head_line, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -1, -(HEAD_H + 1))
+    end
     local title = K.make_font(api, detail, "GameFontNormal", "LEFT")
     Client.method(title, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 10, -7)
     Client.method(title, "SetWidth", 116)
     Client.method(title, "SetWordWrap", false)
     Client.safe_text_color(title, K.C.title[1], K.C.title[2], K.C.title[3])
-    local result = K.make_font(api, detail, "GameFontHighlight", "LEFT")
-    Client.method(result, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 10, -23)
+    local result = K.make_font(api, detail, "GameFontNormalLarge", "LEFT")
+    Client.apply_font(result, K.tokens.type.figure)
+    Client.method(result, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 10, -21)
     Client.method(result, "SetWordWrap", false)
     local meta = K.make_font(api, detail, "GameFontHighlightSmall", "LEFT")
-    Client.method(meta, "SetPoint", "LEFT", result, "RIGHT", 10, 0)
+    Client.method(meta, "SetPoint", "BOTTOMLEFT", result, "BOTTOMRIGHT", 10, 3)
     Client.method(meta, "SetWordWrap", false)
     local view_btns = {}
     local VIEW_SPECS = {{"raid", "Raid", 52}, {"healer", "Healer", 60}, {"tank", "Tank", 52}, {"me", "Me", 44}}
@@ -6054,21 +6933,25 @@ local function create_recap_panel(api, parent, ctx)
     local strip_end = K.make_font(api, strip, "GameFontDisableSmall", "RIGHT")
     Client.method(strip_end, "SetPoint", "BOTTOMRIGHT", strip, "BOTTOMRIGHT", -2, 2)
     Client.safe_text_color(strip_end, unpack(C.mut))
-    local lane = Client.safe_color_texture(strip, "BORDER", unpack(C.control))
-    Client.method(lane, "SetPoint", "TOPLEFT", strip, "TOPLEFT", 0, -11)
-    Client.method(lane, "SetSize", RaidTools.STRIP_W, 1)
-    local function mark_pool(count, layer, r, g, b, h, y)
+    local lane = K.make_line(strip, "h", 1, C.control, "BORDER")
+    if lane then
+        Client.method(lane, "SetPoint", "TOPLEFT", strip, "TOPLEFT", 0, -11)
+        Client.method(lane, "SetWidth", RaidTools.STRIP_W)
+    end
+    local function mark_pool(count, layer, color, h, y)
         local pool = {}
         for i = 1, count do
-            local t = Client.safe_color_texture(strip, layer, r, g, b, 1)
-            Client.method(t, "SetSize", 2, h)
-            Client.method(t, "Hide")
+            local t = K.make_line(strip, "v", 2, color, layer)
+            if t then
+                Client.method(t, "SetHeight", h)
+                Client.method(t, "Hide")
+            end
             pool[i] = {tex = t, y = y}
         end
         return pool
     end
-    local death_marks = mark_pool(RaidTools.STRIP_MAX.deaths, "ARTWORK", Client.channels(C.fail, 9, 1))
-    local bres_marks = mark_pool(RaidTools.STRIP_MAX.bres, "OVERLAY", Client.channels(C.ok, 9, 1))
+    local death_marks = mark_pool(RaidTools.STRIP_MAX.deaths, "ARTWORK", C.fail, 9, 1)
+    local bres_marks = mark_pool(RaidTools.STRIP_MAX.bres, "OVERLAY", C.ok, 9, 1)
     local death_role_labels = {}
     for i = 1, 8 do
         death_role_labels[i] = K.make_font(api, detail, "GameFontHighlightSmall", "LEFT")
@@ -6115,8 +6998,8 @@ local function create_recap_panel(api, parent, ctx)
     Client.method(legend_icon, "SetVertexColor", unpack(C.mut))
     Client.method(legend_icon, "SetSize", 12, 12)
     Client.method(legend_icon, "SetPoint", "CENTER", legend.button, "CENTER", 0, 0)
-    Client.method(legend.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -10, -81)
-    K.set_bg_color(legend.bg, Client.channels(C.base, 0.85))
+    Client.method(legend.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -10, -95)
+    K.set_bg_color(legend.bg, Client.channels(C.panel, 0.85))
     K.set_border_color(legend.border, Client.channels(C.rule, 0.70))
     Client.method(legend.button, "SetScript", "OnEnter", function(self)
         tooltip(api, self, "Timeline", "Red tick: death (hover or click for details)\nGreen tick: battle res")
@@ -6150,7 +7033,7 @@ local function create_recap_panel(api, parent, ctx)
             if dr then
                 Client.method(rl, "ClearAllPoints")
                 Client.method(rl, "SetPoint", "TOPLEFT", detail, "TOPLEFT", icon_x[i], 12 - STRIP_Y)
-                Client.method(rl, "SetText", RaidTools.role_icon(dr.role, 11))
+                Client.method(rl, "SetText", RaidTools.role_icon(dr.role, 11, detail))
                 Client.method(rl, "Show")
             else
                 Client.method(rl, "Hide")
@@ -6218,7 +7101,7 @@ local function create_recap_panel(api, parent, ctx)
         Client.method(bar, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 16, -band)
         Client.method(bar, "SetSize", 1, 15)
         Client.method(bar, "Hide")
-        local eff = Client.safe_color_texture(detail, "ARTWORK", Client.channels(C.ok, 0.16))
+        local eff = Client.safe_color_texture(detail, "ARTWORK", Client.channels(C.ok, K.tokens.alpha.eff))
         Client.method(eff, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 16, -band)
         Client.method(eff, "SetSize", 1, 15)
         Client.method(eff, "Hide")
@@ -6234,10 +7117,10 @@ local function create_recap_panel(api, parent, ctx)
         end
         local btn = Client.create_frame(api, "Button", nil, detail)
         Client.method(btn, "SetSize", 376, 16)
-        Client.method(btn, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 10, -band)
+        Client.method(btn, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 10, -(band - 1))
         Client.method(btn, "EnableMouse", true)
         Client.method(btn, "RegisterForClicks", "LeftButtonUp")
-        local hov = Client.safe_color_texture(btn, "HIGHLIGHT", Client.channels(C.white, 0.06))
+        local hov = Client.safe_color_texture(btn, "HIGHLIGHT", Client.channels(C.white, K.tokens.alpha.hover))
         if hov then Client.method(hov, "SetAllPoints", btn) end
         local caret = K.make_caret(btn, 10)
         Client.method(caret, "SetPoint", "RIGHT", btn, "RIGHT", 0, 0)
@@ -6286,7 +7169,7 @@ local function create_recap_panel(api, parent, ctx)
                         Client.method(row.eff, "Hide")
                     end
                 elseif line and line.expanded then
-                    row.shade(7, Client.channels(C.brand, 0.12))
+                    row.shade(7, Client.channels(C.brand, K.tokens.alpha.tint))
                     Client.method(row.bar, "Hide")
                     Client.method(row.eff, "Hide")
                 else
@@ -6341,7 +7224,7 @@ local function create_recap_panel(api, parent, ctx)
     local bosses = Client.create_frame(api, "Frame", nil, panel)
     Client.method(bosses, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -BOX_Y)
     Client.method(bosses, "SetSize", K.PAGE.W, BOX_H)
-    local bbg = Client.safe_color_texture(bosses, "BACKGROUND", unpack(C.base))
+    local bbg = Client.safe_color_texture(bosses, "BACKGROUND", unpack(C.panel))
     Client.method(bbg, "SetAllPoints", bosses)
     K.make_well(bosses)
     -- Each table line has five cells; a text line uses only the first, at full width.
@@ -6378,7 +7261,7 @@ local function create_recap_panel(api, parent, ctx)
         local hover = Client.safe_color_texture(btn, "HIGHLIGHT", unpack(C.rowHover))
         Client.method(hover, "SetAllPoints", btn)
         Client.method(sel, "Hide")
-        local entry = {button = btn, sel = sel, marks = {}}
+        local entry = {button = btn, sel = sel, hover = hover, marks = {}}
         for m = 1, BOSS_MARKS do
             local mark = Client.safe_color_texture(bosses, "ARTWORK", unpack(C.ok))
             Client.method(mark, "SetSize", 7, 12)
@@ -6391,27 +7274,27 @@ local function create_recap_panel(api, parent, ctx)
         boss_buttons[i] = entry
     end
     local lower = Client.create_frame(api, "Frame", nil, bosses)
-    Client.method(lower, "SetSize", K.PAGE.W, 1)
+    Client.method(lower, "SetSize", K.PAGE.W, 200)
     Client.method(lower, "Show")
     K.make_well(lower)
     local boss_title = K.make_font(api, lower, "GameFontNormal", "LEFT")
-    Client.method(boss_title, "SetPoint", "TOPLEFT", lower, "TOPLEFT", 0, -8)
+    Client.method(boss_title, "SetPoint", "TOPLEFT", lower, "TOPLEFT", 8, -8)
     Client.safe_text_color(boss_title, unpack(C.ink))
     local BARS_Y, BARS_H = 34, 90
-    local draw_bars = RaidTools.create_bars(api, lower, {width = K.PAGE.W, height = BARS_H, max = BOSS_BARS, step = 40,
+    local draw_bars = RaidTools.create_bars(api, lower, {width = K.PAGE.W - 16, height = BARS_H, max = BOSS_BARS, step = 40,
         label = function(p) return p.result == "kill" and p.duration and RaidTools.clock(p.duration) or p.boss_pct and p.boss_pct .. "%" or "" end,
         open = function(p) view:show_pull(p) end})
     local first_top = BARS_Y + BARS_H + 30
     -- The first deaths stand in two columns.
     local MAX_FIRST_LINES = 30
     local first_head = K.make_font(api, lower, "GameFontDisableSmall", "LEFT")
-    Client.method(first_head, "SetPoint", "TOPLEFT", lower, "TOPLEFT", 0, -first_top)
+    Client.method(first_head, "SetPoint", "TOPLEFT", lower, "TOPLEFT", 8, -first_top)
     K.paint(first_head, K.C.muted)
     local first_lines = {}
     local function ensure_first_line(i)
         if not first_lines[i] then
-            local x = (i - 1) % 2 * (K.PAGE.COLUMNS[2][1] + K.PAGE.GAP)
-            first_lines[i] = cell_line("GameFontHighlightSmall", first_top + 20 + math.floor((i - 1) / 2) * 18, {{x, 30}, {x + 34, 40}, {x + 78, 196}}, lower)
+            local x = 8 + (i - 1) % 2 * (K.PAGE.COLUMNS[2][1] + K.PAGE.GAP - 8)
+            first_lines[i] = cell_line("GameFontHighlightSmall", first_top + 20 + math.floor((i - 1) / 2) * 18, {{x, 30}, {x + 34, 40}, {x + 78, 184}}, lower)
         end
         return first_lines[i]
     end
@@ -6451,8 +7334,13 @@ local function create_recap_panel(api, parent, ctx)
             if b then
                 set_cells(line, b.boss, tostring(b.pulls), tostring(b.kills), b.best and RaidTools.clock(b.best) or "--", b.best_pct and (b.best_pct .. "%") or "--")
                 btn._boss = b.boss
+                local is_pick = b == pick
                 Client.method(btn.button, "Show")
-                Client.method(btn.sel, b == pick and "Show" or "Hide")
+                Client.method(btn.sel, is_pick and "Show" or "Hide")
+                if btn.hover then
+                    K.set_bg_color(btn.hover, Client.channels(C.white, is_pick and 0 or K.tokens.alpha.hover))
+                    Client.method(btn.hover, is_pick and "Hide" or "Show")
+                end
                 for m, mark in ipairs(btn.marks) do
                     local result = b.results[math.max(0, #b.results - BOSS_MARKS) + m]
                     Client.method(mark, result and "Show" or "Hide")
@@ -6469,8 +7357,10 @@ local function create_recap_panel(api, parent, ctx)
         local boss_pulls = {}
         for _, p in ipairs(pulls) do if pick and p.boss == pick.boss then boss_pulls[#boss_pulls + 1] = p end end
         Client.method(boss_title, "SetText", pick and pick.boss or "")
-        draw_bars(boss_pulls, 0, BARS_Y)
+        draw_bars(boss_pulls, 8, BARS_Y)
         local first = pick and pick.first or {}
+        local lower_h = math.max(160, (view.last_box_h or BOX_H) - lower_y)
+        Client.method(lower, "SetHeight", lower_h)
         local fit = 2 * math.max(1, math.floor(((view.last_box_h or BOX_H) - lower_y - first_top - 20) / 18))
         local shown = math.min(#first, fit, MAX_FIRST_LINES)
         -- The newest deaths stay when not all of them fit.
@@ -6488,6 +7378,7 @@ local function create_recap_panel(api, parent, ctx)
         view.pick, view.tab, view.filter, view.scroll, view.dscroll = p.id, "pulls", "all", 0, 0
         view.scope = (today and p.date == today) and "tonight" or "all"
         view:render()
+        if ctx.on_strip_change then ctx.on_strip_change() end
     end
     function view:reload_for_log()
         local p = view.pick and ctx.pull_by_id(view.pick)
@@ -6509,7 +7400,7 @@ local function create_recap_panel(api, parent, ctx)
         Client.method(reload_status, "SetText", state.status and (MUTED .. state.status .. "|r") or "")
         for _, button in ipairs({reload.button, auto_log_btn.button}) do
             Client.method(button, "ClearAllPoints")
-            Client.method(button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", state.strategy and -130 or -10, 0)
+            Client.method(button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", state.strategy and -130 or -10, -4)
         end
         if state.enable_log then set_card_button(api, auto_log_btn, state.enable_log) end
         Client.method(auto_log_btn.button, state.enable_log and "Show" or "Hide")
@@ -6530,11 +7421,12 @@ local function create_recap_panel(api, parent, ctx)
         view.visible_n = visible_n
         local pulls = ctx.pulls()
         local none = #pulls == 0
-        for _, t in pairs(tabs) do Client.method(t.button, none and "Hide" or "Show") end
+        view.is_empty = none
+        if ctx.on_empty then ctx.on_empty(none) end
         for _, part in ipairs(full_page) do Client.method(part, none and "Hide" or "Show") end
         if none then
             render_band(nil)
-            view.empty:render({ctx.empty_card()}, 0)
+            view.empty:render({ctx.empty_card()}, K.PAGE.HEAD_UP)
             return
         end
         view.empty:render({}, 0)
@@ -6544,7 +7436,6 @@ local function create_recap_panel(api, parent, ctx)
             scope = "all"
             for _, p in ipairs(pulls) do if today and p.date == today then scope = "tonight" end end
         end
-        for key, t in pairs(tabs) do K.style_choice_button(t, "segment", view.tab == key) end
         view.shown_scope = scope
         for _, spec in ipairs(LIST_FILTERS) do
             if spec[1] == view.filter then
@@ -6624,7 +7515,7 @@ local function create_recap_panel(api, parent, ctx)
                 Client.method(entry.btn.button, show_v and "Show" or "Hide")
                 if show_v then
                     Client.method(entry.btn.button, "ClearAllPoints")
-                    Client.method(entry.btn.button, "SetPoint", "TOPLEFT", detail, "TOPLEFT", lx, -78)
+                    Client.method(entry.btn.button, "SetPoint", "TOPLEFT", detail, "TOPLEFT", lx, -92)
                     K.style_choice_button(entry.btn, "segment", cur_v == key)
                     lx = lx + entry.w
                 end
@@ -6679,15 +7570,18 @@ end
 local RAID_ICON, GROUP_BOX_W, GROUP_GAP = 20, 126, 20
 -- A buff icon in one of three states: "up" (bright), "ready" (dim, accent outline), "none" (gray with a red wash and a red border).
 local function create_buff_icon(api, parent, size)
+    local K = kit()
     local frame = Client.create_frame(api, "Frame", nil, parent)
     Client.method(frame, "SetSize", size, size)
     Client.method(frame, "EnableMouse", true)
     local icon = Client.safe_icon_texture(frame, "ARTWORK")
     Client.method(icon, "SetAllPoints", frame)
     -- A short line below the icon: red for no giver in the raid, orange for a buff that somebody here can cast.
-    local mark = Client.safe_color_texture(frame, "OVERLAY", unpack(C.fail))
-    Client.method(mark, "SetPoint", "TOP", frame, "BOTTOM", 0, -3)
-    Client.method(mark, "SetSize", 10, 1)
+    local mark = K.make_line(frame, "h", 1, C.fail, "OVERLAY")
+    if mark then
+        Client.method(mark, "SetPoint", "TOP", frame, "BOTTOM", 0, -3)
+        Client.method(mark, "SetWidth", 10)
+    end
     local b = {frame = frame, icon = icon, mark = mark}
     Client.method(frame, "SetScript", "OnEnter", function(self)
         if not b._entry then return end
@@ -6704,13 +7598,21 @@ local BUFF_LOOK = {
 }
 -- Shows the entry (from RaidTools.buff_coverage) in the icon. The tooltip is made when the mouse comes in.
 local function set_buff_icon(_api, b, entry, where, paladins)
-    local K = kit()
-    local look = BUFF_LOOK[entry.state]
-    Client.method(b.icon, "SetTexture", entry.buff.icon)
-    Client.method(b.icon, "SetDesaturated", look.gray)
-    Client.method(b.icon, "SetAlpha", look.alpha)
-    Client.method(b.mark, look.mark and "Show" or "Hide")
-    if look.mark then K.set_bg_color(b.mark, unpack(look.mark)) end
+    local icon_path = entry.buff.icon
+    local st = entry.state
+    if b._bi_tex ~= icon_path then
+        b._bi_tex = icon_path
+        Client.method(b.icon, "SetTexture", icon_path)
+    end
+    if b._bi_state ~= st then
+        b._bi_state = st
+        local K = kit()
+        local look = BUFF_LOOK[st]
+        Client.method(b.icon, "SetDesaturated", look.gray)
+        Client.method(b.icon, "SetAlpha", look.alpha)
+        Client.method(b.mark, look.mark and "Show" or "Hide")
+        if look.mark then K.set_bg_color(b.mark, unpack(look.mark)) end
+    end
     b._entry, b._where, b._paladins = entry, where, paladins
 end
 
@@ -6726,21 +7628,16 @@ local function create_groups_panel(api, parent, ctx, actions)
         view:close_layouts()
         actions.groups_changed()
     end
-    local seg_now = K.make_view_tab(api, panel, "Now", function() pick_mode("now") end)
-    local seg_planned = K.make_view_tab(api, panel, "Planned", function() pick_mode("planned") end)
-    Client.method(seg_now.button, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, 0)
-    Client.method(seg_planned.button, "SetPoint", "TOPLEFT", seg_now.button, "TOPRIGHT", 0, 0)
-    local seg_totems = K.make_view_tab(api, panel, "Totems", function() pick_mode("totems") end)
-    Client.method(seg_totems.button, "SetPoint", "TOPLEFT", seg_planned.button, "TOPRIGHT", 0, 0)
-    view.seg_now, view.seg_planned, view.seg_totems = seg_now, seg_planned, seg_totems
-    local HEAD_X = Client.method(seg_now.button, "GetWidth") + Client.method(seg_planned.button, "GetWidth")
-        + Client.method(seg_totems.button, "GetWidth")
+    function view:select_mode(mode)
+        if mode == "now" or mode == "planned" or mode == "totems" then pick_mode(mode) end
+    end
+    local HEAD_X = 228
     -- The page from the top: tabs, raid buffs, two rows of four groups, one line for a hint with its action, and the invites.
     local BUFFS_Y, BOXES_Y, SEAT_H, BOX_H = 42, 86, 28, 170
     local FOOT_Y = BOXES_Y + 2 * BOX_H + 28
     local head = K.make_font(api, panel, "GameFontHighlightSmall", "LEFT")
     K.paint(head, C.mut)
-    Client.method(head, "SetWidth", K.PAGE.W - HEAD_X)
+    Client.method(head, "SetWidth", K.PAGE.W - HEAD_X - K.PAGE.HEAD_RIGHT)
     Client.method(head, "SetWordWrap", false)
     local warn = K.make_font(api, panel, "GameFontHighlightSmall", "LEFT")
     K.paint(warn, C.mut)
@@ -6756,22 +7653,22 @@ local function create_groups_panel(api, parent, ctx, actions)
     K.make_confirm(api, reset, function() actions.reset_plan() end, {key = function() return actions.plan_key() end})
     Client.method(reset.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", 0, -FOOT_Y)
     local cycle = K.make_flat_button(api, panel, 72, 24, "Next raid", function() actions.next_plan() end, "RIGHT")
-    Client.method(cycle.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, 0)
+    Client.method(cycle.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, K.PAGE.HEAD_ACTION_OFF)
     view.apply, view.reset, view.cycle = apply, reset, cycle
     -- Layouts: top row, left of Next raid (6 px between them). It stays on both tabs. Its menu holds Save current layout, and
     -- on Planned the saved layouts, each with an x that deletes it.
     local LAYOUT_BTN_W, MENU_W, ROW_H = 72, 204, 24
     local layouts_btn = K.make_flat_button(api, panel, LAYOUT_BTN_W, 24, "Layouts", function() view:toggle_layouts() end, "RIGHT")
-    Client.method(layouts_btn.label, "SetPoint", "RIGHT", layouts_btn.button, "RIGHT", -14, 0)
+    Client.method(layouts_btn.label, "SetPoint", "RIGHT", layouts_btn.button, "RIGHT", -14, K.label_drop(layouts_btn.label))
     Client.method(K.make_caret(layouts_btn.button, 10), "SetPoint", "RIGHT", layouts_btn.button, "RIGHT", 0, 0)
-    Client.method(layouts_btn.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, 0)
+    Client.method(layouts_btn.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, K.PAGE.HEAD_ACTION_OFF)
     Client.method(layouts_btn.button, "HookScript", "OnEnter", function(self)
         tooltip(api, self, "Layouts", "Save the groups by name and load them again.")
     end)
     Client.method(layouts_btn.button, "HookScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
     view.layouts_btn = layouts_btn
     local menu = Client.create_frame(api, "Frame", nil, panel)
-    Client.method(menu, "SetPoint", "TOPRIGHT", layouts_btn.button, "BOTTOMRIGHT", 0, -2)
+    Client.method(menu, "SetPoint", "TOPRIGHT", layouts_btn.button, "BOTTOMRIGHT", 0, -6)
     Client.method(menu, "SetSize", MENU_W, 30)
     Client.method(menu, "SetFrameLevel", (Client.method(panel, "GetFrameLevel") or 1) + 7)
     Client.method(menu, "EnableMouse", true)
@@ -6810,20 +7707,20 @@ local function create_groups_panel(api, parent, ctx, actions)
         if actions.save_layout(text) then view:close_layouts() end
     end
     if name_box then
-        Client.method(name_box, "SetSize", MENU_W - 8, 22)
+        Client.method(name_box, "SetSize", MENU_W - 8, K.PAGE.ACTION_H)
         Client.method(name_box, "SetPoint", "TOPLEFT", menu, "TOPLEFT", 4, -22)
         Client.method(name_box, "SetMaxLetters", RaidTools.LAYOUT_NAME_MAX)
         local fill = Client.safe_color_texture(name_box, "BACKGROUND", Client.channels(C.dark, 0.99))
         if fill then Client.method(fill, "SetAllPoints", name_box) end
-        K.add_border(name_box, Client.channels(C.line, 0.92, 1))
+        K.add_border(name_box, unpack(C.controlEdge))
         Client.method(name_box, "SetScript", "OnEnterPressed", function() save_name() end)
         Client.method(name_box, "SetScript", "OnEscapePressed", function(self)
             Client.method(self, "ClearFocus")
             view:close_layouts()
         end)
     end
-    local name_save = menu_item((MENU_W - 12) / 2, 4, 48, "Save")
-    local name_cancel = menu_item((MENU_W - 12) / 2, 8 + (MENU_W - 12) / 2, 48, "Cancel")
+    local name_save = menu_item((MENU_W - 12) / 2, 4, 50, "Save")
+    local name_cancel = menu_item((MENU_W - 12) / 2, 8 + (MENU_W - 12) / 2, 50, "Cancel")
     Client.method(name_save.button, "SetScript", "OnClick", save_name)
     Client.method(name_cancel.button, "SetScript", "OnClick", function() view:close_layouts() end)
     local name_parts = {name_title, name_save.button, name_cancel.button, name_box}
@@ -6865,7 +7762,7 @@ local function create_groups_panel(api, parent, ctx, actions)
             end
         end
         for _, part in ipairs(name_parts) do Client.method(part, naming and "Show" or "Hide") end
-        Client.method(menu, "SetHeight", naming and 78 or (8 + ROW_H * (1 + #list)))
+        Client.method(menu, "SetHeight", naming and 80 or (8 + ROW_H * (1 + #list)))
         Client.method(menu, "Show")
     end
     local boxes = {}
@@ -6884,12 +7781,15 @@ local function create_groups_panel(api, parent, ctx, actions)
         Client.method(title, "SetPoint", "TOPLEFT", top, "TOPLEFT", 0, -2)
         Client.method(title, "SetText", "Group " .. g)
         K.paint(title, C.mut)
-        local rule = Client.safe_color_texture(top, "ARTWORK", Client.channels(C.white, 0.09))
-        Client.method(rule, "SetPoint", "TOPLEFT", top, "TOPLEFT", 0, -22)
-        Client.method(rule, "SetSize", GROUP_BOX_W, 1)
-        local cover = Client.safe_color_texture(top, "OVERLAY", Client.channels(C.white, 0.42))
-        Client.method(cover, "SetPoint", "TOPLEFT", top, "TOPLEFT", 0, -22)
-        Client.method(cover, "SetHeight", 1)
+        local rule = K.make_line(top, "h", 1, C.white, "ARTWORK", 0.09)
+        if rule then
+            Client.method(rule, "SetPoint", "TOPLEFT", top, "TOPLEFT", 0, -22)
+            Client.method(rule, "SetWidth", GROUP_BOX_W)
+        end
+        local cover = K.make_line(top, "h", 1, C.white, "OVERLAY", 0.42)
+        if cover then
+            Client.method(cover, "SetPoint", "TOPLEFT", top, "TOPLEFT", 0, -22)
+        end
         Client.method(top, "SetScript", "OnEnter", function(self)
             local up, lines = 0, {}
             for _, e in ipairs(entry.buffs) do
@@ -6901,21 +7801,25 @@ local function create_groups_panel(api, parent, ctx, actions)
         Client.method(top, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
         local rows = {}
         for r = 1, 5 do
-            local b = K.make_button(api, box, GROUP_BOX_W + 12, SEAT_H, "", "GameFontHighlight", nil)
+            local b = K.make_button(api, box, GROUP_BOX_W, SEAT_H, "", "GameFontHighlight", nil)
             K.add_hover(b, 0.05)
-            K.set_bg_color(b.bg, Client.channels(C.black, 0))
-            Client.method(b.button, "SetPoint", "TOPLEFT", box, "TOPLEFT", -6, -28 - (r - 1) * SEAT_H)
-            K.set_border_color(b.border, Client.channels(C.black, 0))
+            K.set_bg_color(b.bg, unpack(C.base))
+            b.tint = Client.safe_color_texture(b.button, "BORDER", Client.channels(C.control, 0))
+            if b.tint then Client.method(b.tint, "SetAllPoints", b.button) end
+            Client.method(b.button, "SetPoint", "TOPLEFT", box, "TOPLEFT", 0, -28 - (r - 1) * SEAT_H)
+            K.set_border_color(b.border, unpack(C.stroke))
             Client.method(b.label, "ClearAllPoints")
             Client.apply_font(b.label, K.tokens.type.body)
-            Client.method(b.label, "SetPoint", "LEFT", b.button, "LEFT", 6, 0)
-            Client.method(b.label, "SetWidth", 104)
+            Client.method(b.label, "SetPoint", "LEFT", b.button, "LEFT", 6, K.label_drop(b.label))
+            Client.method(b.label, "SetWidth", 94)
             Client.method(b.label, "SetJustifyH", "LEFT")
             Client.method(b.label, "SetWordWrap", false)
-            -- An empty seat is one short faint line.
-            b.empty = Client.safe_color_texture(b.button, "ARTWORK", Client.channels(C.white, 0.16))
-            Client.method(b.empty, "SetPoint", "LEFT", b.button, "LEFT", 6, 0)
-            Client.method(b.empty, "SetSize", 8, 1)
+            -- An empty seat sits on dark base ground with a faint line.
+            b.empty = K.make_line(b.button, "h", 1, C.white, "ARTWORK", 0.16)
+            if b.empty then
+                Client.method(b.empty, "SetPoint", "LEFT", b.button, "LEFT", 6, 0)
+                Client.method(b.empty, "SetWidth", 8)
+            end
             local role = K.make_button(api, b.button, 24, 24, "", "GameFontHighlightSmall", nil)
             Client.method(role.button, "SetPoint", "RIGHT", b.button, "RIGHT", 0, 0)
             K.set_bg_color(role.bg, Client.channels(C.black, 0))
@@ -6923,13 +7827,13 @@ local function create_groups_panel(api, parent, ctx, actions)
             Client.method(role.button, "SetMotionScriptsWhileDisabled", true)
             -- No role: a muted "?" in the same 14 px box as an icon.
             local unknown = K.make_font(api, role.button, "GameFontHighlight", "CENTER")
-            Client.method(unknown, "SetPoint", "CENTER", role.button, "CENTER", 0, 0)
+            Client.method(unknown, "SetPoint", "CENTER", role.button, "CENTER", 0, K.label_drop(unknown))
             Client.method(unknown, "SetWidth", 14)
             Client.method(unknown, "SetText", RaidTools.role_icon(nil))
             b.unknown = unknown
             b.target = K.make_font(api, b.button, "GameFontDisableSmall", "RIGHT")
-            Client.method(b.target, "SetPoint", "RIGHT", role.button, "LEFT", 0, 0)
-            Client.safe_text_color(b.target, unpack(C.mut))
+            Client.method(b.target, "SetPoint", "RIGHT", role.button, "LEFT", 0, K.label_drop(b.target))
+            Client.safe_text_color(b.target, unpack(C.ink))
             b.role = role
             -- Most of the raid is damage, so that mark shows only under the mouse. The click still sets the role.
             function b:show_role(over)
@@ -6973,11 +7877,34 @@ local function create_groups_panel(api, parent, ctx, actions)
         boxes[g] = entry
     end
     -- Drag and drop. The dragged row shows as picked, a name follows the cursor, and the row or group under it lights up.
+    -- Player cells use Overview's warm class-tinted Carved Stone fill (control ground + 12% class tint, 1px stroke, no left border).
     local function row_style(b)
-        local picked = view.pick and b._member and view.pick.name == b._member.name and view.pick.key == b._member.key
-        local target = view.pick and (b._member or b._group ~= view.pick.subgroup) and not Client.in_combat(api)
-        if picked then K.set_bg_color(b.bg, Client.channels(C.brand, 0.26))
-        else K.set_bg_color(b.bg, Client.channels(C.white, target and 0.04 or 0)) end
+        local m = b._member
+        local picked = view.pick and m and view.pick.name == m.name and view.pick.key == m.key
+        local target = view.pick and (m or b._group ~= view.pick.subgroup) and not Client.in_combat(api)
+        local hover_off = picked == true
+        if b.hover and b._hover_off ~= hover_off then
+            b._hover_off = hover_off
+            K.set_bg_color(b.hover, Client.channels(C.white, hover_off and 0 or 0.05))
+            Client.method(b.hover, hover_off and "Hide" or "Show")
+        end
+        if picked then
+            K.set_bg_color(b.bg, unpack(C.sel))
+            K.set_border_color(b.border, unpack(C.controlEdge))
+            if b.tint then K.set_bg_color(b.tint, Client.channels(C.control, 0)) end
+        elseif target then
+            K.set_bg_color(b.bg, unpack(C.lift))
+            K.set_border_color(b.border, unpack(C.stroke))
+            if b.tint then K.set_bg_color(b.tint, Client.channels(C.control, 0)) end
+        else
+            K.set_bg_color(b.bg, unpack(m and C.control or C.base))
+            K.set_border_color(b.border, unpack(C.stroke))
+            if b.tint then
+                local class_c = m and m.online ~= false and m.class and K.tokens.class[m.class]
+                if class_c then K.set_bg_color(b.tint, Client.channels(class_c, K.tokens.alpha.classTint))
+                else K.set_bg_color(b.tint, Client.channels(C.control, 0)) end
+            end
+        end
     end
     local function unpaint_hot(hot)
         if not hot then return end
@@ -6985,7 +7912,13 @@ local function create_groups_panel(api, parent, ctx, actions)
         if hot.box then K.paint(hot.box.title, C.mut) end
     end
     local function paint_hot(hot)
-        if hot.row then K.set_bg_color(hot.row.bg, Client.channels(C.brand, 0.16))
+        if hot.row then
+            K.set_bg_color(hot.row.bg, unpack(C.sel))
+            if hot.row.hover then
+                hot.row._hover_off = true
+                K.set_bg_color(hot.row.hover, Client.channels(C.white, 0))
+                Client.method(hot.row.hover, "Hide")
+            end
         elseif hot.box then K.paint(hot.box.title, C.selInk) end
     end
     -- The row, or else the box, under the cursor: member (nil for an empty row), group, and what to light up.
@@ -7086,12 +8019,12 @@ local function create_groups_panel(api, parent, ctx, actions)
     K.paint(raid_count, C.ink)
     view.raid_count = raid_count
     -- The invites stand under the groups.
-    local PAGE_W, H, GAP, PAD = K.PAGE.W, 24, 8, 0
+    local PAGE_W, H, GAP, PAD = K.PAGE.W, 24, 8, 8
     local W = PAGE_W - PAD * 2
-    local PRIMARY_H, PRIMARY_W = 28, 164
+    local PRIMARY_H, PRIMARY_W = K.PAGE.ACTION_H, 164
     local ROW1_Y = -8
-    local ROW2_Y = ROW1_Y - PRIMARY_H - 6
-    local SEC_H = -(ROW2_Y - H - 5)
+    local ROW2_Y = ROW1_Y - PRIMARY_H - 8
+    local SEC_H = -(ROW2_Y - H - 8)
     local INVITE_W, ASSIST_W, TOOL_W = 86, 84, 164
     local section = Client.create_frame(api, "Frame", nil, panel)
     Client.method(section, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -FOOT_Y - 32)
@@ -7105,7 +8038,7 @@ local function create_groups_panel(api, parent, ctx, actions)
         Client.method(invite_box, "SetMaxLetters", 200)
         local fill = Client.safe_color_texture(invite_box, "BACKGROUND", Client.channels(C.dark, 0.98))
         if fill then Client.method(fill, "SetAllPoints", invite_box) end
-        K.add_border(invite_box, Client.channels(C.line, 0.96, 1))
+        K.add_border(invite_box, unpack(C.controlEdge))
         Client.method(invite_box, "SetScript", "OnEnterPressed", function(self)
             actions.invite_names(Client.method(self, "GetText") or "")
             Client.method(self, "SetText", "")
@@ -7143,8 +8076,8 @@ local function create_groups_panel(api, parent, ctx, actions)
     end)
     -- A setting that is on or off is a check box, not a button that shows its state.
     local whisper = K.make_check(api, section, "Auto-invite on \"inv\"", function() actions.toggle_whisper_invite() end)
-    Client.method(whisper.button, "SetSize", TOOL_W, 20)
-    Client.method(whisper.button, "SetPoint", "TOPLEFT", section, "TOPLEFT", PAGE_W - PAD - TOOL_W, ROW1_Y - 4)
+    Client.method(whisper.button, "SetSize", TOOL_W, K.PAGE.ACTION_H)
+    Client.method(whisper.button, "SetPoint", "TOPLEFT", section, "TOPLEFT", PAGE_W - PAD - TOOL_W, ROW1_Y)
     tools[#tools + 1] = whisper
     Client.method(whisper.button, "SetScript", "OnEnter", function(self)
         tooltip(api, self, "Auto-invite on whisper", "Automatically invites guild members who whisper 'inv' or 'invite'.")
@@ -7156,8 +8089,8 @@ local function create_groups_panel(api, parent, ctx, actions)
     Client.method(make_raid.button, "SetHeight", PRIMARY_H)
     -- The main action of the page: invites the confirmed sign-ups of the planned raid who are not in the raid. It makes the
     -- group a raid when needed (actions.invite_confirmed).
-    local invite_confirmed = tool("Invite sign-ups", "TOPLEFT", PAD, ROW1_Y, PRIMARY_W, function() actions.invite_confirmed() end)
-    Client.method(invite_confirmed.button, "SetHeight", PRIMARY_H)
+    local invite_confirmed = K.make_button(api, section, PRIMARY_W, PRIMARY_H, "Invite sign-ups", nil, function() actions.invite_confirmed() end)
+    Client.method(invite_confirmed.button, "SetPoint", "TOPLEFT", section, "TOPLEFT", PAD, ROW1_Y)
     Client.method(invite_confirmed.button, "SetMotionScriptsWhileDisabled", true)
     Client.method(invite_confirmed.button, "SetScript", "OnEnter", function(self)
         local pending = view.invite_pending or {}
@@ -7172,9 +8105,9 @@ local function create_groups_panel(api, parent, ctx, actions)
     end)
     Client.method(invite_confirmed.button, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
     view.invite, view.promote, view.whisper, view.make_raid, view.invite_confirmed = invite, promote, whisper, make_raid, invite_confirmed
-    local TOTEM_HEIGHT = K.PAGE.H - K.SEGMENT_H
+    local TOTEM_HEIGHT = K.PAGE.H - K.PAGE.HEAD_UP
     local totem_panel = Client.create_frame(api, "Frame", nil, panel)
-    Client.method(totem_panel, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -K.SEGMENT_H)
+    Client.method(totem_panel, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -K.PAGE.HEAD_UP)
     Client.method(totem_panel, "SetSize", PAGE_W, TOTEM_HEIGHT)
     Client.method(totem_panel, "SetFrameLevel", (Client.method(panel, "GetFrameLevel") or 1) + 3)
     Client.method(totem_panel, "EnableMouse", true)
@@ -7186,7 +8119,7 @@ local function create_groups_panel(api, parent, ctx, actions)
     local COL_GAP, FIRST_Y = 4, 76
     local NAME_X = 24
     local first_x = 100
-    local CELL_W = (PAGE_W - first_x - 3 * COL_GAP) / 4
+    local CELL_W = (PAGE_W - 10 - first_x - 3 * COL_GAP) / 4
     local trows, offset = {}, 0
     local elements = Totems and Totems.ELEMENTS or {}
     local labels = {"Shaman", "Earth", "Fire", "Water", "Air"}
@@ -7205,12 +8138,14 @@ local function create_groups_panel(api, parent, ctx, actions)
     local share = K.make_button(api, panel, 120, H, "Share with the raid", nil, function()
         if ctx.totems() then ctx.totems():share(); redraw() end
     end)
-    Client.method(share.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, 0)
+    Client.method(share.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, K.PAGE.HEAD_ACTION_OFF)
     local load = K.make_button(api, panel, 100, H, "Load shared", nil, function()
         if ctx.totems() then ctx.totems():load_shared(); redraw() end
     end)
     Client.method(load.button, "SetPoint", "RIGHT", share.button, "LEFT", -GAP, 0)
-    for i = 1, math.floor((TOTEM_HEIGHT - FIRST_Y) / 28) do
+    local TOTEM_ROWS = math.floor((TOTEM_HEIGHT - FIRST_Y) / 28)
+    local totem_scroll = K.make_scrollbar(api, totem_panel, FIRST_Y, TOTEM_ROWS * 28)
+    for i = 1, TOTEM_ROWS do
         local y = -FIRST_Y - (i - 1) * 28
         local row = {cells = {}}
         row.group = K.make_font(api, totem_panel, "GameFontHighlightSmall", "LEFT")
@@ -7286,10 +8221,12 @@ local function create_groups_panel(api, parent, ctx, actions)
         for i, row in ipairs(trows) do
             local entry = list[i + offset]
             row.data = entry and entry.shaman or nil
+            local online = entry and entry.shaman.online ~= false
             Client.method(row.group, "SetText", entry and ("G" .. entry.shaman.subgroup) or "")
-            Client.method(row.group, "SetAlpha", entry and not entry.shaman.online and 0.5 or 1)
+            Client.method(row.group, "SetAlpha", 1)
             Client.method(row.name, "SetText", entry and K.player_name(entry.shaman.name) or "")
-            Client.method(row.name, "SetAlpha", entry and not entry.shaman.online and 0.5 or 1)
+            Client.safe_text_color(row.name, unpack(online and C.ink or C.mut))
+            Client.method(row.name, "SetAlpha", 1)
             for j, cell in ipairs(row.cells) do
                 Client.method(cell.button, entry and "Show" or "Hide")
                 if entry then
@@ -7299,160 +8236,205 @@ local function create_groups_panel(api, parent, ctx, actions)
                     cell.full = chosen and chosen.name
                     cell.duplicate = key and (entry.counts[element.key .. ":" .. key] or 0) > 1
                     Client.method(cell.label, "SetText", chosen and totem_text(chosen, (chosen.name:gsub(" Totem$", ""))) or "None")
-                    Client.safe_text_color(cell.label, unpack(cell.duplicate and C.fail or chosen and C.ink or C.mut))
+                    Client.safe_text_color(cell.label, unpack(cell.duplicate and C.fail or (online and chosen and C.ink) or C.mut))
                     Client.method(cell.button, state.can_edit and "Enable" or "Disable")
                     Client.method(cell.arrow, state.can_edit and "Show" or "Hide")
                     Client.method(cell.bg, state.can_edit and "Show" or "Hide")
                     for _, edge in pairs(cell.border or {}) do Client.method(edge, state.can_edit and "Show" or "Hide") end
-                    Client.method(cell.button, "SetAlpha", entry.shaman.online and 1 or 0.5)
+                    Client.method(cell.button, "SetAlpha", 1)
                 end
             end
+        end
+        K.update_scrollbar(totem_scroll, offset, #trows, #list, FIRST_Y, #trows * 28)
+    end
+    local function set_shown(obj, key, widget, on)
+        local flag = on == true
+        if obj[key] ~= flag then
+            obj[key] = flag
+            Client.method(widget, flag and "Show" or "Hide")
+        end
+    end
+    local function set_enabled(obj, key, widget, on)
+        local flag = on == true
+        if obj[key] ~= flag then
+            obj[key] = flag
+            Client.method(widget, flag and "Enable" or "Disable")
         end
     end
     function view:render()
         local data = ctx.groups()
-        local in_combat = Client.in_combat(api)
-        local planned = data.mode == "planned"
+        local in_combat = Client.in_combat(api) == true
+        local totems_only = data.totems_only == true
+        if totems_only then view.mode = "totems" end
+        local planned = (not totems_only) and data.mode == "planned"
         local totems = view.mode == "totems"
-        Client.method(section, totems and "Hide" or "Show")
-        Client.method(head, totems and "Hide" or "Show")
-        Client.method(warn, totems and "Hide" or "Show")
-        K.style_choice_button(seg_now, "segment", view.mode == "now")
-        K.style_choice_button(seg_planned, "segment", planned)
-        K.style_choice_button(seg_totems, "segment", totems)
+        set_shown(view, "_sec_s", section, not totems)
+        set_shown(view, "_warn_s", warn, not totems)
         local choices = planned and (data.plan_choices or 0) > 1
         -- Apply layout shows on both tabs, with the same combat and lead checks. On Planned it stands left of Reset plan.
         local show_apply = (data.off or 0) > 0 and data.can_move == true
         local show_reset = planned and data.plan ~= nil and data.plan.edited_locally == true
-        Client.method(head, "SetPoint", "TOPLEFT", panel, "TOPLEFT", HEAD_X, -6)
-        Client.method(head, "SetText", data.title)
-        Client.method(head, "SetWidth", K.PAGE.W - HEAD_X - LAYOUT_BTN_W - 6 - (choices and 84 or 0))
-        Client.method(warn, "SetText", in_combat and CODE.fail .. "In combat. Groups unlock after the fight.|r" or (data.hint or ""))
-        Client.method(warn, "SetWidth", (show_apply and show_reset) and K.PAGE.W - 224 or (show_apply or show_reset) and K.PAGE.W - 112 or K.PAGE.W)
-        Client.method(apply.button, "ClearAllPoints")
-        Client.method(apply.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", show_reset and -112 or 0, -FOOT_Y)
-        Client.method(apply.button, show_apply and "Show" or "Hide")
-        Client.method(apply.button, in_combat and "Disable" or "Enable")
-        Client.method(apply.button, "SetAlpha", in_combat and 0.45 or 1)
-        Client.method(reset.button, show_reset and "Show" or "Hide")
-        Client.method(cycle.button, choices and "Show" or "Hide")
-        Client.method(layouts_btn.button, "ClearAllPoints")
-        Client.method(layouts_btn.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT - (choices and 84 or 0), 0)
+        local head_x = math.max(176, (ctx.strip_right and ctx.strip_right() or 0) + 8)
+        local head_w = K.PAGE.W - head_x - K.PAGE.HEAD_RIGHT - LAYOUT_BTN_W - 6 - (choices and 84 or 0)
+        local show_head = not totems and head_w >= 32
+        set_shown(view, "_head_s", head, show_head)
+        if view._head_x ~= head_x then
+            view._head_x = head_x
+            Client.method(head, "ClearAllPoints")
+            Client.method(head, "SetPoint", "LEFT", panel, "TOPLEFT", head_x, K.PAGE.TOP - K.PAGE.HEAD_MID)
+        end
+        put(view, "_head_t", show_head and data.title or "", head, "SetText")
+        put(view, "_head_w", math.max(1, head_w), head, "SetWidth")
+        put(view, "_warn_t", in_combat and CODE.fail .. "In combat. Groups unlock after the fight.|r" or (data.hint or ""), warn, "SetText")
+        put(view, "_warn_w", (show_apply and show_reset) and K.PAGE.W - 224 or (show_apply or show_reset) and K.PAGE.W - 112 or K.PAGE.W, warn, "SetWidth")
+        local apply_x = show_reset and -112 or 0
+        if view._apply_x ~= apply_x then
+            view._apply_x = apply_x
+            Client.method(apply.button, "ClearAllPoints")
+            Client.method(apply.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", apply_x, -FOOT_Y)
+        end
+        set_shown(view, "_apply_s", apply.button, (not totems) and show_apply)
+        set_enabled(view, "_apply_e", apply.button, not in_combat)
+        put(view, "_apply_a", in_combat and 0.45 or 1, apply.button, "SetAlpha")
+        set_shown(view, "_reset_s", reset.button, (not totems) and show_reset)
+        set_shown(view, "_cycle_s", cycle.button, (not totems) and choices)
+        local lay_x = -K.PAGE.HEAD_RIGHT - (choices and 84 or 0)
+        if view._lay_x ~= lay_x then
+            view._lay_x = lay_x
+            Client.method(layouts_btn.button, "ClearAllPoints")
+            Client.method(layouts_btn.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", lay_x, K.PAGE.HEAD_ACTION_OFF)
+        end
         view:refresh_layouts()
-        local cover = data.coverage or {raid = {}, groups = {}, paladins = 0}
+        local cover = data.coverage or {raid = EMPTY_LIST, groups = EMPTY_LIST, paladins = 0}
+        local cover_raid = cover.raid
         local up = 0
-        for _, e in ipairs(cover.raid) do if e.state == "up" then up = up + 1 end end
-        Client.method(raid_card, totems and "Hide" or "Show")
-        for i, icon in ipairs(view.raid_icons) do
-            local entry = cover.raid[i]
-            Client.method(icon.frame, entry and "Show" or "Hide")
+        for i = 1, #cover_raid do if cover_raid[i].state == "up" then up = up + 1 end end
+        set_shown(view, "_rc_s", raid_card, not totems)
+        local raid_icons = view.raid_icons
+        for i = 1, #raid_icons do
+            local icon = raid_icons[i]
+            local entry = cover_raid[i]
+            set_shown(icon, "_s", icon.frame, entry ~= nil)
             if entry then
-                Client.method(icon.frame, "ClearAllPoints")
-                Client.method(icon.frame, "SetPoint", "TOPLEFT", raid_card, "TOPLEFT", (i - 1) * (RAID_ICON + 6), 0)
+                local ix = (i - 1) * (RAID_ICON + 6)
+                if icon._ix ~= ix then
+                    icon._ix = ix
+                    Client.method(icon.frame, "ClearAllPoints")
+                    Client.method(icon.frame, "SetPoint", "TOPLEFT", raid_card, "TOPLEFT", ix, 0)
+                end
                 set_buff_icon(api, icon, entry, "raid", cover.paladins)
             end
         end
-        Client.method(raid_count, "SetText", #cover.raid == 0 and "" or up .. CODE.mut .. "/" .. #cover.raid .. "|r")
-        for g, box in ipairs(boxes) do
-            Client.method(box.box, totems and "Hide" or "Show")
-            local members = data.groups[g] or {}
-            Client.method(box.box, "SetAlpha", members[1] and 1 or 0.6)
+        put(view, "_rc_t", #cover_raid == 0 and "" or up .. CODE.mut .. "/" .. #cover_raid .. "|r", raid_count, "SetText")
+        for g = 1, #boxes do
+            local box = boxes[g]
+            set_shown(box, "_s", box.box, not totems)
+            local members = data.groups[g] or EMPTY_LIST
+            put(box, "_a", 1, box.box, "SetAlpha")
             -- The party buffs of this group. They follow the members at once when the lead moves a player.
-            box.buffs = cover.groups[g] or {}
+            local bbuffs = cover.groups[g] or EMPTY_LIST
+            box.buffs = bbuffs
             local held = 0
-            for _, e in ipairs(box.buffs) do if e.state == "up" then held = held + 1 end end
-            Client.method(box.cover, held > 0 and "Show" or "Hide")
-            Client.method(box.cover, "SetWidth", math.max(1, GROUP_BOX_W * held / math.max(1, #box.buffs)))
-            for r, b in ipairs(box.rows) do
+            for j = 1, #bbuffs do if bbuffs[j].state == "up" then held = held + 1 end end
+            set_shown(box, "_cs", box.cover, held > 0)
+            put(box, "_cw", math.max(1, GROUP_BOX_W * held / math.max(1, #bbuffs)), box.cover, "SetWidth")
+            local brows = box.rows
+            for r = 1, #brows do
+                local b = brows[r]
                 local m = members[r]
                 b._member = m
-                Client.method(b.role.button, m and not in_combat and "Show" or "Hide")
-                Client.method(b.empty, m and "Hide" or "Show")
-                b:show_role(false)
+                set_shown(b, "_rs", b.role.button, m ~= nil and not in_combat)
+                set_shown(b, "_es", b.empty, m == nil)
+                if b._role_shown ~= false then b:show_role(false) end
                 if m then
-                    put(b, "_role", m.tq_role and RaidTools.assignment_icon(m.tq_role, 14) or "", b.role.label, "SetText")
-                    Client.method(b.unknown, m.tq_role and "Hide" or "Show")
-                    Client.method(b.role.button, in_combat and "Disable" or "Enable")
-                end
-                if m then
-                    local color = m.class and Client.class_color(api, m.class)
+                    put(b, "_role", m.tq_role and RaidTools.assignment_icon(m.tq_role, 14, b.role.button) or "", b.role.label, "SetText")
+                    set_shown(b, "_us", b.unknown, not m.tq_role)
+                    set_enabled(b, "_re", b.role.button, not in_combat)
                     local display = K.player_name(m.name)
-                    local name = color and ("|cff" .. color .. display .. "|r") or display
-                    -- Offline: grey and faded. Leader and assistant: the game's own icons.
-                    if m.online == false then name = CODE.mut .. display .. "|r" end
-                    if m.rank == 2 then name = name .. " |TInterface\\AddOns\\TigerQuartermaster\\Media\\lead:12:12:0:-3|t"
-                    elseif m.rank == 1 then name = name .. " |TInterface\\AddOns\\TigerQuartermaster\\Media\\assist:12:12:0:-3|t" end
+                    -- Online: white ink on a class-tinted cell. Offline: dimmed ink on an untinted cell at full alpha for AAA contrast on hover.
+                    local name = m.online == false and (CODE.dim .. display .. "|r") or display
+                    if m.rank == 2 then name = name .. icons_for_drop(Client.icon_drop(b.button, 2.5)).lead
+                    elseif m.rank == 1 then name = name .. icons_for_drop(Client.icon_drop(b.button, 2.5)).assist end
                     local off_plan = not planned and m.planned_group ~= nil
                     put(b, "_target", off_plan and ("to " .. m.planned_group) or "", b.target, "SetText")
-                    Client.method(b.label, "SetWidth", off_plan and 78 or 104)
+                    put(b, "_lw", off_plan and 68 or 94, b.label, "SetWidth")
                     put(b, "_name", name, b.label, "SetText")
                     row_style(b)
-                    Client.method(b.button, "SetAlpha", m.online == false and 0.55 or 1)
+                    put(b, "_ba", 1, b.button, "SetAlpha")
                 else
                     put(b, "_name", "", b.label, "SetText")
                     put(b, "_target", "", b.target, "SetText")
                     row_style(b)
-                    Client.method(b.button, "SetAlpha", 1)
+                    put(b, "_ba", 1, b.button, "SetAlpha")
                 end
             end
         end
         if view.drag then view.drag.hot = nil end
-        K.set_check(whisper, ctx.prefs().whisper_invite == true)
-        for _, b in ipairs(tools) do
-            Client.method(b.button, in_combat and "Disable" or "Enable")
-            Client.method(b.button, "SetAlpha", in_combat and 0.45 or 1)
+        local w_on = ctx.prefs().whisper_invite == true
+        if view._whisper ~= w_on then view._whisper = w_on; K.set_check(whisper, w_on) end
+        for j = 1, #tools do
+            local b = tools[j]
+            set_enabled(b, "_te", b.button, not in_combat)
+            put(b, "_ta", in_combat and 0.45 or 1, b.button, "SetAlpha")
         end
-        Client.method(make_raid.button, data.party and "Show" or "Hide")
-        view.invite_pending = data.invite_pending or {}
+        set_shown(view, "_mr_s", make_raid.button, data.party == true)
+        view.invite_pending = data.invite_pending or EMPTY_LIST
         local pending_n = #view.invite_pending
-        Client.method(invite_confirmed.button, data.can_invite and "Show" or "Hide")
-        if data.can_invite then
+        local can_inv = data.can_invite == true
+        set_shown(view, "_ic_s", invite_confirmed.button, can_inv)
+        if can_inv then
             local done = (data.unlinked or 0) > 0 and (data.unlinked .. " not linked") or "All sign-ups in the raid"
-            Client.method(invite_confirmed.label, "SetText", pending_n > 0 and ("Invite sign-ups (" .. pending_n .. ")") or done)
+            put(view, "_ic_t", pending_n > 0 and ("Invite sign-ups (" .. pending_n .. ")") or done, invite_confirmed.label, "SetText")
             local can_click = (not in_combat) and pending_n > 0
-            if can_click then
-                K.set_bg_color(invite_confirmed.bg, Client.channels(C.control, 0.98))
-                K.set_primary(invite_confirmed)
-            else
-                K.set_bg_color(invite_confirmed.bg, Client.channels(C.control, 0.96))
-                K.style_choice_button(invite_confirmed, "main", false)
+            if view._ic_click ~= can_click then
+                view._ic_click = can_click
+                if can_click then
+                    K.set_bg_color(invite_confirmed.bg, Client.channels(C.control, 0.98))
+                    K.set_primary(invite_confirmed)
+                else
+                    K.set_bg_color(invite_confirmed.bg, Client.channels(C.control, 0.96))
+                    K.style_choice_button(invite_confirmed, "main", false)
+                end
+                Client.method(invite_confirmed.button, can_click and "Enable" or "Disable")
+                Client.method(invite_confirmed.button, "SetAlpha", can_click and 1 or 0.55)
             end
-            Client.method(invite_confirmed.button, can_click and "Enable" or "Disable")
-            Client.method(invite_confirmed.button, "SetAlpha", can_click and 1 or 0.55)
         end
-        local signups_x = PAD + (data.can_invite and PRIMARY_W + GAP or 0)
-        Client.method(signups.button, "ClearAllPoints")
-        Client.method(signups.button, "SetPoint", "TOPLEFT", section, "TOPLEFT", signups_x, ROW1_Y)
-        Client.method(make_raid.button, "ClearAllPoints")
-        Client.method(make_raid.button, "SetPoint", "TOPLEFT", section, "TOPLEFT", signups_x + 84 + GAP, ROW1_Y)
-        Client.method(totem_panel, totems and "Show" or "Hide")
-        Client.method(share.button, "Hide")
-        Client.method(load.button, "Hide")
+        local signups_x = PAD + (can_inv and PRIMARY_W + GAP or 0)
+        if view._su_x ~= signups_x then
+            view._su_x = signups_x
+            Client.method(signups.button, "ClearAllPoints")
+            Client.method(signups.button, "SetPoint", "TOPLEFT", section, "TOPLEFT", signups_x, ROW1_Y)
+            Client.method(make_raid.button, "ClearAllPoints")
+            Client.method(make_raid.button, "SetPoint", "TOPLEFT", section, "TOPLEFT", signups_x + 84 + GAP, ROW1_Y)
+        end
+        set_shown(view, "_tp_s", totem_panel, totems)
+        set_shown(view, "_sh_s", share.button, false)
+        set_shown(view, "_ld_s", load.button, false)
+        set_shown(view, "_lb_s", layouts_btn.button, not totems)
         if totems then
-            Client.method(apply.button, "Hide"); Client.method(reset.button, "Hide")
-            Client.method(cycle.button, "Hide"); Client.method(layouts_btn.button, "Hide")
+            view._sh_s, view._ld_s = nil, nil
             view:render_totems()
-        else
-            Client.method(layouts_btn.button, "Show")
         end
     end
     Client.method(panel, "Hide")
     return view
 end
 
--- The raid by group: one name for each player, with the state of the last pull check or the role before the name.
+-- Overview raid cells: 24u height, control ground + 12% class fill, 1px stroke border, role icon left, ink name, status icon right (no colored left border).
 function RaidTools.create_roster(api, parent)
     local K = kit()
-    local COLS, ROW, HEAD, GAP = 4, 20, 26, 20
+    local COLS, ROW, HEAD, GAP = 4, 24, 20, 12
     local cell_w = (K.PAGE.W - (COLS - 1) * GAP) / COLS
     local heads, cells = {}, {}
     local function head(i)
         if heads[i] then return heads[i] end
         local fs = K.make_font(api, parent, "GameFontDisableSmall", "LEFT")
         K.paint(fs, K.C.muted)
-        local rule = Client.safe_color_texture(parent, "ARTWORK", unpack(C.edge))
-        Client.method(rule, "SetPoint", "TOPLEFT", fs, "BOTTOMLEFT", 0, -4)
-        Client.method(rule, "SetSize", cell_w, 1)
+        local rule = K.make_line(parent, "h", 1, C.bevel, "ARTWORK")
+        if rule then
+            Client.method(rule, "SetPoint", "TOPLEFT", fs, "BOTTOMLEFT", 0, -3)
+            Client.method(rule, "SetWidth", cell_w)
+        end
         heads[i] = {label = fs, rule = rule}
         return heads[i]
     end
@@ -7461,13 +8443,32 @@ function RaidTools.create_roster(api, parent)
         local frame = Client.create_frame(api, "Frame", nil, parent)
         Client.method(frame, "SetSize", cell_w, ROW)
         Client.method(frame, "EnableMouse", true)
-        local icon = K.make_font(api, frame, "GameFontHighlightSmall", "LEFT")
-        Client.method(icon, "SetPoint", "LEFT", frame, "LEFT", 0, 0)
-        local name = K.make_font(api, frame, "GameFontHighlightSmall", "LEFT")
-        Client.method(name, "SetPoint", "LEFT", frame, "LEFT", 20, 0)
-        Client.method(name, "SetWidth", cell_w - 20)
+        local bg = Client.safe_color_texture(frame, "BACKGROUND", unpack(C.control))
+        if bg then Client.method(bg, "SetAllPoints", frame) end
+        local tint = Client.safe_color_texture(frame, "BORDER", Client.channels(C.control, 0))
+        if tint then Client.method(tint, "SetAllPoints", frame) end
+        local border = K.add_border(frame, unpack(C.stroke))
+        local role_tex = Client.safe_icon_texture(frame, "ARTWORK")
+        if role_tex then
+            Client.method(role_tex, "SetSize", 14, 14)
+            Client.method(role_tex, "SetPoint", "LEFT", frame, "LEFT", 5, 0)
+            Client.method(role_tex, "Hide")
+        end
+        local name = K.make_font(api, frame, "GameFontHighlight", "LEFT")
+        Client.method(name, "SetPoint", "LEFT", frame, "LEFT", 22, K.label_drop(name))
+        Client.method(name, "SetWidth", cell_w - 42)
         Client.method(name, "SetWordWrap", false)
-        local entry = {frame = frame, icon = icon, name = name}
+        K.paint(name, C.ink)
+        local status_tex = Client.safe_icon_texture(frame, "ARTWORK")
+        if status_tex then
+            Client.method(status_tex, "SetSize", 14, 14)
+            Client.method(status_tex, "SetPoint", "RIGHT", frame, "RIGHT", -5, 0)
+            Client.method(status_tex, "Hide")
+        end
+        local icon = K.make_font(api, frame, "GameFontHighlightSmall", "LEFT")
+        Client.method(icon, "SetPoint", "LEFT", frame, "LEFT", 5, 0)
+        Client.method(icon, "Hide")
+        local entry = {frame = frame, bg = bg, tint = tint, border = border, role_tex = role_tex, status_tex = status_tex, icon = icon, name = name}
         Client.method(frame, "SetScript", "OnEnter", function(self)
             local title, lines = RaidTools.row_tip(entry.row, entry.warnings)
             if title then tooltip(api, self, title, lines, "ANCHOR_RIGHT") end
@@ -7484,34 +8485,76 @@ function RaidTools.create_roster(api, parent)
             if col == 0 and g > 1 then y, tallest = y + tallest, 0 end
             local x, h = col * (cell_w + GAP), head(g)
             Client.method(h.label, "ClearAllPoints")
-            Client.method(h.label, "SetPoint", "TOPLEFT", parent, "TOPLEFT", x, -y - 4)
+            Client.method(h.label, "SetPoint", "TOPLEFT", parent, "TOPLEFT", x, -y - 2)
             Client.method(h.label, "SetText", "Group " .. group.number)
             Client.method(h.label, "Show")
-            Client.method(h.rule, "Show")
+            if h.rule then Client.method(h.rule, "Show") end
             shown = g
             for i, member in ipairs(group) do
                 n = n + 1
                 local c = cell(n)
                 c.row, c.warnings = member.row, member.warnings
-                -- The page draws each second in a raid, so a cell that stays in its place is not placed again.
                 local cell_y = -y - HEAD - (i - 1) * ROW
                 if c.x ~= x or c.y ~= cell_y then
                     c.x, c.y = x, cell_y
                     Client.method(c.frame, "ClearAllPoints")
                     Client.method(c.frame, "SetPoint", "TOPLEFT", parent, "TOPLEFT", x, cell_y)
                 end
-                Client.method(c.icon, "SetText", member.icon)
-                Client.method(c.name, "SetText", member.name)
-                Client.method(c.frame, "SetAlpha", member.offline and 0.4 or 1)
-                Client.method(c.frame, "Show")
+                local offline = member.offline == true
+                local class_key = (not offline and member.class) or ""
+                if c.tint and c._class ~= class_key then
+                    c._class = class_key
+                    local class_c = (not offline) and member.class and K.tokens.class[member.class]
+                    if class_c then
+                        K.set_bg_color(c.tint, Client.channels(class_c, K.tokens.alpha.classTint))
+                    else
+                        K.set_bg_color(c.tint, Client.channels(C.control, 0))
+                    end
+                end
+                local role_key = member.role and (member.role == "tank" or member.role == "healer" or member.role == "dps") and member.role or ""
+                if c.role_tex and c._role ~= role_key then
+                    c._role = role_key
+                    if role_key ~= "" then
+                        Client.method(c.role_tex, "SetTexture", "Interface\\AddOns\\TigerQuartermaster\\Media\\" .. role_key)
+                        Client.method(c.role_tex, "Show")
+                    else
+                        Client.method(c.role_tex, "Hide")
+                    end
+                end
+                local status_key = member.status_key or ""
+                if c.status_tex and c._status ~= status_key then
+                    c._status = status_key
+                    if status_key ~= "" then
+                        Client.method(c.status_tex, "SetTexture", "Interface\\AddOns\\TigerQuartermaster\\Media\\" .. status_key)
+                        Client.method(c.status_tex, "Show")
+                    else
+                        Client.method(c.status_tex, "Hide")
+                    end
+                end
+                if c._off ~= offline then
+                    c._off = offline
+                    K.paint(c.name, offline and C.mut or C.ink)
+                end
+                local display = member.raw_name and K.player_name(member.raw_name) or member.name
+                put(c, "_name", display, c.name, "SetText")
+                put(c, "_alpha", 1, c.frame, "SetAlpha")
+                if c._shown ~= true then
+                    c._shown = true
+                    Client.method(c.frame, "Show")
+                end
             end
-            tallest = math.max(tallest, HEAD + #group * ROW + 8)
+            tallest = math.max(tallest, HEAD + #group * ROW + 6)
         end
         for i = shown + 1, #heads do
             Client.method(heads[i].label, "Hide")
-            Client.method(heads[i].rule, "Hide")
+            if heads[i].rule then Client.method(heads[i].rule, "Hide") end
         end
-        for i = n + 1, #cells do Client.method(cells[i].frame, "Hide") end
+        for i = n + 1, #cells do
+            if cells[i]._shown ~= false then
+                cells[i]._shown = false
+                Client.method(cells[i].frame, "Hide")
+            end
+        end
         return y + tallest
     end
 end
@@ -7535,16 +8578,16 @@ function RaidTools.create_people(api, parent, open)
         Client.method(frame, "SetSize", W, P.HEAD)
         K.make_well(frame)
         local title = K.make_font(api, frame, "GameFontNormal", "LEFT")
-        Client.method(title, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -8)
+        Client.method(title, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 8, -8)
         Client.safe_text_color(title, unpack(C.ink))
         local right = K.make_font(api, frame, "GameFontDisableSmall", "RIGHT")
         local caret = K.make_caret(frame, 10)
         if caret then
-            Client.method(caret, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", 0, -11)
+            Client.method(caret, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -8, -11)
             Client.method(caret, "SetRotation", math.pi / 2)
         end
         local empty = K.make_font(api, frame, "GameFontDisableSmall", "LEFT")
-        Client.method(empty, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -P.HEAD - 4)
+        Client.method(empty, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 8, -P.HEAD - 4)
         local h = {frame = frame, title = title, right = right, caret = caret, empty = empty}
         Client.method(frame, "SetScript", "OnClick", function() if h.target then open(h.target) end end)
         Client.method(frame, "SetScript", "OnEnter", function() if caret then K.set_caret_color(caret, Client.channels(C.ink)) end end)
@@ -7609,7 +8652,7 @@ function RaidTools.create_people(api, parent, open)
                 Client.method(cd.icon, "SetTexture", Client.spell_icon(api, cd.ability.id))
                 Client.method(cd.icon, "SetDesaturated", used)
                 Client.method(cd.icon, "SetAlpha", used and 0.5 or 1)
-                Client.method(cd.time, "SetText", used and muted(#spec.text > 4 and spec.text:match("^%d+") .. "m" or spec.text) or spec.state == "active" and CODE.brand .. spec.text .. "|r" or "")
+                Client.method(cd.time, "SetText", used and muted(#spec.text > 4 and spec.text:match("^%d+") .. "m" or spec.text) or spec.state == "active" and CODE.accent .. spec.text .. "|r" or "")
             end
         end
     end
@@ -7617,27 +8660,33 @@ function RaidTools.create_people(api, parent, open)
         local n = 0
         for g, group in ipairs(groups) do
             local h, cols = head(g), group.cols or 1
-            local width = (W - (cols - 1) * K.PAGE.GAP) / cols
+            local inner_w = W - 16
+            local width = (inner_w - (cols - 1) * K.PAGE.GAP) / cols
+            local group_h = RaidTools.people_height({group})
             h.target = group.target
             Client.method(h.frame, "ClearAllPoints")
             Client.method(h.frame, "SetPoint", "TOPLEFT", parent, "TOPLEFT", 0, -y)
+            Client.method(h.frame, "SetSize", W, math.max(P.HEAD, group_h - 4))
             Client.method(h.title, "SetText", group.title)
-            Client.method(h.right, "SetPoint", "TOPRIGHT", h.frame, "TOPRIGHT", group.target and -16 or 0, -10)
+            Client.method(h.right, "ClearAllPoints")
+            Client.method(h.right, "SetPoint", "TOPRIGHT", h.frame, "TOPRIGHT", group.target and -22 or -8, -10)
             Client.method(h.right, "SetText", group.right or "")
             Client.method(h.empty, "SetText", group.empty or "")
             if h.caret then Client.method(h.caret, group.target and "Show" or "Hide") end
             Client.method(h.frame, "Show")
+            local h_level = Client.method(h.frame, "GetFrameLevel") or 1
             for i, p in ipairs(group.rows) do
                 n = n + 1
                 local r = row(n)
+                Client.method(r.frame, "SetFrameLevel", h_level + 2)
                 Client.method(r.frame, "SetSize", width, P.ROW)
                 Client.method(r.frame, "ClearAllPoints")
-                Client.method(r.frame, "SetPoint", "TOPLEFT", parent, "TOPLEFT", (i - 1) % cols * (width + K.PAGE.GAP), -y - P.HEAD - math.floor((i - 1) / cols) * P.ROW)
+                Client.method(r.frame, "SetPoint", "TOPLEFT", parent, "TOPLEFT", 8 + (i - 1) % cols * (width + K.PAGE.GAP), -y - P.HEAD - math.floor((i - 1) / cols) * P.ROW)
                 Client.method(r.name, "SetWidth", cols > 1 and 92 or 110)
                 draw_row(r, p, cols > 1)
                 Client.method(r.frame, "Show")
             end
-            y = y + RaidTools.people_height({group})
+            y = y + group_h
         end
         for i = #groups + 1, #heads do Client.method(heads[i].frame, "Hide") end
         for i = n + 1, #rows do Client.method(rows[i].frame, "Hide") end
@@ -7702,16 +8751,16 @@ function RaidTools.create_pull_bars(api, parent, open)
     Client.method(frame, "SetSize", W, RaidTools.RAID_CARD_H)
     K.make_well(frame)
     local title = K.make_font(api, frame, "GameFontNormal", "LEFT")
-    Client.method(title, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -8)
+    Client.method(title, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 8, -8)
     Client.method(title, "SetText", "Pulls")
     Client.safe_text_color(title, unpack(C.ink))
-    local draw = RaidTools.create_bars(api, frame, {width = W, height = 62, max = 12, step = 23, open = function() open("recap") end,
+    local draw = RaidTools.create_bars(api, frame, {width = W - 16, height = 62, max = 12, step = 23, open = function() open("recap") end,
         label = function(p) return tostring(p.number) end})
     return function(pulls, y)
         Client.method(frame, "ClearAllPoints")
         Client.method(frame, "SetPoint", "TOPLEFT", parent, "TOPLEFT", W + K.PAGE.GAP, -y)
         Client.method(frame, #pulls > 0 and "Show" or "Hide")
-        draw(pulls, 0, 30)
+        draw(pulls, 8, 30)
     end
 end
 
@@ -7731,7 +8780,7 @@ local function create_overview(api, parent, ctx)
         view.chips[spec.key] = chip
     end
     local counts = K.make_font(api, panel, "GameFontHighlightSmall", "RIGHT")
-    Client.method(counts, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, -7)
+    Client.method(counts, "SetPoint", "RIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, K.PAGE.TOP - K.PAGE.HEAD_MID)
     Client.method(counts, "SetWidth", 260)
     view.pool = create_card_pool(api, panel, 4, {open = ctx.open, action = ctx.card_action}, view)
     view.draw_roster = RaidTools.create_roster(api, panel)
@@ -7741,10 +8790,60 @@ local function create_overview(api, parent, ctx)
     Client.method(gear, "SetSize", K.PAGE.W, K.PAGE.LIST_ROW_H)
     K.make_well(gear)
     local gear_title = K.make_font(api, gear, "GameFontNormal", "LEFT")
-    Client.method(gear_title, "SetPoint", "TOPLEFT", gear, "TOPLEFT", 0, -8)
+    Client.method(gear_title, "SetPoint", "TOPLEFT", gear, "TOPLEFT", 8, -8)
     Client.method(gear_title, "SetText", "Gear to fix")
     Client.safe_text_color(gear_title, unpack(C.ink))
-    view.gear_tiles = RaidTools.create_gear_tiles(api, gear, RaidTools.PEOPLE.HEAD - 6)
+    view.gear_tiles = RaidTools.create_gear_tiles(api, gear, RaidTools.PEOPLE.HEAD - 6, 8)
+
+    -- First raid checklist shown at the top of Overview -> Me until Dismiss (reopenable from Guide).
+    local welcome_box = Client.create_frame(api, "Frame", nil, panel)
+    Client.method(welcome_box, "SetSize", K.PAGE.W, 96)
+    Client.method(welcome_box, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -K.PAGE.BODY)
+    K.make_panel_surface(welcome_box)
+    local welcome_title = K.make_font(api, welcome_box, "GameFontNormal", "LEFT")
+    Client.apply_font(welcome_title, K.tokens.type.section)
+    Client.method(welcome_title, "SetPoint", "TOPLEFT", welcome_box, "TOPLEFT", 12, -8)
+    Client.method(welcome_title, "SetWidth", 220)
+    Client.method(welcome_title, "SetText", "First raid checklist")
+    Client.safe_text_color(welcome_title, unpack(C.ink))
+    local welcome_dismiss = K.make_flat_button(api, welcome_box, 48, 20, "Dismiss", function()
+        if ctx.welcome_action then ctx.welcome_action("dismiss") end
+    end, "RIGHT")
+    local dismiss_w = Client.method(welcome_dismiss.label, "GetUnboundedStringWidth")
+        or Client.method(welcome_dismiss.label, "GetStringWidth")
+    if type(dismiss_w) ~= "number" or dismiss_w <= 0 then dismiss_w = #"Dismiss" * 6 end
+    Client.method(welcome_dismiss.button, "SetWidth", math.ceil(dismiss_w) + 4)
+    Client.method(welcome_dismiss.button, "SetPoint", "TOPRIGHT", welcome_box, "TOPRIGHT", -12, -4)
+    local welcome_steps = {}
+    local step_defs = {
+        {label = "1. Link Tiger app", action = nil},
+        {label = "2. Share crafts", btn = "Professions", action = "open_crafts"},
+        {label = "3. Check boss assignment", btn = "Strategy", action = "open_strategy"},
+        {label = "4. Try a loot claim", btn = "Demo", action = "demo_raider"},
+    }
+    for i, def in ipairs(step_defs) do
+        local col = (i - 1) % 2
+        local row_i = math.floor((i - 1) / 2)
+        local sx = 12 + col * 276
+        local sy = 34 + row_i * 32
+        local lbl = K.make_font(api, welcome_box, "GameFontHighlightSmall", "LEFT")
+        Client.method(lbl, "SetPoint", "TOPLEFT", welcome_box, "TOPLEFT", sx, -(sy + 2))
+        Client.method(lbl, "SetWidth", 172)
+        Client.method(lbl, "SetText", def.label)
+        Client.safe_text_color(lbl, unpack(C.dim))
+        local btn
+        if def.btn then
+            btn = K.make_button(api, welcome_box, 86, K.PAGE.ACTION_H, def.btn, nil, function()
+                if ctx.welcome_action then ctx.welcome_action(def.action) end
+            end)
+            Client.method(btn.button, "SetPoint", "TOPLEFT", welcome_box, "TOPLEFT", sx + 178, -(sy - 5))
+        end
+        welcome_steps[i] = {label = lbl, btn = btn}
+    end
+    Client.method(welcome_box, "Hide")
+    view.welcome_box = welcome_box
+    view.welcome_dismiss = welcome_dismiss
+
     function view:render()
         local d = ctx.overview()
         local x = 0
@@ -7760,13 +8859,22 @@ local function create_overview(api, parent, ctx)
             Client.method(chip.button, shown and "Show" or "Hide")
             if shown then
                 Client.method(chip.button, "ClearAllPoints")
-                Client.method(chip.button, "SetPoint", "TOPLEFT", panel, "TOPLEFT", x, 0)
+                Client.method(chip.button, "SetPoint", "TOPLEFT", panel, "TOPLEFT", x, K.PAGE.HEAD_TAB_OFF)
                 x = x + (Client.method(chip.button, "GetWidth") or 72)
             end
         end
         Client.method(counts, "SetText", d.counts_text or "")
         view.view = d.view
         local parts, bottom = d.parts, nil
+        local show_welcome = parts.welcome ~= nil
+        Client.method(welcome_box, show_welcome and "Show" or "Hide")
+        if show_welcome then
+            Client.method(welcome_box, "ClearAllPoints")
+            Client.method(welcome_box, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -parts.welcome.y)
+            local linked = d.welcome and d.welcome.linked == true
+            Client.method(welcome_steps[1].label, "SetText", linked and "1. Tiger app linked" or "1. Link Tiger app")
+            Client.safe_text_color(welcome_steps[1].label, unpack(linked and C.ok or C.warn))
+        end
         if d.view == "raid" then
             local h, boss, ready, pull = RaidTools.RAID_CARD_H, d.cards[1], d.cards[2], d.cards[3]
             local top = math.max(RaidTools.card_height(boss), RaidTools.card_height(ready))
@@ -7784,6 +8892,9 @@ local function create_overview(api, parent, ctx)
         if parts.gear then
             Client.method(gear, "ClearAllPoints")
             Client.method(gear, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -parts.gear.y)
+            local shown_tiles = math.min(#(d.gear or {}), parts.gear.tiles or 0)
+            local tile_rows = math.ceil(shown_tiles / 2)
+            Client.method(gear, "SetHeight", math.max(K.PAGE.LIST_ROW_H, RaidTools.PEOPLE.HEAD - 6 + tile_rows * 54 + 8))
             view.gear_tiles:render(d.gear, parts.gear.tiles)
         end
         view.pool:render(d.cards, K.PAGE.BODY)
@@ -7870,24 +8981,34 @@ function RaidTools.durability_only(rules)
 end
 
 -- The problems of a player on one line: an icon for each missing buff and consumable, then the rest in words.
-function RaidTools.problem_line(entry, rules, resolve)
+function RaidTools.problem_line(entry, rules, resolve, drop)
+    local d = type(drop) == "number" and drop or Client.icon_drop(drop, 2.5)
     local kinds, icons, words = {}, {}, {}
     for _, name in ipairs(rules.buffs or {}) do kinds[name] = "buff" end
     for _, name in ipairs(rules.consumables or {}) do kinds[name] = "cons" end
     if entry.answer ~= "" and entry.answer ~= "Ready" then words[1] = entry.answer end
     for line in entry.text:gmatch("[^\n]+") do
         local icon = kinds[line] and (resolve or RaidTools.rule_icon)(kinds[line], line)
-        if icon then icons[#icons + 1] = "|T" .. icon .. ":16:16:0:-3:64:64:5:59:5:59|t" else words[#words + 1] = line end
+        if icon then icons[#icons + 1] = "|T" .. icon .. ":16:16:0:" .. d .. ":64:64:5:59:5:59|t" else words[#words + 1] = line end
     end
     return table.concat(icons, " ") .. (#icons > 0 and #words > 0 and SEP or "") .. table.concat(words, SEP)
 end
 
 local function problem_rows(api, frame, width, top, detail, redraw, ctx)
     local K = kit()
-    local pad = detail and 0 or 12
+    local pad = detail and 8 or 12
     local view = {frame = frame, rows = {}, buttons = {}, filter = "problems", scroll = 0}
+    local well
+    if detail then
+        well = Client.create_frame(api, "Frame", nil, frame)
+        Client.method(well, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -32)
+        Client.method(well, "SetSize", width, K.PAGE.BOX_END - 64)
+        K.make_well(well)
+        view.well = well
+    end
     local body = Client.create_frame(api, "Frame", nil, frame)
     Client.method(body, "SetAllPoints", frame)
+    if well then Client.method(body, "SetFrameLevel", (Client.method(well, "GetFrameLevel") or 1) + 2) end
     local counts = K.make_font(api, body, "GameFontHighlightSmall", "LEFT")
     -- The hub has the counts between the boss and the filters, on one row.
     Client.method(counts, "SetPoint", "TOPLEFT", frame, "TOPLEFT", detail and 186 or pad, detail and -9 or -top - 7)
@@ -7895,9 +9016,9 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
     Client.method(note, "SetPoint", "LEFT", counts, "RIGHT", 16, 0)
     local range = K.make_font(api, body, "GameFontDisableSmall", "RIGHT")
     Client.method(range, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -12, -top - 7)
-    local start = detail and 36 or top + 30
+    local start = detail and 40 or top + 30
     local bar = K.make_scrollbar(api, body, start, 400)
-    local right = detail and 0 or 20
+    local right = detail and 0 or 58
     for _, label in ipairs(detail and {"Detail", "All", "Problems"} or {"All", "Problems"}) do
         local key = label:lower()
         local function pick()
@@ -8039,7 +9160,7 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
             if col and (col.page == 0 or col.page == self.page) then
                 if not halves or i <= 3 then visible[#visible + 1] = col end
                 Client.method(h.button, "ClearAllPoints")
-                Client.method(h.button, "SetPoint", "TOPLEFT", frame, "TOPLEFT", (detail and 0 or 12) + col.x, -y)
+                Client.method(h.button, "SetPoint", "TOPLEFT", frame, "TOPLEFT", (detail and 8 or 12) + col.x, -y)
             else h:release() end
         end
         return visible, head_h
@@ -8048,19 +9169,20 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
     function view:draw(check, now_t, limit)
         local grid = self.filter ~= "problems" and not check.game_only
         local list = RaidTools.problem_list(check, now_t, self.filter ~= "problems")
-        local area = detail and width - 8 or K.tokens.width.all - 24
+        local area = detail and width - 18 or K.tokens.width.all - 24
         -- The window is as wide as its columns.
         local function set_width(w)
             if detail then return end
             if Client.method(frame, "GetWidth") ~= w then
                 local screen = Client.method(api.UIParent, "GetWidth") or 1080
                 Client.method(frame, "SetScale", math.min(ns.UI.raid_window_scale(api), (screen - 24) / w))
+                if ns.UI and ns.UI.refresh_borders then ns.UI.refresh_borders() end
                 Client.method(frame, "SetWidth", w)
             end
         end
         local rules = check.rules or {}
         local halves = grid and self.filter == "detail" and RaidTools.durability_only(rules)
-        local offset = detail and 34 or top + 24
+        local offset = detail and 40 or top + 24
         local columns, head_h
         if grid then
             columns, head_h = self:columns(check, area, offset, halves)
@@ -8113,15 +9235,17 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
         local grid_h = (halves or detail) and 20 or 26
         local fit = halves and 40 or grid and math.max(1, math.floor((detail and limit + 48 - offset or math.min(limit, 14 * 26)) / grid_h)) or 1
         self.scroll = math.min(self.scroll, math.max(0, n - fit))
+        local row_drop = Client.icon_drop(frame, 2.5)
+        local group_icons = icons_for_drop(row_drop).groups
         for i = self.scroll + 1, n do
             if grid and shown == fit then break end
             local entry = list.rows[i]
             local r = entry.data
             local row = self.rows[shown + 1] or make_row()
             row.data, row.warnings = r, entry.warnings
-            Client.method(row.name, "SetText", GROUP_ICONS[entry.group] .. "  " .. (r.colored_name or r.name))
+            Client.method(row.name, "SetText", group_icons[entry.group] .. "  " .. (r.colored_name or r.name))
             Client.method(row.answer, "SetText", detail and "" or entry.answer == "Not ready" and FAIL .. entry.answer .. "|r" or entry.answer)
-            Client.method(row.needs, "SetText", detail and RaidTools.problem_line(entry, rules, ctx and ctx.rule_icon) or entry.text)
+            Client.method(row.needs, "SetText", detail and RaidTools.problem_line(entry, rules, ctx and ctx.rule_icon, row_drop) or entry.text)
             if entry.group == 1 then Client.safe_text_color(row.needs, unpack(C.fail))
             else Client.safe_text_color(row.needs, unpack(C.ink)) end
             local left = (Client.method(row.name, "GetStringHeight") or 15) + (not detail and entry.answer ~= "" and 16 or 0)
@@ -8136,20 +9260,22 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
                     local fs = row.cells[j] or K.make_font(api, row.frame, "GameFontHighlightSmall", "CENTER")
                     row.cells[j] = fs
                     Client.method(fs, "ClearAllPoints")
-                    Client.method(fs, "SetPoint", "LEFT", row.frame, "LEFT", col.x, 0)
+                    Client.method(fs, "SetPoint", "LEFT", row.frame, "LEFT", col.x, K.label_drop(fs))
                     Client.method(fs, "SetWidth", col.w)
                     Client.method(fs, "SetJustifyH", j == 1 and "LEFT" or "CENTER")
                     local value, missing = RaidTools.check_value(r, col, entry.answer)
                     local absent = r.state == "none" and j >= 3
                     if absent and j == 3 then
-                        Client.method(fs, "SetWidth", (halves and width / 2 - 16 or area) - col.x)
+                        Client.method(fs, "SetWidth", (halves and width / 2 - 18 or area) - col.x)
                         value = "No report"
                     elseif missing then
-                        local mark = row.missing[j] or Client.safe_color_texture(row.frame, "ARTWORK", unpack(K.C.fail))
+                        local mark = row.missing[j] or K.make_line(row.frame, "h", 2, K.C.fail, "ARTWORK")
                         row.missing[j] = mark
-                        Client.method(mark, "SetSize", 10, 2)
-                        Client.method(mark, "SetPoint", "CENTER", fs, "CENTER", 0, 0)
-                        Client.method(mark, "Show")
+                        if mark then
+                            Client.method(mark, "SetWidth", 10)
+                            Client.method(mark, "SetPoint", "CENTER", fs, "CENTER", 0, 0)
+                            Client.method(mark, "Show")
+                        end
                     end
                     Client.method(fs, "SetText", value)
                     local fail = col.key == "dur" and r.dur_fail or col.key == "reply" and entry.answer == "Not ready"
@@ -8159,9 +9285,9 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
             elseif shown > 0 and used + height > limit then break end
             for j = (columns and #columns or 0) + 1, #row.cells do Client.method(row.cells[j], "Hide") end
             if halves and shown == fold then used = 0 end
-            Client.method(row.frame, "SetWidth", halves and width / 2 - 16 or grid and area or width - 24)
+            Client.method(row.frame, "SetWidth", halves and width / 2 - 18 or grid and area or width - 24)
             Client.method(row.frame, "ClearAllPoints")
-            Client.method(row.frame, "SetPoint", "TOPLEFT", frame, "TOPLEFT", halves and shown >= fold and width / 2 or pad, -offset - used)
+            Client.method(row.frame, "SetPoint", "TOPLEFT", frame, "TOPLEFT", halves and shown >= fold and (width / 2 + pad) or pad, -offset - used)
             Client.method(row.frame, "SetHeight", height)
             Client.method(row.frame, "Show")
             if row == self.hover then row:show_tip() end
@@ -8192,13 +9318,13 @@ local function create_check_popup(api, ctx)
     Client.method(frame, "SetMovable", true)
     Client.method(frame, "EnableMouse", true)
     Client.method(frame, "RegisterForDrag", "LeftButton")
-    local mover = register_mover(api, frame, "Pull check", "check_popup_frame", ctx.prefs, "TOPLEFT", POP_W + 24, -180, ctx.demo)
+    local mover = register_mover(api, frame, "Pull check", "check_popup_frame", ctx.prefs, "TOPRIGHT", -12, -180, ctx.demo)
     apply_saved_point(api, frame, ctx.prefs().check_popup_frame, mover.point, mover.x, mover.y)
     local view
     local title, close = K.make_head(api, frame, "Pull check", function()
         if view.check then view.check.popup_closed = true end
         Client.method(frame, "Hide")
-    end)
+    end, 20, true)
     view = problem_rows(api, frame, POP_W, K.HEAD_H + 4, false, function()
         view:render(view.check, view.last_t)
     end, ctx)
@@ -8254,17 +9380,13 @@ local function create_checks_panel(api, parent, ctx, actions)
     local function visible_rows(height, header, row_height)
         return math.floor((height - header) / row_height)
     end
-    local tabs = {}
-    for i, spec in ipairs({{"pull", "Pull check"}, {"gear", "Gear check"}, {"mine", "My gear"}, {"addons", "Addons"}}) do
-        local t = K.make_view_tab(api, panel, spec[2], function()
-            view.tab = spec[1]
-            if ctx.is_lead_view() then view.lead_tab = spec[1] end
+    function view:select_tab(key)
+        if key == "pull" or key == "gear" or key == "mine" or key == "addons" then
+            view.tab = key
+            if ctx.is_lead_view() then view.lead_tab = key end
             view:render()
-        end)
-        tabs[spec[1]] = t
-        t.order = i
+        end
     end
-    view.tabs = tabs
     -- Run is at the right of the tabs. The boss menu starts the next row, and the filters of the results end it.
     local ACTION_W = 164
     local boss = K.make_button(api, panel, ACTION_W, 24, "", nil, function(self)
@@ -8272,7 +9394,7 @@ local function create_checks_panel(api, parent, ctx, actions)
     end)
     Client.method(boss.button, "SetMotionScriptsWhileDisabled", true)
     Client.method(boss.label, "ClearAllPoints")
-    Client.method(boss.label, "SetPoint", "LEFT", boss.button, "LEFT", 8, 0)
+    Client.method(boss.label, "SetPoint", "LEFT", boss.button, "LEFT", 8, K.label_drop(boss.label, true))
     Client.method(boss.label, "SetWidth", ACTION_W - 34)
     Client.method(boss.label, "SetJustifyH", "LEFT")
     Client.method(boss.label, "SetWordWrap", false)
@@ -8288,7 +9410,7 @@ local function create_checks_panel(api, parent, ctx, actions)
         Client.hide_item_tooltip(api)
         actions.run_check({hub = true})
     end)
-    Client.method(run.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, 0)
+    Client.method(run.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, K.PAGE.HEAD_ACTION_OFF)
     view.run, view.boss = run, boss
     K.set_primary(run)
     Client.method(run.button, "SetMotionScriptsWhileDisabled", true)
@@ -8310,8 +9432,6 @@ local function create_checks_panel(api, parent, ctx, actions)
     Client.method(box, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -BOX_TOP)
     Client.method(box, "SetSize", K.PAGE.W, BOX_FULL)
     view.box = box
-    local box_bg = Client.safe_color_texture(box, "BACKGROUND", unpack(C.base))
-    Client.method(box_bg, "SetAllPoints", box)
     K.make_well(box)
     view.preview = {}
     local player_heading = K.make_font(api, box, "GameFontDisableSmall", "LEFT")
@@ -8332,15 +9452,11 @@ local function create_checks_panel(api, parent, ctx, actions)
     Client.method(last_run, "SetWordWrap", false)
     Client.method(last_run, "SetPoint", "TOPLEFT", footer, "TOPRIGHT", 8, 0)
     -- The hint line sits 8 px above the footer line of the hub; under a compact table it follows the table.
-    local function place_footer(compact)
+    local function place_footer()
         Client.method(footer, "ClearAllPoints")
-        if compact then
-            Client.method(footer, "SetPoint", "TOPLEFT", box, "BOTTOMLEFT", 0, -K.PAGE.FOOT)
-        else
-            Client.method(footer, "SetPoint", "BOTTOMLEFT", panel, "BOTTOMLEFT", 0, K.PAGE.FOOT)
-        end
+        Client.method(footer, "SetPoint", "BOTTOMLEFT", panel, "BOTTOMLEFT", 0, K.PAGE.FOOT)
     end
-    place_footer(false)
+    place_footer()
     view.footer = footer
 
     -- The page of a raider: two cards, made by RaidTools.checks_cards.
@@ -8374,11 +9490,9 @@ local function create_checks_panel(api, parent, ctx, actions)
     local list_box = Client.create_frame(api, "Frame", nil, gear)
     Client.method(list_box, "SetPoint", "TOPLEFT", gear, "TOPLEFT", 0, -gear_top)
     Client.method(list_box, "SetSize", K.PAGE.COLUMNS[1][1], 24 + 17 * GEAR_ROW)
-    local list_bg = Client.safe_color_texture(list_box, "BACKGROUND", unpack(C.base))
-    Client.method(list_bg, "SetAllPoints", list_box)
     K.make_well(list_box)
     local list_head = K.make_font(api, list_box, "GameFontDisableSmall", "LEFT")
-    Client.method(list_head, "SetPoint", "TOPLEFT", list_box, "TOPLEFT", 6, -4)
+    Client.method(list_head, "SetPoint", "TOPLEFT", list_box, "TOPLEFT", 8, -4)
     Client.method(list_head, "SetText", "Player")
     Client.method(list_head, "SetWidth", 100)
     Client.method(list_head, "SetWordWrap", false)
@@ -8395,13 +9509,13 @@ local function create_checks_panel(api, parent, ctx, actions)
     local function ensure_gear_row(i)
         if list_rows[i] then return list_rows[i] end
         if i > MAX_GEAR_ROWS then return nil end
-        local b = K.make_button(api, list_box, K.PAGE.COLUMNS[1][1] - 4, GEAR_ROW, "", "GameFontHighlightSmall", nil)
+        local b = K.make_button(api, list_box, K.PAGE.COLUMNS[1][1] - 12, GEAR_ROW, "", "GameFontHighlightSmall", nil)
         K.add_hover(b)
         Client.method(b.button, "SetPoint", "TOPLEFT", list_box, "TOPLEFT", 2, -24 - (i - 1) * GEAR_ROW)
         K.set_border_color(b.border, Client.channels(C.black, 0))
         Client.method(b.label, "ClearAllPoints")
-        Client.method(b.label, "SetPoint", "LEFT", b.button, "LEFT", 4, 0)
-        Client.method(b.label, "SetWidth", K.PAGE.COLUMNS[1][1] - 44)
+        Client.method(b.label, "SetPoint", "LEFT", b.button, "LEFT", 6, 0)
+        Client.method(b.label, "SetWidth", K.PAGE.COLUMNS[1][1] - 56)
         Client.method(b.label, "SetJustifyH", "LEFT")
         local count = K.make_font(api, b.button, "GameFontHighlightSmall", "RIGHT")
         Client.method(count, "SetPoint", "RIGHT", b.button, "RIGHT", -6, 0)
@@ -8424,10 +9538,8 @@ local function create_checks_panel(api, parent, ctx, actions)
     local gear_empty_box = Client.create_frame(api, "Frame", nil, gear)
     Client.method(gear_empty_box, "SetPoint", "TOPLEFT", gear, "TOPLEFT", 0, -24)
     Client.method(gear_empty_box, "SetSize", K.PAGE.W, BOX_COMPACT)
-    local gear_empty_bg = Client.safe_color_texture(gear_empty_box, "BACKGROUND", unpack(C.base))
-    Client.method(gear_empty_bg, "SetAllPoints", gear_empty_box)
     K.make_well(gear_empty_box)
-    for _, h in ipairs({{"Player", 0, 120}, {"Problems", 122, 66}, {"Slot", 192, 62}, {"Item", 254, 139}, {"Level", 393, 30}, {"Enchant", 423, 131}}) do
+    for _, h in ipairs({{"Player", 8, 114}, {"Problems", 124, 64}, {"Slot", 192, 62}, {"Item", 254, 139}, {"Level", 393, 30}, {"Enchant", 423, 125}}) do
         local fs = K.make_font(api, gear_empty_box, "GameFontDisableSmall", "LEFT")
         Client.method(fs, "SetPoint", "TOPLEFT", gear_empty_box, "TOPLEFT", h[2], -5)
         Client.method(fs, "SetWidth", h[3])
@@ -8438,12 +9550,12 @@ local function create_checks_panel(api, parent, ctx, actions)
     Client.method(gear_empty, "SetPoint", "CENTER", gear_empty_box, "CENTER", 0, -10)
     Client.method(gear_empty, "SetWidth", 500)
     local gear_footer = K.make_font(api, gear, "GameFontDisableSmall", "LEFT")
-    Client.method(gear_footer, "SetPoint", "TOPLEFT", gear_empty_box, "BOTTOMLEFT", 0, -K.PAGE.FOOT)
+    Client.method(gear_footer, "SetPoint", "BOTTOMLEFT", panel, "BOTTOMLEFT", 0, K.PAGE.FOOT)
     Client.method(gear_footer, "SetWidth", K.PAGE.W)
     Client.method(gear_footer, "SetText", "Each raider's addon reports items, enchants and durability.")
     view.gear_empty_box = gear_empty_box
     local run_gear = K.make_button(api, panel, 128, 24, "Run gear check", nil, function() actions.run_gear() end)
-    Client.method(run_gear.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, 0)
+    Client.method(run_gear.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, K.PAGE.HEAD_ACTION_OFF)
     K.set_primary(run_gear)
     -- Addons page (leads)
     local addons = Client.create_frame(api, "Frame", nil, panel)
@@ -8457,14 +9569,12 @@ local function create_checks_panel(api, parent, ctx, actions)
     Client.method(addons_box, "SetPoint", "TOPLEFT", addons, "TOPLEFT", 0, -24)
     Client.method(addons_box, "SetSize", K.PAGE.W, ADDONS_FULL)
     view.addons_box = addons_box
-    local abg = Client.safe_color_texture(addons_box, "BACKGROUND", unpack(C.base))
-    Client.method(abg, "SetAllPoints", addons_box)
     K.make_well(addons_box)
     local ahdr = Client.safe_color_texture(addons_box, "BORDER", unpack(C.rail))
     Client.method(ahdr, "SetPoint", "TOPLEFT", addons_box, "TOPLEFT", 1, -1)
     Client.method(ahdr, "SetSize", K.PAGE.W - 2, 20)
-    local acols = {{"", 22}, {"Player", 200}, {"Tiger Team", 90}, {"Strategy", 90}, {"Modules turned off", K.PAGE.W - 402}}
-    local ax = 6
+    local acols = {{"", 22}, {"Player", 200}, {"Tiger Team", 90}, {"Strategy", 90}, {"Modules turned off", K.PAGE.W - 418}}
+    local ax = 8
     for _, c in ipairs(acols) do
         local fs = K.make_font(api, addons_box, "GameFontDisableSmall", "LEFT")
         Client.method(fs, "SetPoint", "TOPLEFT", addons_box, "TOPLEFT", ax, -5)
@@ -8477,7 +9587,7 @@ local function create_checks_panel(api, parent, ctx, actions)
     Client.method(addons_empty, "SetPoint", "CENTER", addons_box, "CENTER", 0, -10)
     Client.method(addons_empty, "SetWidth", 500)
     local addons_footer = K.make_font(api, addons, "GameFontDisableSmall", "LEFT")
-    Client.method(addons_footer, "SetPoint", "TOPLEFT", addons_box, "BOTTOMLEFT", 0, -K.PAGE.FOOT)
+    Client.method(addons_footer, "SetPoint", "BOTTOMLEFT", panel, "BOTTOMLEFT", 0, K.PAGE.FOOT)
     Client.method(addons_footer, "SetWidth", K.PAGE.W)
     Client.method(addons_footer, "SetText", "Each raider's addon reports its version, strategy copy and modules.")
     local MAX_ADDON_ROWS = math.floor((ADDONS_FULL - 22) / 20)
@@ -8487,7 +9597,7 @@ local function create_checks_panel(api, parent, ctx, actions)
         if addon_rows[i] then return addon_rows[i] end
         if i > MAX_ADDON_ROWS then return nil end
         local row = Client.create_frame(api, "Frame", nil, addons_box)
-        Client.method(row, "SetSize", K.PAGE.W - 4, 20)
+        Client.method(row, "SetSize", K.PAGE.W - 12, 20)
         Client.method(row, "SetPoint", "TOPLEFT", addons_box, "TOPLEFT", 2, -22 - (i - 1) * 20)
         local stripe = Client.safe_color_texture(row, "BACKGROUND", Client.channels(C.white, i % 2 == 0 and 0.025 or 0))
         Client.method(stripe, "SetAllPoints", row)
@@ -8507,11 +9617,11 @@ local function create_checks_panel(api, parent, ctx, actions)
         view.addons_scroll = math.max(0, view.addons_scroll + (delta > 0 and -3 or 3)); view:render()
     end)
     local run_addons = K.make_button(api, panel, 128, 24, "Check again", nil, function() actions.run_addons() end)
-    Client.method(run_addons.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, 0)
+    Client.method(run_addons.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, K.PAGE.HEAD_ACTION_OFF)
     K.set_primary(run_addons)
 
-    local ADDON_ICONS = {ready = READY_ICONS.ready, look = FLAG_ICON.look, waiting = READY_ICONS.none, none = READY_ICONS.fix}
     local function render_addons()
+        local ic = icons_for_drop(Client.icon_drop(panel, 2.5))
         local a = ctx.addon_check()
         local now_t = ctx.now()
         local waiting = a and now_t < a.ends
@@ -8557,7 +9667,7 @@ local function create_checks_panel(api, parent, ctx, actions)
             if row then
                 if r then
                     local st = RaidTools.addon_row_status(r, newest, waiting)
-                    Client.method(row.cells[1], "SetText", ADDON_ICONS[st.icon] or READY_ICONS.none)
+                    Client.method(row.cells[1], "SetText", ic.addon[st.icon] or ic.none)
                     Client.method(row.cells[2], "SetText", r.version and (r.colored_name or r.name) or (CODE.mut .. K.player_name(r.name) .. "|r"))
                     Client.method(row.cells[3], "SetText", r.version and (st.old and (CODE.warn .. r.version .. "|r") or r.version) or "")
                     Client.method(row.cells[4], "SetText", st.strategy_text)
@@ -8571,16 +9681,18 @@ local function create_checks_panel(api, parent, ctx, actions)
     end
 
     local function render_mine()
+        local ic = icons_for_drop(Client.icon_drop(panel, 2.5))
         local rows, summary = ctx.own_gear()
         local fix_n, look_n = summary.fix, summary.look
-        Client.method(mine_title, "SetText", fix_n + look_n == 0 and (READY_ICONS.ready .. "  Your gear is ready.")
-            or (FLAG_ICON.fix .. " " .. count_text(fix_n, "problem", "problems") .. SEP .. FLAG_ICON.look .. " " .. count_text(look_n, "warning", "warnings")))
+        Client.method(mine_title, "SetText", fix_n + look_n == 0 and (ic.ready .. "  Your gear is ready.")
+            or (ic.flag.fix .. " " .. count_text(fix_n, "problem", "problems") .. SEP .. ic.flag.look .. " " .. count_text(look_n, "warning", "warnings")))
         local level = RaidTools.item_level(rows)
         Client.method(ilvl, "SetText", level and fact("Item level", level) or "")
         mine_tiles:render(rows)
     end
 
     local function render_gear()
+        local ic = icons_for_drop(Client.icon_drop(panel, 2.5))
         local g = ctx.gear()
         local now_t = ctx.now()
         local waiting = g and now_t < g.ends
@@ -8617,7 +9729,7 @@ local function create_checks_panel(api, parent, ctx, actions)
         local words = {}
         for _, p in ipairs(parts) do words[#words + 1] = p.slot .. " " .. p.n end
         Client.method(gear_missing, "SetText", #words > 0 and (CODE.fail .. "Missing enchants:|r  " .. table.concat(words, SEP))
-            or (READY_ICONS.ready .. "  No missing enchants."))
+            or (ic.ready .. "  No missing enchants."))
         local fit = visible_rows(GEAR_FULL, 24, GEAR_ROW)
         Client.method(list_box, "SetHeight", 24 + fit * GEAR_ROW)
         Client.method(detail_table.box, "SetHeight", 24 + fit * GEAR_ROW - 20)
@@ -8630,8 +9742,8 @@ local function create_checks_panel(api, parent, ctx, actions)
             local b = r and ensure_gear_row(i) or list_rows[i]
             if b then
                 if r then
-                    local icon = not r.answered and (waiting and READY_ICONS.none or READY_ICONS.none)
-                        or (r.fix > 0 and READY_ICONS.fix) or (r.look > 0 and FLAG_ICON.look) or READY_ICONS.ready
+                    local icon = not r.answered and ic.none
+                        or (r.fix > 0 and ic.fix) or (r.look > 0 and ic.flag.look) or ic.ready
                     Client.method(b.label, "SetText", icon .. " " .. (r.colored_name or r.name))
                     Client.method(b.count, "SetText", r.answered and tostring(r.fix + r.look) or "--")
                     K.style_menu_item(b, r.name == view.gear_pick, false)
@@ -8680,19 +9792,6 @@ local function create_checks_panel(api, parent, ctx, actions)
             local start = {pull = not ctx.check() and actions.run_check, gear = not ctx.gear() and actions.run_gear,
                 addons = not ctx.addon_check() and actions.run_addons}
             if start[view.tab] then start[view.tab]({hub = true}) return end
-        end
-        local x = 0
-        Client.method(tabs.pull.label, "SetText", lead and "Pull check" or "My readiness")
-        for _, key in ipairs({"pull", "gear", "mine", "addons"}) do
-            local t = tabs[key]
-            local visible = shown[key]
-            Client.method(t.button, visible and "Show" or "Hide")
-            if visible then
-                Client.method(t.button, "ClearAllPoints")
-                Client.method(t.button, "SetPoint", "TOPLEFT", panel, "TOPLEFT", x, 0)
-                x = x + (Client.method(t.button, "GetWidth") or 84)
-                K.style_choice_button(t, "segment", view.tab == key)
-            end
         end
         Client.method(simple, "Hide")
         local pull_parts = {counter, box, footer, boss.button}
@@ -8931,7 +10030,15 @@ function RaidTools.install(api, ctx)
         end
         return roster_cache[1], roster_cache[2], roster_cache[3]
     end
-    rt.clear_roster_cache = function() roster_cache, roles_cache = nil, nil; roster_ver = roster_ver + 1; rt._tick_dirty = true end
+    rt.clear_plan_cache = function() rt._plan_cache = nil end
+    rt.clear_roster_cache = function()
+        roster_cache, roles_cache = nil, nil
+        rt._sources_cache, rt._plan_cache = nil, nil
+        if ctx.clear_roster_values then ctx.clear_roster_values() end
+        Client.invalidate_roster(api)
+        roster_ver = roster_ver + 1
+        rt._tick_dirty = true
+    end
     local function info() local _, _, i = read_roster(); return i end
     local function lead_sender(sender)
         local i = info()
@@ -8958,8 +10065,7 @@ function RaidTools.install(api, ctx)
         return true
     end
 
-    -- Roles. Overrides are saved on this PC only: prefs().role_overrides = {[lower name] = {role, at}}. The demo
-    -- keeps its own in memory.
+    -- The demo never reads or sends live role changes.
     rt.demo_overrides = {}
     local role_version = 0
     local function role_store()
@@ -8968,8 +10074,32 @@ function RaidTools.install(api, ctx)
         return p.role_overrides
     end
     local function role_sources()
-        local overrides = RaidTools.live_overrides(ctx.demo() and rt.demo_overrides or role_store(), Client.now(api))
-        return {overrides = overrides, roster = ctx.roster_roles and ctx.roster_roles() or {}}
+        local demo = ctx.demo() == true
+        local store = demo and rt.demo_overrides or role_store()
+        local roster_roles = ctx.roster_roles and ctx.roster_roles() or EMPTY_LIST
+        local wall_now = Client.now(api)
+        local sc = rt._sources_cache
+        if sc and sc.demo == demo and sc.store == store and sc.version == role_version
+            and sc.roster == roster_roles and wall_now < sc.expire_at
+            and (sc.had_overrides or next(store) == nil)
+        then
+            return sc.value
+        end
+        local overrides = next(store) == nil and EMPTY_LIST or RaidTools.live_overrides(store, wall_now)
+        local expire_at = math.huge
+        local had_overrides = false
+        for _, entry in pairs(store) do
+            had_overrides = true
+            local at = type(entry) == "table" and tonumber(entry.at) or nil
+            if at then
+                local exp = at + RaidTools.ROLE_OVERRIDE_SECONDS
+                if exp < expire_at then expire_at = exp end
+            end
+        end
+        local value = {overrides = overrides, roster = roster_roles}
+        rt._sources_cache = {demo = demo, store = store, version = role_version, roster = roster_roles,
+            expire_at = expire_at, had_overrides = had_overrides, value = value}
+        return value
     end
     -- The demo raid: roles from the game, the class and the roster. Moss Vale has no role (a druid with no data).
     local DEMO_RAID = {
@@ -8994,19 +10124,28 @@ function RaidTools.install(api, ctx)
     local function role_members()
         if ctx.demo() then return demo_members() end
         local in_raid, raid = read_roster()
-        return in_raid and raid or {}
+        return in_raid and raid or EMPTY_LIST
     end
-    -- {[name] = {role, source}} for each member. It is made once for each roster read.
+    -- {[name] = {role, source}} for each member. It is made once for each roster/role state.
     function rt:roles()
-        local t, demo = now(), ctx.demo()
-        if roles_cache and t - roles_cache.at < 1 and roles_cache.version == role_version and roles_cache.demo == demo then return roles_cache.value end
-        local sources, value = role_sources(), {}
-        for _, m in ipairs(role_members()) do
+        local demo = ctx.demo() == true
+        local members = role_members()
+        local sources = role_sources()
+        if roles_cache and roles_cache.version == role_version and roles_cache.demo == demo
+            and roles_cache.roster_ver == roster_ver and roles_cache.members == members
+            and roles_cache.sources == sources
+        then
+            return roles_cache.value
+        end
+        local value = {}
+        for i = 1, #members do
+            local m = members[i]
             local role, source = RaidTools.role_of(m, sources)
             value[m.name] = {role = role, source = source}
             m.tq_role, m.tq_role_source = role, source
         end
-        roles_cache = {at = t, version = role_version, demo = demo, value = value}
+        roles_cache = {version = role_version, demo = demo, roster_ver = roster_ver,
+            members = members, sources = sources, value = value}
         return value
     end
     -- {[lower name] = role}, for the filters of the strategy.
@@ -9165,13 +10304,18 @@ function RaidTools.install(api, ctx)
     local function pull_by_id(id)
         for _, p in ipairs(pulls()) do if p.id == id then return p end end
     end
-    local function raid_unit(m) return "raid" .. m.index end
+    local RAID_UNITS, RAID_TARGET_UNITS = {}, {}
+    for i = 1, 40 do
+        RAID_UNITS[i] = "raid" .. i
+        RAID_TARGET_UNITS[i] = "raid" .. i .. "target"
+    end
+    local function raid_unit(m) return RAID_UNITS[m.index] or ("raid" .. m.index) end
     -- UNIT_AURA of the raid units, heard only while the Groups page shows or a pull is live. An aura read of a player
     -- repeats only when an event says that the auras changed, or after AURA_MAX_AGE seconds as a guard against a missed
     -- event. Without the event frame, or while it is off, each read is a new scan.
     local AURA_MAX_AGE = 5
     local aura_at, aura_seq, aura_all, aura_on = {player = 0}, 0, 0, false
-    for i = 1, 40 do aura_at["raid" .. i] = 0 end
+    for i = 1, 40 do aura_at[RAID_UNITS[i]] = 0 end
     -- The stamp of a unit changes with each UNIT_AURA of it. The own player also gets "player". Nil: the unit is not tracked.
     local function aura_stamp(unit, own)
         local stamp = aura_at[unit]
@@ -9253,16 +10397,42 @@ function RaidTools.install(api, ctx)
         while #store.pulls > RaidTools.RECAP_MAX do table.remove(store.pulls, 1) end
         rt.live_pull, rt.live_start = p, t
         -- Live data of this pull. It is dropped when the pull ends.
-        local live = {polled = t, alive = {}, aggro = {}, cd_seen = {}, scan_at = 0, hist = {}, debuffs = {}, aura_scan = {}, divint = {},
+        local live = {polled = t, alive = {}, aggro = {}, cd_seen = {}, scan_at = 0,
+            hist = {}, _hp_lists = {}, _hp_pools = {},
+            debuffs = {}, _debuff_buf = {}, aura_unit = {}, aura_stamp = {}, aura_at = {}, divint = {},
             in_raid = Client.in_raid_instance(api) == true}
         rt.live = live
         local _, members, i = read_roster()
-        members = members or {}
+        members = members or EMPTY_LIST
+        local roles = rt:roles()
+        local names, tanks = {}, {}
+        live._members, live._info, live._roles, live._roster_ver = members, i, roles, roster_ver
+        live._role_ver, live._role_sources = role_version, role_sources()
+        live._names, live._tanks = names, tanks
+        live._in_raid_fn = function(n) return names[n] end
         p.raid_size = #members
-        for _, m in ipairs(members) do
+        local hp_keep = RaidTools.HP_KEEP
+        local hist = live.hist
+        for j = 1, #members do
+            local m = members[j]
+            local mname = m.name
             local dead = m.dead or Client.unit_dead(api, raid_unit(m)) == true
-            live.alive[m.name] = (m.online ~= false) and not dead
+            live.alive[mname] = (m.online ~= false) and not dead
+            local pool = {}
+            for k = 1, hp_keep do pool[k] = {t = 0, pct = 0} end
+            live._hp_pools[mname] = pool
+            local hlist = {false, false, false, false, false, false, false, false, false, false, false, false}
+            for k = 1, 12 do hlist[k] = nil end
+            live._hp_lists[mname] = hlist
+            hist[mname] = false
+            names[mname] = true
+            if roles[mname] and roles[mname].role == "tank" then tanks[mname] = true end
+            local dbuf = {false, false, false}
+            dbuf[1], dbuf[2], dbuf[3] = nil, nil, nil
+            live._debuff_buf[mname] = dbuf
+            live.aura_unit[mname], live.aura_stamp[mname], live.aura_at[mname] = "", -1, -999
         end
+        for j = 1, #members do hist[members[j].name] = nil end
         p.not_ready = RaidTools.not_ready(members, i and i.self_name,
             function(m) return Client.unit_dead(api, raid_unit(m)) == true end,
             function(m) return Client.unit_in_range(api, raid_unit(m)) end)
@@ -9354,14 +10524,29 @@ function RaidTools.install(api, ctx)
         local d = {name = name, secs = secs, colored = colored(name, class), role = death_role(name), ready = ready, ready_items = ready_items}
         local hist = live and live.hist[name]
         if hist then
-            local last = hist[#hist]
-            if last and last.pct > 0 then RaidTools.hp_push(hist, now() - (rt.live_start or now()), 0) end
-            local c = RaidTools.classify_death(hist)
-            if c then d.kind, d.cause = c.kind, c.text end
+            local n = #hist
+            if n > 0 then
+                if hist[n].pct > 0 then RaidTools.hp_push(hist, now() - (rt.live_start or now()), 0, live._hp_pools and live._hp_pools[name]) end
+                local c = RaidTools.classify_death(hist)
+                if c then d.kind, d.cause = c.kind, c.text end
+            end
+            local pool = live._hp_pools and live._hp_pools[name]
+            if pool then
+                local pn = #pool
+                for j = 1, #hist do
+                    pn = pn + 1
+                    pool[pn] = hist[j]
+                    hist[j] = nil
+                end
+                if live._hp_lists then live._hp_lists[name] = hist end
+            end
             live.hist[name] = nil
         end
         if live then
-            if live.debuffs[name] and #live.debuffs[name] > 0 then d.debuffs = live.debuffs[name] end
+            if live.debuffs[name] and #live.debuffs[name] > 0 then
+                d.debuffs = live.debuffs[name]
+                if live._debuff_buf and live._debuff_buf[name] == d.debuffs then live._debuff_buf[name] = nil end
+            end
             live.debuffs[name] = nil
             if live.boss_read then d.cast, d.boss_pct = live.boss_cast, live.boss_now end
             if live.divint[name] and math.abs(live.divint[name] - secs) <= RaidTools.DIVINT_SECS then d.divint = true end
@@ -9406,58 +10591,89 @@ function RaidTools.install(api, ctx)
     -- The boss unit: a target with the encounter name. Else a "worldboss" target; after the first find,
     -- only a target with that same name (fallback_name), so a fight with more than one boss reads one boss.
     local function find_boss_unit(p, members, fallback_name)
-        local units = {"target"}
-        for _, m in ipairs(members) do units[#units + 1] = raid_unit(m) .. "target" end
-        for _, u in ipairs(units) do
+        if Client.unit_name(api, "target", true) == p.boss then return "target", false end
+        for j = 1, #members do
+            local u = RAID_TARGET_UNITS[members[j].index] or (raid_unit(members[j]) .. "target")
             if Client.unit_name(api, u, true) == p.boss then return u, false end
         end
-        for _, u in ipairs(units) do
+        if Client.unit_classification(api, "target") == "worldboss"
+            and (not fallback_name or Client.unit_name(api, "target", true) == fallback_name) then
+            return "target", true
+        end
+        for j = 1, #members do
+            local u = RAID_TARGET_UNITS[members[j].index] or (raid_unit(members[j]) .. "target")
             if Client.unit_classification(api, u) == "worldboss"
                 and (not fallback_name or Client.unit_name(api, u, true) == fallback_name) then
                 return u, true
             end
         end
     end
+    local debuff_scratch = {}
     -- The harmful auras of an injured player for the death recap: the last read stays while no UNIT_AURA of the
     -- player came, the player is in the same unit, and the read is young.
     local function injured_debuffs(live, t_rel, m)
         local unit = raid_unit(m)
-        local scan = live.aura_scan[m.name]
-        if not scan then scan = {}; live.aura_scan[m.name] = scan end
-        local stamp = aura_on and aura_stamp(unit, live._info ~= nil and m.name == live._info.self_name) or nil
-        local last = live.debuffs[m.name]
-        if last and stamp and scan.unit == unit and scan.stamp == stamp and t_rel - scan.at < AURA_MAX_AGE then return last end
-        scan.unit, scan.stamp, scan.at = unit, stamp, t_rel
-        return RaidTools.debuff_texts(Client.unit_debuffs(api, unit))
+        local mname = m.name
+        local stamp = aura_on and aura_stamp(unit, live._info ~= nil and mname == live._info.self_name) or nil
+        local last = live.debuffs[mname]
+        if last and stamp and live.aura_unit[mname] == unit and live.aura_stamp[mname] == stamp and t_rel - (live.aura_at[mname] or 0) < AURA_MAX_AGE then
+            return last
+        end
+        live.aura_unit[mname], live.aura_stamp[mname], live.aura_at[mname] = unit, stamp, t_rel
+        local dst = last or (live._debuff_buf and live._debuff_buf[mname]) or nil
+        return RaidTools.debuff_texts(Client.unit_debuffs(api, unit, 16, debuff_scratch, 3, RaidTools.DEBUFF_NOISE), 3, dst, true)
     end
     -- One look at the raid during a live pull, at most every RECAP_POLL seconds: deaths of everyone,
     -- boss health, and who the boss attacks.
     local function poll_sample(live, t_rel, m, dead)
         local pct = dead and 0 or Client.unit_health_pct(api, raid_unit(m))
         if pct == nil then return end
-        local hist = live.hist[m.name]
-        if not hist then hist = {}; live.hist[m.name] = hist end
-        RaidTools.hp_push(hist, t_rel, pct)
-        if pct >= 100 then live.debuffs[m.name] = nil
-        elseif not dead then live.debuffs[m.name] = injured_debuffs(live, t_rel, m) end
+        local mname = m.name
+        local hist = live.hist[mname]
+        if not hist then
+            hist = live._hp_lists and live._hp_lists[mname]
+            if hist then
+                live._hp_lists[mname] = nil
+            else
+                hist = {}
+            end
+            live.hist[mname] = hist
+        end
+        RaidTools.hp_push(hist, t_rel, pct, live._hp_pools and live._hp_pools[mname])
+        if pct >= 100 then
+            live.debuffs[mname] = nil
+            live.aura_unit[mname] = ""
+        elseif not dead then
+            live.debuffs[mname] = injured_debuffs(live, t_rel, m)
+        end
     end
     local function poll_pull(t)
         local p, live = rt.live_pull, rt.live
         if not p or not live or t - live.polled < RaidTools.RECAP_POLL then return end
         live.polled = t
-        if live._roster_ver ~= roster_ver or not live._members then
+        local sources_now = role_sources()
+        if live._roster_ver ~= roster_ver or live._role_ver ~= role_version or live._role_sources ~= sources_now or not live._members then
             local _, members, i = read_roster()
+            local roles_now = rt:roles()
             live._members = members or EMPTY_LIST
             live._info = i
-            live._roles = rt:roles()
+            live._roles = roles_now
             live._roster_ver = roster_ver
+            live._role_ver = role_version
+            live._role_sources = sources_now
+            local names = live._names; if not names then names = {}; live._names = names else for k in pairs(names) do names[k] = nil end end
+            local tanks = live._tanks; if not tanks then tanks = {}; live._tanks = tanks else for k in pairs(tanks) do tanks[k] = nil end end
+            for j = 1, #live._members do
+                local m = live._members[j]
+                local mname = m.name
+                names[mname] = true
+                if roles_now[mname] and roles_now[mname].role == "tank" then tanks[mname] = true end
+            end
         end
-        local members, i, roles = live._members, live._info, live._roles
-        local secs = pull_secs(t)
-        local names = live._names; if not names then names = {}; live._names = names else for k in pairs(names) do names[k] = nil end end
-        local tanks = live._tanks; if not tanks then tanks = {}; live._tanks = tanks else for k in pairs(tanks) do tanks[k] = nil end end
+        local members, i, names, tanks = live._members, live._info, live._names, live._tanks
         local in_raid_fn = live._in_raid_fn
         if not in_raid_fn then in_raid_fn = function(n) return names[n] end; live._in_raid_fn = in_raid_fn end
+        local secs = pull_secs(t)
         local t_rel = t - (rt.live_start or t)
         -- The boss is read first, so a death of this poll gets the boss cast and health of this poll.
         local unit = live.boss_unit
@@ -9484,31 +10700,33 @@ function RaidTools.install(api, ctx)
             live.boss_read = false
         end
         local alive_n = 0
-        for _, m in ipairs(members) do
-            names[m.name] = true
-            if roles[m.name] and roles[m.name].role == "tank" then tanks[m.name] = true end
+        for j = 1, #members do
+            local m = members[j]
+            local mname = m.name
             if m.online ~= false then
-                if m.name == i.self_name then
+                if mname == i.self_name then
                     -- The own death comes from PLAYER_DEAD. A dead player gives no health samples.
                     local dead = Client.unit_dead(api, raid_unit(m))
-                    if dead == true then live.alive[m.name] = false
+                    if dead == true then live.alive[mname] = false
                     else
-                        if dead == false then live.alive[m.name] = true end
+                        if dead == false then live.alive[mname] = true end
                         poll_sample(live, t_rel, m, false)
                     end
                 else
                     local dead = Client.unit_dead(api, raid_unit(m))
                     if dead then
-                        if live.alive[m.name] then poll_sample(live, t_rel, m, true); add_death(m.name, m.class, secs) end
+                        if live.alive[mname] then poll_sample(live, t_rel, m, true); add_death(mname, m.class, secs) end
                     elseif dead == false then
                         poll_sample(live, t_rel, m, false)
                     end
-                    if dead ~= nil then live.alive[m.name] = not dead end
+                    if dead ~= nil then live.alive[mname] = not dead end
                 end
             end
             -- An offline player may come back in this unit with other auras and no UNIT_AURA heard while away.
-            if m.online == false then live.debuffs[m.name], live.aura_scan[m.name] = nil, nil end
-            if live.alive[m.name] and m.online ~= false then alive_n = alive_n + 1 end
+            if m.online == false then
+                live.debuffs[mname], live.aura_unit[mname], live.aura_stamp[mname], live.aura_at[mname] = nil, nil, nil, nil
+            end
+            if live.alive[mname] and m.online ~= false then alive_n = alive_n + 1 end
         end
         -- Nearly everyone is dead: the wipe is called. Deaths after this time are the end of the pull.
         if p.wipe_called == nil and #members >= 5 and alive_n <= math.max(1, math.floor(0.1 * #members)) and #p.deaths > 0 then
@@ -9635,7 +10853,7 @@ function RaidTools.install(api, ctx)
     local function groups_changed()
         groups_sig_n, groups_sig_same = 0, true
         local demo = ctx.demo()
-        sig_put(demo); sig_put(Client.in_combat(api)); sig_put(role_version); sig_put(rt.planned_id)
+        sig_put(demo); sig_put(Client.in_combat(api)); sig_put(role_version); sig_put(roster_ver); sig_put(rt.planned_id)
         sig_put(calendar_events()); sig_put(math.floor(Client.now(api) / 60))
         local members = role_members()
         local roles = rt:roles()
@@ -9659,10 +10877,46 @@ function RaidTools.install(api, ctx)
     local function plan_prefs() return ctx.demo() and rt.demo_plan or prefs() end
     -- The plan of the chosen raid (or the next one) and how many raids can be planned.
     local function planned_plan()
+        local demo = ctx.demo() == true
         local events = calendar_events()
-        local at = not ctx.demo() and Client.now(api) or nil
-        local plan = RaidTools.build_planned_groups(events, plan_prefs(), rt.planned_id, {now = at, sources = role_sources()})
-        return plan, #RaidTools.planned_events(events, at)
+        local at = not demo and Client.now(api) or nil
+        local p = plan_prefs()
+        local pg = type(p) == "table" and type(p.planned_groups) == "table" and p.planned_groups or nil
+        local sources = role_sources()
+        local pc = rt._plan_cache
+        if pc and pc.demo == demo and pc.events == events and pc.events_n == #events
+            and pc.pg == pg and pc.planned_id == rt.planned_id and pc.plan_ver == (rt._plan_ver or 0)
+            and pc.sources == sources
+            and (not pc.event_id or (pg and pg[pc.event_id] or nil) == pc.event_edits)
+            and (at == nil or (at >= pc.valid_from and at <= pc.valid_until))
+        then
+            return pc.plan, pc.choices
+        end
+        local open = RaidTools.planned_events(events, at)
+        local plan = RaidTools.build_planned_groups(events, p, rt.planned_id, {now = at, sources = sources})
+        local valid_from, valid_until = -math.huge, math.huge
+        if at and at > 0 then
+            for i = 1, #events do
+                local e = events[i]
+                if type(e) == "table" and e.kind == "raid" and e.status ~= "cancelled" then
+                    local ea = e.ends_at or 0
+                    if ea >= at then
+                        if ea < valid_until then valid_until = ea end
+                    elseif ea + 1 > valid_from then
+                        valid_from = ea + 1
+                    end
+                end
+            end
+        end
+        local eid = plan and plan.event and plan.event.id or nil
+        rt._plan_cache = {
+            demo = demo, events = events, events_n = #events, pg = pg,
+            planned_id = rt.planned_id, plan_ver = rt._plan_ver or 0, sources = sources,
+            event_id = eid, event_edits = eid and pg and pg[eid] or nil,
+            valid_from = valid_from, valid_until = valid_until,
+            plan = plan, choices = #open,
+        }
+        return plan, #open
     end
     local function plan_view(data, plan, live)
         data.groups, data.coverage = {}, nil
@@ -9713,7 +10967,7 @@ function RaidTools.install(api, ctx)
         local loaded = rt.loaded_layout
         local stored = type(plan_prefs().planned_groups) == "table" and plan_prefs().planned_groups[plan.event.id] or nil
         local label = (loaded and stored == loaded.map and plan.edited_locally) and ("Layout: " .. loaded.name .. ".") or "Local changes saved."
-        local note = plan.edited_locally and (CODE.brand .. label .. "|r Click Apply layout in Now to move players.") or "Pre-raid layout from confirmed sign-ups."
+        local note = plan.edited_locally and (CODE.accent .. label .. "|r Click Apply layout in Now to move players.") or "Pre-raid layout from confirmed sign-ups."
         if #plan.overflow > 0 then note = note .. "  " .. CODE.fail .. #plan.overflow .. " sign-ups do not fit in 8 groups.|r" end
         local unlinked = RaidTools.unlinked_count(plan)
         if unlinked > 0 then note = note .. "  " .. CODE.fail .. unlinked .. " with no linked character.|r" end
@@ -9728,6 +10982,7 @@ function RaidTools.install(api, ctx)
             data.title = "Demo raid"
         else
             local in_raid = read_roster()
+            data.totems_only = in_raid and not is_lead()
             data.party = not in_raid and Client.in_group(api)
             data.title = in_raid and "Raid" or "Join or start the raid group to arrange groups."
         end
@@ -9743,7 +10998,8 @@ function RaidTools.install(api, ctx)
             table.insert(data.groups[g], m)
         end
         if #members > 0 then
-            data.coverage = RaidTools.buff_coverage(members, rt:buff_auras(members), ctx.roster_specs and ctx.roster_specs() or nil)
+            rt._cov_buf = rt._cov_buf or {}
+            data.coverage = RaidTools.buff_coverage(members, rt:buff_auras(members), ctx.roster_specs and ctx.roster_specs() or nil, rt._cov_buf)
         end
         local plan, choices = planned_plan()
         data.plan, data.plan_choices = plan, choices
@@ -9772,7 +11028,8 @@ function RaidTools.install(api, ctx)
         local rows = Client.read_gear(api, slot_ids)
         local buffs = Client.weapon_buffs(api)
         for _, row in ipairs(rows) do
-            if row.quality and QUALITY_HEX[row.quality] then row.color = "ff" .. QUALITY_HEX[row.quality] end
+            local qhex = row.quality and quality_hex(row.quality)
+            if qhex then row.color = "ff" .. qhex end
             if row.enchant_name then row.enchant_text = row.enchant_name
             elseif (row.enchant_id or 0) > 0 then row.enchant_text, row.enchant_muted = "Enchant #" .. row.enchant_id, true end
             if (row.slot == 16 or row.slot == 17) and row.item_id then
@@ -9800,7 +11057,8 @@ function RaidTools.install(api, ctx)
             if e.item_id then
                 local b = Client.item_basics(api, e.item_id)
                 e.name, e.level, e.equip_loc, e.subclass_id = b.name, b.level, b.equip_loc, b.subclass_id
-                e.color = b.quality and QUALITY_HEX[b.quality] and ("ff" .. QUALITY_HEX[b.quality]) or nil
+                local qhex = b.quality and quality_hex(b.quality)
+                e.color = qhex and ("ff" .. qhex) or nil
                 e.link = b.link
                 if (e.enchant_id or 0) > 0 then
                     e.enchant_text = Client.enchant_name(api, e.item_id, e.enchant_id)
@@ -9854,6 +11112,7 @@ function RaidTools.install(api, ctx)
         for id in pairs(store.planned_groups) do if not known[id] then store.planned_groups[id] = nil end end
         store.planned_groups[plan.event.id] = map
         rt.layout = nil
+        rt._plan_ver = (rt._plan_ver or 0) + 1
     end
     -- Planned view: a click changes the plan only. The plan is kept on this PC for the raid event.
     function actions.planned_click(member, group)
@@ -9885,6 +11144,7 @@ function RaidTools.install(api, ctx)
         local store = plan_prefs()
         if plan and type(store.planned_groups) == "table" then store.planned_groups[plan.event.id] = nil end
         rt.layout = nil
+        rt._plan_ver = (rt._plan_ver or 0) + 1
         if rt.groups then rt.groups.pick = nil end
         rt:render_groups()
     end
@@ -10201,15 +11461,43 @@ function RaidTools.install(api, ctx)
         local n = apply_names(text, Client.promote_assistant)
         ctx.message("Gave assist to " .. n .. (n == 1 and " player." or " players."))
     end
+    function rt:role_target(value, by_id)
+        local in_raid, members, roster = read_roster()
+        if not in_raid then return end
+        local seen, found, identity = {}, nil, nil
+        for _, member in ipairs(members) do
+            local id = Totems.identity(member.name, member.realm, roster.self_realm)
+            local key = lower_key(member.name)
+            seen[key] = (seen[key] or 0) + 1
+            if (by_id and id == value) or (not by_id and key == lower_key(value)) then
+                found, identity = member.name, id
+            end
+        end
+        if found and seen[lower_key(found)] == 1 then return found, identity end
+    end
+
+    function rt:apply_role(name, clean)
+        local store = ctx.demo() and rt.demo_overrides or role_store()
+        store[lower_key(name)] = clean and {role = clean, at = Client.now(api)} or nil
+        role_version, roles_cache = role_version + 1, nil
+        rt._sources_cache, rt._plan_cache = nil, nil
+        self._tick_dirty, self.overview_at = true, nil
+        self:render_groups()
+        self:render()
+        if ctx.roles_changed then ctx.roles_changed() end
+    end
+
     function actions.set_role(name, role)
         if Client.in_combat(api) then ctx.message("Wait for combat to end.") return false end
         if not ctx.demo() and not is_lead() then ctx.message("Only the raid lead and assistants can set a role.") return false end
-        local store = ctx.demo() and rt.demo_overrides or role_store()
         local clean = RaidTools.normalize_role(role)
-        store[lower_key(name)] = clean and {role = clean, at = Client.now(api)} or nil
-        role_version, roles_cache = role_version + 1, nil
-        rt:render_groups()
-        rt:render()
+        if not ctx.demo() and ctx.enabled("groups") then
+            local _, id = rt:role_target(name, false)
+            if id and not Client.send_raid_tools_message(api, "O1|" .. id .. "|" .. (clean or "auto")) then
+                ctx.message("Role saved here. The raid did not get the change.")
+            end
+        end
+        rt:apply_role(name, clean)
         return true
     end
     local AUTO_WORDS = {tank = "tank", healer = "healer", dps = "DPS"}
@@ -10697,6 +11985,10 @@ function RaidTools.install(api, ctx)
             night_label = item and ctx.night_label(item.night) or nil, shown_at = ctx.shown_at and ctx.shown_at(item), check = rt.check, now = t, pulls = pulls(), live_id = rt.live_pull and rt.live_pull.id,
             old_result = rt:check_is_old(), today = (Client.date_stamp(api)),
             counts = counts, offline = offline, offline_names = offline_names, self_name = me, bres_ready = bres, has_strategies = has_strategies(), render = render_markers}
+        local welcome = ctx.welcome and ctx.welcome() or nil
+        if view == "me" and welcome and welcome.show then
+            input.welcome = true
+        end
         local gear, gear_summary
         if view == "me" then
             gear, gear_summary = own_gear()
@@ -10730,7 +12022,7 @@ function RaidTools.install(api, ctx)
         local roster, today = nil, {}
         if view == "raid" then roster = RaidTools.roster_groups(members, role_sources(), not input.old_result and rt.check or nil, t, colored) end
         for _, p in ipairs(input.pulls or {}) do if p.date == input.today then today[#today + 1] = p end end
-        return {view = view, auto = auto, chips = chips, cards = cards, parts = parts, gear = gear, roster = roster, pulls = today,
+        return {view = view, auto = auto, chips = chips, cards = cards, parts = parts, gear = gear, roster = roster, pulls = today, welcome = welcome,
             counts_text = (in_raid or ctx.demo()) and RaidTools.overview_counts_text(counts) or ""}
     end
     rt.overview_data = overview_data
@@ -10781,7 +12073,8 @@ function RaidTools.install(api, ctx)
     function rt:attach_overview(parent)
         if not self.overview then
             self.overview = create_overview(api, parent, {open = self.open_tab, overview = overview_data, card_action = rt.card_action,
-                pick_view = function(key) rt:pick_view(key) end})
+                pick_view = function(key) rt:pick_view(key) end,
+                welcome_action = ctx.welcome_action})
         end
         return self.overview and self.overview.panel
     end
@@ -10790,8 +12083,23 @@ function RaidTools.install(api, ctx)
     end
     function rt:attach_groups(parent)
         if self.groups then return self.groups.panel end
-        self.groups = create_groups_panel(api, parent, {groups = group_data, open_calendar = ctx.open_calendar, prefs = prefs, totems = function() return rt:active_totems() end, menu = function() return rt.menu end}, actions)
+        self.groups = create_groups_panel(api, parent, {groups = group_data, open_calendar = ctx.open_calendar, prefs = prefs,
+            totems = function() return rt:active_totems() end, menu = function() return rt.menu end,
+            strip_right = ctx.strip_right}, actions)
         return self.groups and self.groups.panel
+    end
+    function rt:groups_tabs(available)
+        if not available or not ctx.enabled("groups") then return {}, nil end
+        local data = group_data()
+        if data.totems_only then
+            return {{key = "totems", label = "Totems"}}, "totems"
+        end
+        local active = (self.groups and self.groups.mode) or "now"
+        return {
+            {key = "now", label = "Now"},
+            {key = "planned", label = "Planned"},
+            {key = "totems", label = "Totems"},
+        }, active
     end
     function rt:render_groups()
         if not ctx.demo() then self.demo_groups = nil end
@@ -10871,6 +12179,7 @@ function RaidTools.install(api, ctx)
             pick_view = function(key) rt:pick_view(key) end,
             can_raid_view = function() return lead_view() == true end,
             empty_card = recap_empty, card_action = rt.card_action, today = function() return (Client.date_stamp(api)) end,
+            on_empty = ctx.on_recap_empty, on_strip_change = ctx.on_strip_change,
             live_secs = function(p) if rt.live_pull == p then return pull_secs() end end,
             layer2 = layer2, band = recap_band,
             log_note = function(p, reloaded)
@@ -10887,6 +12196,45 @@ function RaidTools.install(api, ctx)
                 if item and ctx.open_strategy_boss then ctx.open_strategy_boss(item, lead_view() == true) end
             end})
         return self.recap and self.recap.panel
+    end
+    function rt:recap_tabs(live)
+        if not ctx.enabled("recap") then return {}, nil end
+        local list = pulls()
+        if #list > 0 then
+            return {
+                {key = "pulls", label = "Pulls"},
+                {key = "bosses", label = "Bosses"},
+            }, (self.recap and self.recap.tab) or "pulls"
+        elseif live then
+            return {{key = "pulls", label = "Pulls"}}, "pulls"
+        end
+        return {}, nil
+    end
+    function rt:checks_tabs()
+        local pc = ctx.enabled("pull_check")
+        local gc = ctx.enabled("gear_check")
+        if not pc and not gc then return {}, nil end
+        local lead = lead_view()
+        local out, shown = {}, {}
+        if pc then
+            out[#out + 1] = {key = "pull", label = lead and "Pull check" or "My readiness"}
+            shown.pull = true
+        end
+        if lead and gc then
+            out[#out + 1] = {key = "gear", label = "Gear check"}
+            shown.gear = true
+        end
+        if gc then
+            out[#out + 1] = {key = "mine", label = "My gear"}
+            shown.mine = true
+        end
+        if lead then
+            out[#out + 1] = {key = "addons", label = "Addons"}
+            shown.addons = true
+        end
+        local active = self.pending_checks_tab or (self.checks and self.checks.tab) or (pc and "pull" or "mine")
+        if not shown[active] then active = pc and "pull" or "mine" end
+        return out, active
     end
     -- Demo pulls for the Recap tab and the Overview card (Layer 1 + matching Layer 2 fixtures).
     function rt:demo_pull_list()
@@ -11164,11 +12512,53 @@ function RaidTools.install(api, ctx)
         if ctx.set_all_locked then ctx.set_all_locked(value) else rt:set_locked(value) end
     end
     rt.lock_all = lock_all
+    function rt:side_mover(frame, label, key)
+        Client.method(frame, "SetMovable", true)
+        Client.method(frame, "RegisterForDrag", "LeftButton")
+        register_mover(api, frame, label, key, prefs, "CENTER", 0, 0, ctx.demo)
+        apply_saved_point(api, frame, prefs()[key], "CENTER", 0, 0)
+    end
+    function rt:loot_mover(frame, label, key)
+        local point, _, _, x, y = Client.method(frame, "GetPoint")
+        local mover = register_mover(api, frame, label, key, prefs, point, x, y, ctx.demo)
+        if mover then
+            mover.loot = true
+            mover.update_icon()
+            apply_saved_point(api, frame, prefs()[key], point, x, y)
+        end
+        return mover
+    end
+    function rt:scale_frames(scale)
+        if combat_locked(api) then return end
+        for _, m in ipairs(EDIT.movers) do Client.method(m.frame, "SetScale", scale) end
+        ns.UI.refresh_borders()
+    end
+    function rt:reset_frames()
+        if combat_locked(api) then ctx.message("Wait for combat to end.") return end
+        if not ctx.demo() then
+            for _, key in ipairs({"mail_panel", "trade_panel", "claim_frame", "standings_frame", "loot_master_frame", "chain_offer_frame", "check_popup_frame", "ready_check_frame",
+                "notice_frame", "pull_notice_frame", "lead_bar_frame", "timers_frame", "cooldowns_frame", "my_totems_frame"}) do
+                prefs()[key] = nil
+            end
+        end
+        for _, m in ipairs(EDIT.movers) do
+            if ctx.demo() then m.demo_moved = true else prefs()[m.key] = nil end
+            apply_saved_point(api, m.frame, nil, m.point, m.x, m.y)
+        end
+        ctx.message("Raid windows are back in their default positions.")
+    end
     function rt:is_editing() return EDIT.on == true end
+    function rt:selected_mover() return EDIT.selected end
+    function rt:nudge_selected(key) return nudge_mover(api, key) end
     function rt:set_edit_mode(on)
         if on and combat_locked(api) then ctx.message("Wait for combat to end.") return end
         EDIT.on = on
+        if not on then
+            select_mover(nil)
+            hide_align_guides()
+        end
         if on then
+            if ctx.prepare_loot then ctx.prepare_loot() end
             ensure_cooldowns()
             ensure_check_popup()
             ensure_notice()
@@ -11178,14 +12568,7 @@ function RaidTools.install(api, ctx)
             self.edit_grid = create_edit_grid(api, {
                 prefs = prefs,
                 done = function() lock_all(true) end,
-                reset = function()
-                    if combat_locked(api) then ctx.message("Wait for combat to end.") return end
-                    for _, m in ipairs(EDIT.movers) do
-                        if m.demo and m.demo() then m.demo_moved = true else m.prefs()[m.key] = nil end
-                        apply_saved_point(api, m.frame, nil, m.point, m.x, m.y)
-                    end
-                    ctx.message("All Raid Tools frames are back in their default positions.")
-                end,
+                reset = function() self:reset_frames() end,
             })
         end
         if self.edit_grid then self.edit_grid:show(on) end
@@ -11211,14 +12594,63 @@ function RaidTools.install(api, ctx)
         end
     end
 
+    function rt:exit_edit_mode()
+        if not EDIT.on and not (self.edit_grid and Client.method(self.edit_grid.frame, "IsShown")) then return end
+        self:set_edit_mode(false)
+        if self.timers then self.timers:set_locked(true) end
+        if self.cooldowns then self.cooldowns:set_locked(true) end
+        if self.my_totems then self.my_totems:set_locked(true) end
+        if self.bar then self.bar:set_locked(true) end
+    end
+
+    function rt:on_combat_start()
+        local can_stop = Client.before_lockdown(api)
+        for _, mover in ipairs(EDIT.movers) do
+            if mover.dragging or mover.plate_dragging then
+                if can_stop or mover.key ~= "lead_bar_frame" then
+                    mover.dragging, mover.plate_dragging = false, false
+                    if mover.frame and mover.frame.qmRoot then mover.frame.qmRoot.dragging = nil end
+                    stop_moving(api, mover)
+                    if mover.demo and mover.demo() then mover.demo_moved = true
+                    else save_point(mover.frame, mover.prefs(), mover.key) end
+                else
+                    defer_combat_drag(mover)
+                end
+            end
+        end
+        EDIT.combat = true
+        for _, mover in ipairs(EDIT.movers) do mover.update_icon() end
+    end
+
+    function rt:on_combat_end()
+        if not flush_pending_combat_moves(api) then return false end
+        for _, mover in ipairs(EDIT.movers) do mover.update_icon() end
+        return true
+    end
+
     function rt:restore_movers()
         if self.my_totems then self.my_totems:restore_size() end
         for _, mover in ipairs(EDIT.movers) do
             mover.demo_unlocked = nil
             mover.update_icon()
-            if mover.demo_moved then
-                apply_saved_point(api, mover.frame, mover.prefs()[mover.key], mover.point, mover.x, mover.y)
-                mover.demo_moved = nil
+            local active_drag = mover.dragging or mover.plate_dragging or mover.pending_stop
+            if mover.demo_moved or active_drag then
+                if mover.key == "lead_bar_frame" and combat_locked(api) then
+                    if mover.dragging or mover.plate_dragging then defer_combat_drag(mover) end
+                    mover.pending_restore = true
+                else
+                    if active_drag then
+                        mover.dragging = false
+                        mover.plate_dragging = false
+                        mover.pending_stop = nil
+                        if mover.frame and mover.frame.qmRoot then mover.frame.qmRoot.dragging = nil end
+                        stop_moving(api, mover)
+                    end
+                    apply_saved_point(api, mover.frame, mover.prefs()[mover.key], mover.point, mover.x, mover.y)
+                    mover.demo_moved = nil
+                    mover.pending_restore = nil
+                    mover.pending_save = nil
+                end
             end
         end
     end
@@ -11249,7 +12681,7 @@ function RaidTools.install(api, ctx)
 
     local CD_GROUP_INDEX = {}
     for gi, g in ipairs(RaidTools.CD_GROUPS) do CD_GROUP_INDEX[g.key] = gi end
-    local spell_icon_cache, class_color_cache = {}, {}
+    local spell_icon_cache = {}
     local function cached_spell_icon(id)
         if not id then return nil end
         local icon = spell_icon_cache[id]
@@ -11258,15 +12690,6 @@ function RaidTools.install(api, ctx)
             if icon ~= nil then spell_icon_cache[id] = icon end
         end
         return icon
-    end
-    local function cached_class_color(class)
-        if not class then return nil end
-        local color = class_color_cache[class]
-        if color == nil then
-            color = Client.class_color(api, class) or false
-            class_color_cache[class] = color
-        end
-        return color or nil
     end
 
     local READY_COUNT_TEXT = {}
@@ -11349,17 +12772,16 @@ function RaidTools.install(api, ctx)
                 if state == "ready" then cd_ready_counts[gi] = cd_ready_counts[gi] + 1 end
                 local own = row.player == me
                 if state == "ready" then row.target = nil end
-                local color = cached_class_color(row.class)
                 local caster = own and "You" or row.player
-                if color then caster = "|cff" .. color .. caster .. "|r" end
                 local has_target = a.friendly_target and row.target and (state == "active" or state == "cooldown")
-                local detail = has_target and (CODE.mut .. ">|r " .. row.target)
-                    or (CODE.mut .. (a.short or a.name) .. "|r")
+                local detail = has_target and (CODE.dim .. ">|r " .. row.target)
+                    or (CODE.dim .. (a.short or a.name) .. "|r")
                 local own_next = own and next_key == row.key
                 if own_next then text = (state == "ready" and "Next" or ("Next " .. text)) end
                 local v = row._view
                 if not v then v = {}; row._view = v end
                 v.icon = cached_spell_icon(a.id)
+                v.class = row.class
                 v.name = caster
                 v.detail = detail
                 v.has_target = has_target and true or false
@@ -11403,8 +12825,10 @@ function RaidTools.install(api, ctx)
         return vis == true
     end
 
-    function rt:render(tick_mode)
+    function rt:render(tick_mode, reply_only)
+        local dirty_pull, dirty_gear, dirty_addons = self._dirty_pull, self._dirty_gear, self._dirty_addons
         self.check_reply_pending = nil
+        self._dirty_pull, self._dirty_gear, self._dirty_addons = nil, nil, nil
         local t = now()
         local active = RaidTools.active(self.state)
         local demo = ctx.demo()
@@ -11481,10 +12905,16 @@ function RaidTools.install(api, ctx)
         end
         local checks_vis = self.checks and panel_visible(self.checks.panel) or false
         if checks_vis then
-            if not tick_mode or self._tick_dirty or not self._checks_vis
-                or (self.check and not self.check.sorted)
-                or (self.gear and t < self.gear.ends + 1)
-                or (self.addons and t < self.addons.ends + 1)
+            local tab = self.checks.tab
+            local tab_dirty = (tab == "pull" and dirty_pull)
+                or (tab == "gear" and dirty_gear)
+                or (tab == "addons" and dirty_addons)
+            local tab_active = (tab == "pull" and self.check and not self.check.sorted)
+                or (tab == "gear" and self.gear and t < self.gear.ends + 1)
+                or (tab == "addons" and self.addons and t < self.addons.ends + 1)
+            if (not tick_mode and (not reply_only or tab_dirty))
+                or self._tick_dirty or not self._checks_vis
+                or tab_dirty or tab_active
             then
                 self.checks:render()
             end
@@ -11529,6 +12959,8 @@ function RaidTools.install(api, ctx)
                         self.bar:render(self.state, t)
                         self._bar_idle = not bar_active
                         self._bar_last_combat = true
+                    else
+                        if self.bar.refresh_quiet then self.bar:refresh_quiet() end
                     end
                 end
             else
@@ -11563,6 +12995,8 @@ function RaidTools.install(api, ctx)
                         if was_shown then Client.method(self.bar.frame, "Hide") end
                         if self.bar.menu then self.bar.menu:hide() end
                     end
+                elseif vis and Client.method(self.bar.frame, "IsShown") then
+                    if self.bar.refresh_quiet then self.bar:refresh_quiet() end
                 end
             end
         end
@@ -11599,9 +13033,10 @@ function RaidTools.install(api, ctx)
         local strategy, err = Strategy.parse_box(box_text, {boss = boss, night = item.night})
         if not strategy then return false, err end
         local text = Strategy.to_edit_text(strategy)
-        local bodies
+        local bodies, plain
         if not demo then
-            bodies, err = Strategy.encode_edit(item.night, item.boss_key, item.id, edit_id(), text)
+            plain = Strategy.to_edit_text(strategy, true)
+            bodies, err = Strategy.encode_edit(item.night, item.boss_key, item.id, edit_id(), plain, strategy.pull_check)
             if not bodies then
                 return false, err == "too_long" and "The text is too long to send to the raid. Shorten it." or "The edit cannot be sent."
             end
@@ -11614,7 +13049,7 @@ function RaidTools.install(api, ctx)
         local t = now()
         rt.edit_out = {bodies = bodies, index = 1, next_at = t, fails = 0, boss = item.boss, started = t}
         if ctx.record_strategy_edit then
-            ctx.record_strategy_edit({night = item.night, boss_key = item.boss_key, strategy_id = item.id, text = text})
+            ctx.record_strategy_edit({night = item.night, boss_key = item.boss_key, strategy_id = item.id, text = plain})
         end
         ctx.message("Strategy saved. It is not confirmed. The raid gets it now, and the bot makes a draft for #raid-strategies.")
         return true, edited
@@ -11623,7 +13058,7 @@ function RaidTools.install(api, ctx)
     -- Shaman totem plans (Totems.lua). The Groups page reads and edits them through rt.totems. They follow the
     -- Raid groups module. Only the RAID channel of the Raid Tools prefix carries them.
     rt.totems = Totems.new({
-        roster = read_roster,
+        roster = read_roster, prefs = prefs,
         send = function(body) return Client.send_raid_tools_message(api, body) end,
         locked = function() return Client.chat_lockdown(api) end,
         now = now,
@@ -11632,7 +13067,7 @@ function RaidTools.install(api, ctx)
 
     -- The demo has its own controller over the demo raid, so a solo player can try every Totems control. A share only loops back
     -- here and no game call is made. Blair Oak, an assistant, has shared the sample plan: it arrives by the real message path.
-    -- /qm demo is the lead. /qm demo raider is the shaman Pine Marsh, who sees only the own totems. rt:reset_demo drops it all.
+    -- /qm demo is the lead. /qm demo raider is the shaman Pine Marsh, who can read the shared plan. rt:reset_demo drops it all.
     local function new_demo_totems(kind)
         local plan = {
             ["Pine Marsh"] = {earth = "strengthofearth", water = "manaspring", air = "windfury"},
@@ -11678,7 +13113,7 @@ function RaidTools.install(api, ctx)
         if not got then return false end
         local own = {}
         for _, row in ipairs(got.mine) do own[#own + 1] = row.element_name .. ": " .. row.name end
-        if #own > 0 then ctx.message(got.from .. " shared the totem plan. Your totems: " .. table.concat(own, ", ") .. ".") end
+        if got.mine_changed and #own > 0 then ctx.message(got.from .. " shared the totem plan. Your totems: " .. table.concat(own, ", ") .. ".") end
         if got.kept_draft then ctx.message(got.from .. " shared a totem plan. Your own plan stays. Use Load shared to take theirs.") end
         return true
     end
@@ -11720,6 +13155,7 @@ function RaidTools.install(api, ctx)
         local boss = confirmed and Strategy.item_plain(confirmed).boss or edit.boss_key
         local strategy = Strategy.parse_edit(edit.text, {boss = boss, night = edit.night})
         if not strategy then return end
+        if edit.ids then edit.text = Strategy.apply_check_links(strategy, edit.ids) or edit.text end
         local base = Strategy.confirmed_base(edit.night, edit.boss_key, edit.base_id)
         local item = Strategy.make_edit_item(strategy, base, edit.night, edit.boss_key, edit.base_id, short)
         ctx.apply_strategy_edit(item, {night = edit.night, boss_key = edit.boss_key, base_id = edit.base_id, text = edit.text, editor = short})
@@ -11731,8 +13167,16 @@ function RaidTools.install(api, ctx)
         if type(body) == "string" and body:match("^C[12]|") then return self:on_check_message(body, channel, sender) end
         if type(body) == "string" and body:sub(1, 3) == "G1|" then return self:on_gear_message(body, channel, sender) end
         if type(body) == "string" and body:sub(1, 3) == "V1|" then return self:on_addon_message(body, channel, sender) end
-        if type(body) == "string" and body:sub(1, 3) == "E1|" then return self:on_strategy_edit(body, channel, sender) end
-        if type(body) == "string" and body:sub(1, 3) == "A1|" then
+        if type(body) == "string" and body:match("^[EI]1|") then return self:on_strategy_edit(body, channel, sender) end
+        if type(body) == "string" and body:sub(1, 3) == "O1|" then
+            if channel ~= "RAID" or not ctx.enabled("groups") or not lead_sender(sender) then return end
+            local id, role = body:match("^O1|([^|]+)|([a-z]+)$")
+            if role ~= "auto" and role ~= "tank" and role ~= "healer" and role ~= "dps" then return end
+            local name = self:role_target(id, true)
+            if name then self:apply_role(name, RaidTools.normalize_role(role)) end
+            return
+        end
+        if type(body) == "string" and (body == "A0" or body:sub(1, 3) == "A1|") then
             if on_totem_message(body, channel, sender) then self._tick_dirty = true end
             return
         end
@@ -11839,6 +13283,8 @@ function RaidTools.install(api, ctx)
                 row.kit = kit
                 row.addon = RaidTools.addon_state(Client.ADDON_VERSION, nil, nil, kit.version)
                 self.check_reply_pending = true
+                self.check_reply_seq = (self.check_reply_seq or 0) + 1
+                self._dirty_pull = true
             end
             return
         end
@@ -11848,6 +13294,8 @@ function RaidTools.install(api, ctx)
         row.unscored, row.old = nil, nil
         for k, v in pairs(judged) do row[k] = v end
         self.check_reply_pending = true
+        self.check_reply_seq = (self.check_reply_seq or 0) + 1
+        self._dirty_pull = true
     end
 
     -- The addon check works even when every Raid Tools module is off, so a lead can see that.
@@ -11878,6 +13326,8 @@ function RaidTools.install(api, ctx)
         for _, name in ipairs(answer.off) do labels[#labels + 1] = ctx.module_label(name) end
         row.off_text = table.concat(labels, ", ")
         self.check_reply_pending = true
+        self.check_reply_seq = (self.check_reply_seq or 0) + 1
+        self._dirty_addons = true
     end
 
     function rt:on_gear_message(body, channel, sender)
@@ -11908,6 +13358,8 @@ function RaidTools.install(api, ctx)
         table.sort(row.raw, gear_slot_less)
         row.answered = row.parts[1] and row.parts[2] or false
         self.check_reply_pending = true
+        self.check_reply_seq = (self.check_reply_seq or 0) + 1
+        self._dirty_gear = true
     end
 
     -- A member's own timer, only on this PC.
@@ -12059,22 +13511,22 @@ function RaidTools.install(api, ctx)
         self._tick_dirty = true
         local entering_combat = event == "PLAYER_REGEN_DISABLED"
         if entering_combat then
-            EDIT.combat = true
+            self:on_combat_start()
             if self.bar and self.bar.menu then self.bar.menu:hide() end
             if EDIT.on then
                 lock_all(true)
                 ctx.message("Edit mode closed for combat.")
             end
         elseif event == "PLAYER_REGEN_ENABLED" then
-            EDIT.combat = false
-        end
-        if entering_combat or event == "PLAYER_REGEN_ENABLED" then
-            for _, mover in ipairs(EDIT.movers) do mover.update_icon() end
+            self:on_combat_end()
         end
         if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_REGEN_ENABLED" then rt.clear_roster_cache() end
         if event == "SPELLS_CHANGED" or event == "PLAYER_LOGIN" then
             refresh_own_known()
-            if event == "PLAYER_LOGIN" then self:queue_recap_reopen() end
+            if event == "PLAYER_LOGIN" then
+                if ctx.enabled("groups") then self.totems.refresh() end
+                self:queue_recap_reopen()
+            end
         elseif event == "PLAYER_REGEN_ENABLED" or event == "GROUP_ROSTER_UPDATE" then
             if event == "PLAYER_REGEN_ENABLED" and self.bar and self.bar.ensure_markers then self.bar:ensure_markers() end
             if self.layout and self.layout_run then self.layout_run() end
@@ -12148,8 +13600,9 @@ function RaidTools.install(api, ctx)
             if ctx.enabled("recap") and self.live_pull then
                 local secs = now() - (self.live_start or now())
                 local ready, ready_items = survival_ready()
+                self.personal_death = {name = Client.player_name(api), start = self.live_pull.started_at, ready = ready, items = ready_items}
                 add_death(info().self_name or "You", ctx.player_class(), secs, ready, ready_items)
-                if info().in_raid then queue_send(RaidTools.encode_death(self.live_pull.key, secs, ready, ready_items)) end
+                if info().in_raid then queue_send(RaidTools.encode_death(self.live_pull.key, secs)) end
             end
         elseif event == "ENCOUNTER_START" then
             if ctx.enabled("recap") then
@@ -12447,6 +13900,7 @@ function RaidTools.install(api, ctx)
             end
         end
         local acc, next_tick = 0, 0.1
+        local reply_cd, last_reply_seq = 0, 0
         Client.bind_raid_events(api, events, function(_, event, ...)
             if event == "CHAT_MSG_ADDON" then
                 if (...) ~= RaidTools.PREFIX then return end
@@ -12465,12 +13919,31 @@ function RaidTools.install(api, ctx)
             end
             local ok, err = Client.xcall(rt.on_event, rt, event, ...)
             if not ok and ctx.error then ctx.error("raid_tools_event", err, event) end
+        end, function(ev)
+            if ev == "PLAYER_REGEN_DISABLED" then
+                rt:on_combat_start()
+                if rt.bar and rt.bar.menu then rt.bar.menu:hide() end
+                rt:exit_edit_mode()
+            elseif ev == "PLAYER_REGEN_ENABLED" then
+                rt:on_combat_end()
+            end
         end)
         Client.method(events, "SetScript", "OnUpdate", function(_, elapsed)
-            -- A due tick draws pending replies. Between ticks draw them once per frame.
-            acc = acc + (elapsed or 0)
+            -- Leading-edge draw for check replies, then debounce bursts to 10 Hz or flush on the first quiet frame.
+            local dt = elapsed or 0
+            acc = acc + dt
+            if reply_cd > 0 then reply_cd = reply_cd - dt end
             if acc < next_tick then
-                if rt.check_reply_pending then rt:render() end
+                if rt.check_reply_pending then
+                    local seq = rt.check_reply_seq or 0
+                    if reply_cd <= 0 or seq == last_reply_seq then
+                        reply_cd = 0.1
+                        last_reply_seq = seq
+                        rt:render(false, true)
+                    else
+                        last_reply_seq = seq
+                    end
+                end
                 return
             end
             if acc < 0.5 and not rt.check_reply_pending then
@@ -12487,6 +13960,10 @@ function RaidTools.install(api, ctx)
             end
             acc = 0
             next_tick = 0.1
+            if rt.check_reply_pending then
+                reply_cd = 0.1
+                last_reply_seq = rt.check_reply_seq or 0
+            end
             local ok, err = Client.xcall(rt.on_tick, rt)
             if not ok and ctx.error then ctx.error("raid_tools_tick", err) end
         end)

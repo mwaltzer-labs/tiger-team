@@ -11,7 +11,7 @@ bot_schema=$(sed -n 's/^export const ADDON_STATE_SCHEMA = \([0-9][0-9]*\);$/\1/p
 copy="$stage/schema-copy"
 mkdir -p "$copy/addon/test" "$copy/apps/bot/src/domain"
 cp -R addon/TigerQuartermaster "$copy/addon/"
-cp addon/package.sh addon/README.md addon/API-EVIDENCE.md "$copy/addon/"
+cp addon/package.sh addon/README.md "$copy/addon/"
 cp addon/test/manifest.test.lua "$copy/addon/test/"
 cp apps/bot/src/domain/addon-sync.ts "$copy/apps/bot/src/domain/"
 for schema in "$bot_schema" "$((bot_schema + 1))"; do
@@ -42,10 +42,10 @@ unzip -q "$stage/first/$name" -d "$stage/unpacked"
 folder="$stage/unpacked/TigerQuartermaster"
 cmp addon/TigerQuartermaster/TigerQuartermaster.toc "$folder/TigerQuartermaster.toc"
 lua addon/test/manifest.test.lua "$folder"
-for file in CraftsData.lua StrategyData.lua CalendarData.lua RecapData.lua LedgerData.lua Totems.lua; do
+for file in CraftsData.lua StrategyData.lua CalendarData.lua RecapData.lua LedgerData.lua Totems.lua Courier.lua GuildOps.lua MemberPages.lua RaidPages.lua OrderChecks.lua HubPages.lua; do
     cmp "addon/TigerQuartermaster/$file" "$folder/$file"
 done
-for file in CraftsData.lua StrategyData.lua CalendarData.lua; do
+for file in CraftsData.lua StrategyData.lua CalendarData.lua MarketData.lua CoachData.lua NewsData.lua BountyData.lua GuildBankData.lua LockoutData.lua; do
     if grep -Ev '^[[:space:]]*(--.*)?$' "$folder/$file"; then
         printf '%s must contain comments only.\n' "$file" >&2
         exit 1
@@ -54,7 +54,7 @@ done
 for lib in LibStub/LibStub CallbackHandler-1.0/CallbackHandler-1.0 LibDataBroker-1.1/LibDataBroker-1.1 LibDBIcon-1.0/LibDBIcon-1.0; do
     cmp "addon/TigerQuartermaster/Libs/$lib.lua" "$folder/Libs/$lib.lua"
 done
-[ "$(unzip -Z -1 "$stage/first/$name" | wc -l | tr -d ' ')" = 87 ]
+[ "$(unzip -Z -1 "$stage/first/$name" | wc -l | tr -d ' ')" = 104 ]
 if grep -RFn '@INTERFACE@' "$folder"; then
     printf '%s\n' 'A template token reached the installable package.' >&2
     exit 1
@@ -65,7 +65,7 @@ if grep -En 'AcceptTrade|InitiateTrade|PickupContainerItem|io\.|os\.|loadstring'
 fi
 # The Legendary offer and pass replies use only a targeted game whisper.
 if grep -En 'SendChatMessage' "$folder/ClientAdapter.lua" | grep -v 'local send = (api.C_ChatInfo and api.C_ChatInfo.SendChatMessage) or api.SendChatMessage$'; then
-    printf '%s\n' 'Game chat must use the Legendary whisper function.' >&2
+    printf '%s\n' 'Game chat must use a guarded adapter function.' >&2
     exit 1
 fi
 # Guard client APIs in the package and in a negative-control copy.
@@ -86,14 +86,14 @@ if guard_client_apis "$guard_copy" > /dev/null 2>&1; then
     printf '%s\n' 'The reload guard did not reject another file.' >&2
     exit 1
 fi
-# ReloadUI: one wrapper (Client.reload_ui) that the Work Orders and Calendar reload paths and the Recap button Reload for full log call, nothing else.
+# Only the shared send action and the Recap button can call the reload wrapper.
 reload_sites() {
     for lua_file in "$1"/*.lua; do
         printf '%s:%s\n' "$(basename "$lua_file")" "$(grep -c 'Client\.reload_ui(' "$lua_file")"
     done | grep -v ':0$' | tr '\n' ' '
 }
 export LC_ALL=C
-expected_sites='Calendar.lua:1 ClientAdapter.lua:1 Main.lua:2 RaidTools.lua:1 '
+expected_sites='Calendar.lua:1 ClientAdapter.lua:1 RaidTools.lua:1 '
 [ "$(grep -c 'ReloadUI' "$folder/ClientAdapter.lua")" = 2 ]
 [ "$(reload_sites "$folder")" = "$expected_sites" ]
 printf '%s\n' 'Client.reload_ui(api)' >> "$guard_copy/Rule.lua"

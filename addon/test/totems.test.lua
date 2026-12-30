@@ -335,17 +335,61 @@ test("a recipient sees the shared plan and the own totems, and cannot change it"
     local view = zed.t:state()
     equal(view.shared_by, "Lead")
     equal(view.can_edit, false)
-    equal(#view.groups, 1)
-    equal(#view.groups[1].shamans, 1)
-    equal(view.groups[1].shamans[1].mine, true)
+    equal(#view.groups, 2)
+    equal(#view.groups[2].shamans, 2)
+    equal(view.groups[2].shamans[2].mine, true)
     equal((zed.t:set(id("Zed"), "earth", "tremor")), false)
-    local picks = view.groups[1].shamans[1].picks
+    local picks = view.groups[2].shamans[2].picks
     equal(picks.earth, "stoneskin"); equal(picks.air, "windfury")
     equal(picks.fire, nil); equal(picks.water, nil)
     local cat = make("Cat", raid())
     for _, body in ipairs(bodies) do cat.t:on_message(body, "RAID", "Lead") end
     equal(#cat.t:mine(), 0, "a mage has no totems")
-    equal(#cat.t:state().groups, 0, "a mage sees no assignments")
+    equal(#cat.t:state().groups, 2, "a mage can read assignments")
+end)
+
+test("a leader transfer keeps the assistant's share, draft and pending reply", function()
+    local members, db = raid(), {}
+    local c = make("Assist", members)
+    c.deps.prefs = function() return db end
+    assert(c.t:set(id("Zed"), "earth", "stoneskin") and c.t:share())
+    c.flush()
+    assert(c.t:set(id("Zed"), "earth", "tremor"))
+    c.t:on_message("A0", "RAID", "Zed")
+    members[1].rank, members[6].rank = 0, 2
+    c.t.refresh()
+    equal(c.t:state().shared_by, "Assist")
+    assert(c.t:state().dirty and c.t:state().sending)
+    local reply = assert(Totems.decode(c.flush()[1]))
+    equal(reply.rows[id("Zed")].earth, "stoneskin")
+    local restored = Totems.new(c.deps)
+    equal(restored:state().shared_by, "Assist")
+    equal(restored.draft[id("Zed")].earth, "tremor")
+    members[1].rank, members[6].rank = 2, 0
+    equal(Totems.new(c.deps):state().shared_by, nil, "another leader on disk")
+end)
+
+test("a reload restores the draft separately and a late shaman gets only the published plan", function()
+    local lead, shaman = make("Lead", raid()), make("Zed", raid())
+    local db, other = {}, {}
+    lead.deps.prefs = function() return db end
+    shaman.deps.prefs = function() return other end
+    assert(lead.t:set(id("Zed"), "earth", "stoneskin") and lead.t:share())
+    lead.flush()
+    assert(lead.t:set(id("Zed"), "earth", "tremor"))
+    lead.t = Totems.new(lead.deps)
+    assert(lead.t:state().dirty)
+    equal(lead.t.draft[id("Zed")].earth, "tremor")
+    shaman.t.refresh()
+    equal(shaman.flush()[1], "A0")
+    lead.t:on_message("A0", "RAID", "Zed-Forever")
+    for _, body in ipairs(lead.flush()) do shaman.t:on_message(body, "RAID", "Lead") end
+    equal(shaman.t:mine()[1].key, "stoneskin")
+    shaman.t = Totems.new(shaman.deps)
+    equal(shaman.t:mine()[1].key, "stoneskin")
+    shaman.clock = shaman.clock + 43200
+    equal(#Totems.new(shaman.deps):mine(), 0)
+    equal(other.totem_plan, nil)
 end)
 
 test("only a lead or an assistant in the roster, on the RAID channel, can share a plan", function()
@@ -410,9 +454,9 @@ test("a plan never survives a new group: leaving the raid, a leaving shaman, a m
     -- The group of the shaman changes: the rows follow the live roster.
     zed.members[3].subgroup = 5
     local view = zed.t:state()
-    equal(view.groups[1].subgroup, 5)
-    equal(view.groups[1].shamans[1].name, "Zed")
-    equal(view.groups[1].shamans[1].picks.earth, "stoneskin")
+    equal(view.groups[3].subgroup, 5)
+    equal(view.groups[3].shamans[1].name, "Zed")
+    equal(view.groups[3].shamans[1].picks.earth, "stoneskin")
     -- Ann leaves: her row goes, also when she comes back.
     local function rows_by_name(c)
         local rows = {}

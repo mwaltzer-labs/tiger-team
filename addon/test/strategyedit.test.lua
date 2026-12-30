@@ -53,6 +53,28 @@ test("good text gives the strategy, and the edit text reads back the same", func
     equal(S.to_edit_text(again), GOOD)
 end)
 
+test("item and spell links keep check IDs through edit text and drop formatting in the reader", function()
+    local S = fresh()
+    local edit = assert(S.parse_box("## Pull\n- Use |Hspell:42:0|h[Shield]|h\nCONSUMABLE: |cffaabbcc|Hitem:123:0:0|h[Flask]|h|r\nBUFF: |Hspell:42|h[Shield]|h", ID))
+    equal(edit.phases[1].lines[1], "Use Shield")
+    local recovered = assert(S.parse_edit(S.to_edit_text(edit), ID))
+    local item = S.make_edit_item(recovered, nil, ID.night, "boss", 1, "Lead")
+    equal(item.pull_check.consumables[1], "Flask")
+    equal(item.pull_check.consumable_ids[1].item_id, 123)
+    equal(item.pull_check.links["BUFF:Shield"], "spell:42")
+    assert(not S.to_edit_text(edit, true):find("item:", 1, true))
+    assert(not S.parse_box("## Pull\n- |Hother:1|h[Bad]|h", ID))
+end)
+
+test("named colors on item and spell links leave only the name and check ID", function()
+    local S = fresh()
+    local edit = assert(S.parse_box("## Pull\n- Go\nCONSUMABLE: |cnIQ4:|Hitem:123:0|h[Flask]|h|r\nBUFF: |cnHEAL:|Hspell:42|h[Shield]|h|r", ID))
+    equal(edit.pull_check.links["CONSUMABLE:Flask"], "item:123")
+    equal(edit.pull_check.links["BUFF:Shield"], "spell:42")
+    assert(not S.parse_box("## Pull\n- |cnBAD|x:|Hitem:123|h[Flask]|h|r", ID))
+    assert(not S.parse_box("## Pull\n- |cnIQ4:|Hitem:123|h[Flask]|h|r|x", ID))
+end)
+
 test("each line error says the line and what to do", function()
     refused("- a line first\n## Phase", "Line 1: put a ## phase name above the first - line.")
     refused("## P\n- a\nSUMMARY: a\nSUMMARY: b", "Line 4: use SUMMARY: only once.")
@@ -165,9 +187,9 @@ test("a pipe typed in the edit box arrives as || and is a single | in the text",
     assert(err:find("write CD:", 1, true), err)
 end)
 
-test("a color, picture or link code never passes", function()
+test("a color, picture or malformed link code never passes", function()
     local S = fresh()
-    for _, bad in ipairs({"|cffff0000red|r", "|TInterface\\Icons\\x:16|t", "|Hitem:1:0|h[x]|h", "a|b", "a|||b", "|", "x |n y"}) do
+    for _, bad in ipairs({"|cffff0000red|r", "|TInterface\\Icons\\x:16|t", "|Hitem:bad:0|h[x]|h", "a|b", "a|||b", "|", "x |n y"}) do
         local plain, err = S.unescape_box("## P\n- " .. bad)
         equal(plain, nil, bad)
         assert(err:find("single | sign", 1, true), err)
@@ -307,7 +329,7 @@ local function make_client(name, opts)
     S.load(data(opts.local_id, opts.pull_check))
     local ns = {Strategy = S}
     local RaidTools = assert(loadfile("addon/TigerQuartermaster/RaidTools.lua"))("TigerQuartermaster", ns)
-    local c = {sent = {}, msgs = {}, events = {}, applied = {}, clock = 100, opts = opts, S = S, enabled = {}}
+    local c = {sent = {}, msgs = {}, events = {}, applied = {}, clock = 100, opts = opts, S = S, enabled = {}, tools = RaidTools}
     c.api = {
         GetTime = function() return c.clock end,
         UnitName = function() return name end,
@@ -333,7 +355,7 @@ local function make_client(name, opts)
         prefs = function() return {} end,
         enabled = function(n) return c.enabled[n] ~= false end,
         demo = function() return opts.demo == true end,
-        nights = function() return {} end, bosses = function() return {} end, find = function() return nil end,
+        nights = function() return {} end, bosses = function() return {} end, find = S.find,
         night_label = function() return "" end, current_pick = function() return nil end, show_boss = function() end,
         message = function(text) c.msgs[#c.msgs + 1] = text end,
         error = function(where, err) error(where .. ": " .. tostring(err), 0) end,
@@ -358,6 +380,83 @@ local function drain(c)
 end
 
 local function box_of(c) return c.S.box_text(GOOD) end
+
+test("optional check IDs stay within one edit and expire without blocking E1", function()
+    local S = fresh()
+    local first = "I1|123456|wednesday|5|boss|C1:item:123"
+    local text = "## Pull\n- Go\nCONSUMABLE: Flask"
+    local body = S.encode_edit("wednesday", "boss", 5, 123456, text)[1]
+    local function receive(message, sender, now)
+        local asm = S.new_assembler()
+        S.add_edit_part(asm, sender, message, 0)
+        local status, edit = S.add_edit_part(asm, "Lead", body, now or 1)
+        equal(status, "done")
+        equal(edit.text, text)
+        return edit.ids
+    end
+    equal(receive(first, "Lead").C1, "item:123")
+    equal(receive(first, "Assist"), nil)
+    equal(receive(first, "Lead", 31), nil)
+    for _, change in ipairs({{"123456", "123457"}, {"wednesday", "sunday"}, {"boss", "other"}, {"|5|", "|6|"},
+        {"item:123", "item:0"}, {"C1", "C21"}, {"item", "other"}}) do
+        equal(receive(first:gsub(change[1], change[2]), "Lead"), nil)
+    end
+end)
+
+test("all forty linked checks fit the message limit and survive reload", function()
+    local lead, bee = make_client("Lead"), make_client("Bee")
+    local lines = {"## Pull", "- Go"}
+    for i = 1, 20 do
+        lines[#lines + 1] = "BUFF: Buff " .. i .. " [spell:2147483647]"
+        lines[#lines + 1] = "CONSUMABLE: Flask " .. i .. " [item:" .. (1000000000 + i) .. "]"
+    end
+    assert(lead.rt:save_strategy_edit(lead.S.find("wednesday", "kael'thas"), table.concat(lines, "\n")))
+    drain(lead)
+    for _, sent in ipairs(lead.sent) do
+        assert(#sent.body + #"TigerQMT" + 1 <= 255)
+        bee.rt:on_message(sent.body, "RAID", "Lead")
+    end
+    local check = assert(bee.S.rebuild_edit(bee.kept)).pull_check
+    for i = 1, 20 do
+        equal(check.links["BUFF:Buff " .. i], "spell:2147483647")
+        equal(check.links["CONSUMABLE:Flask " .. i], "item:" .. (1000000000 + i))
+    end
+end)
+
+test("plain E1 readers get check names and current clients keep optional IDs", function()
+    local lead, old, current = make_client("Lead"), make_client("Bee"), make_client("Bee")
+    local plain = "## Pull\n- Go\nBUFF: Shield\nCONSUMABLE: Greater Fire Protection Potion"
+    local linked = "## Pull\n- Go\nBUFF: Shield [spell:42]\nCONSUMABLE: Greater Fire Protection Potion [item:123]"
+    assert(lead.rt:save_strategy_edit(lead.S.find("wednesday", "kael'thas"), linked))
+    drain(lead)
+    local asm, text = old.S.new_assembler()
+    for _, sent in ipairs(lead.sent) do
+        assert(#sent.body + #"TigerQMT" + 1 <= 255)
+        if sent.body:sub(1, 3) == "E1|" then
+            local status, edit = old.S.add_edit_part(asm, "Lead", sent.body, 0)
+            if status == "done" then text = edit.text end
+            old.rt:on_message(sent.body, "RAID", "Lead")
+        end
+        current.rt:on_message(sent.body, "RAID", "Lead")
+    end
+    equal(text, plain, "legacy check lines")
+    equal(lead.events[1].text, plain)
+    equal(old.applied[1].pull_check.consumables[1], "Greater Fire Protection Potion")
+    local check = current.applied[1].pull_check
+    equal(check.links["BUFF:Shield"], "spell:42")
+    equal(check.consumable_ids[1].item_id, 123)
+    equal(current.kept.text, linked)
+    local plain_id = old.tools.rules_for(old.applied[1]).id
+    equal(plain_id, 3254328123, "plain E1 ID from c598f630")
+    local rules = lead.tools.rules_for(lead.applied[1])
+    equal(rules.id, plain_id, "lead with links")
+    equal(current.tools.rules_for(current.applied[1]).id, plain_id, "reader with links")
+    old.api.GetInventoryItemDurability = function() return 90, 100 end
+    old.rt:on_check_message(lead.tools.encode_query("1234", rules), "RAID", "Lead")
+    local answer = assert(lead.tools.decode_answer(old.sent[1].body))
+    equal(answer.dur, 90)
+    equal(lead.tools.judge(rules, answer).unscored, nil, "plain reader returns a verdict")
+end)
 
 test("controller: a lead's Save shows the edit, sends paced parts, and writes one outbox event", function()
     local lead = make_client("Lead")
@@ -790,6 +889,15 @@ end)
 local FLASK_CHECK = {buffs = {}, consumables = {"Flask"}, consumable_ids = {{name = "Flask", item_id = 11, aura_spell_id = 21}}, resistances = {}}
 local NO_FLASK = "## P\n- x"
 local WITH_FLASK = "## P\n- x\nCONSUMABLE: Flask"
+
+test("linked consumables keep the plain pull check ID of the confirmed item", function()
+    local c = make_client("Lead", {pull_check = FLASK_CHECK})
+    local plain = c.tools.rules_for(edit_with(c.S, "CONSUMABLE: Flask"))
+    equal(plain.id, 3784234916, "plain E1 ID with confirmed IDs from c598f630")
+    local linked = c.tools.rules_for(edit_with(c.S, "CONSUMABLE: Flask [item:123]"))
+    equal(linked.consumable_ids[1].item_id, 123)
+    equal(linked.id, plain.id)
+end)
 
 test("controller: removing then restoring a verified consumable in raid edits keeps the confirmed IDs", function()
     local lead = make_client("Lead", {pull_check = FLASK_CHECK})

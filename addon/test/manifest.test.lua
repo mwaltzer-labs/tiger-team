@@ -26,8 +26,23 @@ assert(headers.AllowLoadGameType == "camelot", "unsupported game flavor")
 assert(headers.IconTexture == "Interface\\AddOns\\TigerQuartermaster\\Media\\crest", "incorrect icon texture")
 local crest = assert(io.open(root .. "/Media/crest.tga", "rb"), "missing crest texture")
 crest:close()
+for _, spec in ipairs({
+    {"bar", 256, 32},
+    {"grain", 128, 128},
+    {"glow", 64, 64},
+    {"crest256", 128, 128},
+}) do
+    local tfile = assert(io.open(root .. "/Media/" .. spec[1] .. ".tga", "rb"), "missing texture: " .. spec[1])
+    local tdata = tfile:read("*a")
+    tfile:close()
+    local w, h = spec[2], spec[3]
+    local header = string.char(0, 0, 2) .. string.rep(string.char(0), 9)
+        .. string.char(w % 256, math.floor(w / 256), h % 256, math.floor(h / 256), 32, 40)
+    assert(#tdata == 18 + w * h * 4 and tdata:sub(1, 18) == header,
+        string.format("expected a %d x %d 32-bit RGBA TGA: %s", w, h, spec[1]))
+end
 local icons = {}
-for _, name in ipairs({"gear", "lock", "unlock", "loot", "standings", "history", "records", "overview", "strategy", "checks", "groups", "recap", "professions", "workorders", "events", "guide", "settings", "timer", "pullcheck", "clear", "move", "resize"}) do
+for _, name in ipairs({"gear", "lock", "unlock", "loot", "standings", "history", "passport", "records", "overview", "strategy", "checks", "groups", "recap", "professions", "workorders", "events", "directory", "guide", "settings", "timer", "pullcheck", "clear", "move", "resize"}) do
     local file = assert(io.open(root .. "/Media/" .. name .. ".tga", "rb"), "missing icon: " .. name)
     local data = file:read("*a")
     file:close()
@@ -47,7 +62,7 @@ assert(Rule.is_update_version(headers.Version), "incorrect package version")
 assert(headers.SavedVariables == "TigerQuartermasterDB", "incorrect saved-variable declaration")
 assert(headers.Title == "Tiger Team", "incorrect addon title")
 assert(
-    table.concat(files, ",") == "Libs\\LibStub\\LibStub.lua,Libs\\CallbackHandler-1.0\\CallbackHandler-1.0.lua,Libs\\LibDataBroker-1.1\\LibDataBroker-1.1.lua,Libs\\LibDBIcon-1.0\\LibDBIcon-1.0.lua,Rule.lua,Crafts.lua,Talents.lua,Gear.lua,WorkOrders.lua,Calendar.lua,Ledger.lua,Strategy.lua,Totems.lua,Store.lua,SyncBus.lua,Demo.lua,ClientAdapter.lua,GuideData.lua,UI.lua,RaidTools.lua,Data.lua,CraftsData.lua,StrategyData.lua,CalendarData.lua,RecapData.lua,LedgerData.lua,Main.lua",
+    table.concat(files, ",") == "Libs\\LibStub\\LibStub.lua,Libs\\CallbackHandler-1.0\\CallbackHandler-1.0.lua,Libs\\LibDataBroker-1.1\\LibDataBroker-1.1.lua,Libs\\LibDBIcon-1.0\\LibDBIcon-1.0.lua,Rule.lua,Crafts.lua,Talents.lua,Gear.lua,WorkOrders.lua,Calendar.lua,Ledger.lua,Strategy.lua,Totems.lua,Store.lua,SyncBus.lua,Demo.lua,ClientAdapter.lua,GuideData.lua,UI.lua,RaidTools.lua,Courier.lua,GuildOps.lua,MemberPages.lua,RaidPages.lua,OrderChecks.lua,HubPages.lua,Data.lua,CraftsData.lua,StrategyData.lua,CalendarData.lua,RecapData.lua,LedgerData.lua,MarketData.lua,CoachData.lua,NewsData.lua,BountyData.lua,GuildBankData.lua,LockoutData.lua,Main.lua",
     "incorrect load order"
 )
 local store_file = assert(io.open(root .. "/Store.lua", "r"))

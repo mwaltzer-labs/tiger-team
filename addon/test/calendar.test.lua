@@ -323,7 +323,7 @@ local function client(blocked, reloads)
     }, calls
 end
 
-test("the reload runs when it is safe, waits in combat, and runs when combat ends", function()
+test("a reload needs a click after combat ends", function()
     local Calendar = fresh()
     local db = linked_db()
     assert(Calendar.queue(db, {op = "withdraw", event_id = EVENT}))
@@ -336,7 +336,9 @@ test("the reload runs when it is safe, waits in combat, and runs when combat end
     equal(Calendar.combat_ended(state, db, Client, {}), "waiting", "still in combat")
     equal(calls.reloads, 0)
     blocked.value = false
-    equal(Calendar.combat_ended(state, db, Client, {}), "reloading")
+    equal(Calendar.combat_ended(state, db, Client, {}), "ready")
+    equal(calls.reloads, 0)
+    equal(Calendar.request_reload(state, Client, {}), "reloading")
     equal(calls.reloads, 1)
     equal(state.calendar_reload_pending, false)
     equal(Calendar.combat_ended(state, db, Client, {}), nil, "nothing waits any more")
@@ -353,7 +355,7 @@ test("the time to live of the resume starts when combat ends and the reload runs
     Calendar.set_resume(db, EVENT, 100)
     local Client = client({value = false})
     Client.now = function() return 190 end
-    equal(Calendar.combat_ended({calendar_reload_pending = true}, db, Client, {}), "reloading")
+    equal(Calendar.request_reload({}, Client, {}, db.calendar.resume), "reloading")
     equal(Calendar.take_resume(db, 200).event_id, EVENT, "a fight of 90 seconds keeps the resume")
 end)
 
@@ -734,7 +736,9 @@ test("a queued Calendar reload waits until the player leaves the raid and instan
     equal(Calendar.combat_ended(state, db, Client, api), "waiting", "the player is still in the instance")
     equal(reloads, 0)
     instance = false
-    equal(Calendar.combat_ended(state, db, Client, api), "reloading")
+    equal(Calendar.combat_ended(state, db, Client, api), "ready")
+    equal(reloads, 0)
+    equal(Calendar.request_reload(state, Client, api), "reloading")
     equal(reloads, 1)
 end)
 

@@ -49,8 +49,19 @@
 
 ### See the loot lists
 - Under Loot, open Standings to see the three ranked lists. Open History to see awards and claims for this season.
-- History shows wins after settlement. Allow 10 minutes after the scheduled end and 5 minutes after the last new raid upload. Missing records can delay settlement. Use `/reload` after the next sync.
+- History shows wins after settlement. Allow 10 minutes after the scheduled end and 5 minutes after the last new raid upload. Missing records can delay settlement. Use `/reload` after the next guild data update.
 - In Discord: the #loot-standings post, `/loot standings` and `/loot history`.
+
+### First raid checklist
+- The first raid checklist sits at the top of Overview, Me until you select Dismiss.
+- Check your main, spec, attendance passport, and gear before your first raid night.
+- Select Show first raid checklist below to open Overview, Me again.
+
+### Hub shortcuts
+- Open loot and standings tabs with `/qm catalog`, `/qm closeout` (officers), and `/qm simulator`.
+- Open profile and guild tabs with `/qm passport`, `/qm coach`, `/qm directory`, `/qm market`, `/qm bank` (or `/qm stock`), `/qm lockouts`, and `/qm bounties`.
+- Open raid tabs with `/qm duties`, `/qm summons`, `/qm bench` (officers), `/qm autopsy`, and `/qm survival`.
+- `/qm news` opens addon patch notes, and `/qm strategy` toggles the floating strategy window.
 
 ## Loot masters
 <!-- guide: id=loot-masters; tab=Loot masters; summary=Run boss loot, practice with the raid, and hand off. -->
@@ -58,7 +69,7 @@
 ### One-time officer setup
 - Get the uploader at https://tigerteam.gg/officers/addon, open it, and click Link this PC.
 - Without a browser, run `/officer addon link` and `qm-uploader link CODE`.
-- It updates Data.lua every 15 minutes and uploads events on logout.
+- It updates your guild data every 15 minutes and uploads events on logout.
 
 ### Running boss loot
 - Open the corpse or chest. The first successful message starts the 30 seconds. Select your own claim too.
@@ -116,12 +127,12 @@
 <!-- guide: id=updates; tab=Updates; summary=Start the member watcher, update the addon, and check old-version behavior. -->
 
 ### How to update
-- For manual updates, download the new addon ZIP from https://tigerteam.gg/addon. Keep Data.lua and CraftsData.lua from your current addon folder.
+- For manual updates, download the new addon ZIP from https://tigerteam.gg/addon. Keep your saved guild data files from your current addon folder.
 - Raiders double-click the Update Tiger Team addon shortcut that the installer adds. It needs no browser and no login.
 - With no shortcut, run `qm-installer update`, or run the installer from https://tigerteam.gg/addon again.
 - The member watcher starts at login. Both programs check for updates about every 15 minutes.
 - On Windows, both programs use shortcuts in your Startup folder to start at sign-in.
-- Both verify file size and SHA-256 and keep Data.lua and CraftsData.lua. Log in or reload the interface to load the new files.
+- Both verify file size and SHA-256 and keep your guild data files. Log in or reload the interface to load the new files.
 - If installer 0.3.0 updated its own copy, open the shortcut again to start the watcher.
 
 ### Update notices
@@ -129,12 +140,12 @@
 - To read the notes again, click the version in the hub or type `/qm news`.
 - The addon shares its version on TigerQMV (guild), by private addon reply, and on TigerQM in raids.
 - When it finds a newer version, it shows a one-time popup outside combat and loot windows, and prints one chat line with both versions and the update address.
-- A schema mismatch shows `Sync data version mismatch. Run the uploader.`
+- Outdated guild data shows `Guild data is out of date. Run the uploader.`
 
 ### What happens with an old version in raid
 - Addons before wire version TQM2 cannot claim and miss the loot window.
 - That raider counts as Pass unless the loot master enters a proxy claim during the 30-second window (marked "old addon").
-- Raiders double-click Update Tiger Team addon (the raider installer adds it). Officers let the uploader update. The addon ignores Data.lua if the file format is incompatible.
+- Raiders double-click Update Tiger Team addon (the raider installer adds it). Officers let the uploader update. The addon ignores guild data if the file format is incompatible.
 
 ## Consent and privacy
 <!-- guide: id=privacy; tab=Privacy; summary=What data is collected, kept, and how to stop. -->
@@ -144,8 +155,8 @@
 
 ### What the addon collects and sends
 - Raider mode writes no loot or attendance outbox.
-- In raids, it sends your version and Data.lua status to TigerQM, your version to TigerQMV (guild) and private addon replies, and your clicks privately to the loot master's addon only (never to chat).
-- Locally, SavedVariables store window position, minimap angle, a random install ID, and your profession scans.
+- In raids, it sends your version and guild data status to TigerQM, your version to TigerQMV (guild) and private addon replies, and your clicks privately to the loot master's addon only (never to chat).
+- Locally, your WoW saved data stores window position, minimap angle, a random install ID, and your profession scans.
 - It saves the worn items and enchants of your guild characters. The Tiger app sends them, and active members can ask the bot about them.
 - Craft sharing is on by default per character. It shares your character name, profession ranks, learned recipes, and scan times with the guild.
 - Turn off Share crafts with guild in `/qm settings` to keep your scans private. Craft search still shows your private scans.
@@ -158,11 +169,11 @@
 - Both send your computer hostname for confirmation and verify guild membership via Discord sign-in on tigerteam.gg.
 - The download grant lets the installer download the addon and program for 10 minutes.
 - The installer keeps an update key in your user config folder. The key permits updates, member sync, error reports and revocation while you are in the guild.
-- The watcher reads this addon's saved file. It sends eligible shared crafts and withdrawals, then downloads guild crafts to CraftsData.lua.
+- The watcher reads this addon's saved file. It sends eligible shared crafts and withdrawals, then downloads guild crafts.
 - Error reports are on by default. After logout or reload, linked installers and uploaders send the addon and uploader versions, game build, error type, code locations, repeat counts and recent game events. Reports can include combat status, group size range, role, loot method, instance type and open page. Reports exclude names, chat, items, places and raw error text.
 - Cloudflare sends error reports to Sentry. The automated repair agent checks the issue there. Use `/qm diagnostics off` and reload to clear saved reports and stop uploads. Use `/qm diagnostics on` to resume. `/qm diag` stays local.
 - The officer device token permits loot sync and officer files. The uploader sends parsed pending events and the install ID.
-- For rate limiting, the server hashes your IP address (SHA-256) for 10 minutes.
+- For rate limiting, the guild service hashes your IP address (SHA-256) for 10 minutes.
 
 ### Where data is stored and who sees it
 - Official records live in Tiger Team's Cloudflare D1 database.
@@ -183,7 +194,7 @@
 
 ### How to stop or request removal
 - Run `qm-installer stop` to stop the watcher and remove startup at login. The PC keeps the key, addon and shortcut.
-- Run `qm-installer forget` to revoke the key first, then remove the watcher, key, state, shortcut and installer copy. If the server is unavailable, the PC keeps the key so you can try again.
+- Run `qm-installer forget` to revoke the key first, then remove the watcher, key, state, shortcut and installer copy. If the guild service is unavailable, the PC keeps the key so you can try again.
 - As a raider, disable the addon, delete Interface/AddOns/TigerQuartermaster and WTF/Account/<ACCOUNT>/SavedVariables/TigerQuartermaster.lua, or run `/qm reset`.
 - As an officer, run `/officer addon unlink`, uninstall the uploader, and delete its local TigerQuartermaster config folder.
 - For access, correction, or removal of D1 records, message an officer privately in Discord (https://tigerteam.gg/privacy).

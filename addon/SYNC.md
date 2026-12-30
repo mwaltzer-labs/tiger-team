@@ -201,7 +201,17 @@ Sender rules:
   of Discord text, phases 1 to 8, 1 to 12 lines in a phase, 40 cooldowns, 20 items in each pull check list,
   5 resistances, the line lengths of `STRATEGY_LIMITS`), and refuses what the bot would
   refuse, with the line number. The edit box of the game shows each `|` sign as `||`: the addon
-  reads `||` as one `|` sign and refuses a single `|` (a color, picture or link code).
+  converts an item or spell link to its name before checking other pipe
+  codes. It reads `||` as one `|` sign and rejects other single pipes.
+  The editor and saved live edit can keep a check ID in brackets.
+  E1 and the bot draft always use plain check names.
+- Before E1, the sender can send one or more `I1|<edit_id>|<night>|<base_id>|<boss_key>|<checks>`
+  messages. Each check has a list letter (B for buffs or C for consumables),
+  a position from 1 to 20 and a link, for example `B1:spell:42,C2:item:123`.
+  Each message fits the same 255-byte limit. Older clients ignore I1.
+  A receiver uses only IDs that arrive before E1 completes and match the
+  sender, edit, night, base and boss. It discards unused IDs after 30 seconds.
+  Missing IDs do not prevent the receiver from using the names.
 - The sender puts the parts in a queue. It sends one part about every 0.35 s, waits while
   `InChatMessagingLockdown` is true, and tries a refused part again after 1.5 s (8 tries).
   A newer Save replaces the parts that are not sent. If no part goes out for 25 s (counted from
@@ -281,7 +291,13 @@ sends only C1, the lead keeps the result and shows `?` for each unknown effect.
 
 A raid leader or an assistant sets one totem for each shaman and element (Earth, Fire, Water, Air) and
 shares the plan with the raid. The plan only tells the shamans what to drop. The addon casts nothing.
-Discord and the bot do not see it. The plan lives in memory on each PC (`Totems.lua`): it is never saved.
+Discord and the bot do not see it. Each player can read the shared assignments. The addon keeps one local
+`ui.totem_plan` in TigerQuartermasterDB for up to 12 hours. It contains the
+player identity, raid leader identity, save time, draft, and last complete
+shared plan with its publisher and revision. It stores the plans as A1 parts.
+Restore requires the same player and raid leader. Check the publisher rank
+and shaman roster again. Only a lead can recover a draft. Demo data, incomplete
+messages and pending sends never enter this record.
 
 The prefix is `TigerQMT`. The sender uses `RAID`. Each part is:
 
@@ -320,12 +336,25 @@ Receiver rules (the addon of every raider, with the Raid groups module on):
 - A finished plan replaces the shared plan. Rows for players who are not shamans of this raid are dropped.
   The group of a shaman always comes from the live roster, never from the message.
 - The plan is dropped when the player leaves the raid, when the sharing lead leaves or loses the rank, and
-  for each shaman who leaves the raid. A plan never reaches the next raid group. A late joiner gets a plan
-  only when a lead shares again.
+  for each shaman who leaves the raid. A plan never reaches the next raid group. A joining or returning client can send `A0` on RAID.
+  Only the current publisher answers a roster member. It sends the last
+  shared A1 plan with a new revision. Requests are limited to one reply
+  per ten seconds. An unpublished draft stays private. A change of raid
+  leader keeps the current plan if the publisher still has permission.
+  The saved leader identifies the raid when the addon loads the plan.
 - A lead with unshared changes keeps them when another plan arrives. **Load shared** takes the other plan.
 
 **This format must never change.** Add `A2` for an incompatible change. An addon that does not know `A1`
 ignores the body.
+
+## Raid role overrides
+
+On the TigerQMT prefix, `O1|<full identity>|<role>` on RAID sets one current
+member's role. Identity follows A1. Role is `tank`, `healer`, `dps` or `auto`.
+Auto removes the override. Accept only a current raid leader or assistant,
+with the same realm check as other Raid Tools messages. Ignore ambiguous
+names. Use the existing local role override record and expiry. Demo changes
+stay local. This message cannot move players or change loot.
 
 ## Raid timers
 
@@ -356,7 +385,7 @@ Recap module on. Each field is bounded and an old pull may lack any of them.
 
 | `deaths[].kind`, `cause` | The cause of a death from the health of the last 5 s: `burst` (40% or more to 0% in 1 s), `low` (under 35% for 2 s or more) or `drop`. `cause` is the text, for example `burst 92% > 0% in 0.5 s`. |
 | `deaths[].debuffs`, `cast`, `boss_pct` | The last harmful auras (at most 3, without Weakened Soul, Forbearance and Recently Bandaged), the boss cast, and the boss health at the death. The cast and the boss health need a boss unit that was read. |
-| `deaths[].ready`, `divint` | `ready`: the survival check of that player (see `API-EVIDENCE.md`). The report `R1|d|<key>|<secs>` can end with `|1` or `|0` for it. A lead keeps it for every death; a raider keeps the own one only. `divint`: a Divine Intervention, which is no death. |
+| `deaths[].ready`, `divint` | `ready`: the survival check of that player (see `API-EVIDENCE.md`). Send only `R1|d|<key>|<secs>`. Read the optional readiness flag from older clients for a lead only. Keep new checks local. `divint`: a Divine Intervention, which is no death. |
 | `raid_size`, `wipe_called` | The raid size at the pull, and the time when 90% of the raid was dead in a wipe. `death_stages` uses them: `early` (before the raid fell, at least the first 3), `fall` (from the first 10 s with `max(4, 20% of the raid)` deaths) and `after` (after the wipe call). |
 | `started_at`, `log_on` | The start time of the pull (unix seconds) and the state of the combat log at the pull. They match a pull to `RecapData.lua`. |
 | `result`, `duration` | A pull starts at `ENCOUNTER_START` and ends at `ENCOUNTER_END`. The game can skip `ENCOUNTER_END` for a client that left the instance as a ghost after a wipe. So a pull with no result ends as a wipe when the next `ENCOUNTER_START` comes, when the player leaves the raid instance (a pull that started in one), and at addon load. A pull that ends this way has `duration` = the time of its last saved event (death, aggro, cooldown or mana read), so it does not grow. These ends post no chat line, except the one at the zone change, which posts the lead line once. The Recap shows `Live` only for the pull that is open now. |
@@ -630,6 +659,13 @@ TigerQuartermasterDB = {
   ui = { ... },                     -- UI-only state, never uploaded
 }
 ```
+
+The local `ui` table also holds `claim_frame`, `standings_frame`,
+`chain_offer_frame` and `loot_master_frame` (anchor point, optional relative
+point and x and y offsets). Frame reset clears these positions.
+`raid_scale` is a factor from 0.8 to 1.6. The hub scale can reach 2.
+`disable_tt` is true to leave /tt free. A missing choice respects an
+existing handler. None of these fields goes to the server.
 
 The addon keeps every unacknowledged event (`seq > acked_seq`) until a later
 `Data.lua` has `acked[install_id]` (its own `install_id`) at or above its
@@ -3076,7 +3112,7 @@ changed. The pairing guards (`stale_pairing`, the epoch, the identity) are
 unchanged and run before any entry is queued. A withdrawal keeps the waiting
 entries, because they belong to no binding. A pairing that replaces another
 binding drops them, so a request is never sent under a link that the member did
-not have when they made it. Then the addon asks for the reload that sends the queue, a few
+not have when they made it. Then the addon shows the queued changes a few
 seconds after the pairing, with the same rules as a normal Place order (it waits
 in combat, a raid, or an instance). The `/craft order` command in Discord needs
 no link and works right away.
@@ -3586,7 +3622,8 @@ per trusted address and 30 per member in a ten-minute window. Other errors are
 - Manual checks and ready checks use the shared boss selection. The C1 query and answer carry
   the strategy ID for an unchanged plan without item IDs. For a local edit or a plan with item IDs,
   the field carries a versioned checksum above 2147483647. It covers the strategy ID, durability,
-  ordered buffs, items, item and aura IDs, and resistances. A mismatch or missing durability cannot
+  ordered buffs, items, confirmed item and aura IDs, and resistances. Optional I1 links help
+  the client check the player. They do not change the checksum. A mismatch or missing durability cannot
   give a pass. The reply has one bit per consumable. It never includes bag counts.
   See [Pull check messages](#pull-check-messages) for the two answers.
 - A confirmed raid roster can supply the assignments. The bot checks the roster again before it
@@ -4134,13 +4171,12 @@ inbox (which can pair the account with a new link), and when the Calendar tab op
 
 ### The reload
 
-A queued command leaves the game only when the game saves the file, and the game saves it on a reload. After a
-command is queued, the addon uses the Work Orders reload check,
-`Client.orders_reload_reason`. It waits until the player is out of combat
-and outside a raid or instance. It keeps `calendar_reload_pending`
-during the wait. When a combat, group or zone event shows it is safe,
-the addon calls `Client.reload_ui` once if the queue still has a command.
-If the reload cannot start, the page gives a manual reload instruction.
+The player can queue independent Events and Work Orders commands before one
+reload. Each command keeps its binding, sequence, pending checks and receipt.
+The game writes both queues on reload or logout. The addon shows a count
+and a reload button. A click checks `Client.orders_reload_reason` again.
+Combat, a raid or an instance blocks the button. Leaving them only makes
+the button available. A failed reload leaves both queues intact.
 
 With the courier slots (below) the result shows by itself, normally a few seconds after the one reload. Without them
 (the game was not restarted since the installer made the folders) it shows after the next reload or login. The event
@@ -4200,3 +4236,59 @@ The game lists a new folder only at start, so the first change after the install
 - The notes of an event show at most 300 characters. An edit with empty notes keeps the old notes.
 - A command of the calendar and an order command use the same retry gate: while the work order pass waits after an
   error, calendar commands wait too. The snapshot read has its own retry time.
+
+## Live companion updates
+
+The companion writes `sync_seq` and `next_slot` to the persistent login
+files for Calendar, News, Market, Coach, Bounty, Guild Bank, Lockout, Ledger
+and Strategy. The `sync_seq` is the latest published sync sequence number.
+The `next_slot` is the next slot the companion will write, from 1 to 12.
+At login, use the highest sequence number from the saved `courier_seq` and
+these files. Use a file's `seq` if it has no valid `sync_seq`. Use the
+`next_slot` from the file with the highest `sync_seq`. If it has no valid
+slot, use the saved slot or slot 1.
+
+Each TigerTeamSyncSlot1 through TigerTeamSyncSlot12 can load only once per
+session. Its Data.lua sets `TigerQuartermasterSync` to
+`{ schema, seq, server_seq, next_slot, slices, binding_id, receipts }`.
+The companion uses `server_seq`. The addon uses the local `seq`.
+
+On Refresh outside combat, clear `TigerQuartermasterSync` before each load.
+Skip used slots and positive sequence numbers at or below the current number.
+Stop at the first empty slot. Apply one newer schema 1 update and stop
+immediately. Keep absent slices. Save the new `seq` and `next_slot`. If the
+slot is absent or invalid, advance one slot and wrap from 12 to 1.
+Loading an empty slot prevents the game from reading a later write to that
+slot until `/reload`.
+Use the current Work Orders binding for private slices, commands and receipts.
+Keep the six calendar slots for older companions. Read TigerTeamRecapSlot1
+through TigerTeamRecapSlot20 with the seq and next_slot in RecapData.lua.
+Read only after an encounter ends and combat stops. Keep the same slot number
+on an empty or stale read. If the game already loaded that slot, use /reload.
+A new pull goes to the front of the local history.
+
+Use v 1, binding_id and queue for bounties, strategies, ledger and guild_bank.
+Each command has an immutable id and op. Use add_goal, clear_goal, claim_spot,
+complete_run, mark_boss_ready, set_my_character_spec or stock. Remove a row
+only for an applied or refused receipt from the same binding. Lockouts use
+one replacement row per character_name and realm. Save the normalized realm
+on each lockout and guild_bank row. Keep it on this PC. Use a new id for
+each lockout replacement. A matching bound receipt or a matching list from
+the companion can confirm a change. A missing slice confirms nothing.
+Save the Work Orders binding_epoch with member queues. An empty queue can
+change links. Keep pending rows with the original link. Set shared to false and send an
+empty list to withdraw. The officer bench queue uses v 1 and command_id.
+Read bench_receipts by install_id. Count whole minutes from the raid start.
+Save raid_id, raid_start, raid_end and from_minute in each standby timer.
+Keep timers across reloads until Stop, Sub In or raid end. If another raid
+loads, use the saved schedule to queue the old span through its scheduled end.
+Keep the timer until the officer queue accepts the span.
+A TigerQMT whisper with B1|HH:MM tells the named member when the timer
+started. It grants no credit and cannot change a queue.
+
+Only the active loot master can announce a live award in GUILD. Save the last
+announced winner for each raid and slot. Check the loot master, guild roster,
+setting and chat restrictions again before delivery. Skip practice, demo
+and QA. Never include private goals, survival details or local bag and bank
+records in a message or upload. A designated officer can send a separate
+stock scan for the current confirmed guild bank character.

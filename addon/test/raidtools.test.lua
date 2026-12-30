@@ -1316,7 +1316,7 @@ test("roles: the icon is an inline texture from the first set that loads, else a
     equal(RaidTools.role_icon("tank", 14), "T")
     equal(RaidTools.role_icon("healer", 14), "H")
     equal(RaidTools.role_icon("dps", 14), "D")
-    equal(RaidTools.role_icon(nil, 14), "|cff8f8d88?|r", "no role is a muted question mark")
+    equal(RaidTools.role_icon(nil, 14), "|cffb8b4ab?|r", "no role is a muted question mark")
     local set = RaidTools.choose_icon_set(function() return true end)
     equal(set, RaidTools.ROLE_ICON_SETS[1])
     local tank = RaidTools.role_icon("tank", 14)
@@ -1368,8 +1368,19 @@ test("roles: a lead sets a role and restores the automatic one; a raider is refu
     data = lead.rt.group_data()
     equal(find_row(data, "Bee").tq_role, nil)
     equal(lead.prefs.role_overrides.bee, nil)
-    equal(#lead.sent, 0, "a role is never sent to the raid")
+    equal(#lead.sent, 2)
+    equal(lead.sent[1].body, "O1|bee|healer")
+    equal(lead.sent[2].body, "O1|bee|auto")
     local bee = group_client("Bee")
+    bee.rt:on_message(lead.sent[1].body, "RAID", "Cat")
+    bee.rt:on_message(lead.sent[1].body, "WHISPER", "Lead")
+    equal(bee.rt:role_map().bee, nil)
+    bee.rt:on_message(lead.sent[1].body, "RAID", "Lead")
+    equal(bee.rt:role_map().bee, "healer")
+    bee.rt:on_message("O1|bee|invalid", "RAID", "Assist")
+    equal(bee.rt:role_map().bee, "healer")
+    bee.rt:on_message(lead.sent[2].body, "RAID", "Assist")
+    equal(bee.rt:role_map().bee, nil)
     equal(bee.rt.actions.set_role("Fern", "tank"), false)
     equal(find_row(bee.rt.group_data(), "Fern").tq_role, nil, "no change")
     equal(bee.msgs[#bee.msgs], "Only the raid lead and assistants can set a role.")
@@ -1482,7 +1493,7 @@ test("views: the tank card has one line for each tank and MT only for the main t
     equal(empty.empty, "No tanks assigned. A raid lead can assign tanks in Groups."); equal(empty.target, nil)
     local dead = RaidTools.role_people({view = "tank", tanks = {{name = "T", state = "dead", cds = {{key = "shieldwall"}}}, {name = "U", state = "offline", cds = {}}}})[1]
     equal(dead.rows[1].away, "Dead"); equal(dead.rows[2].away, "Offline")
-    equal(dead.rows[1].name, "|cff8f8d88T|r", "a dead tank has a muted name"); equal(#dead.rows[1].cds, 0, "and no cooldowns")
+    equal(dead.rows[1].name, "|cffb8b4abT|r", "a dead tank has a muted name"); equal(#dead.rows[1].cds, 0, "and no cooldowns")
 end)
 
 test("views: the tank and healer cooldowns come from the abilities with a role", function()
@@ -1541,9 +1552,9 @@ test("views: the lines of a strategy for the player and for a role", function()
     equal(cards[1].actions[1].tip, "Opens the Strategy window with the filter Tank lines.")
     equal(cards[1].actions[1].filter, "tank")
     local none = RaidTools.overview_cards({view = "me", item = item, lines = {}, mine = RaidTools.my_readiness({fix = 0, lines = {}}, {fix = 0, look = 0}), now = 1, pulls = {}})
-    equal(none[3].lines[1], "|cff8f8d88No lines name you for this boss.|r")
+    equal(none[3].lines[1], "|cffb8b4abNo lines name you for this boss.|r")
     local noboss = RaidTools.overview_cards({view = "healer", healers = {rows = {}}, lines = {}, in_raid = true, now = 1})
-    equal(noboss[1].lines[1], "|cff8f8d88No boss selected. A raid lead chooses the boss.|r", "an empty state is muted")
+    equal(noboss[1].lines[1], "|cffb8b4abNo boss selected. A raid lead chooses the boss.|r", "an empty state is muted")
     equal(#noboss[1].actions, 0, "a raider has no button")
     for _, view in ipairs({"tank", "healer", "me"}) do
         local lead_cards = RaidTools.overview_cards({view = view, lead = true, lines = {}, healers = {rows = {}}, tanks = {}, in_raid = true, now = 1, pulls = {},
@@ -1552,14 +1563,14 @@ test("views: the lines of a strategy for the player and for a role", function()
         for _, c in ipairs(lead_cards) do if c.key == "lines" then lines_card = c end end
         equal(lines_card.actions[1].label, "Choose a boss", view .. ": a lead can choose the boss here")
         equal(lines_card.actions[1].key, "choose_boss"); equal(lines_card.actions[1].menu, true)
-        equal(lines_card.lines[1], "|cff8f8d88No boss selected.|r", view .. ": the lead has the button, so no \"a raid lead chooses\"")
+        equal(lines_card.lines[1], "|cffb8b4abNo boss selected.|r", view .. ": the lead has the button, so no \"a raid lead chooses\"")
     end
     local many = {}
     for i = 1, 40 do many[i] = {phase = "Phase 1", text = "line " .. i} end
     local cards_long, parts = RaidTools.overview_cards({view = "healer", item = item, lines = many, healers = {rows = {}}, in_raid = true, now = 1})
     local long, pull = cards_long[1], cards_long[2]
     equal(long.lines[1].right, "line 1")
-    assert(long.lines[#long.lines]:find("^|cff8f8d88%+ %d+ more"), "the lines that do not fit are counted")
+    assert(long.lines[#long.lines]:find("^|cffb8b4ab%+ %d+ more"), "the lines that do not fit are counted")
     equal(pull.rect.y, long.rect.y + long.rect.h + 8); equal(parts.pulls, pull.rect.y)
     assert(pull.rect.y + pull.rect.h <= RaidTools.OVERVIEW.END, "the page is full, not too long")
     local crowd = {rows = {}, helpers = {}}
@@ -1587,8 +1598,8 @@ test("views: my readiness is Ready to pull or Not ready, with a row for each che
     local icons = RaidTools.READY_ICONS
     assert(me.lines[1]:find("Not ready", 1, true), me.lines[1])
     equal(#me.lines, 4, "the state, the failed check, the gear and the passed check")
-    equal(me.lines[2].left, icons.fix .. " Durability"); equal(me.lines[2].right, "|cffff968742%, need 60%|r")
-    equal(me.lines[3].left, icons.fix .. " Gear"); equal(me.lines[3].right, "|cffff96876 problems, 2 warnings|r")
+    equal(me.lines[2].left, icons.fix .. " Durability"); equal(me.lines[2].right, "|cffff9a8c42%, need 60%|r")
+    equal(me.lines[3].left, icons.fix .. " Gear"); equal(me.lines[3].right, "|cffff9a8c6 problems, 2 warnings|r")
     equal(me.lines[4].left, icons.ready .. " Flask"); equal(me.lines[4].right, "")
     equal(me.more.text(2), "+ 2 more. Open Checks.")
 end)
@@ -1939,7 +1950,7 @@ test("pull check: a row with no item results and no durability is unknown, not a
     assert(has(dur_lines, "No answers yet."), "durability tip is unknown")
 end)
 
-local FAIL = "|cffff9687"
+local FAIL = "|cffff9a8c"
 local function raid_card(check, extra)
     local input = {view = "raid", lead = true, in_raid = true, now = 110, check = check, pulls = {}, counts = {total = 12}}
     for k, v in pairs(extra or {}) do input[k] = v end
@@ -2165,12 +2176,12 @@ test("cards: the raider page has the readiness now and the lines of the player",
     local basic = RaidTools.checks_cards({mine = mine, lines = {}, strategy_on = true, has_strategies = true, lead_check = "The raid lead has not run a pull check yet."})
     equal(basic[1].title, "My readiness")
     assert(basic[1].lines[#basic[1].lines]:find("The raid lead has not run a pull check yet.", 1, true), "lead check note is the muted last line of the readiness card")
-    assert(basic[1].lines[#basic[1].lines]:find("|cff8f8d88", 1, true), "lead check note is muted")
+    assert(basic[1].lines[#basic[1].lines]:find("|cffb8b4ab", 1, true), "lead check note is muted")
     local many = {title = "Not ready", ok = false, gear = {ok = false, label = "Gear", value = "1 problem"}, lines = {}}
     for i = 1, 7 do many.lines[i] = {ok = false, label = "Check " .. i, value = "Missing"} end
     local full = RaidTools.checks_cards({mine = many, lines = {}, lead_check = "Last pull check by the raid lead: 19:09"})
     assert(full[1].lines[#full[1].lines]:find("Last pull check by the raid lead", 1, true), "a full card keeps the lead note as its last line")
-    equal(full[1].lines[#full[1].lines - 1], "|cff8f8d88+ 4 more.|r", "the cut check lines are counted above the note, with no pointer to the page it is on")
+    equal(full[1].lines[#full[1].lines - 1], "|cffb8b4ab+ 4 more.|r", "the cut check lines are counted above the note, with no pointer to the page it is on")
     assert(full[1].lines[5].left:find("Gear", 1, true), "three failed checks, then the gear row")
     equal(#basic[2].lines, 1); equal(basic[2].actions[1].label, "Read the strategy")
     assert(basic[2].lines[1]:find("No boss selected. A raid lead chooses the boss.", 1, true))
@@ -2512,12 +2523,12 @@ test("demo totems: a move of a shaman in the demo raid moves the row, and the pl
     equal(demo:state().dirty, false, "a move is not a change of the plan")
 end)
 
-test("demo totems: /qm demo raider is the shaman Pine Marsh, who reads only the own totems and cannot edit", function()
+test("demo totems: /qm demo raider is the shaman Pine Marsh, who reads the shared plan and cannot edit", function()
     local c = make_client("Bee", {roster = ROSTER, demo = true, demo_kind = "raider"})
     local demo = c.rt:active_totems()
     local state = demo:state()
     equal(state.can_edit, false)
-    equal(demo_rows(demo), "G2 Pine Marsh")
+    equal(demo_rows(demo), "G2 Pine Marsh, G4 Brook Hale, G4 Cove Ember")
     equal(state.shared_by, "Blair Oak")
     local mine = demo:mine()
     equal(#mine, 3)
@@ -2619,9 +2630,9 @@ test("cards: rows have two columns and one font, and every empty state is muted"
     RaidTools.layout_cards(cards, 396)
     equal(#cards[1].lines, 2, "rows stay when the cards fit")
     local boss = RaidTools.overview_cards({view = "raid", lead = true, in_raid = true, now = 1, pulls = {}, has_strategies = true})[1]
-    equal(boss.lines[1], "No boss selected."); equal(boss.lines[2], "|cff8f8d88Choose a boss to show its strategy to the raid.|r", "the fact is bright and the help is muted")
+    equal(boss.lines[1], "No boss selected."); equal(boss.lines[2], "|cffb8b4abChoose a boss to show its strategy to the raid.|r", "the fact is bright and the help is muted")
     local none = RaidTools.overview_cards({view = "raid", lead = true, in_raid = true, now = 1, pulls = {}})[3]
-    equal(none.lines[1], "|cff8f8d88Fight Recap starts automatically on the first boss pull.|r")
+    equal(none.lines[1], "|cffb8b4abThe recap starts by itself at the first boss pull.|r")
     local item = {boss = "B", phases = {}, cooldowns = {}}
     local shown = RaidTools.overview_cards({view = "raid", lead = true, in_raid = true, now = 1, pulls = {}, item = item, has_strategies = true})[1]
     equal(shown.summary, true, "a boss gives a status line")
@@ -2656,7 +2667,7 @@ test("cards: the healer view lists the other players with a cooldown in two colu
     equal(away.right, "No healer is alive")
     for i, word in ipairs({"Offline", "Dead"}) do
         equal(away.rows[i].away, word); equal(away.rows[i].pct, nil, "no bar for a healer who is away")
-        assert(away.rows[i].name:find("|cff8f8d88", 1, true), "a muted name")
+        assert(away.rows[i].name:find("|cffb8b4ab", 1, true), "a muted name")
     end
 end)
 
@@ -2672,7 +2683,7 @@ test("addon check: row status flags old version, old strategy copy, missing stra
     local mod_off = RaidTools.addon_row_status({name = "D", version = "0.10.0", strategy = "up to date", off_text = "Raid timers"}, "0.10.0", false)
     equal(mod_off.icon, "look"); equal(mod_off.rank, 2)
     local missing = RaidTools.addon_row_status({name = "E", version = "0.10.0", strategy = "missing", off_text = ""}, "0.10.0", false)
-    equal(missing.icon, "look"); equal(missing.strategy_text, "|cffff9687missing|r")
+    equal(missing.icon, "look"); equal(missing.strategy_text, "|cffff9a8cmissing|r")
     local good = RaidTools.addon_row_status({name = "F", version = "0.10.0", strategy = "up to date", off_text = ""}, "0.10.0", false)
     equal(good.icon, "ready"); equal(good.rank, 3); equal(good.strategy_text, "up to date")
     local base = RaidTools.addon_row_status({name = "G", version = "0.10.0", strategy = "--", off_text = ""}, "0.10.0", false)
@@ -3515,14 +3526,14 @@ test("vs best pull: a table of this, best and a signed colored delta against the
     for _, r in ipairs(rows) do by[r.metric] = r end
     equal(by["Boss health"].this, "31%"); equal(by["Boss health"].best, "0%"); equal(by["Boss health"].delta, "|cfff4c56a+31%|r", "more boss health left is worse")
     equal(by["Deaths"].this, "7"); equal(by["Deaths"].best, "1"); equal(by["Deaths"].delta, "|cfff4c56a+6|r")
-    equal(by["Time"].delta, "|cff8f8d88+0:52|r", "a wipe against a kill is no race: no color")
+    equal(by["Time"].delta, "|cffb8b4ab+0:52|r", "a wipe against a kill is no race: no color")
     equal(by["Early deaths"].this, "3")
     local faster = {id = 3, number = 3, boss = "Bandalar", result = "kill", duration = 190, deaths = {}}
     rows = RaidTools.vs_best_rows(faster, {best, slow, faster})
     equal(rows[1].metric, "Time"); equal(rows[1].delta, "|cffaad372-0:10|r", "a faster kill is green")
     equal(rows[2].delta, "|cffaad372-1|r", "one death less is green")
     local same = {id = 4, number = 4, boss = "Bandalar", result = "kill", duration = 200, deaths = {{name = "A", secs = 30}}}
-    equal(RaidTools.vs_best_rows(same, {best, same})[1].delta, "|cff8f8d88Same|r")
+    equal(RaidTools.vs_best_rows(same, {best, same})[1].delta, "|cffb8b4abSame|r")
     -- With no kill, the wipe with the lowest boss health is the best pull.
     local w1 = {id = 5, number = 5, boss = "Bandalar", result = "wipe", boss_pct = 40, duration = 100, deaths = {}}
     local w2 = {id = 6, number = 6, boss = "Bandalar", result = "wipe", boss_pct = 12, duration = 90, deaths = {}}
@@ -3540,7 +3551,7 @@ test("vs best pull: a table of this, best and a signed colored delta against the
     equal(keyed["Damage taken"].this, "100k"); equal(keyed["Damage taken"].best, "80k"); equal(keyed["Damage taken"].delta, "|cfff4c56a+20k|r")
     equal(keyed["Healing"].delta, "|cfff4c56a-10k|r", "less healing is worse")
     equal(keyed["Interrupts"].delta, "|cfff4c56a-1|r")
-    equal(keyed["Dispels"].delta, "|cff8f8d88Same|r")
+    equal(keyed["Dispels"].delta, "|cffb8b4abSame|r")
     local no_best_log = RaidTools.vs_best_rows(wipe, {best, wipe}, a, nil)
     equal(#no_best_log, #with_log - 4, "no log of the best pull: no log rows")
     local header = flat(RaidTools.recap_lines(wipe, {best, wipe}, {view = "raid", l2 = {deaths = {}}, l2_of = function() return b end, open = {["s:best"] = true}}))
@@ -3681,6 +3692,36 @@ test("controller: the own death marks the player dead, stops the 0% samples, and
     finish(bee, false)
 end)
 
+test("Astra R4 #6: pairs(live.hist) yields sampled player names with no _rings key", function()
+    local bee = live_client("Bee")
+    start(bee)
+    hp(bee, "raid1", 1000)
+    hp(bee, "raid2", 850)
+    hp(bee, "raid3", 700)
+    step(bee, 0.5)
+
+    local seen = {}
+    local count_keys = 0
+    for name, samples in pairs(bee.rt.live.hist) do
+        assert(name ~= "_rings", "live.hist must never expose internal _rings key")
+        seen[name] = samples
+        count_keys = count_keys + 1
+    end
+    assert(count_keys >= 3, "pairs(live.hist) yields sampled players")
+    assert(seen.Lead and #seen.Lead >= 1 and seen.Lead[1].pct == 100, "Lead history is yielded via pairs(live.hist)")
+    assert(seen.Assist and #seen.Assist >= 1 and seen.Assist[1].pct == 85, "Assist history is yielded via pairs(live.hist)")
+    assert(seen.Bee and #seen.Bee >= 1 and seen.Bee[1].pct == 70, "Bee history is yielded via pairs(live.hist)")
+
+    hp(bee, "raid2", 0)
+    step(bee, 0.5)
+    equal(bee.rt.live.hist.Assist, nil, "dead player history is cleared")
+    for name in pairs(bee.rt.live.hist) do
+        assert(name ~= "Assist", "dead player is absent from pairs(live.hist)")
+        assert(name ~= "_rings", "internal _rings stays absent after death")
+    end
+    finish(bee, false)
+end)
+
 test("controller: the dead own player does not count as alive for the wipe call", function()
     local roster = {{name = "Lead", rank = 2, class = "WARRIOR"}, {name = "A", rank = 0, class = "MAGE"}, {name = "B", rank = 0, class = "MAGE"},
         {name = "C", rank = 0, class = "MAGE"}, {name = "D", rank = 0, class = "MAGE"}, {name = "Bee", rank = 0, class = "DRUID"}}
@@ -3779,7 +3820,8 @@ test("controller: the own survival check is ready, not ready, or nothing; and it
     local sent
     bee.rt:on_tick()
     for _, s in ipairs(bee.sent) do if s.body:sub(1, 3) == "R1|" then sent = s.body end end
-    assert(sent and sent:match("|1|Barkskin"), tostring(sent))
+    equal(sent, RaidTools.encode_death(bee.rt.live_pull.key, 20), "the raid sees only the death time")
+    equal(bee.rt.personal_death.items[1], "Barkskin", "the survival card stays local")
     -- A second death with the defensive on cooldown.
     bee.clock = bee.clock + 10
     cooldown.startTime, cooldown.duration = bee.clock - 5, 120

@@ -114,6 +114,8 @@ Raid Tools gives each raid member a role. Where each part comes from, and what i
 - Texture probe: `Client.texture_loads(api, path)` sets the path on a hidden texture and reads `GetTexture()`. The first set that loads is used for the session. **Not verified in game:** whether `GetTexture()` gives nil for a file that is missing. If it gives the path back every time, the first set is used even when it is missing, and the icons are empty. The coordinator checks this in the game and, if needed, sets `RaidTools.choose_icon_set` to a fixed set.
 - With no set, the addon shows the letters `T`, `H`, `D`, and a muted `?` for no role.
 - Close controls (`UI.kit.make_close_button`) draw two crossed lines with `Frame:CreateLine`, `Line:SetThickness`, `SetStartPoint` and `SetEndPoint`. **Not verified in game:** that this client has Line objects. Without `CreateLine`, the control shows the sign `\195\151` as text.
+- Custom Carved Stone media assets packaged in `Media/`: `bar.tga` (256x32 shaded status bar fill), `grain.tga` (128x128 tileable warm stone noise for 3% hub ground overlay), `glow.tga` (64x64 radial win highlight), and `crest256.tga` (128x128 aspect-preserved crest from `addon/source/hero-crest.png`), alongside existing `cut.tga`, `shadow.tga`, `crest.tga`, `resize.tga`, `ready.tga`, role icons (`tank`, `healer`, `dps`), and 13 sidebar navigation icons.
+- Optional pixel and motion APIs (`SetRoundLayoutToNearestPixel`, `CreateAnimationGroup`, `StatusBar:SetStatusBarTexture`, `EnableKeyboard`, `SetPropagateKeyboardInput`) are guarded through `Client.method` and skipped in combat on protected frames. **Not verified in game:** live Forever build 16001 visual behavior across 1080p, 1440p, and 4K UI scales.
 - The raid view, the overrides and the filters are saved in `TigerQuartermasterDB.ui` only. No new message goes to the raid.
 
 ## Buff coverage on the Groups page (not verified in game)
@@ -147,3 +149,39 @@ The Recap tab reads the raid during a pull and, after a reload, reads a saved co
 ## Worn gear for the bot (not verified in game)
 
 `Gear.lua` saves the worn items of the player, for the bot (`SYNC.md`, "Character gear"). It reads the same values as the Gear check window: `Client.read_gear` (`GetInventoryItemLink("player", slot)`, `GetItemInfo`, `GetItemInfoInstant`, and the tooltip line "Enchanted: ..."). `read_gear` now also calls `GetInventoryItemID("player", slot)` for a slot with no link, so that a worn item that is still loading is not read as an empty slot. It adds two events: `PLAYER_EQUIPMENT_CHANGED`, which the game fires when a worn item changes, and `UNIT_INVENTORY_CHANGED` for the player, for an enchant on an item that stays worn. **Not verified in game:** that the client fires the first for each swap and one of them for a new enchant, and that item data is loaded at login. The addon does not depend on either: an item that has not loaded gives an incomplete scan, which the addon does not save, and it reads again after five seconds. A call that fails gives an unreadable slot, not an empty one.
+
+## Companion and Desk APIs for Forever 16001
+
+The Lua test client checks these calls. A live Forever client must still
+confirm each result and the combat restrictions.
+
+- **Mail.** Read the sender and C.O.D. amount from results 3 and 6 of
+  `GetInboxHeaderInfo(i)` for each item in `GetInboxNumItems()`. Compare
+  the full name and realm with the confirmed roster. For attachments,
+  `GetSendMailItem(i)` can give name, item ID, texture, count and quality.
+  With the older four results, read the ID from `GetSendMailItemLink(i)`
+  and the count from result 3. Check both forms with a stack. Verify that
+  `SendMailCODButton`, `SetSendMailCOD` and `GetSendMailCOD` clear the charge
+  before the addon fills `SendMailNameEditBox` and `SendMailSubjectEditBox`.
+  The player sends the draft.
+- **Lockouts.** Call `RequestRaidInfo()`. After `UPDATE_INSTANCE_INFO`,
+  read `GetNumSavedInstances()`. Check the name, ID, reset seconds, locked
+  flag, size and boss count in results 1, 2, 3, 5, 9 and 11 of
+  `GetSavedInstanceInfo(i)`. Check the boss name and kill flag in results
+  1 and 3 of `GetSavedInstanceEncounterInfo(i, j)`.
+- **Bags and bank.** Check `C_Container.GetContainerNumSlots` and
+  `GetContainerItemInfo` for bags 0 to 4 and bank containers -1 and 5 to 11.
+  Read `itemID` and `stackCount` from the table. With the older global
+  functions, use `GetContainerItemID` and the second item info result.
+  Open the bank before the bank check.
+- **Tooltips.** Check `TooltipDataProcessor.AddTooltipPostCall` with
+  `Enum.TooltipDataType.Item` and `data.id`. On older clients, check the
+  `GameTooltip` hook for `OnTooltipSetItem` and the link from `GetItem()`.
+  Confirm that a restricted ID adds no loot history.
+- **Summons.** Outside `InCombatLockdown()`, create a
+  `SecureActionButtonTemplate` on `UIParent`. Set `type` to `target` and
+  `unit` to the roster token, for example `raid2`. Check that
+  `RegisterStateDriver` hides the button in combat. Move and scale the
+  hub, scroll the list and change raid groups. Check the target after
+  each change. Without secure support, copy `/target Name`. Closeout
+  copies `/logout`. The player enters the command in chat.

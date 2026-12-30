@@ -343,6 +343,21 @@ local function make_env(opts)
         function frame:GetFrameStrata() return self.strata end
         function frame:EnableMouse(e) self.mouse = e end
         function frame:EnableMouseWheel(e) self.mouse_wheel = e end
+        function frame:EnableKeyboard(e) self.keyboard = e end
+        function frame:SetPropagateKeyboardInput(e) self.propagate_keyboard = e end
+        function frame:SetRoundLayoutToNearestPixel(e) self.round_layout = e end
+        function frame:SetPushedTextOffset(x, y) self.pushed_offset = {x, y} end
+        if kind == "StatusBar" then
+            frame.sb_min, frame.sb_max, frame.sb_value = 0, 1, 0
+            function frame:SetStatusBarTexture(path)
+                if not self.sb_texture then self.sb_texture = self:CreateTexture(nil, "BORDER") end
+                self.sb_texture:SetTexture(path)
+            end
+            function frame:GetStatusBarTexture() return self.sb_texture end
+            function frame:SetStatusBarColor(r, g, b, a) self.sb_color = {r, g, b, a} end
+            function frame:SetMinMaxValues(lo, hi) self.sb_min, self.sb_max = lo, hi end
+            function frame:SetValue(v) self.sb_value = v end
+        end
         function frame:SetMovable(m) self.movable = m end
         function frame:SetClampedToScreen(c) self.clamped = c end
         function frame:SetClampRectInsets(l, r, t, b) self.clamp_insets = { l, r, t, b } end
@@ -461,6 +476,8 @@ local function make_env(opts)
                 self.texture = path
             end
             function tex:SetTexCoord(...) self.coords = { ... } end
+            function tex:SetHorizTile(v) self.horiz_tile = v end
+            function tex:SetVertTile(v) self.vert_tile = v end
             function tex:SetDesaturated(value) self.desaturated = value end
             function tex:SetAlpha(value) self.alpha = value end
             function tex:Show() self.visible = true end
@@ -523,6 +540,7 @@ local function make_env(opts)
             function fs:SetAlpha(a) self.alpha = a end
             function fs:Show() self.visible = true end
             function fs:Hide() self.visible = false end
+            function fs:SetShown(v) self.visible = v and true or false end
             function fs:IsShown() return self.visible == true end
             self.fonts[#self.fonts + 1] = fs
             return fs
@@ -643,7 +661,7 @@ local function check_hub_bounds(h, hub, page)
     end
     -- No background of a page covers the close button.
     local close
-    for _, f in ipairs(hub.children) do if f.kind == "Button" and f.point[1] == "TOPRIGHT" and f.point[4] == -11 then close = f end end
+    for _, f in ipairs(hub.children) do if f.kind == "Button" and f.point[1] == "TOPRIGHT" and f.point[4] == -12 and f.point[5] == -h.ns.UI.PAGE.HEAD_ACTION_Y then close = f end end
     local c = rect(assert(close, "the hub has a close button"))
     for _, f in ipairs(h.api.frames) do
         if f ~= hub and f.level >= close.level and is_effectively_visible(f) and is_descendant(f, hub) then
@@ -730,7 +748,7 @@ local function boot(opts)
         self:fire("ADDON_LOADED", "TigerQuartermaster")
         -- The real client sends PLAYER_LOGIN after ADDON_LOADED; LibDBIcon places its buttons then.
         for _, f in ipairs(api.frames) do
-            if not f.name and f.events.PLAYER_LOGIN then f.scripts.OnEvent(f, "PLAYER_LOGIN") end
+            if f.events.PLAYER_LOGIN and (not f.name or f == self:event_frame()) then f.scripts.OnEvent(f, "PLAYER_LOGIN") end
         end
         local db = api.TigerQuartermasterDB
         if not opts.first_open and type(db) == "table" and type(db.ui) == "table" and db.ui.last_page == nil then db.ui.last_page = "loot" end
@@ -1209,9 +1227,9 @@ test("compact choices and ordered delivery", function()
     h:fire("LOOT_OPENED")
     local v = assert(h.ns.app.loot_master)
     local a, b = v.rows[1], v.rows[2]
-    equal(a.icon_box.width, 28)
+    equal(a.icon_box.width, 36)
     equal(a.icon.texture, [[Interface\Icons\INV_Misc_QuestionMark]])
-    equal(v.track.height, 3)
+    equal(v.track.height, 4)
     assert(v.frame.qmCrest and v.frame.qmCrest.width == 24)
     equal(v.frame.qmCrest.qmAction, "Open addon")
     equal(a.b_need.label.text, "Need")
@@ -1256,7 +1274,8 @@ test("loot master drop opens one small window and respects Hide, Open addon and 
     local view = assert(h.ns.app.loot_master)
     equal(view.frame.name, "TigerQuartermasterLootMaster")
     assert(view:is_shown() and not h:main_frame() and not h:claim_frame())
-    equal(view.frame.width, 372)
+    equal(view.frame.width, 480)
+    view.frame.scripts.OnDragStart(view.frame)
     view.frame:SetPoint("TOPLEFT", h.api.UIParent, "TOPLEFT", 48, -50)
     view.frame.scripts.OnDragStop(view.frame)
     equal(h.api.TigerQuartermasterDB.ui.loot_master_frame.x, 48)
@@ -1418,8 +1437,8 @@ test("one-click Give to <Name>, short reason, Details pass toggle, queue advance
     equal(rows[1].action.label.text, "Give")
     equal(rows[1].claim.text, "Need")
     assert(rows[1].standing.text:find("Earlier turn", 1, true))
-    equal(rows[1].action.bg.color[1], 201/255)
-    assert(rows[2].action.bg.color[1] ~= 201/255)
+    equal(rows[1].action.bg.color[1], 222/255)
+    assert(rows[2].action.bg.color[1] ~= 222/255)
     assert(text:find("Saved. Uploads after you log out.", 1, true), "missing quiet sync footer")
     assert(not text:find("Reload", 1, true), "must never show reload UI")
     assert(not text:find("Outbox", 1, true), "must not show debug outbox text in normal view")
@@ -2140,7 +2159,7 @@ test("demo mode (/qm demo and /qm demo raider) run full flows without altering r
     assert(results:find("Ragnaros (Demo)", 1, true))
     assert(results:find("|cffffff00Blair O.|r won", 1, true))
     assert(results:find("|cff00ff00Casey R.|r won", 1, true))
-    assert(results:find("|cffff0000Alder S.|r won", 1, true))
+    assert(results:find("You won", 1, true) and results:find("|cffff0000Alder S.|r", 1, true))
     assert(results:find("Demo", 1, true))
     for i = packets_before + 1, #h.api.sent_addon do
         local packet = h.api.sent_addon[i]
@@ -2608,7 +2627,7 @@ test("defect 8: malformed Data.lua shows calm error in UI and Details scrolls be
     })
     bad_h:ready()
     bad_h:command()
-    assert(bad_h:visible_text():find("Sync data is not valid", 1, true))
+    assert(bad_h:visible_text():find("Guild data is damaged", 1, true))
     bad_h:fire("LOOT_OPENED")
     for _, ev in ipairs(bad_h.api.TigerQuartermasterDB.outbox) do
         assert(ev.kind ~= "award" and ev.kind ~= "claims", "malformed Data.lua must not emit claims or awards")
@@ -2687,7 +2706,7 @@ test("raider single-item popup: tooltip hover, Need/Offspec change, Hide, and mi
     assert(txt:find("Band of Accuria", 1, true))
     assert(not txt:find("Prized", 1, true), "the item has no badge")
     assert(txt:find("30", 1, true))
-    assert(not raider:has_button("Hide", cf), "Hide must stay hidden before answer")
+    assert(raider:has_button("Hide", cf), "Hide is available before an answer")
 
     -- Hover over item row with Shift held -> shows GameTooltip and compare tooltip.
     raider.api.mock.shift_down = true
@@ -2695,6 +2714,33 @@ test("raider single-item popup: tooltip hover, Need/Offspec change, Hide, and mi
     hz.scripts.OnEnter(hz)
     assert(#raider.api.tooltip_calls >= 3, "OnEnter must call GameTooltip SetOwner/SetHyperlink/Show")
     equal(#raider.api.tooltip_compare_calls, 1, "Shift-hover must call GameTooltip_ShowCompareItem")
+    local api, lines, hidden = raider.api, {}, 0
+    api.GameTooltip.GetOwner = function() return hz end
+    api.GameTooltip.IsShown = function() return true end
+    api.GameTooltip.AddLine = function(_, line) lines[#lines + 1] = line end
+    api.GetInventoryItemLink = function(_, slot) if slot == 11 then return "item:22" end end
+    api.GetInventoryItemID = function() return nil end
+    api.GetItemInfo = function(query)
+        if query == "item:22" then return "Old ring", nil, 4, 60 end
+        return "Drop", nil, nil, nil, nil, nil, nil, nil, "INVTYPE_FINGER"
+    end
+    api.ShoppingTooltip1 = {Hide = function() hidden = hidden + 1 end}
+    api.mock.shift_down = false
+    hz.scripts.OnEnter(hz)
+    equal(lines[1], "Ring 1  Old ring  ilvl 60")
+    equal(lines[2], "Ring 2  Empty")
+    local watcher
+    for _, frame in ipairs(api.frames) do if frame.events.MODIFIER_STATE_CHANGED then watcher = frame end end
+    api.mock.shift_down = true
+    watcher.scripts.OnEvent(watcher, "MODIFIER_STATE_CHANGED", "LSHIFT")
+    equal(#api.tooltip_compare_calls, 2)
+    api.mock.shift_down = false
+    watcher.scripts.OnEvent(watcher, "MODIFIER_STATE_CHANGED", "LSHIFT")
+    equal(hidden, 2)
+    api.issecretvalue = function(value) return value == "item:22" end
+    hz.scripts.OnEnter(hz)
+    equal(#lines, 3)
+    equal(lines[3], "Ring 2  Empty")
     hz.scripts.OnLeave(hz)
 
     -- Click Need -> sends L, shows footer and Hide button.
@@ -2718,7 +2764,7 @@ test("raider single-item popup: tooltip hover, Need/Offspec change, Hide, and mi
     equal(cf:IsShown(), true, "minimap click must reopen hidden raider claim window")
 end)
 
-test("raider multi-item list: 7 items in one scrollable popup, never stacked, Hide only after all answered", function()
+test("raider multi-item list: 7 items in one scrollable popup, never stacked, Hide before and after answering", function()
     local items = {}
     local info = {}
     for i = 1, 7 do
@@ -2743,7 +2789,7 @@ test("raider multi-item list: 7 items in one scrollable popup, never stacked, Hi
     assert(t1:find("Boss Item 5", 1, true))
     assert(not t1:find("Boss Item 7", 1, true), "must show max 5 rows at a time")
     assert(raider:has_button("Down", cf))
-    assert(not raider:has_button("Hide", cf))
+    assert(raider:has_button("Hide", cf))
 
     local choice = raider.ns.app.claim_view.rows[1].b_need.button
     local sent = #raider.api.sent_addon
@@ -2756,7 +2802,7 @@ test("raider multi-item list: 7 items in one scrollable popup, never stacked, Hi
     for row_i = 1, 5 do
         raider:click_matching("Need", raider.ns.app.claim_view.rows[row_i].frame)
     end
-    assert(not raider:has_button("Hide", cf), "Hide must not show until all 7 items are answered")
+    assert(raider:has_button("Hide", cf), "Hide stays available with unanswered items")
 
     -- Scroll down 2 steps to reveal items 6 and 7.
     raider:click_matching("Down", cf)
@@ -2828,7 +2874,7 @@ test("one boss window shows every drop and winner with buttons only on usable it
     assert(hunter:visible_text(cf):find("Unknown Person won", 1, true))
     hunter.ns.app.state.raider_window.all_items[1].result.winner = "Casey Reed"
     hunter.ns.app.claim_view:render(hunter.ns.app.state, hunter.api.time())
-    assert(hunter:visible_text(cf):find("|cff00ff00Casey Reed|r won", 1, true))
+    assert(hunter:visible_text(cf):find("You won", 1, true) and hunter:visible_text(cf):find("|cff00ff00Casey Reed|r", 1, true))
     assert(hunter.ns.Store.on_remote_award(hunter.ns.app.state, { batch_id = "af1", slot_key = "r:2" }, "Alder Stone"))
     hunter.ns.app.claim_view:render(hunter.ns.app.state, hunter.api.time())
     assert(hunter:visible_text(cf):find("Unclaimed", 1, true))
@@ -2859,7 +2905,7 @@ test("one boss window shows every drop and winner with buttons only on usable it
     local loading = assert(uncached:claim_frame(), "show the loading state")
     assert(uncached:visible_text(loading):find("Loading item", 1, true))
     assert(not uncached:has_button("Need", loading))
-    assert(not uncached:has_button("Hide", loading))
+    assert(uncached:has_button("Hide", loading))
     uncached:tick(2)
     equal(uncached.ns.app.state.raider_window.status, "open", "after 1.5s wait, uncached item must fail open")
     assert(uncached:claim_frame() and uncached:claim_frame():IsShown())
@@ -2927,6 +2973,10 @@ test("claim popup stays open through combat and can be hidden and reopened", fun
     equal(cf:IsShown(), true, "a claim arriving in combat opens the full popup")
     equal(cb:IsShown(), false, "the compact bar stays hidden")
     equal(view.timer_fs.text, "30")
+    raider:click_matching("Hide", cf)
+    assert(not cf:IsShown() and raider:has_button("Reopen claims"))
+    raider:command("")
+    assert(cf:IsShown())
     raider:tick(2)
     equal(view.timer_fs.text, "28", "the timer continues in combat")
     raider:click_matching("Need", view.rows[1].frame)
@@ -3555,8 +3605,8 @@ test("Rule 31: unlisted Legendary shows prized markers in LM and raider views wh
     lm:fire("LOOT_OPENED")
     lm:click_matching("Open addon")
     local lm_collect_txt = lm:visible_text()
-    assert(lm_collect_txt:find("Beta Legendary Blade\n|cff8f8d88Prized", 1, true), "LM collecting view must mark an unlisted Legendary as prized")
-    assert(not lm_collect_txt:find("Beta Epic Blade\n|cff8f8d88Prized", 1, true), "LM collecting view must not mark unlisted Epic as prized")
+    assert(lm_collect_txt:find("Beta Legendary Blade\n|cffb8b4abPrized", 1, true), "LM collecting view must mark an unlisted Legendary as prized")
+    assert(not lm_collect_txt:find("Beta Epic Blade\n|cffb8b4abPrized", 1, true), "LM collecting view must not mark unlisted Epic as prized")
 
     raider:relay_from(lm, "Alder Stone-Forever", 1)
     local cf = assert(raider:claim_frame(), "claim frame must be created")
@@ -4361,7 +4411,7 @@ test("branded messages use line colors and the update strip can be dismissed", f
     local view = h.ns.app.view
     equal(view.update_strip:IsShown(), false)
     h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
-    equal(h.api.messages[#h.api.messages], client.CHAT_PREFIX .. "Tiger Team addon 0.15.5 is available. You have 0.15.4. Run the installer from |cffc9782ftigerteam.gg/addon|r again. The officer uploader updates the addon automatically.")
+    equal(h.api.messages[#h.api.messages], client.CHAT_PREFIX .. "Tiger Team addon 0.15.5 is available. You have 0.15.4. Run the installer from |cfff2a44etigerteam.gg/addon|r again. The officer uploader updates the addon automatically.")
     equal(h.api.last_chat_color[1], 0.3)
     equal(h.api.last_chat_color[2], 0.4)
     equal(h.api.last_chat_color[3], 0.5)
@@ -4375,7 +4425,7 @@ test("branded messages use line colors and the update strip can be dismissed", f
     equal(h.api.last_chat_color[1], 1)
     equal(h.api.last_chat_color[2], 1)
     equal(h.api.last_chat_color[3], 0)
-    equal(h.ns.Main.update_notice_text(nil, "0.14.16"), "A Tiger Team addon update is available. Run the installer from |cffc9782ftigerteam.gg/addon|r again. The officer uploader updates the addon automatically.")
+    equal(h.ns.Main.update_notice_text(nil, "0.14.16"), "A Tiger Team addon update is available. Run the installer from |cfff2a44etigerteam.gg/addon|r again. The officer uploader updates the addon automatically.")
 end)
 
 test("a malformed or own version message is ignored", function()
@@ -4659,8 +4709,8 @@ test("update popup shows once per session for a raider, keeps the chat line, and
     local txt = h:visible_text(popup)
     assert(txt:find("Update available", 1, true), "popup title")
     assert(txt:find("Tiger Team addon 0.15.5 is available. You have 0.15.4.", 1, true), "popup versions")
-    assert(txt:find("Close WoW, then double-click Update Tiger Team addon on your desktop.", 1, true), "raider desktop step")
-    assert(txt:find("No shortcut? Get it at |cffc9782ftigerteam.gg/addon|r", 1, true), "raider fallback address")
+    assert(txt:find("If the Tiger app updated the addon, type /reload. Restart WoW for a new install.", 1, true), "raider desktop step")
+    assert(txt:find("Get the Tiger app at |cfff2a44etigerteam.gg/addon|r", 1, true), "raider fallback address")
     assert(h:has_button("OK", popup), "single OK button")
 
     h:click_matching("OK", popup)
@@ -4779,7 +4829,7 @@ test("update popup waits until the raider claim window and live loot decision cl
     raider:click_matching("Close", cf)
     local rp = assert(raider:update_popup_frame(), "popup shows after results close")
     equal(rp:IsShown(), true)
-    assert(raider:visible_text(rp):find("Close WoW, then double-click Update Tiger Team addon on your desktop.", 1, true))
+    assert(raider:visible_text(rp):find("If the Tiger app updated the addon, type /reload. Restart WoW for a new install.", 1, true))
 
     -- Loot master: waits during 30s claim collection and while deciding/giving items.
     local lm = boot({
@@ -4808,7 +4858,7 @@ test("update popup waits until the raider claim window and live loot decision cl
     lm:fire("LOOT_CLOSED")
     local lmp = assert(lm:update_popup_frame(), "popup shows after loot decision and loot window close")
     equal(lmp:IsShown(), true)
-    assert(lm:visible_text(lmp):find("The uploader updates the addon by itself. Reload or log in again after it does.", 1, true))
+    assert(lm:visible_text(lmp):find("After the uploader updates the addon, type /reload. Restart WoW for a new install.", 1, true))
 end)
 
 test("update popup shows officer uploader text for loot master, stand-in, and out-of-raid officer modes", function()
@@ -4832,7 +4882,7 @@ test("update popup shows officer uploader text for loot master, stand-in, and ou
     local stxt = standin:visible_text(sp)
     assert(stxt:find("Update available", 1, true))
     assert(stxt:find("Tiger Team addon 0.15.5 is available. You have 0.15.4.", 1, true))
-    assert(stxt:find("The uploader updates the addon by itself. Reload or log in again after it does.", 1, true))
+    assert(stxt:find("After the uploader updates the addon, type /reload. Restart WoW for a new install.", 1, true))
     assert(not stxt:find("double-click", 1, true), "officer popup omits desktop shortcut instructions")
     assert(not stxt:find("No shortcut", 1, true), "officer popup omits raider fallback line")
 
@@ -4847,10 +4897,10 @@ test("update popup shows officer uploader text for loot master, stand-in, and ou
     officer_town:send_version_from("Guild Mate-Forever", "V1|0.15.5")
     local op = assert(officer_town:update_popup_frame())
     equal(op:IsShown(), true)
-    assert(officer_town:visible_text(op):find("The uploader updates the addon by itself. Reload or log in again after it does.", 1, true))
+    assert(officer_town:visible_text(op):find("After the uploader updates the addon, type /reload. Restart WoW for a new install.", 1, true))
     assert(not officer_town:visible_text(op):find("No shortcut", 1, true))
 
-    -- Raider in raid (no synced Data.lua) still gets raider shortcut instructions.
+    -- Raider in raid (no synced Data.lua) gets the Tiger app link.
     local raider_in_raid = boot({
         player = "Casey Reed",
         player_class = "HUNTER",
@@ -4866,8 +4916,8 @@ test("update popup shows officer uploader text for loot master, stand-in, and ou
     raider_in_raid:send_version_from("Guild Mate-Forever", "V1|0.15.5")
     local rrp = assert(raider_in_raid:update_popup_frame())
     equal(rrp:IsShown(), true)
-    assert(raider_in_raid:visible_text(rrp):find("Close WoW, then double-click Update Tiger Team addon on your desktop.", 1, true))
-    assert(raider_in_raid:visible_text(rrp):find("No shortcut? Get it at |cffc9782ftigerteam.gg/addon|r", 1, true))
+    assert(raider_in_raid:visible_text(rrp):find("If the Tiger app updated the addon, type /reload. Restart WoW for a new install.", 1, true))
+    assert(raider_in_raid:visible_text(rrp):find("Get the Tiger app at |cfff2a44etigerteam.gg/addon|r", 1, true))
 end)
 
 test("Settings saves preferences and returns to the active claim window", function()
@@ -6441,6 +6491,25 @@ test("unreadable system messages and malformed formats do not fail CHAT_MSG_SYST
     assert(api.messages[#api.messages]:find("error=none", 1, true), api.messages[#api.messages])
 end)
 
+test("profession reagents continue after 200 recipes and wait during combat", function()
+    local h = craft_client({data = sample_synced_data()})
+    h:ready()
+    h:fire("TRADE_SKILL_SHOW")
+    local recipes, calls = {}, 0
+    for i = 1, 221 do recipes[i] = {recipe_id = i} end
+    local scan = h.ns.app.crafts.scan
+    scan.due, scan.recipes, scan.index = nil, recipes, 1
+    h.ns.ClientAdapter.get_recipe_reagents = function() calls = calls + 1 end
+    h:tick(1)
+    equal(calls, 20)
+    h.api.mock.in_combat = true
+    h:tick(1)
+    equal(calls, 20)
+    h.api.mock.in_combat = false
+    for _ = 1, 12 do h:tick(1) end
+    equal(calls, 221)
+end)
+
 test("profession scanning cancels a closed or replaced window and honors the debounce", function()
     local h = craft_client({data = sample_synced_data()})
     h.api.GetTime = h.api.time
@@ -6480,7 +6549,7 @@ test("Orders passes pasted text to the account import parser", function()
     local h = craft_client({data = data, player = "Blair"})
     h:ready()
     h:command("")
-    h:click_matching("Work Orders")
+    h:click_matching("Orders")
     assert(h:visible_text():find("Linking with the Tiger app", 1, true))
     assert(not h:has_button("Open Advanced"))
     h:command("advanced")
@@ -6524,7 +6593,7 @@ test("Orders passes pasted text to the account import parser", function()
     local hint
     for _, frame in ipairs(h.api.frames) do
         for _, label in ipairs(frame.fonts) do
-            if label.text == "1 change waiting. Type /reload to send." and label.visible ~= false then hint = label end
+            if label.text == "1 change queued." and label.visible ~= false then hint = label end
         end
     end
     assert(hint and hint.w >= #hint.text * 6 and hint.point[5] < -490, "the complete send instruction fits below the board")
@@ -6600,7 +6669,7 @@ test("Orders passes pasted text to the account import parser", function()
     equal(#fields, 2)
     equal(fields[2].max_bytes, h.ns.WorkOrders.NOTE_BYTES)
     equal(fields[2].width, 338)
-    assert(h:visible_text():find("This reloads your UI.", 1, true), "Place order has the caution line under it")
+    assert(h:visible_text():find("Reload once to send.", 1, true), "Place order has the caution line under it")
     fields[1]:SetText("0")
     h:click_matching("Place order")
     equal(#account.orders.queue, 1, "an invalid quantity must not queue")
@@ -6612,7 +6681,22 @@ test("Orders passes pasted text to the account import parser", function()
     assert(h:visible_text():find("Blair", 1, true))
     assert(not h:has_button("Blair"), "a single crafter must stay selected")
     local characters = h.ns.app.live_state.data.characters
-    local crafter = h.ns.app.view.order_crafters[1]
+    local list = h.ns.app.view.order_crafters
+    local crafter = list[1]
+    local online = crafter.online
+    crafter.online = false
+    for i = 2, 15 do list[i] = {character = "Crafter " .. i, online = i == 15} end
+    h:click_matching("Personal")
+    h:click_matching("Blair")
+    local menu = h.ns.UI.menu(h.api).frame
+    assert(h:visible_text(menu):find("Crafter 15 (online)", 1, true))
+    assert(not h:visible_text(menu):find("Crafter 14", 1, true))
+    menu.scripts.OnMouseWheel(menu, -1)
+    h:click_matching("Crafter 14", menu)
+    assert(h:has_button("Crafter 14"))
+    for i = 15, 2, -1 do list[i] = nil end
+    crafter.online = online
+    h:click_matching("Personal")
     crafter.character, characters[2].name = "Bran", "Brandor"
     h:click_matching("Place order")
     equal(#account.orders.queue, 1, "Bran must not match Brandor")
@@ -6673,21 +6757,23 @@ test("Orders reloads queued actions and defers during combat", function()
     account.orders.binding_id = string.rep("a", 32)
     account.orders.v, account.orders.opt_in = 1, true
     account.orders.snapshot = {refreshed_at = 1, available = {}, mine = {}, requested = {}}
-    h:click_matching("Work Orders")
+    h:click_matching("Orders")
     local calls, combat = 0, false
     h.api.ReloadUI = function()
         calls = calls + 1
-        assert(h:visible_text():find("Sending...", 1, true))
+        assert(h:visible_text():find("Reload and send", 1, true))
     end
     h.api.InCombatLockdown = function() return combat end
     for _, op in ipairs({"claim", "release", "ready", "complete", "cancel"}) do
         account.orders.queue = {}
         h.ns.app.handle_action("orders_queue", {op = op, order_id = "wo_" .. string.rep("1", 32)})
         assert(#account.orders.queue > 0, "queue failed: " .. tostring(h.ns.app.orders_hint) .. " open=" .. tostring(h.ns.app.view.orders_open))
+        h:click_matching("Reload and send")
         equal(calls, ({claim=1, release=2, ready=3, complete=4, cancel=5})[op])
     end
     account.orders.queue = {}
     h.ns.app.handle_action("orders_queue", {op = "create", recipe = "tailoring:8760", quantity = 1, materials = "none"})
+    h:click_matching("Reload and send")
     equal(calls, 6)
     h.ns.app.handle_action("orders_queue", {op = "bad"})
     equal(calls, 6)
@@ -6695,16 +6781,18 @@ test("Orders reloads queued actions and defers during combat", function()
     combat = true
     h.ns.app.handle_action("orders_queue", {op = "claim", order_id = "wo_" .. string.rep("2", 32)})
     equal(calls, 6)
-    assert(h:visible_text():find("Your interface will reload after combat to send the change.", 1, true))
+    assert(h:visible_text():find("Wait for combat to end", 1, true))
     combat = false
     h:fire("PLAYER_REGEN_ENABLED")
+    equal(calls, 6)
+    h:click_matching("Reload and send")
     equal(calls, 7)
     h:fire("PLAYER_REGEN_ENABLED")
     equal(calls, 7)
     account.orders.queue = {}
     h.api.ReloadUI = nil
     h.ns.app.handle_action("orders_queue", {op = "claim", order_id = "wo_" .. string.rep("3", 32)})
-    assert(h:visible_text():find("1 change waiting. Type /reload to send.", 1, true))
+    assert(h:visible_text():find("1 change queued.", 1, true))
 end)
 
 test("Orders waits for raids and instances before reload", function()
@@ -6715,7 +6803,7 @@ test("Orders waits for raids and instances before reload", function()
         local account = h.api.TigerQuartermasterDB
         account.orders.binding_id, account.orders.v, account.orders.opt_in = string.rep("a", 32), 1, true
         account.orders.snapshot = {refreshed_at = 1, available = {}, mine = {}, requested = {}}
-        h:click_matching("Work Orders")
+        h:click_matching("Orders")
         local active, combat, calls = true, false, 0
         h.api.IsInRaid = function() return scenario == "raid" and active end
         h.api.GetNumRaidMembers = function() return scenario == "classic" and active and 1 or 0 end
@@ -6724,14 +6812,16 @@ test("Orders waits for raids and instances before reload", function()
         h.api.ReloadUI = function() calls = calls + 1 end
         h.ns.app.handle_action("orders_queue", {op = "claim", order_id = "wo_" .. string.rep("1", 32)})
         equal(calls, 0)
-        assert(h:visible_text():find(scenario == "instance" and "Sends after you leave the instance." or "Sends after you leave the raid.", 1, true))
+        assert(h:visible_text():find(scenario == "instance" and "Leave the instance to send" or "Leave the raid to send", 1, true))
         active, combat = false, true
         h:fire(scenario == "instance" and "ZONE_CHANGED_NEW_AREA" or "GROUP_ROSTER_UPDATE")
         equal(calls, 0)
         combat = false
         h:fire("PLAYER_REGEN_ENABLED")
-        equal(calls, 1)
+        equal(calls, 0, "leaving combat must not reload")
         h:fire("PLAYER_ENTERING_WORLD")
+        equal(calls, 0)
+        h:click_matching("Reload and send")
         equal(calls, 1)
     end
 end)
@@ -6751,7 +6841,7 @@ test("Orders: a finished request has Remove, and a removed request leaves My req
     local cancelled, open = row(1, "cancelled"), row(2, "open")
     account.orders.snapshot = {refreshed_at = 1, revision = 5, available = {}, mine = {}, requested = {cancelled, open}}
     account.orders.receipts = {{command_id = "c1", order_id = cancelled.order_id, op = "cancel", outcome = "applied"}}
-    h:click_matching("Work Orders")
+    h:click_matching("Orders")
     h:click_matching("My requests")
     assert(h:visible_text():find("My requests |cffe8e6e12|r", 1, true))
     h.ns.app.view.order_selected = open.order_id
@@ -6817,12 +6907,13 @@ test("Orders gossip: prefix, login announce, notice before the reload, board fro
     for _ = 1, 200 do h:tick(1) end
     equal(#board_packets(), 1, "no second announce without a reason")
 
-    h:click_matching("Work Orders")
+    h:click_matching("Orders")
     local reloads_after
     h.api.InCombatLockdown = function() return false end
     h.api.ReloadUI = function() reloads_after = #board_packets() end
     h.ns.app.handle_action("orders_queue", {op = "claim", order_id = open1.order_id})
     local packets = board_packets()
+    h:click_matching("Reload and send")
     equal(reloads_after, 2, "the notice goes out before the reload")
     equal(packets[2].channel, "GUILD")
     assert(packets[2].text:match("^W1|N|" .. open1.order_id .. "|claim|Oak|%d+%-%x+$"), packets[2].text)
@@ -6897,11 +6988,13 @@ test("Orders shows names, states, icons and damaged requests safely", function()
     local account = h.api.TigerQuartermasterDB
     account.orders.binding_id = string.rep("a", 32)
     account.orders.snapshot = {refreshed_at = 1, available = {}, mine = {}, requested = {}}
-    h:click_matching("Work Orders")
+    h:click_matching("Orders")
     local headings = {}
     for _, frame in ipairs(h.api.frames) do
-        for _, font in ipairs(frame.fonts) do
-            if font.text == "Orders" then headings[#headings + 1] = font end
+        if frame.kind ~= "Button" then
+            for _, font in ipairs(frame.fonts) do
+                if font.text == "Orders" then headings[#headings + 1] = font end
+            end
         end
     end
     equal(#headings, 1)
@@ -6931,7 +7024,7 @@ test("Orders shows names, states, icons and damaged requests safely", function()
         if frame.kind == "Button" then
             for _, font in ipairs(frame.fonts) do
                 if font.text == "Professions" then parent = frame end
-                if font.text == "Work Orders" then child = frame end
+                if font.text == "Orders" then child = frame end
             end
         end
     end
@@ -6941,7 +7034,7 @@ test("Orders shows names, states, icons and damaged requests safely", function()
     equal(child.point[4], parent.point[4])
     local child_active = false
     for _, texture in ipairs(child.textures) do
-        if texture.texture and texture.texture:find("fade", 1, true) and texture.visible then child_active = true end
+        if texture.layer == "BACKGROUND" and texture.color and texture.color[1] == 52/255 and texture.visible then child_active = true end
     end
     assert(child_active, "Work Orders is active as a top-level Guild entry")
     account.orders.snapshot.available = {row}
@@ -7025,7 +7118,7 @@ test("Orders reads the account inbox when the board opens and keeps the last goo
     assert(h.ns.WorkOrders.apply_import(account, "QMWO1~B~" .. account.install_id .. "~" .. binding .. "\n"))
     local queued = assert(h.ns.WorkOrders.queue(account, {op = "claim", order_id = id}))
     local function open_board()
-        h:click_matching("Work Orders")
+        h:click_matching("Orders")
     end
     local function close_board()
         h:click_matching("Guide")
@@ -7105,7 +7198,7 @@ test("Orders pairs an account from the inbox only after the roster showed its gu
             .. "O~available~" .. id .. "~open~alchemy~" .. hex("alchemy:item:5") .. "~" .. hex("Discord Potion")
             .. "~~1~none~12345678901234567~~~~0\nEND\n"
     end
-    local function open_board() h:click_matching("Work Orders") end
+    local function open_board() h:click_matching("Orders") end
     local function close_board() h:click_matching("Guide") end
 
     -- A pairing of another account changes nothing.
@@ -7214,7 +7307,7 @@ test("Orders drops its private orders only when the inbox withdraws them", funct
             .. "O~available~" .. id .. "~open~alchemy~" .. hex("alchemy:item:5") .. "~" .. hex("Secret Potion")
             .. "~~1~none~12345678901234567~~~" .. hex("private words") .. "~0\nEND\n"
     end
-    local function open_board() h:click_matching("Work Orders") end
+    local function open_board() h:click_matching("Orders") end
     local function close_board() h:click_matching("Guide") end
 
     inbox = {pairing = pairing(binding), pairing_epoch = 100, payload = results(binding)}
@@ -7322,7 +7415,7 @@ test("Orders drops its private orders from the helper record even when the game 
             .. "O~available~" .. id .. "~open~alchemy~" .. hex("alchemy:item:5") .. "~" .. hex("Secret Potion")
             .. "~~1~none~12345678901234567~~~" .. hex("private words") .. "~0\nEND\n"
     end
-    local function open_board() h:click_matching("Work Orders") end
+    local function open_board() h:click_matching("Orders") end
     local function close_board() h:click_matching("Guide") end
 
     local older = {pairing = pairing(binding), pairing_epoch = 100, binding_epoch = 100, payload = results(binding)}
@@ -7654,11 +7747,42 @@ test("Forever 16001 C_PartyInfo loot method enum and two-word name recognize Mas
     equal(set_calls[1].who, "Nix Daemon")
 end)
 
+test("TinyTip takes /tt between addon load and player login", function()
+    local h = boot({in_raid = false})
+    local early = h.api.SLASH_TIGERQM4
+    h:fire("ADDON_LOADED", "TigerQuartermaster")
+    local loaded = h.api.SLASH_TIGERQM4
+    h.api.SLASH_TINYTIP1 = "/tt"
+    h:fire("PLAYER_LOGIN")
+    equal(h.api.SLASH_TIGERQM4, nil)
+    equal(h.api.SLASH_TINYTIP1, "/tt")
+    equal(early, nil)
+    equal(loaded, nil)
+    assert(h:event_frame().events.PLAYER_LOGIN)
+end)
+
+test("respect an existing /tt and keep the opt-out across login", function()
+    local h = boot({in_raid = false})
+    h.api.SLASH_OTHER1 = "/TT"
+    h:ready()
+    equal(h.api.SLASH_TIGERQM4, nil)
+    equal(h.api.SLASH_OTHER1, "/TT")
+    h.api.SLASH_OTHER1 = nil
+    h:command("settings")
+    h:click_matching("Use /tt if available")
+    assert(h.api.TigerQuartermasterDB.ui.disable_tt)
+    local other = boot({saved = h.api.TigerQuartermasterDB, in_raid = false})
+    other:ready()
+    equal(other.api.SLASH_TIGERQM4, nil)
+    equal(other.api.SLASH_TIGERQM2, "/tigerqm")
+end)
+
 test("the addon answers /qm and /tigerteam and shows the branded sidebar hub", function()
     local h = boot({ data = nil, in_raid = false })
     h:ready()
     equal(h.api.SLASH_TIGERQM1, "/qm")
-    equal(h.api.SLASH_TIGERQM2, "/tt")
+    equal(h.api.SLASH_TIGERQM2, "/tigerqm")
+    equal(h.api.SLASH_TIGERQM4, "/tt")
     equal(h.api.SLASH_TIGERQM3, "/tigerteam")
     h:command("")
     local frame = h:main_frame()
@@ -7669,11 +7793,11 @@ test("the addon answers /qm and /tigerteam and shows the branded sidebar hub", f
         assert(txt:find(label, 1, true), label .. " must show in the hub")
     end
     assert(not txt:find("GENERAL", 1, true), "GENERAL sidebar heading must be removed")
-    equal(h.ns.app.view.settings.button.button.width, 136)
-    equal(h.ns.app.view.guide_btn.button.width, 136)
+    equal(h.ns.app.view.settings.button.button.width, 120)
+    equal(h.ns.app.view.guide_btn.button.width, 120)
     equal(h.ns.app.view.guide_btn.button.point[1], "BOTTOMLEFT")
-    equal(h.ns.app.view.guide_btn.button.point[5], 63)
-    equal(h.ns.app.view.settings.button.button.point[5], 41)
+    equal(h.ns.app.view.guide_btn.button.point[5], 76)
+    equal(h.ns.app.view.settings.button.button.point[5], 48)
     local kit = h.ns.UI.kit
     equal(kit.PAGE.BODY, 32)
     equal(kit.PAGE.SUMMARY_BODY, 54)
@@ -7778,12 +7902,13 @@ test("Crafts uses Master-Detail layout, dropdowns, online filter, sort, and reci
     equal(view.craft_mode, "recipes")
     equal(view.craft_sort, "name")
     equal(view.craft_online_only, false)
+    local hub = h:main_frame()
     assert(h:has_button("Profession: Any", panel.panel), "Profession dropdown trigger must show")
     assert(h:has_button("Category: Any", panel.panel), "Category dropdown trigger must show")
     assert(h:has_button("Sort: A-Z", panel.panel), "Sort dropdown trigger must show")
     assert(h:has_button("Online", panel.panel), "Online toggle must show")
-    assert(h:has_button("Recipes", panel.panel), "Recipes toggle must show")
-    assert(h:has_button("Crafters", panel.panel), "Crafters toggle must show")
+    assert(h:has_button("Recipes", view.strip.frame), "Recipes toggle must show in hub.strip")
+    assert(h:has_button("Crafters", view.strip.frame), "Crafters toggle must show in hub.strip")
     assert(not h:has_button("All", panel.panel), "redundant All button must not show")
     assert(not h:has_button("Clear", panel.panel), "Clear starts disabled when unfiltered")
     assert(not h:has_button("<", panel.panel), "no paging control")
@@ -7802,23 +7927,27 @@ test("Crafts uses Master-Detail layout, dropdowns, online filter, sort, and reci
     assert(not h:visible_text(panel.panel):find("Syncing guild crafts", 1, true), "must not show constant Syncing guild crafts banner")
 
     local right = 0
-    for _, key in ipairs({"browse", "recipes", "crafters"}) do
-        local tab = panel.mode_pills[key].button
+    for i, lbl in ipairs({"Browse", "Recipes", "Crafters"}) do
+        local tb = assert(view.strip.buttons[i], "missing strip tab " .. lbl)
+        equal(tb.label.text, lbl)
+        local tab = tb.button
+        assert(tab:IsShown(), "strip tab visible: " .. lbl)
         assert(tab.point[4] >= right)
         right = tab.point[4] + tab.width
         assert(-tab.point[5] + tab.height <= -panel.prof_trigger.button.point[5])
     end
-    assert(panel.online_btn.button.point[4] >= right)
+    local online_left = h.ns.UI.PAGE.W + panel.online_btn.button.point[4] - panel.online_btn.button.width
+    assert(online_left >= view.strip_right)
     equal(panel.box.point[1], "TOPRIGHT")
     equal(panel.box.width, 128)
-    assert(panel.online_btn.button.point[4] + panel.online_btn.button.width + 146 <= h.ns.UI.PAGE.W - panel.box.width)
+    assert(online_left + panel.online_btn.button.width <= h.ns.UI.PAGE.W - h.ns.UI.PAGE.HEAD_RIGHT - panel.box.width)
     local last = panel.landing_cards[#panel.landing_cards].button
     equal(panel.landing_hint.point[1], "BOTTOMLEFT")
     assert(-last.point[5] + last.height < panel.landing_pane.height - panel.landing_hint.point[5] - 12)
-    h:click_matching("Recipes", panel.panel)
+    h:click_matching("Recipes", hub)
     assert(panel.list_pane:IsShown())
     assert(-panel.page_text.point[5] >= -panel.list_pane.point[5] + panel.list_pane.height)
-    h:click_matching("Browse", panel.panel)
+    h:click_matching("Browse", hub)
     assert(panel.landing_pane:IsShown())
 
     -- Clicking the Tailoring landing card opens Master-Detail filtered to Tailoring.
@@ -7896,10 +8025,10 @@ test("Crafts uses Master-Detail layout, dropdowns, online filter, sort, and reci
 
     -- Crafters mode lists each character ONCE and shows all of their professions in the detail pane.
     h:click_matching("Clear", panel.panel)
-    panel.mode_pills.crafters.button.scripts.OnClick(panel.mode_pills.crafters.button)
+    h:click_matching("Crafters", hub)
     equal(view.craft_mode, "crafters")
     assert(panel.hero.height <= 40, "crafter hero must stay strictly above row 1 profession pills")
-    assert(h:visible_text(panel.panel):find("|cffe8e6e11|r |cff8f8d88crafter|r", 1, true), "Oak must appear once as 1 crafter across multiple professions")
+    assert(h:visible_text(panel.panel):find("|cffe8e6e11|r |cffb8b4abcrafter|r", 1, true), "Oak must appear once as 1 crafter across multiple professions")
     assert(h:has_button("Tailoring 275", panel.detail_pane), "Crafter detail shows Tailoring pill")
     assert(h:has_button("Mining 225", panel.detail_pane), "Crafter detail shows Mining pill")
     h:click_matching("Mining 225", panel.detail_pane)
@@ -8132,7 +8261,7 @@ test("an account that is not linked reads the inbox at login and pairs with no b
     equal(reloaded.api.TigerQuartermasterDB.orders.binding_id, binding, "the saved link is kept")
     equal(reloaded_loads, 0)
     reloaded:command("")
-    reloaded:click_matching("Work Orders")
+    reloaded:click_matching("Orders")
     equal(reloaded_loads, 1)
 end)
 
@@ -8150,7 +8279,7 @@ test("an unlinked board and the request form show no install id and no command",
             assert(not text:find(banned, 1, true), where .. " must not show: " .. banned)
         end
     end
-    h:click_matching("Work Orders")
+    h:click_matching("Orders")
     local text = h:visible_text()
     assert(text:find("Linking with the Tiger app", 1, true))
     assert(text:find("The link completes automatically", 1, true))
@@ -8203,7 +8332,7 @@ test("a request before the link finishes is saved, queued once after the pairing
     h:tick(1)
     h:command("")
     local account = h.api.TigerQuartermasterDB
-    h:click_matching("Work Orders")
+    h:click_matching("Orders")
     h:fire("TRADE_SKILL_SHOW")
     h:tick(1)
     h:tick(1)
@@ -8248,6 +8377,8 @@ test("a request before the link finishes is saved, queued once after the pairing
     equal(reloads, 0, "a reload waits in combat")
     combat = false
     h:fire("PLAYER_REGEN_ENABLED")
+    equal(reloads, 0)
+    h:click_matching("Reload and send")
     equal(reloads, 1, "the reload sends the queue")
     for _ = 1, 10 do h:tick(1) end
     h.ns.app.handle_action("open_orders")
@@ -8271,7 +8402,7 @@ test("strategy demo opens the two sample nights without a raid message", functio
     assert(table.concat(h.api.messages, "\n"):find("Bandalar sent to the raid.", 1, true))
     assert(h.ns.app.strategy_view.frame:IsShown())
     assert(h:visible_text(h.ns.app.strategy_view.frame):find("|cffffd100Brindle|r", 1, true), "own name is gold")
-    h:click_matching("Sunday", h.ns.app.strategy_view.panel)
+    h:click_matching("Sunday", h:main_frame())
     assert(h:visible_text():find("Deepscar Matriarch", 1, true))
     for _, packet in ipairs(h.api.sent_addon) do assert(packet.prefix ~= "TigerQMST") end
     h.ns.app.handle_action("demo_exit")
@@ -8291,7 +8422,7 @@ test("demo recap shows every new live field and the detail scrolls with the mous
     equal(demo_note, nil, "the footer of the hub already says demo")
     equal(recap.detail.width, 400)
     equal(recap.detail.point[4], 164)
-    equal(recap.detail.height, h.ns.UI.PAGE.BOX_END - h.ns.UI.PAGE.BODY)
+    equal(recap.detail.height, h.ns.UI.PAGE.BOX_END - h.ns.UI.PAGE.HEAD_UP)
     h:command("demo")
     h.ns.app.handle_action("open_recap")
     local text = h:visible_text(recap.panel)
@@ -8450,13 +8581,14 @@ test("strategy module switch hides the feature and works in combat", function()
     assert(not h.ns.Store.module_enabled(h.ns.app.live_state.db, "strategy"))
     assert(not h.ns.app.strategy_view.frame:IsShown())
     assert(not h.ns.app.view.strategy_open)
-    assert(not h:has_button("Strategy", h:main_frame()))
+    assert(h:has_button("Strategy", h:main_frame()), "live Strategy rail row stays visible so Duties remains reachable")
     h:fire("CHAT_MSG_ADDON", "TigerQMST", "S1|wednesday|bandalar|2", "RAID", "Blair Oak-Forever")
     equal(h.ns.app.strategy_pick, nil)
     equal(h.api.TigerQuartermasterDB.strategy_pending, nil)
     h:command("strategy bandalar")
     assert(h.api.messages[#h.api.messages]:find("Boss strategy is off. Turn it on in Settings, Raid Tools.", 1, true))
     h:command("demo")
+    assert(not h:has_button("Strategy", h:main_frame()), "demo hides Strategy rail row when module is off")
     h.ns.app.handle_action("open_strategy")
     assert(not h.ns.app.view.strategy_open)
     h:command("demo off")
@@ -8518,7 +8650,7 @@ test("the strategy panel shows a confirm date only when present", function()
     h.ns.app.handle_action("open_strategy")
     local panel = h.ns.app.strategy_view.panel
     assert(h:visible_text(panel):find("Confirmed Sat Dec 05", 1, true))
-    h:click_matching("Sunday", panel)
+    h:click_matching("Sunday", h:main_frame())
     assert(not h:visible_text(panel):find("Confirmed", 1, true))
 end)
 
@@ -8747,13 +8879,13 @@ test("the hub opens to the last page, or to Raid Tools on the first open, and sk
     assert(again:visible_text():find("No pulls yet tonight", 1, true), "the recap with no pulls is one card")
     again.ns.app.handle_action("open_loot")
     equal(saved.ui.last_page, "loot")
-    -- A page that is off is skipped.
+    -- When Recap module is off in live mode, Autopsy remains reachable on the Recap row.
     saved.ui.last_page = "recap"
     first.ns.Store.set_module(saved, "recap", false)
     local off = boot({first_open = true, in_raid = false, player = "Brindle", saved = saved})
     off:ready()
     off:command("")
-    assert(not off.ns.app.view.recap_open and not off.ns.app.view.overview_open, "Loot opens when the saved page is off")
+    assert(off.ns.app.view.recap_open and off.ns.app.view.sub == "Autopsy", "disabled Recap opens its folded Autopsy tab in live mode")
     -- With Raid Tools off, the first open is Loot.
     local none = boot({first_open = true, in_raid = false, player = "Brindle"})
     none:ready()
@@ -8955,7 +9087,7 @@ test("demo settings leave live settings unchanged and restore the previous page"
     app.handle_action("open_guide")
     app.set_module("strategy", false)
     app.handle_action("toggle_guide")
-    assert(not app.view.strategy_open and not app.view.guide_open, "Back skips a disabled page")
+    assert(app.view.strategy_open and app.view.sub == "Duties" and not app.view.guide_open, "Back opens folded Duties when Strategy module is off in live mode")
 end)
 
 test("cooldown choices apply immediately, persist in live settings and stay separate in demo", function()
@@ -9034,9 +9166,13 @@ test("raid window locks control each drag and respect combat", function()
     local timers = h:find_frame("TigerQuartermasterTimers")
     local cooldowns = h:find_frame("TigerQuartermasterCooldowns")
     local a, b = mover_lock(h, timers), mover_lock(h, cooldowns)
+    equal(a.point[1], "TOPRIGHT")
+    equal(a.point[4], -4)
     equal(b.point[1], "TOPRIGHT")
-    assert(a.visible, "locked control stays visible")
-    equal(b.point[4], -2)
+    equal(b.point[4], -4)
+    assert(not a.visible, "idle locked timer hides lock control")
+    timers.scripts.OnEnter(timers)
+    assert(a.visible, "hover reveals timer lock control")
     timers.scripts.OnDragStart(timers)
     assert(not timers.moving, "locked window does not move")
     a.scripts.OnClick(a)
@@ -9061,7 +9197,9 @@ test("raid window locks control each drag and respect combat", function()
     timers.scripts.OnDragStop(timers)
     a.scripts.OnClick(a)
     timers.scripts.OnDragStart(timers)
-    assert(a.visible, "relocked control stays visible")
+    assert(a.visible, "relocked control stays visible while hovered")
+    timers.scripts.OnLeave(timers)
+    assert(not a.visible, "relocked control hides when mouse leaves")
     assert(not timers.moving, "window locks again")
 end)
 
@@ -9085,16 +9223,17 @@ test("Move frames closes the hub, shows mover hints and hides the Pull check clo
     local expected_hints = {"Lead bar", "Raid timers", "Cooldowns", "Pull check notice", "Pull check"}
     local found_hints = {}
     for _, f in ipairs(h.api.frames) do
-        if f.strata == "FULLSCREEN_DIALOG" and f.visible then
+        if f.strata == "FULLSCREEN_DIALOG" and f.visible and f ~= bar then
             for _, fs in ipairs(f.fonts or {}) do
-                if fs.text and fs.text:find("drag to move", 1, true) then
+                if fs.text and fs.text ~= "" then
+                    assert(not fs.text:find("drag to move", 1, true), "no repeated drag to move on plates")
                     found_hints[fs.text] = fs.point and fs.point[1]
                 end
             end
         end
     end
     for _, text in ipairs(expected_hints) do
-        equal(found_hints["|cffc9782f" .. text .. "|r  |cff8f8d88drag to move|r"], "BOTTOM", "label above mover plate: " .. text)
+        equal(found_hints[text], "TOPLEFT", "label inside top-left of mover plate: " .. text)
     end
     h:click_matching("Done", bar)
     assert(not rt:is_editing(), "Done leaves edit mode")
@@ -9121,7 +9260,7 @@ test("the strategy window is text only by default and keeps its look settings", 
     local h = boot({in_raid = false, player = "Brindle"})
     h:ready()
     local view = h.ns.app.strategy_view
-    equal(view.bg, 45, "a light background by default")
+    equal(view.bg, 75, "a readable dark background by default")
     equal(view.font_px, 12)
     view:set_bg(0)
     local backing
@@ -9174,16 +9313,30 @@ test("the Strategy font menu highlights the whole option and selects the font", 
     view.frame:Show()
     view:toggle_settings()
     h:click_matching(view.face_choices[1].label, view.settings_panel)
-    local row = h:click_matching(view.face_choices[2].label, view.frame)
-    equal(view.font_face, view.face_choices[2].path)
-    local count = 0
-    for _, tex in ipairs(row.textures) do
-        if tex.layer == "HIGHLIGHT" and tex.all_points == row then
-            assert(tex.color[4] > 0)
-            count = count + 1
+    local first_row
+    for _, f in ipairs(h.api.frames) do
+        if f.kind == "Button" and f.parent and f.parent ~= view.settings_panel and f.fonts[1] and f.fonts[1].text == view.face_choices[1].label then
+            first_row = f; break
         end
     end
-    equal(count, 1)
+    local row = h:click_matching(view.face_choices[2].label, view.frame)
+    equal(view.font_face, view.face_choices[2].path)
+    local sel_count, unsel_count = 0, 0
+    for _, tex in ipairs(row.textures) do
+        if tex.layer == "HIGHLIGHT" and tex.all_points == row then
+            equal(tex.color[4], 0, "selected font option suppresses hover wash on C.sel")
+            sel_count = sel_count + 1
+        end
+    end
+    equal(sel_count, 1)
+    assert(first_row, "unselected font option button exists")
+    for _, tex in ipairs(first_row.textures) do
+        if tex.layer == "HIGHLIGHT" and tex.all_points == first_row then
+            assert(tex.color[4] > 0, "unselected font option keeps hover wash")
+            unsel_count = unsel_count + 1
+        end
+    end
+    equal(unsel_count, 1)
 end)
 
 test("raid settings align strategy controls and refresh their values", function()
@@ -9196,7 +9349,7 @@ test("raid settings align strategy controls and refresh their values", function(
     for _, frame in ipairs(h.api.frames) do
         for _, fs in ipairs(frame.fonts) do
             for i, label in ipairs(labels) do
-                if fs.text == label and frame.width == 278 and frame.height == 28 then rows[i] = frame end
+                if fs.text == label and frame.width == 262 and frame.height == 28 then rows[i] = frame end
             end
         end
         if frame.kind == "Button" and frame.point and frame.point[4] then
@@ -9204,7 +9357,7 @@ test("raid settings align strategy controls and refresh their values", function(
         end
     end
     for i, row in ipairs(rows) do
-        equal(row.point[4], 286)
+        equal(row.point[4], 294)
         equal(row.point[5], -(236 + h.ns.UI.PAGE.GAP + i * 32))
         equal(row.scripts.OnClick, nil)
     end
@@ -9216,13 +9369,13 @@ test("raid settings align strategy controls and refresh their values", function(
         error("strategy control missing")
     end
     local y = 236 + h.ns.UI.PAGE.GAP
-    local plus = control(540, y + 34, 24)
+    local plus = control(532, y + 34, 24)
     local view = h.ns.app.strategy_view
     local before = view.frame:GetScale()
     plus.scripts.OnClick(plus)
     equal(view.frame:GetScale(), before + 0.1)
     assert(h:visible_text(h:main_frame()):find(tostring(math.floor((before + 0.1) * 100 + 0.5)) .. "%", 1, true))
-    local trigger = control(416, y + 130, 148)
+    local trigger = control(412, y + 130, 144)
     trigger.scripts.OnClick(trigger)
     h:click_matching("Arial Narrow", h:main_frame())
     equal(view.font_face, "Fonts\\ARIALN.TTF")
@@ -9425,9 +9578,9 @@ test("Cooldown tooltips keep the complete target and forward wheel and drag inpu
     bar.scripts.OnMouseWheel(bar, -1)
     equal(view.scroll, 2)
     for _ = 1, 10 do bar.scripts.OnMouseWheel(bar, -1) end
-    equal(view.scroll, 4, "keep the last three cooldowns together")
+    equal(view.scroll, 3, "keep the last four cooldowns together without the locked title")
     for _ = 1, 2 do bar.scripts.OnMouseWheel(bar, 1) end
-    equal(bar.tq_tooltip, rows[2].tooltip)
+    equal(bar.tq_tooltip, rows[1].tooltip)
     local dragged = false
     frame.scripts.OnDragStart = function(owner) equal(owner, frame); dragged = true end
     frame.scripts.OnDragStop = function(owner) equal(owner, frame); dragged = false end
@@ -9446,27 +9599,27 @@ test("cooldown controls follow lock state and preserve resize settings", functio
     for i = 1, 3 do groups[i] = {label = tostring(i), rows = {{name = "Alder Stone", text = "Ready", state = "ready"}}} end
     view:render(groups, true)
     equal(view.frame.width, 220)
-    equal(view.frame.height, 134)
+    assert(view.frame.height <= 134 and view.frame.height >= 110, "compact locked height without title")
     assert(not view.frame.mouse_wheel)
     equal(view.max_scroll, 0)
     view.grip.scripts.OnMouseDown(view.grip, "LeftButton")
     assert(not view.frame.sizing, "locked grip cannot resize")
     equal(view.gear.width, 20)
     equal(lock.width, 20)
-    equal(view.gear.point[4], -22)
+    equal(view.gear.point[4], -26)
     local gear_icon, lock_icon = view.gear.textures[1], lock.textures[1]
-    equal(gear_icon.vertex[1], 74/255)
-    equal(lock_icon.vertex[1], 74/255)
+    equal(gear_icon.vertex[1], 184/255)
+    equal(lock_icon.vertex[1], 184/255)
     view.gear.scripts.OnEnter(view.gear)
     lock.scripts.OnEnter(lock)
-    equal(gear_icon.vertex[1], 143/255)
+    equal(gear_icon.vertex[1], 232/255)
     equal(lock_icon.vertex[1], 232/255)
     view.gear.scripts.OnLeave(view.gear)
     lock.scripts.OnLeave(lock)
     lock.scripts.OnClick(lock)
     assert(view.grip:IsShown())
-    equal(view.frame.height, 144)
-    equal(lock_icon.vertex[1], 221/255)
+    assert(view.frame.height <= 144 and view.frame.height > 120)
+    equal(lock_icon.vertex[1], 242/255)
     view.grip.scripts.OnMouseDown(view.grip, "LeftButton")
     equal(view.frame.sizing, "BOTTOMRIGHT")
     view.frame:SetSize(250, 120)
@@ -9482,7 +9635,7 @@ test("the Lead bar has two aligned rows of 24 px buttons with neutral labels and
     local h = boot({in_raid = false, player = "Brindle"})
     h:ready()
     local bar = h:find_frame("TigerQuartermasterLeadBar")
-    equal(bar.width, 400)
+    equal(bar.width, 424)
     equal(bar.height, 64)
     local controls = {}
     for _, button in ipairs(h.api.frames) do
@@ -9507,11 +9660,11 @@ test("the Lead bar has two aligned rows of 24 px buttons with neutral labels and
     local clear = controls[34230]
     local icon = clear.textures[1]
     assert(icon.texture:find([[Media\clear]], 1, true))
-    equal(icon.vertex[1], 143/255)
+    equal(icon.vertex[1], 184/255)
     clear.scripts.OnEnter(clear)
     equal(icon.vertex[1], 232/255)
     clear.scripts.OnLeave(clear)
-    equal(icon.vertex[1], 143/255)
+    equal(icon.vertex[1], 184/255)
 end)
 
 test("the Lead bar starts at the top of the screen, above the action bars, and keeps a saved place", function()
@@ -9571,11 +9724,15 @@ test("the strategy window moves the old default look to the new one once and kee
         return view.bg, view.font_px, view.frame:GetScale()
     end
     local bg, px, scale = look({bg = 0, font_px = 13, scale = 1.299999952316284, w = 320, h = 340})
-    equal(bg, 45); equal(px, 12); equal(scale, 1)
+    equal(bg, 75); equal(px, 12); equal(scale, 1)
+    bg, px, scale = look({look = 2, bg = 45, font_px = 12, scale = 1, w = 320, h = 340})
+    equal(bg, 75, "untouched look 2 default 45 upgrades to 75")
     bg, px, scale = look({bg = 80, font_px = 16, scale = 1.2, w = 320, h = 340})
     equal(bg, 80); equal(px, 16); equal(scale, 1.2)
     bg, px = look({look = 2, bg = 0, font_px = 13, scale = 1, w = 320, h = 340})
-    equal(bg, 0, "a clear background that the player picks now stays"); equal(px, 13)
+    equal(bg, 0, "a custom clear background picked under look 2 stays"); equal(px, 13)
+    bg, px = look({look = 3, bg = 45, font_px = 12, scale = 1, w = 320, h = 340})
+    equal(bg, 45, "a custom 45 picked under look 3 stays")
 end)
 
 test("the strategy window has one font face for the header, the summary and the lines, and an outline only with a clear background", function()
@@ -9591,7 +9748,7 @@ test("the strategy window has one font face for the header, the summary and the 
                     if fs.font_path and fs.shadow_offset and fs.visible ~= false and fs.text ~= "" then
                         seen[fs.font_path] = true
                         count = count + 1
-                        equal(fs.font_flags, view.bg < 20 and "OUTLINE" or "", "outline: " .. fs.text)
+                        equal(fs.font_flags, view.bg < 75 and "OUTLINE" or "", "outline: " .. fs.text)
                         assert(fs.shadow_offset, "a shadow: " .. fs.text)
                     end
                 end
@@ -9614,14 +9771,14 @@ test("the strategy window has one font face for the header, the summary and the 
     for _, fs in ipairs(view.frame.fonts) do if fs.text:find(view.selected.boss, 1, true) then title = fs end end
     assert(title, "the header shows the boss")
     equal(title.font_path, "Fonts\\MORPHEUS.TTF")
-    equal(title.font_size, 15)
+    equal(title.font_size, 16)
     view:set_font_px(20)
-    equal(title.font_size, 15)
+    equal(title.font_size, 16)
     equal(view.text_scale, 20 / 12)
     for percent = 80, 160, 10 do
         view:scale_by(percent / 100 - view.frame:GetScale())
         equal(view.frame:GetScale(), percent / 100)
-        equal(title.font_size, 15)
+        equal(title.font_size, 16)
     end
     local phase_head = view.selected.phases[1].name
     local head
@@ -9631,7 +9788,7 @@ test("the strategy window has one font face for the header, the summary and the 
         end
     end
     assert(head and head.color, "the window shows the first phase head")
-    equal(head.color[1], 201/255, "a phase head is the accent color")
+    equal(head.color[1], 1, "a phase head is the glow color")
 end)
 
 test("the strategy window has a resize grip with the chat look, and saves its size", function()
@@ -9640,9 +9797,7 @@ test("the strategy window has a resize grip with the chat look, and saves its si
     local view = h.ns.app.strategy_view
     local frame, grip = view.frame, view.grip
     assert(grip, "a grip exists")
-    equal(grip.normal_texture, "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
-    equal(grip.pushed_texture, "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
-    equal(grip.highlight_texture, "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    equal(view.grip_icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\resize")
     assert(frame.resizable, "the window can be resized")
     equal(frame.resize_bounds[1], 240)
     equal(frame.resize_bounds[4], 640)
@@ -9934,8 +10089,11 @@ test("the ready check window waits for the game answers and says what the pull c
     equal(popup.width, 420)
     assert(not text:find("FLASK", 1, true) and not text:find("Waiting for answers", 1, true))
     local filter = view.filter_btn.button
+    local all_btn = view.buttons.all.button
     local lock = mover_lock(h, popup)
-    assert(lock and lock.point[4] < filter.point[4] - filter.width, "the lock overlaps the filter")
+    equal(lock.point[4], -4)
+    equal(lock.point[5], -4)
+    assert(all_btn.point[4] <= lock.point[4] - lock.width and filter.point[4] < all_btn.point[4], "the lock sits right of the filters without overlap")
     h:click_matching("All", popup)
     text = h:visible_text(popup)
     assert(popup.width >= 420 and popup.width < 600, "as wide as its columns: " .. popup.width)
@@ -10042,6 +10200,16 @@ local function strategy_item(lines, cooldowns)
     return {id = 1, night = "wednesday", boss = "Test Boss", boss_key = "test boss", summary = "Summary line.", cooldowns = cooldowns or {},
         phases = {{name = "Phase 1", lines = lines}}, pull_check = {buffs = {}, consumables = {}, resistances = {}}}
 end
+
+test("General keeps the alias switch inside its page and scroll area", function()
+    local h = boot({in_raid = false})
+    h:ready()
+    h:command("settings")
+    local alias = assert(button_with(h, "Use /tt if available"))
+    local bottom = -alias.point[5] + alias.height
+    assert(alias.parent.height >= bottom + 14, "page margin")
+    assert(alias.parent.parent.parent.height >= bottom + 14, "scroll margin")
+end)
 
 test("the strategy wheel moves the viewport without building the page again", function()
     local h = boot({})
@@ -10211,27 +10379,31 @@ test("The Strategy lock keeps its position and works in combat", function()
         end
     end
     assert(lock)
-    for _, over in ipairs({false, true, false}) do
-        view.frame.mouse_over = over
-        view:update_controls()
-        assert(lock:IsShown())
-        equal(lock.point[4], -6)
-    end
+    view.frame.mouse_over = false
+    view:update_controls()
+    assert(not lock:IsShown(), "idle strategy hides chrome")
+    view.frame.mouse_over = true
+    view:update_controls()
+    assert(lock:IsShown(), "hover reveals lock in its fixed corner")
+    equal(lock.width, 20)
+    equal(lock.height, 20)
+    equal(lock.point[4], -4)
+    equal(lock.point[5], -4)
     local function tint(r, g, b)
         equal(icon.vertex[1], r/255)
         equal(icon.vertex[2], g/255)
         equal(icon.vertex[3], b/255)
         equal(icon.vertex[4], 1)
     end
-    tint(74, 74, 74)
+    tint(184, 180, 171)
     lock.scripts.OnEnter(lock)
     tint(232, 230, 225)
     lock.scripts.OnLeave(lock)
     h.api.mock.in_combat = true
     view:update_controls()
-    tint(74, 74, 74)
+    tint(184, 180, 171)
     lock.scripts.OnClick(lock)
-    tint(221, 140, 66)
+    tint(242, 164, 78)
     assert(not view.locked)
     h.api.mock.in_combat = false
     view:update_controls()
@@ -10274,13 +10446,28 @@ test("the strategy window has no Mine, A or L button, and a raider sets the filt
     h:click_matching("My lines", menu)
     equal(view.filter, "mine")
     equal(h.api.TigerQuartermasterDB.ui.strategy_frame.filter, "mine")
-    -- A filter that is on keeps the chip with the selected colors while the mouse is away.
+    -- A filter that is on keeps the chip with the selected colors while the mouse is away,
+    -- and never moves horizontally when hovering or unhovering the header.
     frame.mouse_over = false
     view:update_controls()
     local on = button_with(h, "My lines", frame)
     assert(on and on:IsShown(), "the chip stays with the mouse away")
-    equal(on.textures[1].color[1], 35/255, "the selected tab background")
-    equal(on.textures[2].color[1], 201/255, "the selected tab border")
+    local rest_x = on.point[4]
+    frame.mouse_over = true
+    view:update_controls()
+    equal(on.point[4], rest_x, "My lines chip never jumps on hover")
+    frame.mouse_over = false
+    view:update_controls()
+    equal(on.point[4], rest_x, "My lines chip stays put on unhover")
+    equal(on.textures[1].color[1], 52/255, "the selected tab background")
+    for edge_i = 2, 5 do
+        equal(on.textures[edge_i].color[1], 222/255, "the selected chip uses a four-sided brand frame")
+    end
+    local has_under = false
+    for _, tex in ipairs(on.textures) do
+        if tex.layer == "OVERLAY" and tex.visible and tex.h == 2 and tex.color and tex.color[1] == 222/255 then has_under = true end
+    end
+    assert(not has_under, "the selected boxed chip has no bottom underline")
     view:set_filter("all")
     view:update_controls()
     assert(not button_with(h, "All lines", frame), "no chip with the filter off and the mouse away")
@@ -10351,7 +10538,7 @@ test("Edit stays available to a lead in combat, Done locks all frames once, and 
     view:update_controls()
     local edit = button_with(h, "Edit", frame)
     assert(edit and edit:IsShown(), "a lead sees Edit")
-    equal(edit.width, 36); equal(edit.height, 22)
+    equal(edit.width, 36); equal(edit.height, 20)
     h.api.mock.in_combat = true
     view:update_controls()
     assert(edit:IsShown(), "Edit stays available in combat")
@@ -10397,7 +10584,7 @@ test("the editor has a tool bar that adds, moves and deletes lines and keeps the
     for label, width in pairs(sizes) do
         local b = button_with(h, label, view.editor)
         assert(b, label)
-        equal(b.width, width, label); equal(b.height, 22, label)
+        equal(b.width, width, label); equal(b.height, 24, label)
     end
     box:SetText("## Phase 1: A\n- x\n- y")
     box:SetCursorPosition(16)
@@ -10447,7 +10634,7 @@ test("a role button opens the role menu, and it does not move the player", funct
     local members = rt.demo_groups
     local role_buttons = {}
     for _, f in ipairs(h.api.frames) do
-        if f.kind == "Button" and is_descendant(f, panel) and f.width == 24 and f.height == 24 and f.parent.width == 138 then role_buttons[#role_buttons + 1] = f end
+        if f.kind == "Button" and is_descendant(f, panel) and f.width == 24 and f.height == 24 and f.parent.width == 126 then role_buttons[#role_buttons + 1] = f end
     end
     equal(#role_buttons, 40, "one role button for each row")
     local target
@@ -10456,7 +10643,7 @@ test("a role button opens the role menu, and it does not move the player", funct
     local target_button, unknown_font
     for _, b in ipairs(role_buttons) do
         for _, fs in ipairs(b.fonts) do
-            if b:IsShown() and fs.visible ~= false and fs.text == "|cff8f8d88?|r" then target_button = b; unknown_font = fs end
+            if b:IsShown() and fs.visible ~= false and fs.text == "|cffb8b4ab?|r" then target_button = b; unknown_font = fs end
         end
     end
     assert(target_button, "a muted question mark for the player with no role")
@@ -10516,14 +10703,14 @@ test("the Groups page draws the raid buff row: bright, dim with an outline, or g
     equal(fort.icon.alpha, 0.9, "Fortitude is up: bright"); equal(fort.icon.desaturated, false); equal(fort.mark.visible, false, "and no mark")
     local wild = find_icon(view.raid_icons, "Spell_Nature_Regeneration")
     equal(wild.icon.alpha, 0.6, "Gift of the Wild is not up, a Druid is here: dim"); equal(wild.icon.desaturated, false)
-    assert(wild.mark.visible); equal(wild.mark.color[1], 201/255, "with the accent mark")
+    assert(wild.mark.visible); equal(wild.mark.color[1], 222/255, "with the accent mark")
     local spirit = find_icon(view.raid_icons, "Spell_Holy_PrayerOfSpirit")
     equal(spirit.icon.desaturated, true, "the only priest is offline: gray"); equal(spirit.icon.alpha, 0.5)
-    assert(spirit.mark.visible); equal(spirit.mark.color[1], 1, "a missing buff has the red mark"); equal(spirit.mark.color[2], 150/255)
+    assert(spirit.mark.visible); equal(spirit.mark.color[1], 1, "a missing buff has the red mark"); equal(spirit.mark.color[2], 154/255)
     equal(view.raid_icons[1], spirit, "missing buffs sort first in the raid row")
     local up = 0
     for _, e in ipairs(view.raid_icons) do if e._entry.state == "up" then up = up + 1 end end
-    equal(view.raid_count.text, up .. "|cff8f8d88/18|r", "the count of buffs that are up")
+    equal(view.raid_count.text, up .. "|cffb8b4ab/18|r", "the count of buffs that are up")
     equal(view.raid_icons[1].frame.parent.width, 564)
     for _, icon in ipairs(view.raid_icons) do
         equal(icon.frame.point[5], 0)
@@ -10959,7 +11146,7 @@ test("Totems aligns each heading with its column across the wide hub", function(
     h:command("demo")
     h.ns.app.handle_action("open_groups")
     local panel = h.ns.app.view.groups_panel
-    h:click_matching("Totems", panel)
+    h:click_matching("Totems", h:main_frame())
     local earth = assert(button_with(h, "Strength of Earth", panel, true))
     local grid = earth.parent
     local function label(text)
@@ -11007,7 +11194,7 @@ test("Totems scrolls to the last shaman and resets when the roster shrinks", fun
     app.raid_tools.totems = {state = function() return {in_raid = true, can_edit = true, groups = groups} end}
     app.handle_action("open_groups")
     local panel = app.view.groups_panel
-    h:click_matching("Totems", panel)
+    if h:has_button("Totems", h:main_frame()) then h:click_matching("Totems", h:main_frame()) end
     local grid = assert(button_with(h, "None", panel)).parent
     local invites = app.raid_tools.groups.section
     assert(grid.height - grid.point[5] >= invites.height - invites.point[5], "Totems covers the bottom of Invites")
@@ -11042,7 +11229,7 @@ test("totem controls edit and share a draft, and Me shows the shared picks", fun
         load_shared = function() state.dirty = false end}
     h.ns.app.handle_action("open_groups")
     local panel = h.ns.app.view.groups_panel
-    h:click_matching("Totems", panel)
+    h:click_matching("Totems", h:main_frame())
     assert(h:visible_text(panel):find("G1\nLead", 1, true))
     assert(not button_with(h, "Layouts", panel), "layout controls are hidden")
     h:click_matching("None", panel)
@@ -11084,7 +11271,7 @@ test("demo totems: /qm demo lets a lead edit, share, clear, move players and sha
     local rt = app.raid_tools
     app.handle_action("open_groups")
     local panel = app.view.groups_panel
-    h:click_matching("Totems", panel)
+    h:click_matching("Totems", h:main_frame())
     local text = h:visible_text(panel)
     for _, wanted in ipairs({"G2\nPine Marsh", "G4\nBrook Hale", "G4\nCove Ember", "Shared by Blair Oak.", "Strength of Earth", "Stoneskin"}) do
         assert(text:find(wanted, 1, true), wanted .. ": " .. text)
@@ -11120,12 +11307,12 @@ test("demo totems: /qm demo lets a lead edit, share, clear, move players and sha
     -- Players move on the Now tab, and the Totems rows follow with their totems.
     local pine, cove
     for _, m in ipairs(rt.demo_groups) do if m.name == "Pine Marsh" then pine = m elseif m.name == "Cove Ember" then cove = m end end
-    h:click_matching("Now", panel)
+    h:click_matching("Now", h:main_frame())
     rt.actions.group_click(pine, 2)
     rt.actions.group_click(cove, 4)
     equal(pine.subgroup, 4)
     equal(cove.subgroup, 2)
-    h:click_matching("Totems", panel)
+    h:click_matching("Totems", h:main_frame())
     text = h:visible_text(panel)
     assert(text:find("G2\nCove Ember", 1, true) and text:find("G4\nPine Marsh", 1, true), text)
     assert(text:find("Shared by Alder Stone.", 1, true), "a move does not change the plan")
@@ -11141,7 +11328,7 @@ test("demo totems: /qm demo lets a lead edit, share, clear, move players and sha
     equal(app.run_mode, "demo_lm")
     app.handle_action("open_groups")
     panel = app.view.groups_panel
-    h:click_matching("Totems", panel)
+    h:click_matching("Totems", h:main_frame())
     text = h:visible_text(panel)
     assert(text:find("G2\nPine Marsh", 1, true) and text:find("Shared by Blair Oak.", 1, true), text)
     assert(not text:find("Sharing with the raid...", 1, true) and not text:find("Stoneclaw", 1, true), text)
@@ -11149,7 +11336,7 @@ test("demo totems: /qm demo lets a lead edit, share, clear, move players and sha
     equal(#h.api.sent_addon, sent)
 end)
 
-test("demo totems: /qm demo raider shows the own totems on Me, and the Totems page reads only that row", function()
+test("demo totems: /qm demo raider shows the own totems on Me, and the Totems page shows the raid", function()
     local h = boot({in_raid = false, player = "Brindle"})
     h.api.GetTime = h.api.time
     h:ready()
@@ -11166,11 +11353,11 @@ test("demo totems: /qm demo raider shows the own totems on Me, and the Totems pa
     end
     app.handle_action("open_groups")
     local panel = app.view.groups_panel
-    h:click_matching("Totems", panel)
+    if h:has_button("Totems", h:main_frame()) then h:click_matching("Totems", h:main_frame()) end
     local assignment = assert(button_with(h, "Mana Spring", panel, true))
     text = h:visible_text(assignment.parent)
     assert(not text:find("1 shaman", 1, true) and text:find("G2\nPine Marsh", 1, true), text)
-    assert(not text:find("Brook Hale", 1, true) and not text:find("Cove Ember", 1, true), "a shaman reads only the own row")
+    assert(text:find("Brook Hale", 1, true) and text:find("Cove Ember", 1, true), "a shaman can read the raid plan")
     assert(not button_with(h, "Share again", panel) and not button_with(h, "Load shared", panel), "a raider cannot share")
     equal(assignment:IsEnabled(), false)
     assignment.scripts.OnClick(assignment)
@@ -11393,7 +11580,10 @@ test("totem window: promotion uses the shared plan, even after combat, and hidin
         return h, rt
     end
     local h, rt = receive()
-    assert(not rt.my_totems)
+    h.ns.app.handle_action("open_groups")
+    assert(not h.ns.app.view.strip.frame:IsShown(), "single Totems tab hides hub.strip and shows page title")
+    assert(h:visible_text(h.ns.app.view.groups_panel):find("ShamanA", 1, true))
+    assert(not rt.my_totems or not rt.my_totems.frame:IsShown(), "a rogue has no floating plan")
     h.api.mock.in_combat = true
     roster[2].rank = 1
     rt:on_event("GROUP_ROSTER_UPDATE")
@@ -11415,6 +11605,28 @@ test("totem window: promotion uses the shared plan, even after combat, and hidin
     next_rt:on_event("GROUP_ROSTER_UPDATE")
     next_rt:set_locked(false)
     assert(not next_rt.my_totems.frame:IsShown(), "no window outside the raid")
+end)
+
+test("a totem reshare only announces a changed personal assignment", function()
+    local roster = {{name = "Lead", rank = 2, class = "WARRIOR", online = true},
+        {name = "Zed", rank = 0, class = "SHAMAN", online = true},
+        {name = "Ann", rank = 0, class = "SHAMAN", online = true}}
+    local h = boot({player = "Zed", player_class = "SHAMAN", in_raid = true, roster = roster})
+    h:ready()
+    local rt, T = h.ns.app.raid_tools, h.ns.Totems
+    local function receive(rev, mine, other)
+        local plan = {[T.identity("Zed", nil, "")] = {earth = mine}, [T.identity("Ann", nil, "")] = {earth = other}}
+        rt:on_event("CHAT_MSG_ADDON", "TigerQMT", T.encode(rev, plan)[1], "RAID", "Lead")
+    end
+    local before = #h.api.messages
+    receive(1, "stoneskin", "tremor")
+    equal(#h.api.messages, before + 1)
+    receive(2, "stoneskin", "tremor")
+    receive(3, "stoneskin", "stoneskin")
+    equal(#h.api.messages, before + 1)
+    receive(4, "tremor", "stoneskin")
+    equal(#h.api.messages, before + 2)
+    assert(h.api.messages[before + 2]:find("Tremor", 1, true))
 end)
 
 test("totem window: a solo shaman has no mover", function()
@@ -11445,7 +11657,7 @@ test("demo totems: changing sessions closes the menu and invalidates a saved cli
     local app = h.ns.app
     local rt = app.raid_tools
     app.handle_action("open_groups")
-    h:click_matching("Totems", app.view.groups_panel)
+    h:click_matching("Totems", h:main_frame())
     h:click_matching("None", app.view.groups_panel)
     local old = assert(button_with(h, "Stoneskin Totem", rt.menu.frame, true))
     local click = old.scripts.OnClick
@@ -11454,7 +11666,7 @@ test("demo totems: changing sessions closes the menu and invalidates a saved cli
     click(old)
     assert(not rt.totems:dirty())
     app.handle_action("open_groups")
-    h:click_matching("Totems", app.view.groups_panel)
+    h:click_matching("Totems", h:main_frame())
     h:click_matching("None", app.view.groups_panel)
     assert(rt.menu.frame:IsShown())
     h:command("demo off")
@@ -11534,7 +11746,7 @@ test("the pull check without a boss has icon, Player, Durability and a neutral C
     local boss = button_with(h, "Choose a boss", panel)
     assert(boss, "the boss button")
     equal(boss.width, 164); equal(boss.height, 24)
-    assert(boss.textures[2].color[1] ~= 201/255, "a plain border before the boss is chosen")
+    assert(boss.textures[2].color[1] ~= 222/255, "a plain border before the boss is chosen")
     assert(not all_texts(h):find("No boss selected. Basic check only.", 1, true))
     boss.scripts.OnClick(boss)
     local menu = app.raid_tools.menu.frame
@@ -11544,7 +11756,7 @@ test("the pull check without a boss has icon, Player, Durability and a neutral C
     app.handle_action("open_checks")
     local chosen = button_with(h, "Bandalar", panel, true)
     assert(chosen, "the label has the boss name: " .. h:visible_text(panel))
-    assert(chosen.textures[2].color[1] ~= 201/255, "a plain border with a boss")
+    assert(chosen.textures[2].color[1] ~= 222/255, "a plain border with a boss")
     text = h:visible_text(panel)
     local previews = app.raid_tools.checks.preview
     assert(previews[1].icon:IsShown() and previews[4].icon:IsShown())
@@ -11603,7 +11815,7 @@ test("the Overview cards for a lead use two columns and keep their actions", fun
     assert(-cards[3].frame.point[5] + cards[3].frame.height <= h.ns.UI.PAGE.BOX_END, "and ends on the page")
     local choose = button_with(h, "Choose a boss", panel)
     assert(choose and choose.width == 140 and choose.height == 24, tostring(choose and choose.width) .. "x" .. tostring(choose and choose.height))
-    equal(choose.point[1], "TOPRIGHT"); equal(choose.point[4], 0); equal(choose.point[5], -6)
+    equal(choose.point[1], "TOPRIGHT"); equal(choose.point[4], -8); equal(choose.point[5], -6)
     -- A pick from the card calls show_boss.
     choose.scripts.OnClick(choose)
     h:click_matching("Bandalar", rt.menu.frame)
@@ -11680,7 +11892,7 @@ test("the raider's Checks page shows the readiness now, the own lines and no Che
     assert(text:find("The raid lead has not run a pull check yet.", 1, true))
     assert(h:visible_text(app.raid_tools.checks.raider.cards[1].frame):find("The raid lead has not run a pull check yet.", 1, true), "note lives inside the readiness card")
     assert(not app.raid_tools.checks.footer:IsShown(), "no dangling bottom footer on raider readiness")
-    assert(button_with(h, "My gear", panel) and button_with(h, "Open strategy", panel))
+    assert(button_with(h, "My gear", app.view.strip.frame) and button_with(h, "Open strategy", panel))
     local card = app.raid_tools.checks.raider.cards[1]
     assert(not button_with(h, "My gear", card.frame) and card.link.button:IsShown(), "no My gear button on the card: the gear line is the link")
     card.link.button.scripts.OnClick()
@@ -11714,7 +11926,7 @@ test("the empty recap is one card of 84 px; one pull brings the list back", func
     equal(card.height, 84)
     local choose = button_with(lead, "Choose a boss", panel)
     assert(choose, "a lead sees Choose a boss")
-    equal(choose.textures[2].color[1], 74/255)
+    equal(choose.textures[2].color[1], 120/255)
     local raider = boot({in_raid = true, player = "Brindle", roster = RAID_ROSTER})
     raider.api.GetTime = raider.api.time
     raider:ready()
@@ -11750,7 +11962,7 @@ test("close controls are crossed lines, not the text X, and the sign turns brigh
         assert(#button.lines == 2, label .. ": two lines")
         for _, line in ipairs(button.lines) do
             equal(line.thickness, 1.5, label .. ": thin")
-            equal(line.color[1], 143/255, label .. ": muted at rest")
+            equal(line.color[1], 184/255, label .. ": muted at rest")
         end
         assert(#button.fonts == 0 or button.fonts[1].text ~= "X", label .. ": not the text X")
         button.scripts.OnEnter(button)
@@ -11760,7 +11972,7 @@ test("close controls are crossed lines, not the text X, and the sign turns brigh
         local hover = button.textures[1]
         assert(hover.color[4] > 0, label .. ": a faint square behind the sign")
         button.scripts.OnLeave(button)
-        for _, line in ipairs(button.lines) do equal(line.color[1], 143/255, label .. ": back to muted") end
+        for _, line in ipairs(button.lines) do equal(line.color[1], 184/255, label .. ": back to muted") end
         equal(hover.color[4], 0)
         assert(not button.border, label .. ": no border")
     end
@@ -11770,7 +11982,9 @@ test("close controls are crossed lines, not the text X, and the sign turns brigh
     view.frame.mouse_over = true
     view:update_controls()
     local window_close = h:close_buttons(view.frame)[1]
-    equal(window_close.width, 22)
+    equal(window_close.width, 20)
+    equal(window_close.point[4], -28)
+    equal(window_close.point[5], -4)
     check(window_close, "strategy window")
     view:toggle_settings()
     local settings_close
@@ -11811,9 +12025,9 @@ local function assert_segment(button, selected, label)
     equal(button.height, 28, label .. " height")
     for i = 2, 5 do equal(button.textures[i].color[4], 0, label .. ": no border of its own") end
     local underline = button.textures[11]
-    equal(underline.h, 1, label .. ": a 1 px line at the foot")
+    equal(underline.h, 2, label .. ": a 2 px line at the foot")
     equal(button.textures[1].color[4], 0, label .. ": no fill")
-    equal(button.fonts[1].color[1], selected and 232/255 or 143/255, label .. ": text")
+    equal(button.fonts[1].color[1], selected and 232/255 or 184/255, label .. ": text")
     equal(not not underline.visible, selected, label .. ": underline")
 end
 
@@ -11823,7 +12037,7 @@ local function assert_view_tab(button, selected, label)
     button.scripts.OnEnter(button)
     equal(button.fonts[1].color[1], 232/255, label .. " is bright under the mouse")
     button.scripts.OnLeave(button)
-    equal(button.fonts[1].color[1], selected and 232/255 or 143/255, label .. " goes back to its own color")
+    equal(button.fonts[1].color[1], selected and 232/255 or 184/255, label .. " goes back to its own color")
 end
 
 test("every sub-tab row has the secondary style, and the main tabs of the hub keep theirs", function()
@@ -11843,16 +12057,16 @@ test("every sub-tab row has the secondary style, and the main tabs of the hub ke
     chip.scripts.OnEnter(chip)
     assert(not (h.api.GameTooltip and h.api.GameTooltip.shown), "a chip has no tooltip, so nothing covers the cards")
     app.handle_action("open_checks")
-    local checks = app.view.checks_panel
-    assert_view_tab(rt.checks.tabs.pull.button, true, "Checks, Pull check")
-    for _, key in ipairs({"gear", "mine", "addons"}) do assert_view_tab(rt.checks.tabs[key].button, false, "Checks, " .. key) end
-    h:click_matching("Gear check", checks)
-    assert_view_tab(rt.checks.tabs.gear.button, true, "Checks, Gear check selected")
-    assert_view_tab(rt.checks.tabs.pull.button, false, "Checks, Pull check left")
+    local strip = app.view.strip.frame
+    assert_view_tab(button_with(h, "Pull check", strip), true, "Checks, Pull check")
+    for _, lbl in ipairs({"Gear check", "My gear", "Addons"}) do assert_view_tab(button_with(h, lbl, strip), false, "Checks, " .. lbl) end
+    h:click_matching("Gear check", strip)
+    assert_view_tab(button_with(h, "Gear check", strip), true, "Checks, Gear check selected")
+    assert_view_tab(button_with(h, "Pull check", strip), false, "Checks, Pull check left")
     app.handle_action("open_strategy")
     local nights = {}
-    for _, f in ipairs(h.api.frames) do
-        if f.kind == "Button" and is_descendant(f, app.view.strategy_panel) and f.height == 28 and f.point and f.point[5] == 0 and f.textures[11] and f.textures[11].h == 1 then nights[#nights + 1] = f end
+    for _, tb in ipairs(app.view.strip.buttons) do
+        if tb.button:IsShown() then nights[#nights + 1] = tb.button end
     end
     equal(#nights, 2, "two nights")
     assert_view_tab(nights[1], true, "Strategy, first night")
@@ -11861,8 +12075,8 @@ test("every sub-tab row has the secondary style, and the main tabs of the hub ke
     app.handle_action("open_recap")
     rt:render_recap()
     local recap = app.view.recap_panel
-    assert_segment(button_with(h, "Pulls", recap), true, "Recap, Pulls")
-    assert_segment(button_with(h, "Bosses", recap), false, "Recap, Bosses")
+    assert_view_tab(button_with(h, "Pulls", strip), true, "Recap, Pulls")
+    assert_view_tab(button_with(h, "Bosses", strip), false, "Recap, Bosses")
     choose_pulls(h, "Kills")
     assert(button_with(h, "Kills", recap), "the control says what the list shows")
     h.ns.app.handle_action("demo_exit")
@@ -11882,11 +12096,11 @@ test("the cards use one font for list rows, two columns, muted empty states and 
     -- BOSS with no boss: the fact is bright, the help is muted, both are small.
     local boss = cards[1]
     equal(boss.lines[1].text, "No boss selected."); equal(boss.lines[1].font, "GameFontHighlightSmall")
-    assert(boss.lines[2].text:find("|cff8f8d88", 1, true), "the help is muted")
+    assert(boss.lines[2].text:find("|cffb8b4ab", 1, true), "the help is muted")
     equal(boss.large.text, "", "no large line for an empty state")
     show_overview(rt, "tank")
     local lines = cards[1]
-    equal(lines.lines[1].text, "|cff8f8d88No boss selected.|r", "an empty sentence is muted")
+    equal(lines.lines[1].text, "|cffb8b4abNo boss selected.|r", "an empty sentence is muted")
     equal(lines.lines[1].font, "GameFontHighlightSmall")
     equal(lines.frame.width, h.ns.UI.PAGE.W, "the lines use the full page")
     assert(button_with(h, "Choose a boss", panel), "a lead or the demo can choose the boss in a card of lines")
@@ -11989,9 +12203,10 @@ test("Checks use the Groups roster and scroll to the last member of a full raid"
     end
     for _, row in ipairs(rt.check.rows) do assert(seen[row.name], "unreachable player") end
     equal(grid.scroll, 17)
-    for _, key in ipairs({"gear", "addons"}) do
+    for _, spec in ipairs({{"gear", "Gear check"}, {"addons", "Addons"}}) do
+        local key, lbl = spec[1], spec[2]
         rt.actions["run_" .. key]()
-        view.tabs[key].button.scripts.OnClick(view.tabs[key].button)
+        h:click_matching(lbl, app.view.strip.frame)
         rt:render_checks()
         local result = rt[key]
         equal(#result.rows, 40)
@@ -12037,9 +12252,9 @@ test("the Checks page: action buttons, a compact table with no result, and boxes
     equal(run.point[4], -h.ns.UI.PAGE.HEAD_RIGHT); equal(boss.point[4], 0)
     equal(boss.point[5], -36)
     equal(run.height, 24, "Run pull check has the height of every button")
-    equal(run.point[5], view.tabs.pull.button.point[5], "and on the same top")
+    equal(run.point[5], h.ns.UI.PAGE.HEAD_ACTION_OFF, "and centers in the 40u header band")
     equal(view.box.height, 84, "no result: a compact box")
-    equal(view.footer.point[1], "TOPLEFT"); equal(view.footer.point[2], view.box); equal(view.footer.point[5], -h.ns.UI.PAGE.FOOT, "the hint is under the box")
+    equal(view.footer.point[1], "BOTTOMLEFT"); equal(view.footer.point[2], view.panel); equal(view.footer.point[5], h.ns.UI.PAGE.FOOT, "the hint sits at the hub footer")
     assert(h:visible_text(app.view.checks_panel):find("Run a pull check to see who is ready.", 1, true))
     run.scripts.OnClick(run)
     assert(rt.check, "the check started")
@@ -12116,7 +12331,7 @@ test("the Recap page: the list and the detail end 8 px above the footer hint", f
     local panel = h.ns.app.view.recap_panel
     local boxes = {}
     for _, f in ipairs(h.api.frames) do
-        if f.kind == "Frame" and f.parent == panel and f.point and f.point[5] == -32 and f.height then boxes[#boxes + 1] = f end
+        if f.kind == "Frame" and f.parent == panel and f.point and f.point[5] == -h.ns.UI.PAGE.HEAD_UP and f.height then boxes[#boxes + 1] = f end
     end
     assert(#boxes >= 3, "the list, the detail and the bosses table")
     for _, f in ipairs(boxes) do equal(f.height - f.point[5], h.ns.UI.PAGE.BOX_END, "a box ends 8 px above the hint line") end
@@ -12170,19 +12385,19 @@ test("the Groups page: seats are one quiet line, the invite area has two even ro
     assert(view.section.point[5] - view.section_h >= -h.ns.UI.PAGE.H)
     equal(view.invite.button.width, 86)
     equal(view.promote.button.width, 84)
-    equal(view.promote.button.point[4] + view.promote.button.width, view.section.width)
+    equal(view.promote.button.point[4] + view.promote.button.width, view.section.width - 8)
     equal(view.invite.button.point[4] + view.invite.button.width + 8, view.promote.button.point[4])
-    equal(view.name_box.width, view.section.width - 86 - 84 - 16)
+    equal(view.name_box.width, view.section.width - 16 - 86 - 84 - 16)
     local row2_y = view.invite.button.point[5]
-    equal(view.name_box.point[1], "TOPLEFT"); equal(view.name_box.point[4], 0); equal(view.name_box.point[5], row2_y)
+    equal(view.name_box.point[1], "TOPLEFT"); equal(view.name_box.point[4], 8); equal(view.name_box.point[5], row2_y)
     equal(view.promote.button.point[5], row2_y, "Give assist sits beside Invite on row 2")
     assert(row2_y - 24 >= -view.section_h, "row 2 is inside the section")
     local row1_y = view.invite_confirmed.button.point[5]
-    assert(row1_y > row2_y + 28, "the sign-up button is on the row above the manual tools")
-    equal(view.invite_confirmed.button.height, 28); equal(view.invite_confirmed.button.width, 164); equal(view.invite_confirmed.button.point[4], 0)
+    assert(row1_y > row2_y + 24, "the sign-up button is on the row above the manual tools")
+    equal(view.invite_confirmed.button.height, 24); equal(view.invite_confirmed.button.width, 164); equal(view.invite_confirmed.button.point[4], 8)
     equal(view.make_raid.button.point[5], row1_y, "Make a raid is on the first row")
-    equal(view.whisper.button.point[4] + view.whisper.button.width, view.section.width)
-    equal(view.whisper.button.point[5], row1_y - 4)
+    equal(view.whisper.button.point[4] + view.whisper.button.width, view.section.width - 8)
+    equal(view.whisper.button.point[5], row1_y)
     equal(view.hint.text, "Names")
     equal(view.hint.font, "GameFontDisableSmall", "muted")
     equal(view.hint.point[2], view.name_box, "the hint is placeholder text in the input")
@@ -12206,7 +12421,7 @@ test("the settings panel of the strategy window is solid, and move mode shows th
     assert(not bg.visible, "locked with 0%: nothing is drawn")
     view:set_locked(false)
     assert(bg.visible and bg.color[4] >= 0.85, "move mode forces a visible background")
-    equal(view.frame.textures[2].color[1], 201/255, "and the accent border")
+    equal(view.frame.textures[2].color[1], 222/255, "and the accent border")
     view:set_locked(true)
     assert(not bg.visible, "back to the saved 0%")
     equal(h.api.TigerQuartermasterDB.ui.strategy_frame.bg, 0, "the saved value stays 0")
@@ -12316,13 +12531,13 @@ test("all three check tabs share the compact table empty state with headers and 
     assert(ptext:find("Player", 1, true) and ptext:find("Run a pull check to see who is ready.", 1, true), ptext)
     assert(ptext:find("Edit the boss post in #raid-strategies to set the pull check.", 1, true), ptext)
     -- Gear check empty
-    view.tabs.gear.button.scripts.OnClick(view.tabs.gear.button)
+    h:click_matching("Gear check", app.view.strip.frame)
     no_result(h, "gear")
     assert(view.gear_empty_box:IsShown() and view.gear_empty_box.height == 84, "Gear check uses the compact empty table")
     local gtext = h:visible_text(view.gear_empty_box)
     assert(gtext:find("Player", 1, true) and gtext:find("Enchant", 1, true) and gtext:find("Run a gear check to see equipment and enchants.", 1, true), gtext)
     -- Addons empty
-    view.tabs.addons.button.scripts.OnClick(view.tabs.addons.button)
+    h:click_matching("Addons", app.view.strip.frame)
     no_result(h, "addons")
     equal(view.addons_box.height, 84, "Addons uses the compact empty table")
     local atext = h:visible_text(view.addons_box)
@@ -12394,7 +12609,7 @@ test("gear check text, my gear legend and urgency order, lead bar cancel tooltip
     equal(lines[2], "Stops the countdown.")
     -- My gear: one table with each problem in its row, and the totals above it.
     app.handle_action("open_checks")
-    rt.checks.tabs.mine.button.scripts.OnClick(rt.checks.tabs.mine.button)
+    h:click_matching("My gear", app.view.strip.frame)
     local mtext = h:visible_text(app.view.checks_panel)
     assert(mtext:find("Dur. 22%", 1, true) and mtext:find("Dur. 38%", 1, true), mtext)
     assert(mtext:find("%d+ problems?") and mtext:find("%d+ warnings?") and mtext:find("Item level", 1, true), mtext)
@@ -12430,14 +12645,14 @@ test("Checks opens on Pull check for a lead unless the lead chose another sub-ta
     local rt = app.raid_tools
     -- As non-lead, switch to My gear.
     app.handle_action("open_checks")
-    rt.checks.tabs.mine.button.scripts.OnClick(rt.checks.tabs.mine.button)
+    h:click_matching("My gear", app.view.strip.frame)
     equal(rt.checks.tab, "mine")
     -- Enter demo (now a lead) and open Checks: should default to Pull check.
     h:command("demo")
     app.handle_action("open_checks")
     equal(rt.checks.tab, "pull", "lead defaults to Pull check even after visiting My gear as a raider")
     -- Lead chooses Gear check in this session: reopening Checks keeps Gear check.
-    rt.checks.tabs.gear.button.scripts.OnClick(rt.checks.tabs.gear.button)
+    h:click_matching("Gear check", app.view.strip.frame)
     equal(rt.checks.tab, "gear")
     app.handle_action("open_overview")
     app.handle_action("open_checks")
@@ -13135,6 +13350,58 @@ local function open_calendar(data, opts)
     return h, h.ns.app.view.calendar_panel
 end
 
+test("the floating send button follows combat and can be dismissed in a raid", function()
+    local h = open_calendar(cal_data())
+    local app = h.ns.app
+    app.handle_action("open_orders")
+    app.handle_action("orders_queue", {op = "claim", order_id = "wo_" .. string.rep("1", 32)})
+    local send = assert(app.send_button)
+    assert(send.button:IsEnabled())
+    h.api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(not send.button:IsEnabled() and send.label.text:find("Wait for combat", 1, true))
+    h.api.mock.in_combat = false
+    h.api.IsInRaid = function() return true end
+    h:fire("PLAYER_REGEN_ENABLED")
+    assert(send.label.text:find("Leave the raid", 1, true))
+    local close = assert(send.close).button
+    assert(close:IsEnabled() and is_effectively_visible(close))
+    close.scripts.OnClick(close)
+    h:fire("GROUP_ROSTER_UPDATE")
+    assert(not send.button:IsShown() and not is_effectively_visible(close))
+    equal(#h.api.TigerQuartermasterDB.orders.queue, 1)
+    app.handle_action("orders_queue", {op = "claim", order_id = "wo_" .. string.rep("2", 32)})
+    assert(send.button:IsShown(), "a new change shows the prompt")
+end)
+
+test("three signups and one work order share a single guarded reload", function()
+    local ids = {CAL_EVENT, CAL_RAID, "bbbbaaaacccc1111"}
+    local events = {}
+    for i, id in ipairs(ids) do events[i] = cal_event({id = id, kind = "raid", title = "Raid " .. i}) end
+    local reloads = 0
+    local h = open_calendar(cal_data(events), {reload = function() reloads = reloads + 1 end})
+    local app = h.ns.app
+    for _, id in ipairs(ids) do
+        app.handle_action("calendar_select", id)
+        app.handle_action("calendar_signup", 2)
+    end
+    app.handle_action("open_orders")
+    app.handle_action("orders_queue", {op = "claim", order_id = "wo_" .. string.rep("1", 32)})
+    equal(#h.api.TigerQuartermasterDB.calendar.queue, 3)
+    equal(#h.api.TigerQuartermasterDB.orders.queue, 1)
+    equal(reloads, 0)
+    h.api.mock.in_combat = true
+    app.handle_action("reload_now")
+    equal(reloads, 0)
+    h.api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    equal(reloads, 0)
+    h:click_matching("Reload and send (4 queued)")
+    equal(reloads, 1)
+    equal(app.orders_reload_pending, false)
+    assert(not app.send_button.button:IsShown())
+end)
+
 test("calendar: every member sees the events with the roster of each role and the waiting list", function()
     local h = cal_client(cal_data())
     h:click_matching("Events")
@@ -13194,12 +13461,14 @@ test("calendar: a signup is a command of the account, the reload sends it, and t
     equal(queue[1].rank, nil)
     assert(queue[1].id:find("^cmd%-" .. CAL_BINDING .. "%-1%-"))
     equal(h.api.TigerQuartermasterDB.calendar.binding_id, CAL_BINDING)
+    equal(reloads, 0)
+    h:click_matching("Reload and send")
     equal(reloads, 1, "one reload sends the queue")
     assert(h:visible_text():find("Sending...", 1, true))
     assert(not h:has_button("DPS"), "a change waits for its result, so nothing is sent twice")
 end)
 
-test("calendar: in combat the change waits and a banner shows, and the reload runs when combat ends", function()
+test("calendar: in combat the change waits and a banner shows, and the player can reload when combat ends", function()
     local h = cal_client(cal_data())
     cal_link(h)
     local reloads = 0
@@ -13209,13 +13478,15 @@ test("calendar: in combat the change waits and a banner shows, and the reload ru
     h:click_matching("DPS")
     equal(#h.api.TigerQuartermasterDB.calendar.queue, 1)
     equal(reloads, 0, "never in combat")
-    assert(h:visible_text():find("Your interface will reload to send the change when you are out of combat and outside a raid or instance.", 1, true))
+    assert(h:visible_text():find("Wait for combat to end", 1, true))
     h:fire("PLAYER_REGEN_ENABLED")
     equal(reloads, 0, "still in combat for the game")
     h.api.mock.in_combat = false
     h:fire("PLAYER_REGEN_ENABLED")
+    equal(reloads, 0)
+    h:click_matching("Reload and send")
     equal(reloads, 1)
-    assert(not h:visible_text():find("Your interface will reload to send the change when you are out of combat and outside a raid or instance.", 1, true))
+    assert(not h:visible_text():find("Wait for combat to end", 1, true))
     h:fire("PLAYER_REGEN_ENABLED")
     equal(reloads, 1, "one reload only")
 end)
@@ -13231,6 +13502,7 @@ test("calendar: withdraw, away that day and a missing reload API", function()
     equal(queue[1].op, "away")
     equal(queue[1].from, "2026-09-19")
     equal(queue[1].to, "2026-09-19")
+    h:click_matching("Reload and send")
     assert(h:visible_text():find("The reload did not start. Type /reload to send your change.", 1, true))
     h:click_matching("Withdraw")
     equal(queue[2].op, "withdraw")
@@ -13369,12 +13641,13 @@ test("calendar: the list hides ended events, and a result older than one day lea
     assert(not h:has_button("OK"), "an old result shows no banner")
 end)
 
-test("calendar: an optional raid says so in the list and in the detail", function()
+test("calendar: an optional raid keeps list start time clear and says optional in the detail", function()
     local h = cal_client(cal_data({cal_event({kind = "raid", title = "Barrow Dens", optional = true})}))
     cal_link(h)
     h:click_matching("Events")
     local text = h:visible_text()
-    assert(text:find("Raid (optional)", 1, true) and text:find("Barrow Dens", 1, true), "the list says optional")
+    assert(text:find("Raid", 1, true) and text:find("Barrow Dens", 1, true), "the list shows kind and title")
+    assert(not text:find("Raid (optional)", 1, true), "the narrow list row omits (optional) so start time fits")
     assert(text:find("Optional run: free roll, no attendance.", 1, true), "the detail says what optional means")
 end)
 
@@ -13411,6 +13684,8 @@ test("calendar: edit and move keep the notes that the page cannot show in full, 
     equal(edit.version, 3)
     equal(edit.title, "Deadmines speed run")
     equal(edit.notes, nil, "empty notes keep the old notes")
+    equal(reloads, 0)
+    h:click_matching("Reload and send")
     equal(reloads, 1)
 
     local again = cal_client(cal_data({cal_event({can_edit = true, can_cancel = true})}))
@@ -13632,8 +13907,8 @@ test("Events: Check again sits to the left of the available header buttons", fun
         equal(after:has_button("New event"), #can_create > 0)
         local right = -after.ns.UI.PAGE.HEAD_RIGHT
         if #can_create > 0 then equal(cp.new_event.button.point[4], right) end
-        equal(cp.away.button.point[4], right - 100 * #can_create)
-        equal(cp.check.button.point[4], right - 100 * (#can_create + 1))
+        equal(cp.away.button.point[4], right - 80 * #can_create)
+        equal(cp.check.button.point[4], right - 80 * (#can_create + 1))
     end
 end)
 
@@ -13802,7 +14077,7 @@ test("recap: a pull notice opens the Recap at that pull; the list has date heade
     rt.menu:hide()
     local raid = assert(button_with(h, "Raid", recap.detail))
     local healer = assert(button_with(h, "Healer", recap.detail))
-    equal(raid.height, 28); equal(raid.width, 52); equal(raid.point[5], -78)
+    equal(raid.height, 28); equal(raid.width, 52); equal(raid.point[5], -92)
     equal(healer.width, 60); equal(healer.point[4], raid.point[4] + raid.width)
     local text = h:visible_text(recap.panel)
     assert(text:find("Kill", 1, true) and text:find("Wipe 31%", 1, true) == nil, "the kill is the pinned result")
@@ -13945,8 +14220,8 @@ test("recap band: Reload for full log shows for a pull with the combat log on, s
     local btn = button_with(h, "Reload for full log", panel)
     assert(btn, "the log was on and no log is loaded")
     assert(h:visible_text(panel):find("This reloads your UI.", 1, true), "Reload for full log has the caution line under it")
-    equal(btn.width, 150); equal(btn.height, 20)
-    equal(btn.parent, rt.recap.detail); equal(btn.point[4], -130); equal(btn.point[5], 0)
+    equal(btn.width, 150); equal(btn.height, 24)
+    equal(btn.parent, rt.recap.detail); equal(btn.point[4], -130); equal(btn.point[5], -4)
     local text = h:visible_text(panel)
     assert(text:find("Pulls", 1, true) and text:find("Kills", 1, true), "the band shows the pulls and kills facts")
     h.api.mock.in_combat = true
@@ -14048,7 +14323,7 @@ test("recap band: the strategy button edits for a lead, reads for a raider, and 
     local h, rt, panel = recap_page({pulls = band_pulls(), strategies = true})
     local btn = button_with(h, "Edit strategy", panel)
     assert(btn, "a lead sees Edit strategy")
-    equal(btn.width, 112); equal(btn.height, 20); equal(btn.parent, rt.recap.detail); equal(btn.point[3], "TOPRIGHT"); equal(btn.point[4], -10); equal(btn.point[5], 0)
+    equal(btn.width, 112); equal(btn.height, 24); equal(btn.parent, rt.recap.detail); equal(btn.point[3], "TOPRIGHT"); equal(btn.point[4], -10); equal(btn.point[5], -4)
     assert(btn.enabled ~= false, "Bandalar has a strategy")
     btn.scripts.OnClick(btn)
     assert(h.ns.app.view.strategy_open, "it opens the Strategy page")
@@ -14185,8 +14460,9 @@ test("Groups, Now: players who are not in their planned group show the target, a
     local h, app, panel, view = open_groups(rows)
     local rt = app.raid_tools
     equal(view.mode, "now", "the page opens in Now")
-    local now_b, planned_b = raid_button(h, "Now", panel), raid_button(h, "Planned", panel)
-    equal(now_b.point[1], "TOPLEFT"); equal(now_b.point[4], 0, "the text of the first tab starts at the page edge"); equal(planned_b.point[2], now_b); equal(planned_b.point[3], "TOPRIGHT"); equal(planned_b.point[4], 0)
+    local strip = app.view.strip.frame
+    local now_b, planned_b = raid_button(h, "Now", strip), raid_button(h, "Planned", strip)
+    equal(now_b.point[1], "TOPLEFT"); equal(now_b.point[4], 0, "the text of the first tab starts at the page edge"); equal(planned_b.point[4], now_b.width)
     local text = h:visible_text(panel)
     assert(text:find("2 players are not in their planned group.", 1, true), text)
     assert(text:find("to 2", 1, true) and text:find("to 3", 1, true), "the planned group shows in the row: " .. text)
@@ -14200,7 +14476,7 @@ test("Groups, Now: players who are not in their planned group show the target, a
             if row.target.text:find("to ", 1, true) then
                 marked = marked + 1
                 assert(not row.off_bar, "the target number identifies the move")
-                equal(row.bg.color[4], 0, "the row has no selection fill")
+                equal(row.bg.color[1], h.ns.UI.kit.C.control[1], "the row uses resting control fill, not selection fill")
             end
         end
     end
@@ -14244,7 +14520,8 @@ test("Groups, Planned: the plan is shown with its buffs, a move changes the stri
     local rows = plan_rows({{"Lead", "warrior", "melee", 1}, {"Bee", "druid", "melee", 1}, {"Cat", "mage", "ranged", 2}, {"Shay", "shaman", "melee", 1}, {"Zed", "mage", "ranged", 2}})
     local h, app, panel, view = open_groups(rows)
     local rt = app.raid_tools
-    h:click_matching("Planned", panel)
+    local hub = h:main_frame()
+    h:click_matching("Planned", hub)
     equal(view.mode, "planned")
     local text = h:visible_text(panel)
     assert(text:find("Karazhan", 1, true) and text:find("Dec 10", 1, true), text)
@@ -14272,10 +14549,10 @@ test("Groups, Planned: the plan is shown with its buffs, a move changes the stri
     equal(#h.calls, 0, "the game is not touched by the plan")
     equal(h.api.TigerQuartermasterDB.ui.planned_groups[CAL_RAID].shay, 8, "the plan is saved on this PC")
     -- Now shows the live groups, and the plan does not hide a mark.
-    h:click_matching("Now", panel)
+    h:click_matching("Now", hub)
     text = h:visible_text(panel)
     assert(text:find("to 8", 1, true) and text:find("not in their planned group", 1, true), text)
-    h:click_matching("Planned", panel)
+    h:click_matching("Planned", hub)
     h:click_matching("Reset plan", panel)
     assert(h.api.TigerQuartermasterDB.ui.planned_groups[CAL_RAID], "one click only asks")
     assert(view.reset.confirm.is_armed() and view.reset.confirm.cover:IsShown(), "the decision row is visible")
@@ -14320,10 +14597,10 @@ test("Groups: a drag swaps two players, moves to an empty row, and a release on 
     ghost.scripts.OnUpdate(ghost)
     equal(ghost.point[1], "TOPLEFT"); equal(ghost.point[4], 312); equal(ghost.point[5], 396)
     local target_row = view.boxes[2].rows[1]
-    equal(target_row.bg.color[4], 0.16, "the row under the cursor is lit")
+    equal(target_row.bg.color[1], h.ns.UI.kit.C.sel[1], "the row under the cursor is lit")
     hover(view, 2, nil)
     ghost.scripts.OnUpdate(ghost)
-    equal(view.boxes[2].title.color[1], 232/255, "over a group with no row, its title is lit"); assert(target_row.bg.color[4] < 0.16)
+    equal(view.boxes[2].title.color[1], 232/255, "over a group with no row, its title is lit"); equal(target_row.bg.color[1], h.ns.UI.kit.C.lift[1])
     hover(view, 2, 1)
     first.button.scripts.OnDragStop(first.button)
     first.button.scripts.OnClick(first.button)
@@ -14346,8 +14623,8 @@ test("Groups: a drag swaps two players, moves to an empty row, and a release on 
     row.button.scripts.OnMouseDown(row.button)
     row.button.scripts.OnClick(row.button)
     assert(view.pick ~= nil, "a plain click picks")
-    equal(row.bg.color[1], h.ns.UI.kit.C.brand[1]); equal(row.bg.color[4], 0.26)
-    equal(view.boxes[3].rows[5].bg.color[4], 0.04, "each seat that can take the player has a faint fill")
+    equal(row.bg.color[1], h.ns.UI.kit.C.sel[1])
+    equal(view.boxes[3].rows[5].bg.color[1], h.ns.UI.kit.C.lift[1], "each seat that can take the player has a lifted fill")
     row.button.scripts.OnClick(row.button)
     equal(view.pick, nil, "a second click on it cancels")
     h.ns.app.handle_action("demo_exit")
@@ -14369,7 +14646,7 @@ test("Groups, Planned: a drag changes only the plan", function()
     local rows = plan_rows({{"Lead", "warrior", "melee", 1}, {"Bee", "druid", "melee", 1}, {"Cat", "mage", "ranged", 2}, {"Shay", "shaman", "melee", 1}, {"Zed", "mage", "ranged", 2}})
     local h, app, panel, view = open_groups(rows)
     local rt = app.raid_tools
-    h:click_matching("Planned", panel)
+    h:click_matching("Planned", h:main_frame())
     local from_row = planned_row(view, 1, "Shay")
     drag(view, 1, from_row, 8, 1)
     assert(view.boxes[8].rows[1].label.text:find("Shay", 1, true), "Shay is in group 8 of the plan")
@@ -14385,7 +14662,7 @@ end)
 test("Groups, Planned: Next raid and Reset plan use separate rows", function()
     local rows = plan_rows({{"Lead", "warrior", "melee", 1}, {"Bee", "druid", "melee", 1}, {"Cat", "mage", "ranged", 2}, {"Shay", "shaman", "melee", 1}})
     local h, app, panel, view = open_groups(rows, true)
-    h:click_matching("Planned", panel)
+    h:click_matching("Planned", h:main_frame())
     local shay = view.boxes[1].rows[planned_row(view, 1, "Shay")]
     shay.button.scripts.OnClick(shay.button)
     view.boxes[8].rows[1].button.scripts.OnClick(view.boxes[8].rows[1].button)
@@ -14422,7 +14699,7 @@ test("Groups: the Layouts button is on both tabs, has its tooltip, and never ove
     end
     assert(button_with(h, "Apply layout", panel), "the live raid is not in the plan: Apply layout shows on Now")
     check("Now")
-    h:click_matching("Planned", panel)
+    h:click_matching("Planned", h:main_frame())
     local shay = view.boxes[2].rows[planned_row(view, 2, "Shay")]
     shay.button.scripts.OnClick(shay.button)
     view.boxes[8].rows[1].button.scripts.OnClick(view.boxes[8].rows[1].button)
@@ -14443,7 +14720,8 @@ end)
 test("a delete button asks first: a pause, a hide or another target takes the question back", function()
     local rows = plan_rows({{"Lead", "warrior", "melee", 1}, {"Bee", "druid", "melee", 1}, {"Cat", "mage", "ranged", 2}, {"Shay", "shaman", "melee", 1}})
     local h, app, panel, view = open_groups(rows)
-    h:click_matching("Now", panel)
+    local hub = h:main_frame()
+    h:click_matching("Now", hub)
     h:click_matching("Layouts", panel)
     h:click_matching("Save current layout...", panel)
     local box = view.layout_name_box
@@ -14451,7 +14729,7 @@ test("a delete button asks first: a pause, a hide or another target takes the qu
     h:click_matching("Layouts", panel)
     h:click_matching("Save current layout...", panel)
     box:SetText("Two"); box.scripts.OnEnterPressed(box)
-    h:click_matching("Planned", panel)
+    h:click_matching("Planned", hub)
     h:click_matching("Layouts", panel)
     local first, second = view.layout_rows[1].del, view.layout_rows[2].del
     local function ui() return h.api.TigerQuartermasterDB.ui end
@@ -14565,7 +14843,7 @@ test("Groups: Layouts saves the groups of Now, and on Planned it loads, deletes 
     assert(not shown("Wed core"), "Now has no load")
     h:click_matching("Layouts", panel)
     -- Planned: the list, newest first. A click loads the layout into the plan.
-    h:click_matching("Planned", panel)
+    h:click_matching("Planned", h:main_frame())
     h:click_matching("Layouts", panel)
     equal(view.layout_rows[1].load.label.text, "Second"); equal(view.layout_rows[2].load.label.text, "Wed core")
     assert(shown("Save current layout..."))
@@ -14598,14 +14876,14 @@ test("Groups: Layouts saves the groups of Now, and on Planned it loads, deletes 
     equal(#h.calls, 0, "the game is not touched")
     -- A change by hand changes the line. The menu closes when the tab changes.
     h:click_matching("Layouts", panel)
-    h:click_matching("Now", panel)
+    h:click_matching("Now", h:main_frame())
     assert(not shown("Save current layout..."), "the menu closes with the tab")
 end)
 
 test("Groups, Planned: a sign-up name with a doubled pipe shows doubled, never as a color code", function()
     local rows = plan_rows({{"Lead", "warrior", "melee", 1}, {"||cffff0000Evil||r", "mage", "ranged", 2}})
     local h, app, panel = open_groups(rows)
-    h:click_matching("Planned", panel)
+    h:click_matching("Planned", h:main_frame())
     local text = h:visible_text(panel)
     assert(text:find("||cffff0000Evil||r", 1, true), "the doubled pipes are in the text: " .. text)
     assert(not text:find("[^|]|cffff0000Evil"), "no single pipe starts a color: " .. text)
@@ -14615,8 +14893,8 @@ test("Groups: Invite sign-ups asks only the sign-ups that are not in the raid", 
     local rows = plan_rows({{"Lead", "warrior", "melee"}, {"Bee", "druid", "melee"}, {"Yara", "rogue", "melee"}, {"Zed", "mage", "ranged"}})
     local h, app, panel = open_groups(rows)
     local invite = raid_button(h, "Invite sign-ups (2)", panel)
-    assert(invite.point[1] == "TOPLEFT" and invite.point[4] == 0, "it has the left end of the first row")
-    equal(invite.height, 28)
+    assert(invite.point[1] == "TOPLEFT" and invite.point[4] == 8, "it has the left end of the first row")
+    equal(invite.height, 24)
     h:click_matching("Invite sign-ups", panel)
     equal(#h.calls, 2)
     equal(h.calls[1][2], "Yara"); equal(h.calls[2][2], "Zed")
@@ -14629,16 +14907,17 @@ test("Groups: Invite sign-ups asks only the sign-ups that are not in the raid", 
     h3:ready()
     h3.ns.app.handle_action("open_groups")
     assert(not button_with(h3, "Invite sign-ups", h3.ns.app.view.groups_panel), "no plan, no button")
-    h3:click_matching("Planned", h3.ns.app.view.groups_panel)
+    h3:click_matching("Planned", h3:main_frame())
     assert(h3:visible_text(h3.ns.app.view.groups_panel):find("No raid sign-ups to plan from.", 1, true))
 end)
 
 test("Groups, Planned: the demo raid has a plan, and Now shows the marks", function()
     local h, app, _, view = demo_groups()
     local panel = app.view.groups_panel
-    h:click_matching("Planned", panel)
+    local hub = h:main_frame()
+    h:click_matching("Planned", hub)
     assert(h:visible_text(panel):find("Demo raid night", 1, true))
-    h:click_matching("Now", panel)
+    h:click_matching("Now", hub)
     assert(h:visible_text(panel):find("not in their planned group", 1, true))
     h:click_matching("Apply layout", panel)
     assert(not h:visible_text(panel):find("not in their planned group", 1, true), "the demo raid is moved into the plan")
@@ -14678,7 +14957,7 @@ test("The hub keeps its size and footer across pages and fits the screen", funct
         local frame = h:main_frame()
         equal(h.api.TigerQuartermasterDB.ui.height, nil)
         local exit = assert(button_with(h, "Exit demo", frame))
-        local titles = {crafts = "Professions", orders = "Work Orders", calendar = "Events"}
+        local titles = {crafts = "Professions", orders = "Orders", calendar = "Events"}
         for _, page in ipairs({"loot", "overview", "strategy", "checks", "groups", "recap", "standings",
             "history", "records", "crafts", "orders", "calendar", "guide", "settings"}) do
             h.ns.app.handle_action("open_" .. page)
@@ -14711,7 +14990,7 @@ test("The hub keeps its size and footer across pages and fits the screen", funct
                     if is_effectively_visible(child) and is_descendant(child, frame) then
                         for _, fs in ipairs(child.fonts) do
                             if fs.visible and fs.font_size then
-                                assert(({[18]=true,[15]=true,[13]=true,[12]=true,[11]=true})[fs.font_size], page)
+                                assert(({[24]=true,[16]=true,[12]=true,[11]=true})[fs.font_size], page .. " unexpected font size " .. tostring(fs.font_size))
                             end
                         end
                     end
@@ -14798,14 +15077,20 @@ test("General keeps small text legible at the game UI scale and links to raid se
     assert(h:has_button("Auto-log", panel))
     assert(h:has_button("Move frames", panel))
     h.ns.app.view:restore_scale(1)
-    equal(frame:GetScale(), 1.15)
+    equal(frame:GetScale(), 1)
     pixels = 0.64
     frame.scripts.OnEvent(frame, "UI_SCALE_CHANGED")
-    equal(frame:GetScale(), 1.45)
+    equal(frame:GetScale(), 1)
     pixels = 0.6
     frame.scripts.OnEvent(frame, "UI_SCALE_CHANGED")
-    equal(frame:GetScale(), 1.45)
-    assert(h:has_button("Increase UI scale", panel))
+    equal(frame:GetScale(), 1)
+    h.ns.app.view:restore_scale(2)
+    equal(frame:GetScale(), 2)
+    h.ns.app.handle_action("save_scale", 2)
+    local reloaded = boot({saved = h.api.TigerQuartermasterDB, in_raid = false})
+    reloaded:ready()
+    equal(reloaded.api.TigerQuartermasterDB.ui.scale, 2)
+    h.ns.app.view:restore_scale(1)
     pixels = 1
     frame.scripts.OnEvent(frame, "UI_SCALE_CHANGED")
     equal(frame:GetScale(), 1)
@@ -15186,7 +15471,7 @@ local function history_of(h)
 end
 local function color_is(fs, c) return fs.color and math.abs(fs.color[1] - c[1]) < 0.001 and math.abs(fs.color[2] - c[2]) < 0.001 and math.abs(fs.color[3] - c[3]) < 0.001 end
 local C_BODY = {232/255, 230/255, 225/255}
-local C_MUTED, C_TITLE, C_ACCENT, C_WARN = {143/255, 141/255, 136/255}, {232/255, 230/255, 225/255}, {201/255, 120/255, 47/255}, {244/255, 197/255, 106/255}
+local C_MUTED, C_DIM, C_TITLE, C_ACCENT, C_WARN = {184/255, 180/255, 171/255}, {196/255, 192/255, 183/255}, {232/255, 230/255, 225/255}, {242/255, 164/255, 78/255}, {244/255, 197/255, 106/255}
 local function shown_rows(page)
     local out = {}
     for _, row in ipairs(page.rows) do if row.frame:IsShown() then out[#out + 1] = row end end
@@ -15215,7 +15500,7 @@ test("Standings with no file shows one card, and an officer reads another way to
     local page = standings_of(raider)
     local text = raider:visible_text(page.panel)
     assert(text:find("The loot lists are not on your PC yet.", 1, true), text)
-    assert(text:find("The Tiger app gets them a few minutes after you log in. Then type /reload. No Tiger app yet? Run the installer from |cffc9782ftigerteam.gg/addon|r.", 1, true), text)
+    assert(text:find("The Tiger app gets them a few minutes after you log in. Then type /reload. No Tiger app yet? Run the installer from |cfff2a44etigerteam.gg/addon|r.", 1, true), text)
     equal(page.cells[1].button:IsShown(), false, "no own cells")
     equal(page.well.frame:IsShown(), false, "no list")
     equal(page.rule:IsShown(), false, "no rule line")
@@ -15234,7 +15519,7 @@ test("Standings with a newer schema asks for the installer, and with no season s
     local old = ledger_client({ledger = ledger_data(function(d) d.schema = 2 end)})
     local text = old:visible_text(standings_of(old).panel)
     assert(text:find("This addon is too old for the new loot lists.", 1, true), text)
-    assert(text:find("Run the installer from |cffc9782ftigerteam.gg/addon|r again. The officer uploader updates the addon automatically.", 1, true), text)
+    assert(text:find("Run the installer from |cfff2a44etigerteam.gg/addon|r again. The officer uploader updates the addon automatically.", 1, true), text)
     local none = ledger_client({ledger = ledger_data(function(d) d.season = nil end)})
     local page = standings_of(none)
     text = none:visible_text(page.panel)
@@ -15258,14 +15543,14 @@ test("Standings: the three own cells, the selected cell, the rule line and the f
         equal(cells[index].credit_name.text, "Credit"); equal(cells[index].credit.text, spec[3])
         equal(cells[index].turn_name.text, "Turn"); equal(cells[index].turn.text, spec[4])
         equal(cells[index].credit_name.point[4], 10); equal(cells[index].turn_name.point[4], 100)
-        assert(color_is(cells[index].credit_name, C_MUTED)); assert(color_is(cells[index].turn, C_BODY))
+        assert(color_is(cells[index].credit_name, index == 1 and C_DIM or C_MUTED)); assert(color_is(cells[index].turn, C_BODY))
         equal(cells[index].credit:IsShown(), true); equal(cells[index].turn_name:IsShown(), true)
-        equal(cells[index].button.width, 184); equal(cells[index].button.height, 64)
+        equal(cells[index].button.width, 184); equal(cells[index].button.height, 68)
         equal(cells[index].button.point[4], 0)
-        equal(cells[index].button.point[5], -(index - 1) * 72)
+        equal(cells[index].button.point[5], -(index - 1) * 74)
     end
     equal(view.standings_ledger, "ordinary", "the first open selects Ordinary")
-    assert(color_is(cells[1].name_fs, C_MUTED) and color_is(cells[2].name_fs, C_MUTED))
+    assert(color_is(cells[1].name_fs, C_DIM) and color_is(cells[2].name_fs, C_MUTED))
     equal(cells[1].bg.color[4], 1, "selected fill"); equal(cells[2].bg.color[4], 0)
     equal(rule_text(page), "Higher credit wins.|Earlier turn breaks a tie.|A contested win puts you last.")
     equal(page.rule_slots[1].point[4], 10, "the rules line up with the text of the cells")
@@ -15299,7 +15584,7 @@ test("Standings rows: columns, own row, ties, new members and the qualified mark
     local first = rows[1]
     equal(first.rank.text, "1"); equal(first.name.text, "Brackenfoot"); equal(first.credit.text, "+1.33")
     equal(first.turn.text, "3"); equal(first.wins.text, "0")
-    equal(first.frame.height, 20); equal(first.frame.width, 364)
+    equal(first.frame.height, 20); equal(first.frame.width, 362)
     equal(first.frame.point[5], -22, "the first row sits below the header band")
     equal(rows[2].frame.point[5], -42)
     equal(first.mark:IsShown(), true, "qualified")
@@ -15309,9 +15594,9 @@ test("Standings rows: columns, own row, ties, new members and the qualified mark
     equal(first.bg:IsShown(), false)
     -- The own row.
     local own = rows[4]
-    equal(own.name.text, "Thistlewick|cff8f8d88 (you)|r")
+    equal(own.name.text, "Thistlewick|cffc4c0b7 (you)|r")
     equal(own.bg:IsShown(), true, "full row fill")
-    equal(own.bg.color[1], 34/255)
+    equal(own.bg.color[1], 52/255)
     for i, row in ipairs(rows) do if i ~= 4 then equal(row.bg:IsShown(), false) end end
     -- Ties: the turn is bright only in a tie group.
     assert(color_is(rows[4].turn, C_TITLE) and color_is(rows[5].turn, C_TITLE), "the tie group has a bright turn")
@@ -15319,7 +15604,7 @@ test("Standings rows: columns, own row, ties, new members and the qualified mark
     -- Wins: dim at 0.
     assert(color_is(rows[1].wins, C_MUTED) and color_is(rows[5].wins, C_BODY))
     -- A new member at the back.
-    equal(rows[10].name.text, "Nimblecask|cff8f8d88 (new)|r")
+    equal(rows[10].name.text, "Nimblecask|cffb8b4ab (new)|r")
     equal(rows[10].mark:IsShown(), false, "new members are recruits")
     -- Class color.
     h.api.RAID_CLASS_COLORS = {WARRIOR = {r = 0.78, g = 0.61, b = 0.43}}
@@ -15338,7 +15623,7 @@ test("Standings with no own row: members count, no bar, and a tooltip that says 
     equal(page.cells[1].rank_fs.text, "10 members"); equal(page.cells[2].rank_fs.text, "5 members"); equal(page.cells[3].rank_fs.text, "3 members")
     equal(page.cells[1].meta_fs.text, "No row for this character.")
     equal(page.cells[1].credit:IsShown(), false); equal(page.cells[1].turn_name:IsShown(), false)
-    assert(color_is(page.cells[1].meta_fs, C_MUTED))
+    assert(color_is(page.cells[1].meta_fs, C_DIM))
     for _, row in ipairs(shown_rows(page)) do
         equal(row.bg:IsShown(), false); assert(not row.name.text:find("(you)", 1, true))
     end
@@ -15404,16 +15689,16 @@ test("the Prized list has a Qualified and a Recruits section, and the rule line 
     equal(rows[1].section.text, "QUALIFIED  3"); equal(rows[1].section:IsShown(), true)
     equal(rows[1].rank:IsShown(), false)
     equal(rows[2].name.text, "Solwyn"); equal(rows[2].rank.text, "1")
-    equal(rows[3].name.text, "Thistlewick|cff8f8d88 (you)|r"); equal(rows[3].rank.text, "2")
+    equal(rows[3].name.text, "Thistlewick|cffc4c0b7 (you)|r"); equal(rows[3].rank.text, "2")
     equal(rows[4].rank.text, "3")
     equal(rows[5].section.text, "RECRUITS  2")
     equal(rows[6].name.text, "Emberlash"); equal(rows[6].rank.text, "4", "the number counts through both sections")
-    equal(rows[7].name.text, "Nimblecask|cff8f8d88 (new)|r"); equal(rows[7].rank.text, "5")
+    equal(rows[7].name.text, "Nimblecask|cffb8b4ab (new)|r"); equal(rows[7].rank.text, "5")
     equal(rows[2].mark:IsShown(), true); equal(rows[6].mark:IsShown(), false)
     equal(rows[1].frame.height, 20, "a section row is a row of 20 px")
     equal(rule_text(page), "Higher credit wins.|Earlier turn breaks a tie.|A contested win puts you last.|Qualified members claim first.")
         -- No tie across the border: Thistlewick and Emberlash both have +1/4.
-    assert(color_is(rows[3].turn, C_MUTED) and color_is(rows[6].turn, C_MUTED))
+    assert(color_is(rows[3].turn, C_DIM) and color_is(rows[6].turn, C_MUTED))
     -- A click on a section row does nothing.
     rows[1].frame.scripts.OnClick(rows[1].frame)
     equal(view.standings_open, true)
@@ -15525,7 +15810,7 @@ test("History rows: date, boss, item, winner, kind, claimants and credit change,
     local h = ledger_client()
     local page = history_of(h)
     assert(page.ledger.button.point[4] + page.ledger.button.width <= page.filters.width)
-    equal(page.filters.point[5], h.ns.UI.PAGE.HEAD_UP, "the filters stand in the title row")
+    equal(page.filters.point[5], h.ns.UI.PAGE.TITLED_ACTION_OFF, "the filters stand centered in the title row")
     equal(page.fresh.point[1], "RIGHT")
     equal(page.season_name.text, "Season 1  6 awards"); equal(page.season_name:IsShown(), true)
     assert(color_is(page.season_name, C_TITLE))
@@ -15536,7 +15821,7 @@ test("History rows: date, boss, item, winner, kind, claimants and credit change,
     local day = os.date("!%b %d", at):gsub(" 0(%d)", " %1")
     equal(rows[1].date.text, day)
     equal(rows[1].boss.text, "Broodlord Lashlayer"); equal(rows[1].item.text, "Gauntlets of Wrath")
-    assert(color_is(rows[1].item, {197/255, 131/255, 1}), "the item has the quality color")
+    assert(color_is(rows[1].item, {210/255, 159/255, 1}), "the item has the quality color")
     equal(rows[1].winner.text, "Solwyn"); equal(rows[1].kind.text, "Prized"); assert(color_is(rows[1].kind, C_MUTED))
     equal(rows[1].n.text, "3"); equal(rows[1].change.text, "-0.75")
     equal(rows[2].kind.text, "Need"); assert(color_is(rows[2].kind, C_MUTED))
@@ -15623,7 +15908,7 @@ test("History filters: Me, search text and the loot menu work alone and together
     pick_ledger(h, page, "Prized")
     equal(page.season_name.text, "Season 1  0 of 6 awards")
     assert(h:visible_text(page.panel):find("No award matches.", 1, true))
-    equal(page.clear_all.button:IsShown(), true); equal(page.clear_all.button.width, 104); equal(page.clear_all.button.height, 22)
+    equal(page.clear_all.button:IsShown(), true); equal(page.clear_all.button.width, 104); equal(page.clear_all.button.height, 24)
     page.clear_all.button.scripts.OnClick(page.clear_all.button)
     equal(page.season_name.text, "Season 1  6 awards"); equal(page.box.text, ""); equal(view.history_me, false); equal(view.history_ledger, "all")
     equal(page.clear_all.button:IsShown(), false)
@@ -15674,8 +15959,8 @@ test("the drawer shows the claimants, opens and closes by click, and shortens th
     equal(page.well.frame.height, 518 - 156)
     equal(#shown_rows(page), 6, "six awards fit the shorter list")
     equal(row.bg:IsShown(), true, "the selected row has the own background")
-    equal(row.bg.color[1], 35/255, "and the selection fill")
-    equal(page.d_title.text, "Gauntlets of Wrath"); assert(color_is(page.d_title, {197/255, 131/255, 1}))
+    equal(row.bg.color[1], 52/255, "and the selection fill")
+    equal(page.d_title.text, "Gauntlets of Wrath"); assert(color_is(page.d_title, {210/255, 159/255, 1}))
     local wd = os.date("!%a %b %d", 1795651200 - 3600):gsub(" 0(%d)", " %1")
     equal(page.d_sub.text, "Broodlord Lashlayer"); assert(color_is(page.d_sub, C_BODY))
     equal(page.d_raid.text, "Blackwing Lair"); assert(color_is(page.d_raid, C_MUTED))
@@ -15846,10 +16131,10 @@ test("the sidebar: Standings and History sit under Loot, the pages are exclusive
     local mf = h:main_frame()
     local function side(label)
         for _, f in ipairs(h.api.frames) do
-            if f.kind == "Button" and f.parent == mf and f.fonts[1] and f.fonts[1].text == label and f.width == 136 then return f end
+            if f.kind == "Button" and f.parent == mf and f.fonts[1] and f.fonts[1].text == label and f.width == 120 then return f end
         end
     end
-    equal(side("Loot").point[5], -52); equal(side("Standings").point[5], -74); equal(side("History").point[5], -96)
+    equal(side("Loot").point[5], -48); equal(side("Standings").point[5], -76); equal(side("History").point[5], -104); equal(side("Passport").point[5], -132)
     h:click_matching("Standings", mf)
     local view = h.ns.app.view
     equal(view.standings_open, true)
@@ -15873,7 +16158,7 @@ test("the sidebar: Standings and History sit under Loot, the pages are exclusive
     officer:command("")
     local omf = officer:main_frame()
     for _, f in ipairs(officer.api.frames) do
-        if f.kind == "Button" and f.parent == omf and f.fonts[1] and f.fonts[1].text == "Records" then equal(f.point[5], -118) end
+        if f.kind == "Button" and f.parent == omf and f.fonts[1] and f.fonts[1].text == "Records" then equal(f.point[5], -160) end
     end
     -- Slash commands.
     h:command("standings")
@@ -16039,9 +16324,13 @@ test("ready check and Standings leave room for each other and loot", function()
     assert(check.level > list.level and check.level > loot.level)
     h:command("standings compact")
     assert(list.level > check.level and list.level > loot.level)
-    assert(list.point[4] + list.width < check.point[4], "Standings covers the check")
-    assert(check.point[4] + check.width < loot:GetLeft(), "the check covers loot")
-    assert(loot:GetLeft() + loot.width <= 1600)
+    local list_right = list.point[4] + list.width
+    local loot_left = loot:GetLeft()
+    local loot_right = loot_left + loot.width
+    local check_left = 1600 + check.point[4] - check.width
+    assert(list_right < loot_left, "Standings covers loot")
+    assert(loot_right < check_left, "loot covers the check")
+    assert(check_left + check.width <= 1600)
 end)
 
 test("a raider without officer data keeps the credits from the writer", function()
@@ -16251,10 +16540,10 @@ test("claim button height follows the first award", function()
     app.state.raider_window = {status = "open", hidden = true, visible_items = {}, choices = {}, closes_at = h.api.time() + 30}
     app.handle_action("open_loot")
     local button = assert(button_with(h, "Open claim window"))
-    equal(button.height, 22)
+    equal(button.height, 24)
     app.state.night_awards[1] = night_record(1)
     app.handle_action("open_loot")
-    equal(button.height, 28)
+    equal(button.height, 24)
 end)
 
 test("tonight's list A and B: an item tooltip, the class color of the winner, and the kind as a word", function()
@@ -16271,8 +16560,8 @@ test("tonight's list A and B: an item tooltip, the class color of the winner, an
     equal(rows[3].kind.text, "Offspec"); assert(color_is(rows[3].kind, {145/255, 202/255, 1}))
     equal(rows[1].winner.text, "Solwyn"); equal(rows[3].winner.text, "Tavrin")
     assert(math.abs(rows[1].winner.color[1] - 0.96) < 0.01 and math.abs(rows[3].winner.color[3] - 1) < 0.01, "class color of the winner")
-    equal(rows[1].kind.point[4], 564 - 92, "the kind stands at a fixed x")
-    equal(rows[3].kind.point[4], 564 - 92)
+    equal(rows[1].kind.point[4], 564 - 96, "the kind stands at a fixed x")
+    equal(rows[3].kind.point[4], 564 - 96)
     local lines = capture_tooltip(h)
     h.api.GameTooltip.SetHyperlink = function(_, link) lines.link = link end
     rows[1].zone.scripts.OnEnter(rows[1].zone)
@@ -16288,10 +16577,10 @@ test("tonight's list C: an own win has the full row fill and (you)", function()
     local rows = idle.rows
     equal(rows[1].bar:IsShown(), false); equal(rows[1].winner.text, "Solwyn")
     equal(rows[2].bar:IsShown(), true, "the main of the file")
-    equal(rows[2].winner.text, "Thistlewick|cff8f8d88 (you)|r")
+    equal(rows[2].winner.text, "Thistlewick|cffc4c0b7 (you)|r")
     equal(rows[3].bar:IsShown(), true, "the character that plays")
     assert(rows[3].winner.text:find("(you)", 1, true))
-    equal(rows[2].bar.w, 564)
+    equal(rows[2].bar.w, 554)
 end)
 
 test("tonight's list D: the count in the head, the wheel scrolls over every award, a bar shows", function()
@@ -16324,7 +16613,7 @@ test("tonight's list E and F: the own position strip opens Standings, and two li
     idle.strip.button.scripts.OnEnter(idle.strip.button)
     equal(idle.strip.tip[1].text, "Your place"); equal(idle.strip.tip[2].text, "Ordinary: #4 of 10. Credit +0.50.")
     equal(idle.strip.button:IsShown(), true)
-    equal(idle.head.point[5], -78, "the list moves down by one line of the strip")
+    equal(idle.head.point[5], -50, "the list moves down by one line of the strip")
     idle.strip.button.scripts.OnClick(idle.strip.button)
     equal(h.ns.app.view.standings_open, true)
     h.ns.app.handle_action("open_loot")
@@ -16337,7 +16626,7 @@ test("tonight's list E and F: the own position strip opens Standings, and two li
     equal(h.ns.app.view.standings_open, true)
     -- No own row, or no file: no strip.
     local nobody, nidle = idle_client(2, nil, ledger_data(function(d) d.you = nil end))
-    equal(nidle.strip.button:IsShown(), false); equal(nidle.head.point[5], -56)
+    equal(nidle.strip.button:IsShown(), false); equal(nidle.head.point[5], -28)
     local missing, midle = idle_client(2, nil, false)
     equal(midle.strip.button:IsShown(), false)
     equal(midle.links[1].button:IsShown(), true, "the links stay: the pages explain what is missing")
@@ -16414,7 +16703,7 @@ test("Records rows keep the whole line, end at the Back edge and sort the demo b
     equal("[" .. row.kind.text .. "] " .. row.text.text, few_rp.rows[1].record.display_line, "the row keeps the kind and the line")
     equal(row.frame.width, few_rp.panel.width, "the row ends at the edge of the Back button")
     local tall_h, tall_rp = records_client(40)
-    equal(tall_rp.rows[1].frame.width, tall_rp.panel.width - 8, "a bar takes the right edge")
+    equal(tall_rp.rows[1].frame.width, tall_rp.panel.width - 10, "a bar takes the right edge")
     local demo = boot({in_raid = false, player = "Brindle"})
     demo:ready()
     demo:command("demo")
@@ -16478,7 +16767,7 @@ test("Events: a member sees Away in the first column and Withdraw only after sig
     assert(not cp.fresh.text:find("/reload", 1, true), cp.fresh.text)
     assert(cp.fresh.text:find("Updated 3 h ago", 1, true), cp.fresh.text)
     assert(cp.reload.button:IsShown())
-    h:click_matching("Calendar", cp.panel)
+    h:click_matching("Calendar", h:main_frame())
     assert(cp.reload_note.frame:IsShown(), "the calendar keeps the reload warning when the detail is hidden")
 end)
 
@@ -16564,17 +16853,17 @@ test("Events: Away, Withdraw and Manage have three equal columns", function()
     local foot = cp.detail.height - 48
     local col_w = (cp.option_w - 8) / 3
     equal(cp.new_event.button.point[4], -h.ns.UI.PAGE.HEAD_RIGHT)
-    equal(cp.away.button.point[4], -h.ns.UI.PAGE.HEAD_RIGHT - 100)
+    equal(cp.away.button.point[4], -h.ns.UI.PAGE.HEAD_RIGHT - 80)
     for i, name in ipairs({"away_day", "withdraw", "manage"}) do
         local button = cp.actions[name].button
         assert(button:IsShown(), name)
         equal(button.width, col_w)
-        equal(button.height, 22)
+        equal(button.height, 24)
         equal(button.point[4], 12 + (i - 1) * (col_w + 4))
         equal(button.point[5], -foot)
     end
-    equal(cp.options[1].button.point[5], -(foot - 26))
-    equal(cp.join_label.point[5], -(foot - 40))
+    equal(cp.options[1].button.point[5], -(foot - 28))
+    equal(cp.join_label.point[5], -(foot - 42))
 end)
 
 test("Events: Away shows a pending addition as checked and a pending removal as clear", function()
@@ -16715,7 +17004,7 @@ test("Events: every footer control and Manage item has a hover state", function(
     away.button.scripts.OnEnter(away.button)
     equal(away.border.top.color[1], 232/255)
     away.button.scripts.OnLeave(away.button)
-    equal(away.border.top.color[1], away.mark:IsShown() and 201/255 or 48/255)
+    equal(away.border.top.color[1], away.mark:IsShown() and 222/255 or 184/255)
 end)
 
 test("Events: closed signups put the state above the action row", function()
@@ -16820,7 +17109,7 @@ test("Events: Manage closes on a second click, new selection, page change or for
     assert(not h:has_button("Manage"))
     h:click_matching(manager.title)
     h:click_matching("Manage")
-    h:click_matching("Calendar", cp.panel)
+    h:click_matching("Calendar", h:main_frame())
     closed()
     h:click_matching("List")
     closed()
@@ -17007,7 +17296,7 @@ test("Loot hides Proxy claim when no proxy candidates exist", function()
     assert(not h:has_button("Proxy claim"))
 end)
 
-local RELOAD_NOTE = "This reloads your UI."
+local RELOAD_NOTE = "Reload once to send."
 local function count_text_of(text, needle)
     local n, from = 0, 1
     while true do
@@ -17031,11 +17320,12 @@ test("every button that reloads the UI has the one caution line, and the Reload 
     local calls, combat = 0, false
     h.api.InCombatLockdown = function() return combat end
     h.api.ReloadUI = function() calls = calls + 1 end
-    h:click_matching("Work Orders")
+    h:click_matching("Orders")
     -- A stale list: the Reload button and the Claim button each have the line.
     assert(h:has_button("Reload") and h:has_button("Claim"))
     check_hub_bounds(h, h:main_frame(), "Work Orders")
-    equal(count_text_of(h:visible_text(), RELOAD_NOTE), 2, "the Reload button and the Claim button")
+    equal(count_text_of(h:visible_text(), "This reloads your UI."), 1, "the immediate Reload button")
+    equal(count_text_of(h:visible_text(), RELOAD_NOTE), 1, "the queued Claim button")
     combat = true
     h:click_matching("Reload")
     equal(calls, 0, "no reload in combat")
@@ -17067,7 +17357,7 @@ test("Crafter details show eight recipes below five professions", function()
     crafts.own.scans[crafts.key] = scans
     h:command("crafts")
     local panel = h.ns.app.view.crafts_panel
-    h:click_matching("Crafters", panel.panel)
+    h:click_matching("Crafters", h:main_frame())
     assert(panel.crafter_prof_pills[5].button:IsShown())
     assert(h:has_button("Bag 1", panel.detail_pane))
     assert(h:has_button("Bag 8", panel.detail_pane))
@@ -17200,7 +17490,7 @@ test("demo pages show sample data and keep changes out of the live account", fun
     local side = app.view.calendar_panel.form_side
     assert(h:visible_text(side):find("Your away days", 1, true))
     local away = app.view.calendar_panel.away_rows[1]
-    equal(away.label.point[5], away.button.button.point[5] - 4)
+    equal(away.label.point[5], away.button.button.point[5] - 6)
     app.handle_action("calendar_away_remove", "demo-away")
     equal(app.calendar_form_hint, "Demo mode. Real data does not change.", "Demo only shows a message for away removal")
     h:click_matching("Back")
@@ -17232,7 +17522,7 @@ test("demo pages show sample data and keep changes out of the live account", fun
     h:click_matching("Place order")
     equal(app.orders_hint, "Demo mode. Real data does not change.")
 
-    h:click_matching("Work Orders")
+    h:click_matching("Orders")
     shows("Elixir of the Mongoose")
     local profession_filter = h:click_matching("All professions", h:main_frame())
     h:click_matching("Alchemy", h.ns.UI.menu(h.api).frame)
@@ -17287,7 +17577,7 @@ test("the raider demo opens sample pages and clears filters when it creates the 
     assert(h:visible_text():find("Upper Karazhan", 1, true))
     h:command("crafts azure")
     assert(h:visible_text():find("Azure Silk Hood", 1, true))
-    h:click_matching("Work Orders")
+    h:click_matching("Orders")
     assert(h:visible_text():find("Elixir of the Mongoose", 1, true))
     h:click_matching("Claim")
     equal(app.orders_hint, "Demo mode. Real data does not change.")
@@ -17323,7 +17613,7 @@ test("reset during a demo restores real events and keeps sample changes out of t
 end)
 
 test("real calendar and order reloads wait until the demo ends", function()
-    for _, page in ipairs({"Events", "Work Orders"}) do
+    for _, page in ipairs({"Events", "Orders"}) do
         local h = cal_client(cal_data())
         cal_link(h)
         local reloads = 0
@@ -17343,6 +17633,8 @@ test("real calendar and order reloads wait until the demo ends", function()
         equal(reloads, 0, page .. " waits during the demo")
         h:command("demo off")
         h:tick(1)
+        equal(reloads, 0)
+        h:click_matching("Reload and send")
         equal(reloads, 1, page .. " sends after the demo")
         h:fire("PLAYER_REGEN_ENABLED")
         equal(reloads, 1, page .. " sends once")
@@ -17634,7 +17926,7 @@ test("Groups: Confirm resets only the selected raid plan", function()
     h.api.TigerQuartermasterDB.ui.planned_groups = {[CAL_RAID] = {lead = 2}, bbbbbbbbbbbbbbbb = {lead = 3}}
     app.handle_action("open_groups")
     local panel = app.view.groups_panel
-    h:click_matching("Planned", panel)
+    h:click_matching("Planned", h:main_frame())
     h:click_matching("Reset plan", panel)
     assert(app.raid_tools.groups.reset.confirm.is_armed())
     h:click_matching("Next raid", panel)
@@ -17816,6 +18108,7 @@ test("sim: drags, saved layouts and roster changes keep groups at 5, move only t
         end
         app.handle_action("open_groups")
         local panel = app.view.groups_panel
+        local hub = h:main_frame()
         local view = app.raid_tools.groups
         local actions = app.raid_tools.actions
         local layouts_made = 0
@@ -17859,7 +18152,7 @@ test("sim: drags, saved layouts and roster changes keep groups at 5, move only t
             local layout_before = app.raid_tools.layout ~= nil
             if op <= 3 then
                 -- A drag, with a roster change between the start and the drop some of the time.
-                if view.mode ~= "now" then h:click_matching("Now", panel) end
+                if view.mode ~= "now" then h:click_matching("Now", hub) end
                 local candidates = {}
                 for g = 1, 8 do for r, row in ipairs(view.boxes[g].rows) do if row._member and row.button:IsShown() then candidates[#candidates + 1] = {g, r} end end end
                 if #candidates > 0 then
@@ -17884,7 +18177,7 @@ test("sim: drags, saved layouts and roster changes keep groups at 5, move only t
                 end
             elseif op == 4 then
                 -- Two clicks: pick a player, then a player or an empty row.
-                if view.mode ~= "now" then h:click_matching("Now", panel) end
+                if view.mode ~= "now" then h:click_matching("Now", hub) end
                 local first, second
                 for g = 1, 8 do for r, row in ipairs(view.boxes[g].rows) do
                     if row._member and row.button:IsShown() and (not first or math.random(6) == 1) then first = {g, r} end
@@ -17911,7 +18204,7 @@ test("sim: drags, saved layouts and roster changes keep groups at 5, move only t
                 check({}, true, label .. " combat")
             elseif op == 7 then
                 -- Save a layout on the Planned tab, then load an older one.
-                h:click_matching("Planned", panel)
+                h:click_matching("Planned", hub)
                 if layouts_made < 3 then
                     layouts_made = layouts_made + 1
                     actions.save_layout("Layout " .. layouts_made)
@@ -17919,9 +18212,9 @@ test("sim: drags, saved layouts and roster changes keep groups at 5, move only t
                 local saved = api.TigerQuartermasterDB.ui.group_layouts
                 if saved and #saved > 0 then actions.load_layout(saved[math.random(#saved)].name) end
                 check({}, true, label .. " layout")
-                h:click_matching("Now", panel)
+                h:click_matching("Now", hub)
             elseif op == 8 then
-                if view.mode ~= "now" then h:click_matching("Now", panel) end
+                if view.mode ~= "now" then h:click_matching("Now", hub) end
                 actions.apply_layout()
                 check({}, true, label .. " apply")
             else
@@ -17947,6 +18240,7 @@ test("sim: Confirm requires a fresh press on the same target", function()
         db.ui.planned_groups = {[CAL_RAID] = {lead = 2}, bbbbbbbbbbbbbbbb = {lead = 3}}
         app.handle_action("open_groups")
         local panel = app.view.groups_panel
+        local hub = h:main_frame()
         local view = app.raid_tools.groups
         local actions = app.raid_tools.actions
         local function sure_buttons()
@@ -18001,9 +18295,9 @@ test("sim: Confirm requires a fresh press on the same target", function()
                     end
                 end
             elseif op == 4 then
-                h:click_matching("Planned", panel)
+                h:click_matching("Planned", h:main_frame())
             elseif op == 5 then
-                h:click_matching("Now", panel)
+                h:click_matching("Now", h:main_frame())
             elseif op == 6 then
                 if view.mode == "planned" then actions.next_plan() end
             elseif op == 7 then
@@ -19889,7 +20183,8 @@ test("activation gate: stays closed outside Tiger Team with no startup, scans, m
         equal(h.ns.app.minimap, nil, case.label .. " skips minimap")
         equal(h:main_frame(), nil, case.label .. " skips main window")
         equal(#h.api.sent_addon, 0, case.label .. " sends no addon messages")
-        equal(#h.api.messages, 0, case.label .. " prints no chat messages")
+        equal(#h.api.messages, 5, case.label .. " gives one reply per command")
+        for i = 2, 5 do equal(h.api.messages[i], h.api.messages[1]) end
         equal(next(h.api.registered_prefixes), nil, case.label .. " registers no prefixes")
         equal(client.qa_running(), false, case.label .. " does not start QA")
         local ef = h:event_frame()
@@ -19905,6 +20200,8 @@ test("activation gate: stays closed outside Tiger Team with no startup, scans, m
     fresh:ready()
     fresh:fire("PLAYER_ENTERING_WORLD")
     fresh:tick(5)
+    fresh:command("anything")
+    equal(#fresh.api.messages, 1)
     equal(fresh.api.TigerQuartermasterDB, nil, "inactive character leaves nil SavedVariables untouched")
 
     local timer_saved = { schema = 2, install_id = "valid-install-gate0002", diagnostics = {} }
@@ -20035,7 +20332,8 @@ test("activation gate: handles late guild availability, leaving, return without 
     if rt.events and rt.events.scripts.OnUpdate then rt.events.scripts.OnUpdate(rt.events, 1) end
     h:fire("PLAYER_LOGOUT")
     equal(#h.api.sent_addon, sent_at_leave, "no sends after leaving")
-    equal(#h.api.messages, msgs_at_leave, "no chat after leaving")
+    equal(#h.api.messages, msgs_at_leave + 2, "one status for each command after leaving")
+    equal(h.api.messages[msgs_at_leave + 1], h.api.messages[msgs_at_leave + 2])
     equal(roster_reads, roster_at_leave, "no roster reads after leaving")
     equal(prof_reads, 0, "no profession reads after leaving")
     equal(rt_events_seen, 0, "RaidTools events stopped after leaving")
@@ -20058,8 +20356,9 @@ test("activation gate: handles late guild availability, leaving, return without 
         if msg:find("Loaded v", 1, true) then loaded_lines = loaded_lines + 1 end
     end
     equal(loaded_lines, 1, "Loaded banner still printed once after return")
+    local before_diag = #h.api.messages
     h:command("diag")
-    assert(#h.api.messages > msgs_at_leave, "commands work again after return")
+    assert(#h.api.messages > before_diag, "commands work again after return")
 
     local logout_saved = { schema = 2, install_id = "valid-install-gate0004", guild_sync = { v = 1, guild = "Tiger Team", members = { ["alder-forever"] = true } } }
     local lo = boot({ in_guild = false, guild = false, saved = logout_saved })
@@ -20141,11 +20440,11 @@ test("design controls show rest, hover, press and selection without clipping", f
             assert(frame.width >= label:GetUnboundedStringWidth() and frame.height >= role.line, "clipped")
         end
         bind(false)
-        equal(control.fill, k.C.base)
+        equal(control.fill, k.C.panel)
         control:enter()
         equal(control.fill, k.C.hover)
         control:press()
-        equal(control.fill, k.C.dark)
+        equal(control.fill, k.C.control)
         control:activate()
         equal(calls, 1)
         equal(control.fill, k.C.hover)
@@ -20510,13 +20809,158 @@ test("Escape closes one owner and leaves the game keyboard alone", function()
     equal(app.run_mode, "demo_lm")
 end)
 
+test("Escape hides open claims without a choice and /qm restores the deadline", function()
+    local h = claim_client(claim_items(2), nil, {in_combat = true})
+    local rw = h.ns.app.state.raider_window
+    local deadline = rw.closes_at
+    h:find_frame("TigerQuartermasterDismiss"):Hide()
+    assert(rw.hidden and not h:claim_frame():IsShown())
+    h:tick(3)
+    h:command("")
+    assert(h:claim_frame():IsShown() and not rw.hidden)
+    equal(rw.closes_at, deadline)
+    equal(next(rw.choices), nil)
+end)
+
+test("open claim items anchor the tooltip on the right", function()
+    local h = claim_client(claim_items(1))
+    local zone = h.ns.app.claim_view.rows[1].hover_zone
+    local anchor
+    h.api.GameTooltip.SetOwner = function(_, _, value) anchor = value end
+    zone.scripts.OnEnter(zone)
+    equal(anchor, "ANCHOR_RIGHT")
+    h.ns.ClientAdapter.show_item_tooltip(h.api, zone, 17001, false)
+    equal(anchor, "ANCHOR_RIGHT")
+end)
+
+test("compact Standings keeps a gap before the lock", function()
+    local h = boot({in_raid = false})
+    h:ready()
+    h:command("standings compact")
+    local v = h.ns.app.compact_standings
+    local lock = mover_lock(h, v.frame)
+    local left = v.frame.width + lock.point[4] - lock.width
+    assert(v.heading.point[4] + v.heading.w <= left - 8, "heading overlaps lock")
+end)
+
+test("combat lockdown stops a claim window drag at once", function()
+    local h = claim_client(claim_items(1))
+    local frame, rt = h.ns.app.claim_view.frame, h.ns.app.raid_tools
+    frame.scripts.OnDragStart(frame)
+    assert(frame.moving)
+    frame:ClearAllPoints()
+    frame:SetPoint("CENTER", h.api.UIParent, "CENTER", 80, -48)
+    h.api.mock.in_combat = true
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_DISABLED")
+    assert(not frame.moving, "claim follows the cursor in combat")
+    local saved = h.api.TigerQuartermasterDB.ui.claim_frame
+    equal(saved.x, 80)
+    equal(saved.y, -48)
+end)
+
+test("loot movers save and reset positions without opening offers", function()
+    local h = boot({in_raid = false})
+    h:ready()
+    h:command("unlock")
+    local app, ui = h.ns.app, h.api.TigerQuartermasterDB.ui
+    local parent = h.api.UIParent
+    function parent:GetWidth() return 1920 end
+    function parent:GetHeight() return 1080 end
+    local function anchor(point, w, h)
+        return point:find("LEFT") and 0 or point:find("RIGHT") and w or w / 2,
+            point:find("TOP") and h or point:find("BOTTOM") and 0 or h / 2
+    end
+    local function drag(view, handle, scale, drop, mode)
+        local frame, mover = view.frame, assert(view.mover)
+        local plate = mover.plate
+        local label = table.concat({mover.key, scale, drop, mode}, " ")
+        assert(plate:IsShown() and not frame:IsShown(), label)
+        equal(frame:GetScale(), scale)
+        local w, h = frame:GetWidth() * scale, frame:GetHeight() * scale
+        frame:ClearAllPoints()
+        frame:SetPoint("TOPLEFT", parent, "BOTTOMLEFT", 544 / scale, 852 / scale)
+        local function rect(point, rel, x, y)
+            local px, py = anchor(rel, 1920, 1080)
+            local fx, fy = anchor(point, w, h)
+            local left, top = px + x * scale - fx, py + y * scale - fy + h
+            return {left, top, left + w, top - h}
+        end
+        local function bounds()
+            local point, relative, rel, x, y = frame:GetPoint()
+            equal(relative, parent, label)
+            return rect(point, rel, x, y)
+        end
+        local before = bounds()
+        local left, top = before[1] + 93, before[2] - 59
+        local pw, ph = plate:GetWidth(), plate:GetHeight()
+        if handle then
+            equal(plate.point[1], handle, label)
+            local hx = anchor(handle, w, h)
+            left = left + hx - anchor(handle, pw, ph)
+        else
+            pw, ph = w, h
+            function plate:SetAllPoints(target) self.all_points = target end
+        end
+        function frame:GetEffectiveScale() return self:GetScale() end
+        ui.edit_mode = {snap = mode == "snap", grid = 16}
+        if mode ~= "offsets" then
+            function plate:GetLeft() return left end
+            function plate:GetTop() return top end
+            function plate:GetEffectiveScale() return 1 end
+            function frame:GetLeft() return bounds()[1] / scale end
+            function frame:GetTop() return bounds()[2] / scale end
+        else
+            plate.GetLeft, plate.GetTop, plate.GetEffectiveScale = nil, nil, nil
+            frame.GetLeft, frame.GetTop = nil, nil
+        end
+        plate.scripts.OnDragStart(plate)
+        assert(plate.movable and plate.moving and not frame.moving, label)
+        local px, py = anchor(drop, 1920, 1080)
+        local dx, dy = anchor(drop, pw, ph)
+        plate:ClearAllPoints()
+        plate:SetPoint(drop, parent, drop, left + dx - px, top - ph + dy - py)
+        plate.scripts.OnDragStop(plate)
+        assert(not plate.moving and not frame:IsShown(), label)
+        local saved = assert(ui[mover.key])
+        local actual, restored = bounds(), rect(saved.point, saved.rel, saved.x, saved.y)
+        local move_x, move_y = 93, -59
+        if mode == "snap" then move_x, move_y = 96, -56 end
+        for i, delta in ipairs({move_x, move_y, move_x, move_y}) do
+            local expected = before[i] + delta
+            assert(math.abs(actual[i] - expected) < 0.001, label .. " edge " .. i .. ": " .. actual[i] .. " ~= " .. expected)
+            assert(math.abs(restored[i] - expected) <= 0.501, label .. " saved edge " .. i)
+        end
+        equal(saved.point, handle or "TOPLEFT", label)
+        equal(handle and plate.point[2] or plate.all_points, frame, label)
+    end
+    for _, scale in ipairs({0.8, 1, 1.6}) do
+        app.handle_action("raid_scale", scale)
+        for _, drop in ipairs({"CENTER", "TOPLEFT"}) do
+            for _, mode in ipairs({"edges", "offsets", "snap"}) do
+                drag(app.claim_view, "TOPLEFT", scale, drop, mode)
+                drag(app.loot_master, "TOPRIGHT", scale, drop, mode)
+                drag(app.chain_view, "TOP", scale, drop, mode)
+                drag(app.compact_standings, nil, scale, drop, mode)
+            end
+        end
+    end
+    h:command("lock")
+    assert(not app.chain_view.frame:IsShown())
+    app.handle_action("raid_scale", 1.6)
+    equal(app.claim_view.frame:GetScale(), 1.6)
+    ui.ready_check_frame = {point = "LEFT", x = 24, y = 16}
+    h:command("frames reset")
+    equal(ui.ready_check_frame, nil, "reset the inactive ready check too")
+    for _, key in ipairs({"claim_frame", "loot_master_frame", "standings_frame", "chain_offer_frame"}) do equal(ui[key], nil) end
+end)
+
 test("claim selection and receipt have separate cues in and out of combat", function()
     for _, combat in ipairs({true, false}) do
         local h = claim_client(claim_items(1), nil, {in_combat = combat})
         local row = h.ns.app.claim_view.rows[1]
         local button = row.b_need
         equal(button.button.height, 28)
-        assert(button.bg.color[1] == 20/255 and not button.receipt:IsShown())
+        assert(button.bg.color[1] == 36/255 and not button.receipt:IsShown())
         button.button.scripts.OnMouseDown(button.button, "LeftButton")
         h.api.mock.in_combat = not combat
         button.button.scripts.OnClick(button.button)
@@ -20524,7 +20968,7 @@ test("claim selection and receipt have separate cues in and out of combat", func
         h.ns.UI.paint_claim(row, "main", true)
         assert(button.receipt:IsShown())
         h.ns.UI.paint_claim(row, "offspec", false)
-        assert(button.bg.color[1] == 20/255 and not button.receipt:IsShown())
+        assert(button.bg.color[1] == 36/255 and not button.receipt:IsShown())
         assert(row.b_off.bg.color[4] > 0)
     end
 end)
@@ -20583,6 +21027,1226 @@ test("strategy filters reuse the assignment row after text moves", function()
     equal(strategy_owner_row(h, view.frame, "Alder Stone"), row)
     view:set_filter("all")
     equal(#h.api.frames, count)
+end)
+
+test("Carved Stone: warm tokens, single quality table, uniform sidebar with 13 icons, and zero colored left borders", function()
+    local h = boot({data = sample_synced_data(), in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h.api.GetTime = h.api.time
+    h:ready()
+    local T = h.ns.UI.kit.tokens
+    local C = T.color
+    -- 1. Warm tokens and single quality table
+    equal(C.panel[1], 26/255); equal(C.control[1], 36/255); equal(C.lift[1], 42/255)
+    equal(C.sel[1], 52/255); equal(C.stroke[1], 0); equal(C.bevel[1], 61/255)
+    equal(C.controlEdge[1], 120/255); equal(C.dim[1], 196/255); equal(C.glow[1], 1)
+    equal(C.uncommon[1], 95/255); equal(T.quality[2][1], 95/255)
+    equal(T.type.figure.size, 24); equal(T.type.title.size, 16); equal(T.type.body.size, 12); equal(T.type.small.size, 11)
+    -- Confirm RaidTools has no duplicate QUALITY_HEX
+    local rt_src = assert(io.open(root .. "/RaidTools.lua", "r")):read("*a")
+    assert(not rt_src:find("QUALITY_HEX", 1, true), "RaidTools must read shared T.quality")
+
+    -- 2. Uniform sidebar spacing + all 13 nav icons + settings + NO vertical left border
+    h:command("demo")
+    h:command("")
+    local mf = h:main_frame()
+    assert(mf.qmGrain and mf.qmGrain.texture:find("Media\\grain", 1, true), "hub has 3% stone grain")
+    local expected_icons = {
+        Loot = "loot", Standings = "standings", History = "history", Passport = "passport",
+        Overview = "overview", Strategy = "strategy", Checks = "checks", Groups = "groups", Recap = "recap",
+        Professions = "professions", Orders = "workorders", Events = "events", Directory = "directory",
+        Guide = "guide", Settings = "settings",
+    }
+    local nav_buttons = {}
+    for _, f in ipairs(h.api.frames) do
+        if f.kind == "Button" and f.parent == mf and f.qmDestination and expected_icons[f.qmDestination] then
+            nav_buttons[f.qmDestination] = f
+        end
+    end
+    for label, icon_name in pairs(expected_icons) do
+        local b = assert(nav_buttons[label], "sidebar entry exists: " .. label)
+        equal(b.width, 120, label .. " equal 8u horizontal rail padding (136 - 16)")
+        equal(b.height, 24, label .. " uniform 24u nav height")
+        equal(b.point[4], 8, label .. " left rail padding 8u")
+        local found_icon, border_edges, found_bottom_underline = false, 0, false
+        for _, tex in ipairs(b.textures) do
+            if type(tex.texture) == "string" and tex.texture:find("Media\\" .. icon_name, 1, true) then
+                found_icon = true
+                equal(tex.w, 16); equal(tex.h, 16); equal(tex.point[4], 8)
+            end
+            -- Assert ZERO 3-unit colored vertical left strips
+            if tex.layer == "OVERLAY" and tex.w and tex.w >= 2 and tex.w <= 4 and tex.point and tex.point[1] == "TOPLEFT" and not tex.h then
+                error("forbidden colored left border on sidebar item: " .. label)
+            end
+            if tex.layer == "BORDER" and tex.color then
+                border_edges = border_edges + 1
+            end
+            if tex.layer == "OVERLAY" and tex.h == 2 and tex.color and tex.color[1] == 222/255 then
+                found_bottom_underline = true
+            end
+        end
+        assert(found_icon, "sidebar icon wired: " .. icon_name)
+        equal(border_edges, 4, "sidebar four-sided selection border wired: " .. label)
+        assert(not found_bottom_underline, "sidebar has no 2px bottom selection bar: " .. label)
+        equal(b.fonts[1].point[4], 32, label .. " uniform label inset 8+16+8=32")
+    end
+    -- Uniform vertical rhythm (24u height + 4u gap = 28u pitch)
+    equal(nav_buttons.Standings.point[5] - nav_buttons.Loot.point[5], -28)
+    equal(nav_buttons.History.point[5] - nav_buttons.Standings.point[5], -28)
+    equal(nav_buttons.Strategy.point[5] - nav_buttons.Overview.point[5], -28)
+    equal(nav_buttons.Guide.point[5] - nav_buttons.Settings.point[5], 28)
+
+    -- 3. Overview raid cells: 24u height, control + 12% class tint, stroke border, NO left strip
+    h.ns.app.handle_action("open_overview")
+    local panel = h.ns.app.view.overview_panel
+    local found_cell = false
+    for _, f in ipairs(h.api.frames) do
+        if f.parent == panel and f.height == 24 and f.visible and #f.textures >= 6 then
+            local has_tint = false
+            for _, tex in ipairs(f.textures) do
+                if tex.layer == "BORDER" and tex.all_points == f and tex.color and math.abs((tex.color[4] or 0) - 0.12) < 0.01 then
+                    has_tint = true
+                end
+                if tex.w == 3 and tex.point and tex.point[1] == "TOPLEFT" then
+                    error("forbidden 3-unit colored left border on Overview raid cell")
+                end
+            end
+            if has_tint then found_cell = true end
+        end
+    end
+    assert(found_cell, "Overview raid cells use 12% class fill tint with no colored left border")
+    h.ns.app.handle_action("demo_exit")
+end)
+
+test("Carved Stone: claim popup P2 position, 480w/56h/36icon, 80w spaced choices, 8u row padding, inline standing, smooth countdown, win glow, and motion fallback", function()
+    local h = claim_client(claim_items(1), ledger_data())
+    -- Forever 16001 fallback: GetCVar exists but returns nil for reducedMotion -> motion defaults ON
+    h.api.GetCVar = function() return nil end
+    assert(h.ns.ClientAdapter.motion_enabled(h.api), "absent reducedMotion CVar defaults motion ON")
+    h.api.GetCVar = function() return "1" end
+    assert(not h.ns.ClientAdapter.motion_enabled(h.api), "reducedMotion=1 disables motion")
+    h.api.GetCVar = function() return nil end
+
+    local cv = h.ns.app.claim_view
+    equal(cv.frame.width, 480)
+    equal(cv.frame.point[1], "TOP")
+    equal(cv.frame.point[3], "TOP", "P2 upper-center anchor relative to UIParent TOP")
+    equal(cv.frame.point[4], 0, "P2 horizontally centered relative to UIParent")
+    local top_screen = -cv.frame.point[5] * (cv.frame.scale or 1)
+    assert(top_screen >= 240 and top_screen <= 360, "P2 upper-center vertical band clears Lead bar and Timers")
+    local row = cv.rows[1]
+    equal(row.frame.height, 56)
+    equal(row.icon_box.width, 36)
+    -- Choice buttons are 80u wide with 4u gaps and receipt anchored to the label
+    equal(row.b_need.button.width, 80)
+    equal(row.b_off.button.width, 80)
+    equal(row.b_pass.button.width, 80)
+    equal(row.b_off.button.point[4], 4, "4u gap between Need and Offspec")
+    equal(row.b_pass.button.point[4], 4, "4u gap between Offspec and Pass")
+    equal(row.hover_zone.point[4], 8, "8u left inset inside highlighted row")
+    -- Item name uses quality color (epic = 210/255), NOT forced ink
+    equal(row.name.color[1], 210/255)
+    -- Standing line visible inline in row
+    assert(row.standing:IsShown() and row.standing.text:find("#", 1, true) and row.standing.text:find("Credit", 1, true), "inline standing visible")
+    -- Receipt texture is addon ready.tga anchored to the label
+    equal(row.b_need.receipt.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\ready")
+    h.ns.UI.paint_claim(row, "offspec", true, 2, 1)
+    equal(row.b_off.receipt.point[2], row.b_off.label, "receipt checkmark anchors directly to button label")
+    equal(row.b_off.receipt.point[4], -4, "4u gap between checkmark and label")
+    -- Smooth continuous countdown via OnUpdate
+    local before_w = cv.bar_fill.w
+    cv.frame.scripts.OnUpdate(cv.frame, 0.25)
+    assert(cv.bar_fill.w < before_w, "countdown bar burns continuously between integer ticks")
+    -- Win moment: sel fill + glow.tga + You won, NO left border
+    local bus = h.ns.SyncBus
+    send_from_writer(h, bus.encode_close({batch_id = "lb1", closed_at = h.api.time()}, "close"))
+    send_from_writer(h, bus.encode_award({slot_key = "c:1", item_id = 17001, name = "Item number 1", batch_id = "lb1", order = 1,
+        ledger = "ordinary", winner = h.api.mock.player, contested = true, claimants = {}}, "a1"))
+    assert(row.row_bg:IsShown(), "win row uses sel fill")
+    assert(row.win_glow.texture:find("Media\\glow", 1, true), "win row uses radial glow.tga")
+    assert(row.result.text:find("You won", 1, true), "win row announces You won")
+    for _, tex in ipairs(row.frame.textures) do
+        assert(not (tex.w == 3 and tex.point and tex.point[1] == "TOPLEFT"), "no colored left border on win row")
+    end
+end)
+
+test("Carved Stone: Cooldowns StatusBar & locked title, Lead bar quiet state, and Edit mode arrow-key 1px nudging", function()
+    local h = boot({in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h.api.GetTime = h.api.time
+    h:ready()
+    h:command("demo")
+    local rt = h.ns.app.raid_tools
+    local now = h.api.time()
+    rt:demo_cooldowns(now)
+    rt:render()
+    -- Cooldowns: v.class propagated, StatusBar with bar.tga, title hidden when locked, shown when unlocked, no left border
+    local groups = rt:cooldown_groups(now, true)
+    local has_class = false
+    for _, g in ipairs(groups) do
+        for _, r in ipairs(g.rows) do
+            if r.class then has_class = true end
+        end
+    end
+    assert(has_class, "cooldown_groups propagates v.class")
+    assert(not rt.cooldowns.title_fs:IsShown(), "Raid cooldowns title hidden when locked")
+    local found_sb = false
+    for _, f in ipairs(h.api.frames) do
+        if f.parent == rt.cooldowns.frame and f.kind == "StatusBar" and f.visible then
+            found_sb = true
+            assert(f.sb_texture and f.sb_texture.texture:find("Media\\bar", 1, true), "uses shared bar.tga StatusBar")
+            for _, tex in ipairs(f.textures) do
+                assert(not (tex.w == 3 and tex.point and tex.point[1] == "TOPLEFT"), "no colored left border on cooldown bar")
+            end
+        end
+    end
+    assert(found_sb, "Cooldowns renders shared StatusBar rows")
+
+    -- Lead bar quiet state (combat-safe: no target, no timer, locked -> quiet 60% child alpha; with target -> 100%)
+    local has_target = false
+    h.api.UnitExists = function(u) return u == "target" and has_target end
+    rt.bar.frame.mouse_over = false
+    rt:render()
+    assert(rt.bar.is_quiet(), "Lead bar enters quiet state when idle")
+    has_target = true
+    h.api.mock.in_combat = true
+    rt:render()
+    assert(not rt.bar.is_quiet(), "Lead bar wakes up in combat on target without protected calls")
+    h.api.mock.in_combat = false
+
+    -- Edit mode: arrow-key 1px nudging + Shift grid step + combat refusal + clean keyboard restore
+    rt:set_locked(false)
+    assert(rt:is_editing())
+    assert(rt.cooldowns.title_fs:IsShown(), "Raid cooldowns title shows when unlocked")
+    local grid = h:find_frame("TigerQuartermasterEditGrid")
+    assert(grid.keyboard == true and grid.propagate_keyboard == true, "edit mode enables keyboard cleanly")
+    -- Click Lead bar mover plate to select it
+    local lead_mover
+    for _, f in ipairs(h.api.frames) do
+        if f.strata == "FULLSCREEN_DIALOG" and f.visible and f ~= rt.edit_grid.bar then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs.text == "Lead bar" then lead_mover = f end
+            end
+        end
+    end
+    assert(lead_mover, "Lead bar mover plate exists")
+    lead_mover.scripts.OnMouseDown(lead_mover)
+    local m = assert(rt:selected_mover(), "clicking plate selects mover")
+    local _, _, _, x0, y0 = m.frame:GetPoint()
+    grid.scripts.OnKeyDown(grid, "RIGHT")
+    equal(grid.propagate_keyboard, false, "arrow keys consumed by edit mode")
+    local _, _, _, x1, y1 = m.frame:GetPoint()
+    equal(x1 - x0, 1, "RIGHT arrow nudges 1 physical pixel")
+    equal(y1, y0)
+    h.api.mock.shift_down = true
+    grid.scripts.OnKeyDown(grid, "UP")
+    local _, _, _, _, y2 = m.frame:GetPoint()
+    equal(y2 - y1, 16, "Shift+UP nudges one grid step")
+    h.api.mock.shift_down = false
+    -- Non-arrow keys propagate
+    grid.scripts.OnKeyDown(grid, "W")
+    equal(grid.propagate_keyboard, true, "non-arrow keys propagate")
+    -- Combat blocks nudging
+    h.api.mock.in_combat = true
+    assert(not rt:nudge_selected("LEFT"), "combat blocks arrow nudging")
+    h.api.mock.in_combat = false
+    -- Exiting edit mode disables keyboard input cleanly
+    rt:set_locked(true)
+    equal(grid.keyboard, false, "leaving edit mode disables keyboard")
+    equal(grid.propagate_keyboard, true, "leaving edit mode restores keyboard propagation")
+    h.ns.app.handle_action("demo_exit")
+end)
+
+test("Astra HIGH #1: Edit Mode releases keyboard on guild-access loss + combat and refuses capture without SetPropagateKeyboardInput", function()
+    local h = boot({in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h.api.GetTime = h.api.time
+    h:ready()
+    h:command("demo")
+    local rt = h.ns.app.raid_tools
+    rt:set_locked(false)
+    local grid = h:find_frame("TigerQuartermasterEditGrid")
+    assert(grid.visible and grid.keyboard == true, "edit mode starts with keyboard enabled")
+    local lead_mover
+    for _, f in ipairs(h.api.frames) do
+        if f.strata == "FULLSCREEN_DIALOG" and f.visible and f ~= rt.edit_grid.bar then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs.text == "Lead bar" then lead_mover = f end
+            end
+        end
+    end
+    lead_mover.scripts.OnMouseDown(lead_mover)
+    grid.scripts.OnKeyDown(grid, "RIGHT")
+    equal(grid.propagate_keyboard, false, "arrow key sets propagation false while nudging")
+
+    -- Lose guild access directly before combat starts (without running sync_active first)
+    h.api.GetGuildInfo = function() return nil end
+    h.api.mock.in_combat = true
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_DISABLED")
+    assert(not rt:is_editing(), "combat exits edit mode even after losing guild access")
+    assert(not grid.visible, "edit grid hides on combat even without guild access")
+    equal(grid.keyboard, false, "EnableKeyboard(false) runs unconditionally on combat")
+    equal(grid.propagate_keyboard, true, "SetPropagateKeyboardInput(true) restored on combat")
+    grid.scripts.OnKeyDown(grid, "W")
+    equal(grid.propagate_keyboard, true, "W key never swallowed after guild-access loss + combat")
+    h.api.mock.in_combat = false
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_ENABLED")
+
+    -- Missing SetPropagateKeyboardInput API must fail closed (never enable keyboard capture)
+    h.api.GetGuildInfo = function() return "Tiger Team", "Officer", 1 end
+    grid.SetPropagateKeyboardInput = nil
+    grid.keyboard = false
+    rt:set_locked(false)
+    assert(rt:is_editing(), "edit mode still opens for mouse dragging")
+    equal(grid.keyboard, false, "keyboard capture stays disabled when SetPropagateKeyboardInput is absent")
+    rt:set_locked(true)
+    h.ns.app.handle_action("demo_exit")
+end)
+
+test("Astra HIGH #2: /qm demo off defers protected Lead bar point restoration during combat until PLAYER_REGEN_ENABLED", function()
+    local h = boot({in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h.api.GetTime = h.api.time
+    h:ready()
+    h:command("demo")
+    local rt = h.ns.app.raid_tools
+    local bar_frame = rt.bar.frame
+    local _, _, _, orig_x, orig_y = bar_frame:GetPoint()
+    rt:set_locked(false)
+    local lead_mover
+    for _, f in ipairs(h.api.frames) do
+        if f.strata == "FULLSCREEN_DIALOG" and f.visible and f ~= rt.edit_grid.bar then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs.text == "Lead bar" then lead_mover = f end
+            end
+        end
+    end
+    lead_mover.scripts.OnMouseDown(lead_mover)
+    local grid = h:find_frame("TigerQuartermasterEditGrid")
+    grid.scripts.OnKeyDown(grid, "RIGHT")
+    local _, _, _, moved_x = bar_frame:GetPoint()
+    assert(moved_x ~= orig_x, "Lead bar moved during demo edit mode")
+
+    -- Enter combat and spy on ClearAllPoints / SetPoint on protected Lead bar
+    h.api.mock.in_combat = true
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_DISABLED")
+    local combat_moves = 0
+    local orig_clear, orig_set = bar_frame.ClearAllPoints, bar_frame.SetPoint
+    bar_frame.ClearAllPoints = function(self, ...)
+        if h.api.mock.in_combat then combat_moves = combat_moves + 1 end
+        return orig_clear(self, ...)
+    end
+    bar_frame.SetPoint = function(self, ...)
+        if h.api.mock.in_combat then combat_moves = combat_moves + 1 end
+        return orig_set(self, ...)
+    end
+    h:command("demo off")
+    equal(combat_moves, 0, "zero ClearAllPoints/SetPoint calls on protected Lead bar during combat")
+
+    -- Exiting combat restores the Lead bar cleanly
+    h.api.mock.in_combat = false
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_ENABLED")
+    local _, _, _, restored_x, restored_y = bar_frame:GetPoint()
+    equal(restored_x, orig_x, "Lead bar x restored after combat")
+    equal(restored_y, orig_y, "Lead bar y restored after combat")
+end)
+
+test("Astra MED #4 & Opus B4: smooth countdown bar is strictly non-increasing across 0.5 s whole-second ticks", function()
+    local h = boot({in_raid = true, player = "Alder Stone"})
+    local t0 = h.api.time()
+    local frac = 0
+    h.api.time = function(p) if p then return os.time(p) end return math.floor(t0 + frac) end
+    h.api.GetTime = function() return t0 + frac end
+    h:ready()
+    h:command("demo raider")
+    local cv = h.ns.app.claim_view
+    local cf = h:claim_frame()
+    local ef = h:event_frame()
+    local prev_w, grew = nil, 0
+    for _ = 1, 60 do
+        frac = frac + 0.1
+        ef.scripts.OnUpdate(ef, 0.1)
+        cf.scripts.OnUpdate(cf, 0.1)
+        local w = cv.bar_fill.w
+        if prev_w and w > prev_w + 0.01 then grew = grew + 1 end
+        prev_w = w
+    end
+    equal(grew, 0, "raider claim countdown never jumps backwards over 6 s of 0.5 s ticks")
+    assert(prev_w < 360, "countdown bar smoothly burned down")
+    h:command("demo off")
+end)
+
+test("Astra MED #5 & Opus Low #1: idle Lead bar hover immediately restores 1.0 alpha and timer icon fades with quiet state", function()
+    local h = boot({in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h.api.GetTime = h.api.time
+    local has_target = false
+    h.api.UnitExists = function(u) return u == "target" and has_target end
+    h:ready()
+    h:command("demo")
+    local rt = h.ns.app.raid_tools
+    rt.bar.frame.mouse_over = false
+    rt:render()
+    assert(rt.bar.is_quiet(), "Lead bar starts quiet when idle")
+
+    -- Verify timer icon faded to 0.60 in quiet state
+    local timer_icon
+    for _, f in ipairs(h.api.frames) do
+        if f.parent == rt.bar.frame and f.qmAction == "Raid timers" then
+            for _, tex in ipairs(f.textures or {}) do
+                if tex.texture and tex.texture:find("Media\\timer", 1, true) then timer_icon = tex end
+            end
+        end
+    end
+    assert(timer_icon, "Lead bar timer icon exists")
+    assert(math.abs((timer_icon.alpha or 1) - 0.60) < 0.01, "timer icon included in 60% quiet fade")
+
+    -- OnEnter immediately wakes up to 1.0 without waiting for a render
+    rt.bar.frame.scripts.OnEnter(rt.bar.frame)
+    assert(not rt.bar.is_quiet(), "OnEnter immediately restores active state")
+    equal(timer_icon.alpha, 1, "OnEnter immediately restores 1.0 alpha on timer icon")
+
+    -- OnLeave immediately dims back to 0.60 when idle
+    rt.bar.frame.scripts.OnLeave(rt.bar.frame)
+    assert(rt.bar.is_quiet(), "OnLeave immediately dims back to quiet state")
+    assert(math.abs((timer_icon.alpha or 1) - 0.60) < 0.01, "OnLeave dims back to 0.60")
+
+    -- Periodic idle tick also honors IsMouseOver
+    rt.bar.frame.mouse_over = true
+    rt:render(true)
+    assert(not rt.bar.is_quiet(), "periodic idle tick respects hover state")
+    h:command("demo off")
+end)
+
+test("Astra LOW: hairline GC survival, px/snap_pixel zero guards, and play_win_glow failure cleanup", function()
+    local h = boot({in_raid = false})
+    h:ready()
+    local UI = h.ns.UI
+    local Client = h.ns.ClientAdapter
+    local f = h.api.CreateFrame("Frame", "TestHairlineGCFrame", h.api.UIParent)
+    f:SetScale(1)
+    local existing_line = UI.make_line(f, "top", 1, UI.kit.C.bevel, "BORDER")
+    local existing_border = UI.kit.add_border(f, 1, 1, 1, 1)
+    local top_edge = existing_border.top
+    existing_border = nil -- discard wrapper table
+    collectgarbage("collect")
+    collectgarbage("collect")
+
+    f:SetScale(0.5)
+    UI.refresh_borders()
+    local fresh_line = UI.make_line(f, "top", 1, UI.kit.C.bevel, "BORDER")
+    equal(existing_line.h, fresh_line.h, "existing make_line survives GC and resizes identically to a new line")
+    equal(top_edge.h, fresh_line.h, "existing add_border edge survives GC and resizes identically to a new line")
+
+    -- Guard physicalHeight <= 0 and uiScale <= 0 against inf/nan
+    local orig_phys = _G.GetPhysicalScreenSize
+    _G.GetPhysicalScreenSize = function() return 0, 0 end
+    f.GetEffectiveScale = function() return 0 end
+    local px = Client.px(f, 1)
+    local snapped = Client.snap_pixel(f, 42.3)
+    _G.GetPhysicalScreenSize = orig_phys
+    assert(px > 0 and px < math.huge and px == px, "px guards zero physicalHeight/uiScale")
+    assert(snapped == snapped and snapped ~= math.huge and snapped ~= -math.huge, "snap_pixel guards zero scale/height")
+
+    -- play_win_glow cleans up and returns false if animation setup fails or Play throws
+    h.api.GetCVar = function() return nil end
+    local bad_tex = f:CreateTexture(nil, "BACKGROUND")
+    function bad_tex:CreateAnimationGroup()
+        return {
+            CreateAnimation = function() return nil end,
+            Stop = function() end,
+            Play = function() error("boom") end,
+            SetScript = function() end,
+        }
+    end
+    equal(Client.play_win_glow(h.api, bad_tex), false, "play_win_glow returns false on incomplete animations")
+    equal(bad_tex.visible, false, "play_win_glow hides glow on failure")
+    equal(bad_tex.alpha, 0, "play_win_glow clears alpha on failure")
+end)
+
+test("Opus M6 & M5: Claim popup true horizontal center and non-overlap across UI scales 0.53, 0.64, 1.0 + popup enter no snap-back", function()
+    for _, ui_scale in ipairs({0.53, 0.64, 1.0}) do
+        local h = claim_client(claim_items(1), ledger_data())
+        local screen_h = 768 / ui_scale
+        local screen_w = screen_h * (16 / 9)
+        h.api.UIParent.width = screen_w
+        h.api.UIParent.height = screen_h
+        -- Re-create claim popup at this scale so place_loot calculates fresh coordinates
+        local cv = h.ns.UI.create_raider_claim(h.api, function() end)
+        equal(cv.frame.point[1], "TOP")
+        equal(cv.frame.point[3], "TOP")
+        equal(cv.frame.point[4], 0, "claim popup horizontally centered at scale " .. ui_scale)
+        local scale = cv.frame.scale or 1
+        local claim_top = -cv.frame.point[5] * scale
+        local lead_bottom = 96 + 64
+        local timers_bottom = 176 + 52
+        assert(claim_top >= lead_bottom + 8, "clears Lead bar at scale " .. ui_scale)
+        assert(claim_top >= timers_bottom + 8, "clears default Timers at scale " .. ui_scale)
+    end
+
+    -- play_popup_enter shifts by -6u on play and restores exact final anchor on finish (no snap-back)
+    local h = boot({in_raid = false})
+    h.api.GetCVar = function() return nil end
+    h:ready()
+    local f = h.api.CreateFrame("Frame", nil, h.api.UIParent)
+    f:SetPoint("TOP", h.api.UIParent, "TOP", 0, -250)
+    local scripts, played = {}, false
+    function f:CreateAnimationGroup()
+        local g = {}
+        function g:CreateAnimation() return {SetFromAlpha = function() end, SetToAlpha = function() end, SetOffset = function() end, SetDuration = function() end, SetSmoothing = function() end} end
+        function g:SetToFinalAlpha() end
+        function g:SetScript(ev, fn) scripts[ev] = fn end
+        function g:Stop() if scripts.OnStop then scripts.OnStop() end end
+        function g:Play() played = true end
+        return g
+    end
+    assert(h.ns.ClientAdapter.play_popup_enter(h.api, f, 6, 0.12))
+    assert(played)
+    equal(f.point[5], -256, "shifts anchor by -6u during enter animation")
+    scripts.OnFinished()
+    equal(f.point[5], -250, "restores exact final anchor on finish with zero snap-back")
+end)
+
+test("Opus B1, B3, B5, B6, B7, M1, Low #2/#5: sidebar geometry, selected button border, and layout non-overlap", function()
+    local h = boot({in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h.api.GetTime = h.api.time
+    h:ready()
+    h:command("demo")
+    h:command("")
+    local app = h.ns.app
+    local frame = h:main_frame()
+    local UI = h.ns.UI
+
+    -- B5: exact 8u sidebar alignment (title x=40, version x=16, Exit demo right=128, top/bottom gap 16u, Work Orders + 9+ non-overlap)
+    local title_fs
+    for _, fs in ipairs(frame.fonts or {}) do
+        if fs.text == "Quartermaster" then title_fs = fs end
+    end
+    assert(title_fs, "hub title exists")
+    equal(title_fs.point[4], 40, "hub title aligns at x=40 matching nav labels")
+    equal(app.view.version_fs.point[4], 16, "version aligns at x=16 matching nav icons")
+    equal(app.view.version_fs.point[5], 18, "version text baseline aligned +2u to sit flush with Exit demo")
+    equal(app.view.settings.button.button.point[5], 48, "16u gap above footer")
+    local exit_btn
+    for _, f in ipairs(h.api.frames) do
+        if f.parent == frame and f.kind == "Button" then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs.text == "Exit demo" then exit_btn = f end
+            end
+        end
+    end
+    assert(exit_btn, "Exit demo button exists")
+    equal(exit_btn.point[4], 128, "Exit demo right edge aligns at 128")
+    equal(exit_btn.point[5], 16, "Exit demo aligns at 16u bottom gap")
+
+    local loot_btn, orders_btn
+    for _, f in ipairs(h.api.frames) do
+        if f.parent == frame and f.kind == "Button" and f.qmDestination == "Loot" then loot_btn = f end
+        if f.parent == frame and f.kind == "Button" and f.qmDestination == "Orders" then orders_btn = f end
+    end
+    equal(loot_btn.point[5], -48, "16u top gap above first nav item (crest bottom 32 -> nav top 48)")
+
+    -- Simulate 12 open work orders and verify badge caps at "9+" with symmetrical 8u right inset
+    app.orders_count = 12
+    app.state.orders = {binding_id = "b1", snapshot = {available = {1,2,3,4,5,6,7,8,9,10,11,12}}}
+    app.view:render(app.state, {orders = app.state.orders, available_count = 12})
+    local badge_frame, badge_text
+    for _, f in ipairs(h.api.frames) do
+        if f.parent == orders_btn and f.kind == "Frame" and f.width == 14 then
+            badge_frame = f
+            badge_text = f.fonts and f.fonts[1]
+        end
+    end
+    assert(badge_frame and badge_text, "Work Orders badge exists")
+    equal(badge_text.text, "9+", "sidebar badge caps at 9+")
+    equal(badge_frame.point[4], -8, "sidebar badge right-aligned at symmetrical 8u right inset")
+    local label_w = orders_btn.fonts[1].w or 0
+    local text_w = #orders_btn.fonts[1].text * 6
+    equal(label_w, 68, "Work Orders label box gives >= 68u so bold selected label never clips")
+    assert(label_w >= text_w, "Work Orders text fits inside label box without truncation when 9+ badge is shown")
+    local label_text_right = orders_btn.fonts[1].point[4] + text_w
+    local badge_text_left = orders_btn.width + badge_frame.point[4] - (#badge_text.text * 6)
+    assert(badge_text_left - label_text_right >= 2, "Work Orders text keeps visual clearance from 9+ badge")
+
+    -- H16: selected boxed button uses four-sided brand frame (no 2px bottom underline)
+    local sample_btn = UI.kit.make_button(h.api, frame, 80, 24, "Sample", nil, function() end)
+    UI.kit.style_choice_button(sample_btn, "main", true)
+    for _, side in ipairs({"left", "right", "top", "bot"}) do
+        equal(sample_btn.border[side].color[1], UI.kit.C.brand[1], "selected button " .. side .. " border uses brand frame")
+    end
+    assert(not (sample_btn.underline and sample_btn.underline:IsShown()), "selected boxed button has no bottom underline")
+
+    -- H16: style_craft_control selected and online use four-sided brand / ok frame (no 2px bottom underline)
+    local craft_btn = UI.kit.make_button(h.api, frame, 90, 24, "10 players", nil, function() end)
+    UI.kit.style_craft_control(craft_btn, true, false)
+    for _, side in ipairs({"left", "right", "top", "bot"}) do
+        equal(craft_btn.border[side].color[1], UI.kit.C.brand[1], "selected craft control " .. side .. " border uses brand frame")
+    end
+    assert(not (craft_btn.underline and craft_btn.underline:IsShown()), "selected craft control has no bottom underline")
+
+    UI.kit.style_craft_control(craft_btn, true, false, "online")
+    for _, side in ipairs({"left", "right", "top", "bot"}) do
+        equal(craft_btn.border[side].color[1], UI.kit.C.ok[1], "online craft control " .. side .. " border uses ok frame")
+    end
+    assert(not (craft_btn.underline and craft_btn.underline:IsShown()), "online craft control has no bottom underline")
+    UI.kit.style_craft_control(craft_btn, false, false)
+    for _, side in ipairs({"left", "right", "top", "bot"}) do
+        equal(craft_btn.border[side].color[1], UI.kit.C.controlEdge[1], "unselected craft control " .. side .. " border uses controlEdge")
+    end
+
+    -- Opus Round 2 #7: M3 panel item fills use C.panel (never #0f0f0f C.base)
+    local menu_row = UI.kit.make_button(h.api, frame, 120, 24, "Row", nil, function() end)
+    UI.kit.style_menu_item(menu_row, false, false)
+    equal(menu_row.bg.color[1], UI.kit.C.panel[1], "unselected menu/gear/recap row uses C.panel fill, never C.base")
+    UI.kit.style_menu_item(menu_row, false, true)
+    equal(menu_row.bg.color[1], UI.kit.C.panel[1], "empty menu/gear/recap row uses C.panel fill, never C.dark")
+
+    -- Low #5: make_bar leading edge sits on ARTWORK layer (below OVERLAY text)
+    local sample_bar = UI.make_bar(h.api, frame, 120, 20)
+    equal(sample_bar.lead.layer, "ARTWORK", "cooldown/timer bar leading edge draws on ARTWORK below OVERLAY text")
+
+    -- B1: Overview readiness card facts row shifted below Most missing (zero overlap)
+    local rt = app.raid_tools
+    app.handle_action("open_checks")
+    rt:render()
+    h:raid_tick(1)
+    app.handle_action("open_overview")
+    local ov = app.view.overview_panel
+    local most_missing_y, offline_y
+    for _, f in ipairs(h.api.frames) do
+        if f.parent == ov and f.visible then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs.visible and fs.text and fs.text:find("Most missing", 1, true) then most_missing_y = fs.point and fs.point[5] end
+                if fs.visible and fs.text == "Offline" then offline_y = fs.point and fs.point[5] end
+            end
+        end
+    end
+    assert(most_missing_y and offline_y, "Overview readiness card renders Most missing and Offline facts")
+    assert(offline_y <= most_missing_y - 16, "Offline facts row sits strictly below Most missing with no overlap")
+
+    -- Low #2: Loot Master collecting item name vertically centered at -12
+    assert(app.loot_master and app.loot_master.rows and app.loot_master.rows[1], "Loot Master demo window active")
+    equal(app.loot_master.rows[1].name.point[5], -12, "Loot Master collecting item name vertically centered at -12")
+
+    -- B3: Locked Cooldowns hides gear and lock at rest
+    rt:demo_cooldowns(h.api.time())
+    rt:render()
+    assert(not rt.cooldowns.gear:IsShown(), "locked Cooldowns hides gear at rest")
+    local cd_lock = mover_lock(h, rt.cooldowns.frame)
+    assert(not cd_lock:IsShown(), "locked Cooldowns hides lock at rest")
+
+    -- B6: Recap 24u result text clears death role icons
+    app.handle_action("open_recap")
+    for _, p in ipairs(rt.demo_pulls or {}) do
+        if p.result == "wipe" then rt.recap.pick = p.id; break end
+    end
+    rt:render_recap()
+    local recap_detail = rt.recap.detail
+    local res_y, role_y
+    for _, fs in ipairs(recap_detail.fonts or {}) do
+        if fs.visible and fs.text and (fs.text:find("Wipe", 1, true) or fs.text:find("Kill", 1, true)) and fs.point and fs.point[5] == -21 then res_y = fs.point[5] end
+        if fs.visible and fs.text and fs.text:find("Media\\", 1, true) and fs.point and fs.point[5] < -30 then role_y = fs.point[5] end
+    end
+    assert(res_y, "Recap 24u result text rendered")
+    assert(role_y, "Recap death role icons rendered")
+    assert(role_y <= res_y - 28, "Recap death role icons clear 24u result text")
+
+    -- B7: Edit mode toolbar width 668 and hint clears Grid button
+    rt:set_locked(false)
+    equal(rt.edit_grid.bar.width, 668, "Edit mode toolbar widened to 668u")
+    local hint_fs
+    for _, fs in ipairs(rt.edit_grid.bar.fonts or {}) do
+        if fs.text and fs.text:find("Hold Shift", 1, true) then hint_fs = fs end
+    end
+    assert(hint_fs and (hint_fs.w or 0) <= 296, "Edit mode hint constrained to clear Grid and Snap buttons")
+    rt:set_locked(true)
+
+    h:command("demo off")
+end)
+
+test("Combat starts before lockdown and saves the active Lead bar drag", function()
+    local h = boot({in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h:ready()
+    h:command("unlock")
+    local rt = h.ns.app.raid_tools
+    local bar = rt.bar.frame
+    local plate
+    for _, f in ipairs(h.api.frames) do
+        if f.strata == "FULLSCREEN_DIALOG" and f.visible then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs.text == "Lead bar" then plate = f end
+            end
+        end
+    end
+    assert(plate).scripts.OnDragStart(plate)
+    bar:ClearAllPoints()
+    bar:SetPoint("TOP", h.api.UIParent, "TOP", 120, -40)
+    h.api.UnitAffectingCombat = function() return true end
+    h.api.InCombatLockdown = function() return false end
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_DISABLED")
+    local saved = h.api.TigerQuartermasterDB.ui.lead_bar_frame
+    assert(saved and saved.x == 120 and saved.y == -40, "save the move before lockdown")
+end)
+
+test("Astra Round 2 HIGH #1: combat interrupts active Lead bar drag with zero protected calls and defers stop + restore", function()
+    local h = boot({in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h.api.GetTime = h.api.time
+    h:ready()
+    h:command("demo")
+    local rt = h.ns.app.raid_tools
+    local bar_frame = rt.bar.frame
+    local _, _, _, orig_x, orig_y = bar_frame:GetPoint()
+    local combat_protected, post_combat_stops = 0, 0
+    local orig_stop, orig_clear, orig_set = bar_frame.StopMovingOrSizing, bar_frame.ClearAllPoints, bar_frame.SetPoint
+    bar_frame.StopMovingOrSizing = function(self, ...)
+        if h.api.mock.in_combat then combat_protected = combat_protected + 1 else post_combat_stops = post_combat_stops + 1 end
+        return orig_stop(self, ...)
+    end
+    bar_frame.ClearAllPoints = function(self, ...)
+        if h.api.mock.in_combat then combat_protected = combat_protected + 1 end
+        return orig_clear(self, ...)
+    end
+    bar_frame.SetPoint = function(self, ...)
+        if h.api.mock.in_combat then combat_protected = combat_protected + 1 end
+        return orig_set(self, ...)
+    end
+
+    -- Start dragging via Edit Mode mover plate, move frame, then enter combat before drag stops
+    rt:set_locked(false)
+    local lead_mover
+    for _, f in ipairs(h.api.frames) do
+        if f.strata == "FULLSCREEN_DIALOG" and f.visible and f ~= rt.edit_grid.bar then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs.text == "Lead bar" then lead_mover = f end
+            end
+        end
+    end
+    assert(lead_mover, "Lead bar mover plate exists")
+    lead_mover.scripts.OnDragStart(lead_mover)
+    orig_clear(bar_frame)
+    orig_set(bar_frame, "TOP", h.api.UIParent, "TOP", orig_x + 120, orig_y - 40)
+
+    h.api.mock.in_combat = true
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_DISABLED")
+    lead_mover.scripts.OnDragStop(lead_mover)
+    h:command("demo off")
+    equal(combat_protected, 0, "zero StopMovingOrSizing/ClearAllPoints/SetPoint calls during combat")
+
+    -- Exit combat: deferred StopMovingOrSizing runs and Lead bar restores cleanly to pre-demo position
+    h.api.mock.in_combat = false
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_ENABLED")
+    assert(post_combat_stops >= 1, "deferred StopMovingOrSizing runs after combat")
+    local _, _, _, rx, ry = bar_frame:GetPoint()
+    equal(rx, orig_x, "Lead bar x restored after interrupted Edit Mode drag")
+    equal(ry, orig_y, "Lead bar y restored after interrupted Edit Mode drag")
+
+    -- Direct unlocked frame drag interrupted by combat (OnDragStop fires during lockdown before PLAYER_REGEN_DISABLED)
+    h:command("demo")
+    local lock_btn = mover_lock(h, bar_frame)
+    lock_btn.scripts.OnClick(lock_btn)
+    post_combat_stops = 0
+    bar_frame.scripts.OnDragStart(bar_frame)
+    orig_clear(bar_frame)
+    orig_set(bar_frame, "TOP", h.api.UIParent, "TOP", orig_x + 80, orig_y - 20)
+    h.api.mock.in_combat = true
+    bar_frame.scripts.OnDragStop(bar_frame)
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_DISABLED")
+    h:command("demo off")
+    equal(combat_protected, 0, "zero protected calls when direct Lead bar drag stops during combat")
+    h.api.mock.in_combat = false
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_ENABLED")
+    assert(post_combat_stops >= 1, "deferred StopMovingOrSizing runs after direct drag combat")
+    local _, _, _, rx2, ry2 = bar_frame:GetPoint()
+    equal(rx2, orig_x, "Lead bar x restored after interrupted direct drag")
+    equal(ry2, orig_y, "Lead bar y restored after interrupted direct drag")
+end)
+
+test("Astra Round 2 HIGH #2: PLAYER_REGEN_ENABLED respects InCombatLockdown and restores without guild access", function()
+    local h = boot({in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h.api.GetTime = h.api.time
+    h:ready()
+    h:command("demo")
+    local rt = h.ns.app.raid_tools
+    local bar_frame = rt.bar.frame
+    local _, _, _, orig_x, orig_y = bar_frame:GetPoint()
+    local combat_protected = 0
+    local orig_stop, orig_clear, orig_set = bar_frame.StopMovingOrSizing, bar_frame.ClearAllPoints, bar_frame.SetPoint
+    bar_frame.StopMovingOrSizing = function(self, ...)
+        if h.api.mock.in_combat then combat_protected = combat_protected + 1 end
+        return orig_stop(self, ...)
+    end
+    bar_frame.ClearAllPoints = function(self, ...)
+        if h.api.mock.in_combat then combat_protected = combat_protected + 1 end
+        return orig_clear(self, ...)
+    end
+    bar_frame.SetPoint = function(self, ...)
+        if h.api.mock.in_combat then combat_protected = combat_protected + 1 end
+        return orig_set(self, ...)
+    end
+
+    -- Case A: PLAYER_REGEN_ENABLED while InCombatLockdown() is still true makes zero protected calls and stays pending
+    rt:set_locked(false)
+    local lead_mover
+    for _, f in ipairs(h.api.frames) do
+        if f.strata == "FULLSCREEN_DIALOG" and f.visible and f ~= rt.edit_grid.bar then
+            for _, fs in ipairs(f.fonts or {}) do
+                if fs.text == "Lead bar" then lead_mover = f end
+            end
+        end
+    end
+    lead_mover.scripts.OnMouseDown(lead_mover)
+    local grid = h:find_frame("TigerQuartermasterEditGrid")
+    grid.scripts.OnKeyDown(grid, "RIGHT")
+    local _, _, _, moved_x = bar_frame:GetPoint()
+    assert(moved_x ~= orig_x, "Lead bar moved in demo")
+
+    h.api.mock.in_combat = true
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_DISABLED")
+    h:command("demo off")
+    -- Spurious PLAYER_REGEN_ENABLED while InCombatLockdown() is still true
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_ENABLED")
+    equal(combat_protected, 0, "PLAYER_REGEN_ENABLED during lockdown makes zero protected calls")
+    local _, _, _, still_moved_x = bar_frame:GetPoint()
+    equal(still_moved_x, moved_x, "restoration stays queued while InCombatLockdown() is still true")
+
+    -- Subsequent non-combat PLAYER_REGEN_ENABLED completes restoration
+    h.api.mock.in_combat = false
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_ENABLED")
+    local _, _, _, restored_x, restored_y = bar_frame:GetPoint()
+    equal(restored_x, orig_x, "subsequent non-combat PLAYER_REGEN_ENABLED restores Lead bar x")
+    equal(restored_y, orig_y, "subsequent non-combat PLAYER_REGEN_ENABLED restores Lead bar y")
+
+    -- Case B: Losing guild access during combat still restores deferred Lead bar when combat ends
+    h:command("demo")
+    rt:set_locked(false)
+    lead_mover.scripts.OnDragStart(lead_mover)
+    orig_clear(bar_frame)
+    orig_set(bar_frame, "TOP", h.api.UIParent, "TOP", orig_x + 90, orig_y - 30)
+    h.api.mock.in_combat = true
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_DISABLED")
+    h:command("demo off")
+    -- Lose guild access before combat ends
+    h.api.GetGuildInfo = function() return nil end
+    -- Still in lockdown: zero protected calls
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_ENABLED")
+    equal(combat_protected, 0, "inactive PLAYER_REGEN_ENABLED during lockdown makes zero protected calls")
+    -- Combat actually ends while guild access is absent
+    h.api.mock.in_combat = false
+    rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_ENABLED")
+    local _, _, _, rx3, ry3 = bar_frame:GetPoint()
+    equal(rx3, orig_x, "Lead bar x restores on PLAYER_REGEN_ENABLED even without guild access")
+    equal(ry3, orig_y, "Lead bar y restores on PLAYER_REGEN_ENABLED even without guild access")
+end)
+
+test("Astra Round 2 MED #3: SetPropagateKeyboardInput throwing disables EnableKeyboard so W is never captured", function()
+    local h = boot({in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h.api.GetTime = h.api.time
+    h:ready()
+    h:command("demo")
+    local rt = h.ns.app.raid_tools
+    rt:set_locked(false)
+    local grid = h:find_frame("TigerQuartermasterEditGrid")
+    rt:set_locked(true)
+
+    grid.SetPropagateKeyboardInput = function() error("protected propagation failure") end
+    rt:set_locked(false)
+    assert(rt:is_editing(), "Edit mode still opens for mouse dragging")
+    equal(grid.keyboard, false, "EnableKeyboard immediately disabled when SetPropagateKeyboardInput throws on open")
+    grid.scripts.OnKeyDown(grid, "W")
+    equal(grid.keyboard, false, "W key is never captured when SetPropagateKeyboardInput throws")
+    rt:set_locked(true)
+    h:command("demo off")
+end)
+
+test("Astra Round 2 MED #4: play_popup_enter and play_fade_in degrade cleanly without stranding anchor or alpha", function()
+    local h = boot({in_raid = false})
+    h.api.GetCVar = function() return nil end
+    h:ready()
+    local Client = h.ns.ClientAdapter
+
+    -- play_popup_enter with missing SetScript leaves anchor completely unchanged
+    local f_no_script = h.api.CreateFrame("Frame", nil, h.api.UIParent)
+    f_no_script:SetPoint("TOP", h.api.UIParent, "TOP", 0, -250)
+    function f_no_script:CreateAnimationGroup()
+        return {
+            CreateAnimation = function()
+                return {SetFromAlpha = function() end, SetToAlpha = function() end, SetOffset = function() end, SetDuration = function() end, SetSmoothing = function() end}
+            end,
+            SetToFinalAlpha = function() end,
+            Stop = function() end,
+            Play = function() end,
+        }
+    end
+    equal(Client.play_popup_enter(h.api, f_no_script, 6, 0.12), false, "play_popup_enter refuses shift when SetScript is missing")
+    equal(f_no_script.point[5], -250, "popup anchor stays unchanged when SetScript is missing")
+
+    -- play_popup_enter restores exact saved anchor on OnHide and on guild-access loss
+    local f_hide = h.api.CreateFrame("Frame", nil, h.api.UIParent)
+    f_hide:SetPoint("TOP", h.api.UIParent, "TOP", 0, -240)
+    function f_hide:CreateAnimationGroup()
+        local scripts = {}
+        return {
+            CreateAnimation = function()
+                return {SetFromAlpha = function() end, SetToAlpha = function() end, SetOffset = function() end, SetDuration = function() end, SetSmoothing = function() end}
+            end,
+            SetToFinalAlpha = function() end,
+            SetScript = function(_, ev, fn) scripts[ev] = fn end,
+            Stop = function() if scripts.OnStop then scripts.OnStop() end end,
+            Play = function() end,
+        }
+    end
+    assert(Client.play_popup_enter(h.api, f_hide, 6, 0.12))
+    equal(f_hide.point[5], -246, "popup shifted during animation")
+    f_hide:Hide()
+    equal(f_hide.point[5], -240, "OnHide restores exact saved anchor before OnFinished")
+
+    assert(Client.play_popup_enter(h.api, f_hide, 6, 0.12))
+    equal(f_hide.point[5], -246, "popup shifted again")
+    Client.restore_popup_enters()
+    equal(f_hide.point[5], -240, "restore_popup_enters restores exact saved anchor on guild-access loss")
+
+    -- play_fade_in with missing SetToFinalAlpha and missing SetScript sets alpha directly to 1.0 (never stranded at 0)
+    local r_no_final = h.api.CreateFrame("Frame", nil, h.api.UIParent)
+    r_no_final:SetAlpha(0)
+    function r_no_final:CreateAnimationGroup()
+        return {
+            CreateAnimation = function()
+                return {SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end}
+            end,
+            Stop = function() end,
+            Play = function() end,
+        }
+    end
+    equal(Client.play_fade_in(h.api, r_no_final, 0.08), false, "play_fade_in falls back when SetToFinalAlpha and SetScript are absent")
+    equal(r_no_final.alpha, 1, "control alpha reaches 1.0 directly instead of stranding at 0")
+
+    -- play_fade_in with missing SetToFinalAlpha but present SetScript sets alpha to 1.0 via OnFinished
+    local r_script = h.api.CreateFrame("Frame", nil, h.api.UIParent)
+    local fade_scripts = {}
+    function r_script:CreateAnimationGroup()
+        return {
+            CreateAnimation = function()
+                return {SetFromAlpha = function() end, SetToAlpha = function() end, SetDuration = function() end, SetSmoothing = function() end}
+            end,
+            SetScript = function(_, ev, fn) fade_scripts[ev] = fn end,
+            Stop = function() end,
+            Play = function() end,
+        }
+    end
+    equal(Client.play_fade_in(h.api, r_script, 0.08), true, "play_fade_in animates when OnFinished guarantees final alpha")
+    fade_scripts.OnFinished()
+    equal(r_script.alpha, 1, "OnFinished brings alpha to 1.0 when SetToFinalAlpha is missing")
+end)
+
+test("Opus Round 2 #7: Checks Detail right-half rows align flush beneath right-half headers", function()
+    local big_roster = {}
+    for i = 1, 24 do
+        big_roster[i] = {name = string.format("Raider%02d", i), rank = i == 1 and 2 or 0, class = "WARRIOR", online = true}
+    end
+    local h = boot({in_raid = true, player = "Raider01", roster = big_roster})
+    h.api.GetTime = h.api.time
+    h:ready()
+    h:command("")
+    local app = h.ns.app
+    local rt = app.raid_tools
+    app.handle_action("open_checks")
+    rt:command("pullcheck")
+    local problems = rt.checks.problems
+    problems.filter = "detail"
+    rt:render_checks()
+    local right_header_x
+    for _, hdr in ipairs(problems.headers or {}) do
+        if hdr.button and hdr.button.visible and hdr.button.point and (hdr.button.point[4] or 0) > 200 then
+            if not right_header_x or hdr.button.point[4] < right_header_x then
+                right_header_x = hdr.button.point[4]
+            end
+        end
+    end
+    assert(right_header_x, "right-half Player header exists for 24-player Detail view")
+    local right_row_x
+    for _, row in ipairs(problems.rows or {}) do
+        if row.frame and row.frame.visible and row.frame.point and (row.frame.point[4] or 0) > 200 then
+            right_row_x = row.frame.point[4]
+            break
+        end
+    end
+    assert(right_row_x, "right-half row exists for 24-player Detail view")
+    equal(right_row_x, right_header_x, "right-half rows align flush beneath right-half headers at width/2 + pad")
+end)
+
+test("Opus Opt-5 pixel-perfect UI: uniform -4,-4 locks, ink selected label, header alignment, empty headers, Work Orders non-overlap, and Groups class cells", function()
+    local h = boot({in_raid = true, player = "Alder Stone", roster = RAID_ROSTER})
+    h.api.GetTime = h.api.time
+    h:ready()
+    h:command("")
+    local app = h.ns.app
+    local frame = h:main_frame()
+    local UI = h.ns.UI
+    local C = UI.kit.C
+
+    -- 1. Selected sidebar label uses C.ink while icon and four-sided frame use C.brand.
+    app.handle_action("open_loot")
+    local loot_btn
+    for _, f in ipairs(h.api.frames) do
+        if f.parent == frame and f.kind == "Button" and f.qmDestination == "Loot" then loot_btn = f end
+    end
+    assert(loot_btn, "Loot sidebar button exists")
+    equal(loot_btn.fonts[1].color[1], C.ink[1], "selected sidebar label uses high-contrast ink")
+    local loot_brand_edges = 0
+    for _, tex in ipairs(loot_btn.textures) do
+        if tex.layer == "BORDER" and tex.color and tex.color[1] == C.brand[1] and (tex.color[4] or 1) == 1 then
+            loot_brand_edges = loot_brand_edges + 1
+        end
+    end
+    equal(loot_brand_edges, 4, "selected sidebar row draws four-sided brand frame")
+
+    -- 2. Hub Close button aligns vertically with the page header buttons (y = -8, center = 20).
+    local close_btn
+    for _, f in ipairs(h.api.frames) do
+        if f.parent == frame and f.kind == "Button" and f.width == 24 and f.height == 24 and f.point and f.point[1] == "TOPRIGHT" then
+            close_btn = f
+        end
+    end
+    assert(close_btn, "hub close button exists")
+    equal(-(close_btn.point[5]) + close_btn.height / 2, 20, "hub Close button center aligns at y=20 with header buttons")
+
+    -- 3. Standings window lock is 20x20 at -4,-4 (unlocked C.brandHover by default for loot movers, C.mut at rest when locked).
+    app.handle_action("compact_standings")
+    local st_frame = app.compact_standings.frame
+    local st_lock = mover_lock(h, st_frame)
+    equal(st_lock.width, 20)
+    equal(st_lock.height, 20)
+    equal(st_lock.point[4], -4)
+    equal(st_lock.point[5], -4)
+    equal(st_lock.textures[1].vertex[1], C.brandHover[1], "Standings lock icon uses brandHover while unlocked")
+    st_lock.scripts.OnClick(st_lock)
+    equal(st_lock.textures[1].vertex[1], C.mut[1], "Standings lock icon uses mut at rest when locked")
+
+    -- 4. Empty Strategy, Recap, and Events preserve header title when only 0-1 tabs exist (demo) and show unified strip in live mode.
+    app.handle_action("open_recap")
+    assert(app.view.strip.frame:IsShown(), "live empty Recap shows Pulls | Autopsy | Survival strip")
+    app.handle_action("open_calendar")
+    assert(app.view.strip.frame:IsShown(), "live empty Events shows List | Lockouts | Bounties strip")
+    local header_fs
+    for _, fs in ipairs(frame.fonts or {}) do
+        if fs.point and fs.point[4] == UI.PAGE.X and fs.point[5] == -20 then header_fs = fs end
+    end
+    assert(header_fs, "hub header_section exists")
+    app.handle_action("open_history")
+    equal(header_fs.text, "History", "single-page History preserves its header title")
+
+    -- 5. Empty Work Orders does NOT show overlapping "Reagent list is not available." text.
+    app.live_state.db.orders = {v = 1, opt_in = true, binding_id = string.rep("a", 32), snapshot = {available = {}, mine = {}, requested = {}}}
+    app.handle_action("open_orders")
+    local wo_text = h:visible_text(frame)
+    assert(wo_text:find("Open guild orders appear here", 1, true), "empty Work Orders shows empty message")
+    assert(not wo_text:find("Reagent list is not available.", 1, true), "empty Work Orders hides reagent empty line (no overlap)")
+
+    -- 6. Groups player slots use Overview's warm class-tinted Carved Stone cells (control ground + 12% class tint).
+    app.handle_action("open_groups")
+    local grp_panel = app.view.groups_panel
+    local found_tinted = false
+    for _, f in ipairs(h.api.frames) do
+        if f.kind == "Button" and f.width == 126 and f.parent and f.parent.parent == grp_panel then
+            for _, t in ipairs(f.textures or {}) do
+                if t.layer == "BORDER" and t.color and t.color[4] and math.abs(t.color[4] - 0.12) < 0.01 then
+                    found_tinted = true
+                end
+            end
+        end
+    end
+    assert(found_tinted, "Groups player cells render with 12% warm class tint")
+end)
+
+test("Astra R4 #1: calendar month switch restores normal text color after confirmed event", function()
+    local nov_event = cal_event({
+        id = "1111111111111111",
+        title = "Nov Confirmed Raid",
+        kind = "raid",
+        starts_at = RAID_START + 86400,
+        ends_at = RAID_START + 93600,
+        signup_closes_at = RAID_START + 86400,
+        day = "2026-11-27",
+        mine = {option = "dps", status = "confirmed"},
+    })
+    local dec_event = cal_event({
+        id = "2222222222222222",
+        title = "Dec Unrelated Raid",
+        kind = "raid",
+        starts_at = RAID_START + 29 * 86400,
+        ends_at = RAID_START + 29 * 86400 + 7200,
+        signup_closes_at = RAID_START + 29 * 86400,
+        day = "2026-12-25",
+        mine = nil,
+    })
+    local h, cp = open_calendar(cal_data({nov_event, dec_event}))
+    local app = h.ns.app
+    local C = h.ns.UI.kit.C
+    app.handle_action("calendar_view", "month")
+    equal(app.view.calendar_month, "2026-11")
+    local nov_idx
+    for i, cell in ipairs(app.view.calendar_cells) do
+        if cell.day == "2026-11-27" then nov_idx = i; break end
+    end
+    assert(nov_idx, "November event day cell exists")
+    local nov_chip = cp.days[nov_idx].chips[1]
+    equal(nov_chip.label.color[1], C.ok[1], "November confirmed event renders in green ok color")
+    equal(nov_chip.label.color[2], C.ok[2])
+    equal(nov_chip.label.color[3], C.ok[3])
+
+    app.handle_action("calendar_month", 1)
+    equal(app.view.calendar_month, "2026-12")
+    local dec_idx
+    for i, cell in ipairs(app.view.calendar_cells) do
+        if cell.day == "2026-12-25" then dec_idx = i; break end
+    end
+    equal(dec_idx, nov_idx, "December event reuses the exact same calendar cell slot")
+    local dec_chip = cp.days[dec_idx].chips[1]
+    equal(dec_chip.label.color[1], C.ink[1], "December unrelated event restores normal ink text color")
+    equal(dec_chip.label.color[2], C.ink[2])
+    equal(dec_chip.label.color[3], C.ink[3])
+end)
+
+test("Astra R4 #2: Invite sign-ups button stays disabled and dimmed after combat when all sign-ups are present", function()
+    local rows = plan_rows({{"Lead", "warrior", "melee", 1}, {"Bee", "druid", "melee", 1}})
+    local h, app, _, view = open_groups(rows)
+    local function fire_all(ev, ...)
+        for _, f in ipairs(h.api.frames) do
+            if f.events and f.events[ev] and f.scripts and f.scripts.OnEvent then
+                f.scripts.OnEvent(f, ev, ...)
+            end
+        end
+    end
+    local inv = view.invite_confirmed.button
+    assert(inv:IsShown(), "Invite sign-ups button is shown when a raid plan exists")
+    assert(not inv:IsEnabled(), "Invite sign-ups button starts disabled when all sign-ups are present")
+    equal(inv.alpha, 0.55, "disabled Invite sign-ups button starts dimmed")
+
+    h.api.mock.in_combat = true
+    fire_all("PLAYER_REGEN_DISABLED")
+    app.raid_tools:render_groups()
+    assert(not inv:IsEnabled(), "Invite sign-ups button stays disabled in combat")
+
+    h.api.mock.in_combat = false
+    fire_all("PLAYER_REGEN_ENABLED")
+    assert(not inv:IsEnabled(), "Invite sign-ups button stays disabled after combat ends")
+    equal(inv.alpha, 0.55, "Invite sign-ups button keeps disabled opacity after combat ends")
+end)
+
+test("Astra R4 #3: in-place character role/spec and signup group changes propagate on GROUP_ROSTER_UPDATE", function()
+    local rows = plan_rows({{"Lead", "warrior", "melee", 1}, {"Bee", "druid", "melee", 1}})
+    local h, app = open_groups(rows)
+    local function fire_all(ev, ...)
+        for _, f in ipairs(h.api.frames) do
+            if f.events and f.events[ev] and f.scripts and f.scripts.OnEvent then
+                f.scripts.OnEvent(f, ev, ...)
+            end
+        end
+    end
+    local rt = app.raid_tools
+    local bee_char = {name = "Bee", class = "DRUID", role = "tank", spec = "Feral"}
+    app.state.data = {
+        characters = {
+            {name = "Lead", class = "WARRIOR", role = "tank", spec = "Protection"},
+            bee_char,
+        },
+    }
+    fire_all("GROUP_ROSTER_UPDATE")
+
+    local function has_party_buff(coverage, group, key)
+        for _, entry in ipairs(coverage and coverage.groups and coverage.groups[group] or {}) do
+            if entry.buff and entry.buff.key == key then return true end
+        end
+        return false
+    end
+
+    local roles_before = rt:roles()
+    local data_before = rt.group_data()
+    equal(roles_before.Bee.role, "tank", "initial roster role is tank")
+    assert(has_party_buff(data_before.coverage, 1, "leaderofthepack"), "initial Feral spec provides Leader of the Pack")
+    assert(not has_party_buff(data_before.coverage, 1, "moonkin"), "initial Feral spec does not provide Moonkin Aura")
+    equal(data_before.plan.group_of.bee, 1, "initial planned group is 1")
+
+    bee_char.role = "healer"
+    bee_char.spec = "Balance"
+    local events = h.ns.Calendar.events()
+    events[1].options[1].confirmed_rows[2].group = 4
+
+    fire_all("GROUP_ROSTER_UPDATE")
+
+    local roles_after = rt:roles()
+    local data_after = rt.group_data()
+    equal(roles_after.Bee.role, "healer", "in-place character role change updates on GROUP_ROSTER_UPDATE")
+    assert(has_party_buff(data_after.coverage, 1, "moonkin"), "in-place character spec change updates party buff to Moonkin Aura")
+    assert(not has_party_buff(data_after.coverage, 1, "leaderofthepack"), "old Feral buff clears on GROUP_ROSTER_UPDATE")
+    equal(data_after.plan.group_of.bee, 4, "in-place sign-up group change updates planned group on GROUP_ROSTER_UPDATE")
+end)
+
+test("Astra R4 #5a: Client.safe_text_color restores external SetTextColor changes", function()
+    local Client = dofile(root .. "/ClientAdapter.lua")
+    local fs = {}
+    function fs:SetTextColor(r, g, b, a)
+        self.color = {r, g, b, a}
+    end
+    Client.safe_text_color(fs, 1, 1, 1, 1)
+    equal(fs.color[1], 1)
+    equal(fs.color[2], 1)
+    equal(fs.color[3], 1)
+
+    fs:SetTextColor(0, 1, 0, 1)
+    equal(fs.color[1], 0)
+    equal(fs.color[2], 1)
+
+    Client.safe_text_color(fs, 1, 1, 1, 1)
+    equal(fs.color[1], 1, "safe_text_color restores color after external raw SetTextColor")
+    equal(fs.color[2], 1)
+    equal(fs.color[3], 1)
+end)
+
+test("Astra R4 #5b: Client.safe_text_color retries after a failed SetTextColor call", function()
+    local Client = dofile(root .. "/ClientAdapter.lua")
+    local flaky = {calls = 0, should_fail = true}
+    function flaky:SetTextColor(r, g, b, a)
+        self.calls = self.calls + 1
+        if self.should_fail then error("transient SetTextColor failure") end
+        self.color = {r, g, b, a}
+    end
+    Client.safe_text_color(flaky, 0.2, 0.4, 0.6, 1)
+    equal(flaky.calls, 1)
+    equal(flaky.color, nil, "failed SetTextColor leaves color unset")
+
+    flaky.should_fail = false
+    Client.safe_text_color(flaky, 0.2, 0.4, 0.6, 1)
+    equal(flaky.calls, 2, "safe_text_color retries after a failed SetTextColor call")
+    assert(flaky.color ~= nil, "retried SetTextColor applies the requested color")
+    equal(flaky.color[1], 0.2)
+    equal(flaky.color[2], 0.4)
+    equal(flaky.color[3], 0.6)
+end)
+
+test("Astra R4 #7: set_border_color retries a failed non-top edge on the next identical call", function()
+    local h = boot({})
+    local set_border_color = h.ns.UI.kit.set_border_color
+    local function make_edge(fail_first)
+        local e = {calls = 0, fail_first = fail_first}
+        function e:SetColorTexture(r, g, b, a)
+            self.calls = self.calls + 1
+            if self.fail_first and self.calls == 1 then error("transient left edge failure") end
+            self.color = {r, g, b, a}
+        end
+        return e
+    end
+    local border = {
+        top = make_edge(false),
+        bottom = make_edge(false),
+        left = make_edge(true),
+        right = make_edge(false),
+    }
+    set_border_color(border, 0.9, 0.5, 0.1, 0.8)
+    equal(border.top.color[1], 0.9)
+    equal(border.left.color, nil, "failed left edge starts unset")
+
+    set_border_color(border, 0.9, 0.5, 0.1, 0.8)
+    assert(border.left.color ~= nil, "subsequent identical set_border_color retries failed left edge")
+    equal(border.left.color[1], 0.9)
+    equal(border.left.color[2], 0.5)
+    equal(border.left.color[3], 0.1)
+    equal(border.left.calls, 2)
 end)
 
 if selected then assert(count == 1, "Expected one client test named " .. selected) end

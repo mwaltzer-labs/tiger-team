@@ -274,36 +274,80 @@ function Crafts.canonical(content)
 end
 
 local bit_bxor = type(bit) == "table" and type(bit.bxor) == "function" and bit.bxor or nil
-local xor_nibble
+local BYTE_LO, BYTE_HI, XOR_LO, XOR_HI
 if not bit_bxor then
-    xor_nibble = {}
+    BYTE_LO, BYTE_HI = {}, {}
+    for b = 0, 255 do
+        BYTE_LO[b] = b % 16
+        BYTE_HI[b] = math.floor(b / 16)
+    end
+    XOR_LO, XOR_HI = {}, {}
     for a = 0, 15 do
-        xor_nibble[a] = {}
+        local row_lo, row_hi = {}, {}
         for b = 0, 15 do
             local result, mask = 0, 1
             for _ = 1, 4 do
                 if math.floor(a / mask) % 2 ~= math.floor(b / mask) % 2 then result = result + mask end
                 mask = mask * 2
             end
-            xor_nibble[a][b] = result
+            row_lo[b] = result
+            row_hi[b] = result * 16
         end
+        XOR_LO[a] = row_lo
+        XOR_HI[a] = row_hi
     end
 end
 
 local sbyte = string.byte
 
 local function fnv_step(hash, text)
-    for i = 1, #text do
-        local byte = sbyte(text, i)
-        if bit_bxor then
-            hash = bit_bxor(hash, byte)
-        else
-            local low = hash % 256
-            hash = hash - low + xor_nibble[low % 16][byte % 16]
-                + 16 * xor_nibble[math.floor(low / 16)][math.floor(byte / 16)]
+    local len = #text
+    local i = 1
+    local limit = len - 3
+    if bit_bxor then
+        local bxor = bit_bxor
+        while i <= limit do
+            local b1, b2, b3, b4 = sbyte(text, i, i + 3)
+            hash = bxor(hash, b1)
+            hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
+            hash = bxor(hash, b2)
+            hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
+            hash = bxor(hash, b3)
+            hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
+            hash = bxor(hash, b4)
+            hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
+            i = i + 4
         end
-        -- The prime is 2^24 + 403. Both products stay exact in a Lua double.
+        while i <= len do
+            hash = bxor(hash, sbyte(text, i))
+            hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
+            i = i + 1
+        end
+        return hash
+    end
+    local blo, bhi, xlo, xhi = BYTE_LO, BYTE_HI, XOR_LO, XOR_HI
+    while i <= limit do
+        local b1, b2, b3, b4 = sbyte(text, i, i + 3)
+        local low = hash % 256
+        hash = hash - low + xlo[blo[low]][blo[b1]] + xhi[bhi[low]][bhi[b1]]
         hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
+        low = hash % 256
+        hash = hash - low + xlo[blo[low]][blo[b2]] + xhi[bhi[low]][bhi[b2]]
+        hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
+        low = hash % 256
+        hash = hash - low + xlo[blo[low]][blo[b3]] + xhi[bhi[low]][bhi[b3]]
+        hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
+        low = hash % 256
+        hash = hash - low + xlo[blo[low]][blo[b4]] + xhi[bhi[low]][bhi[b4]]
+        hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
+        i = i + 4
+    end
+    while i <= len do
+        local b = sbyte(text, i)
+        local low = hash % 256
+        hash = hash - low + xlo[blo[low]][blo[b]] + xhi[bhi[low]][bhi[b]]
+        hash = (hash * 403 + (hash % 256) * 16777216) % 4294967296
+        i = i + 1
     end
     return hash
 end
@@ -407,6 +451,7 @@ function Crafts.character_name(full)
 end
 
 local operations = {"rank", "book", "remove"}
+local table_rev = setmetatable({}, {__mode = "k"})
 
 function Crafts.merge(cache, key, event, source)
     local rows = cache[key]
@@ -431,6 +476,7 @@ function Crafts.merge(cache, key, event, source)
     for name, value in pairs(event) do stored[name] = value end
     stored.source = source
     row[op] = stored
+    table_rev[cache] = (table_rev[cache] or 0) + 1
     return true
 end
 
@@ -907,7 +953,10 @@ function Crafts.set_roster(session, roster, now)
             if next(rows) == nil then saved_cache[character] = nil end
         end
     end
-    if dirty then session.dirty = true end
+    if dirty then
+        session.dirty = true
+        session._rev = (session._rev or 0) + 1
+    end
     return replayed
 end
 
@@ -954,6 +1003,7 @@ local function merge_shared(session, owner, event, source)
     end
     local accepted, reason = Crafts.merge(session.cache, owner, event, source)
     if accepted then
+        session._rev = (session._rev or 0) + 1
         if event.op == "book" and session.book_bytes then
             session.book_bytes = session.book_bytes + (event.payload_bytes or 0) - (last and last.payload_bytes or 0)
         elseif event.op == "remove" and record.book == nil then
@@ -1002,6 +1052,7 @@ function Crafts.hydrate(session, download, now)
         end
     end
     session.dirty = true
+    session._rev = (session._rev or 0) + 1
 end
 
 local function changed_daily(previous, event)
@@ -1011,6 +1062,7 @@ end
 
 function Crafts.record_scan(session, event)
     local changed = Crafts.merge(session.own.scans, session.key, event, "self")
+    if changed then session._rev = (session._rev or 0) + 1 end
     if not session.own.share_crafts or not session.cache then return changed end
     local cache_row = (session.cache[session.key] or {})[event.profession] or {}
     if not changed_daily(cache_row[event.op], event) then return changed end
@@ -1032,6 +1084,7 @@ function Crafts.set_sharing(session, enabled, now)
     if enabled then return end
     reset_network(session)
     session.book_bytes = nil
+    session._rev = (session._rev or 0) + 1
     for guild, history in pairs(session.own.shared) do
         local removals = session.own.withdrawals[guild] or {}
         session.own.withdrawals[guild] = removals
@@ -1136,6 +1189,7 @@ function Crafts.mark_offline(session, name)
     local member = peer and session.roster.members[peer]
     if not member or peer == session.key then return false end
     member.online = false
+    session._rev = (session._rev or 0) + 1
     session.peers[peer] = nil
     for id, request in pairs(session.incoming) do
         if request.peer == peer then session.incoming[id] = nil end
@@ -1527,40 +1581,794 @@ function Crafts.order_recipes(session, now)
     return recipes
 end
 
-function Crafts.categories(session, profession, now)
+local sfind = string.find
+local EMPTY_LIST = {}
+
+local function match_folded(text, query)
+    if text == "" then return 4 end
+    if text == query then return 1 end
+    local start = sfind(text, query, 1, true)
+    if start == 1 then return 2 end
+    if start then return 3 end
+    return 4
+end
+
+local function track_time_bounds(at, now, valid_from, valid_until)
+    if not unix(at) then return valid_from, valid_until end
+    local lo, hi = at - 300, at + 30 * Crafts.DAY
+    if at <= now + 300 and at >= now - 30 * Crafts.DAY then
+        if lo > valid_from then valid_from = lo end
+        if hi < valid_until then valid_until = hi end
+    elseif at > now + 300 then
+        local upper = lo - 1
+        if upper < valid_until then valid_until = upper end
+    else
+        local lower = hi + 1
+        if lower > valid_from then valid_from = lower end
+    end
+    return valid_from, valid_until
+end
+
+local function compare_crafter_entries(a, b)
+    if a.online ~= b.online then return a.online end
+    if a.skill ~= b.skill then return a.skill > b.skill end
+    if a.observed.scanned_at ~= b.observed.scanned_at then return a.observed.scanned_at > b.observed.scanned_at end
+    return (a.sort_name or fold(a.character)) < (b.sort_name or fold(b.character))
+end
+
+local function compare_index_entries(a, b)
+    if a.online ~= b.online then return a.online end
+    if a.skill ~= b.skill then return a.skill > b.skill end
+    if a.book_at ~= b.book_at then return a.book_at > b.book_at end
+    return a.char_fold < b.char_fold
+end
+
+-- search_less for rows of one group, which share a profession.
+local function beats_raw(quality, observed, owner, recipe, b_quality, b_observed, b_owner, b_recipe)
+    if quality ~= b_quality then return quality < b_quality end
+    local scanned_at = observed.scanned_at
+    if scanned_at ~= b_observed.scanned_at then return scanned_at > b_observed.scanned_at end
+    if owner ~= b_owner then return bytes_less(owner, b_owner) end
+    return recipe_before(recipe, b_recipe)
+end
+
+local function recipe_group_key(profession, recipe)
+    if recipe.item_id then return profession .. ":item:" .. tostring(recipe.item_id) end
+    if recipe.recipe_id then return profession .. ":recipe:" .. tostring(recipe.recipe_id) end
+    return profession .. ":name:" .. fold(recipe.recipe_name or "")
+end
+
+local function recipes_differ(a, b)
+    if a == b then return false end
+    return a.recipe_name ~= b.recipe_name
+        or a.item_name ~= b.item_name
+        or a.category ~= b.category
+        or a.item_id ~= b.item_id
+        or a.recipe_id ~= b.recipe_id
+end
+
+local function compare_copies(a, b)
+    if a.entry.book_at ~= b.entry.book_at then return a.entry.book_at > b.entry.book_at end
+    if a.entry.owner ~= b.entry.owner then return bytes_less(a.entry.owner, b.entry.owner) end
+    return recipe_before(a.recipe, b.recipe)
+end
+
+local function build_session_index(session, now)
+    local valid_from, valid_until = -math.huge, math.huge
+    local entries = {}
+    local fallback_entries = {}
+    local owners = {}
+    local cache_count = 0
+    local known = false
+
+    local counts = {}
+    local seen_crafters = {}
+    local online_crafters = {}
+    local total_recipes = 0
+    for _, code in ipairs(Crafts.codes) do
+        counts[code] = {crafters = 0, online = 0, recipes = 0, unique_recipes = 0}
+    end
+
+    local cat_all_by_key = {}
+    local cat_by_prof = {}
+    local cat_fold_cache = {}
+    local recipe_fold_cache = {}
     local by_key = {}
-    if not session then return {} end
-    local category_keys = {}
-    local function add_rows(_, rows)
+    local groups = {}
+    local g_first_rec, g_best_rec, g_best_obs, g_best_own = {}, {}, {}, {}
+    local g_cat_rec, g_cat_obs, g_cat_own, g_last_own = {}, {}, {}, {}
+    local g_rf = {}
+
+    local function fold_cached(text)
+        if not text or text == "" then return "" end
+        local f = cat_fold_cache[text]
+        if f == nil then
+            f = fold(text)
+            cat_fold_cache[text] = f
+        end
+        return f
+    end
+
+    local function get_recipe_fold(recipe)
+        local rf = recipe_fold_cache[recipe]
+        if not rf then
+            local name_f = fold(recipe.recipe_name or "")
+            local item_f = recipe.item_name and fold(recipe.item_name) or ""
+            if item_f == name_f then item_f = "" end
+            local cat_f = recipe.category and fold_cached(recipe.category) or ""
+            rf = {
+                name = name_f,
+                item = item_f,
+                cat = cat_f,
+            }
+            recipe_fold_cache[recipe] = rf
+        end
+        return rf
+    end
+
+    local function visit_owner(owner, rows)
+        if owner ~= session.key then cache_count = cache_count + 1 end
+        local is_on = Crafts.is_online(session, owner)
+        owners[#owners + 1] = {owner = owner, online = is_on, rows = rows}
         for code, row in pairs(rows or {}) do
-            if Crafts.labels[code] and (not profession or code == profession) then
-                local book = row.book
-                if book and book.recipes and Crafts.valid_time(book.scanned_at, now) then
-                    for _, recipe in ipairs(book.recipes) do
-                        if recipe.category and recipe.category ~= "" then
-                            local key = category_keys[recipe.category] or fold(recipe.category)
-                            category_keys[recipe.category] = key
-                            local entry = by_key[key]
-                            if not entry then
-                                entry = {name = recipe.category, count = 0}
-                                by_key[key] = entry
+            local rank = row.rank
+            local book = row.book
+            if rank then
+                valid_from, valid_until = track_time_bounds(rank.scanned_at, now, valid_from, valid_until)
+                if not Crafts.valid_time(rank.scanned_at, now) then rank = nil end
+            end
+            if book then
+                valid_from, valid_until = track_time_bounds(book.scanned_at, now, valid_from, valid_until)
+                if not Crafts.valid_time(book.scanned_at, now) then book = nil end
+            end
+            if rank or book then
+                known = true
+                local is_known_prof = Crafts.labels[code] ~= nil
+                local observation = rank or book
+                local name = Crafts.character_name(observation.character)
+                local char_fold = fold(name)
+                local newest = (not rank or book and book.scanned_at > rank.scanned_at) and book or rank
+                local skill = rank and rank.skill or 0
+                local book_crafter = book and {
+                    owner = owner, character = name, main = nil,
+                    profession = code, rank = rank, book = book,
+                    observed = book, online = is_on, skill = skill,
+                } or nil
+                local entry = {
+                    owner = owner,
+                    character = name,
+                    char_fold = char_fold,
+                    profession = code,
+                    label_fold = is_known_prof and fold_cached(Crafts.labels[code]) or "",
+                    rank = rank,
+                    book = book,
+                    newest = newest,
+                    online = is_on,
+                    skill = skill,
+                    book_at = book and book.scanned_at or 0,
+                    crafter = book_crafter,
+                    title_match = 4,
+                    gids = {},
+                }
+                entries[#entries + 1] = entry
+
+                if not book or not book.recipes or #book.recipes == 0 then
+                    fallback_entries[#fallback_entries + 1] = entry
+                end
+
+                if is_known_prof then
+                    local c_entry = counts[code]
+                    c_entry.crafters = c_entry.crafters + 1
+                    if is_on then c_entry.online = c_entry.online + 1 end
+                    seen_crafters[owner] = true
+                    if is_on then online_crafters[owner] = true end
+                end
+
+                if book and book.recipes then
+                    local recipes = book.recipes
+                    if is_known_prof then
+                        counts[code].recipes = counts[code].recipes + #recipes
+                    end
+                    local prof_cats = is_known_prof and cat_by_prof[code]
+                    if is_known_prof and not prof_cats then
+                        prof_cats = {}
+                        cat_by_prof[code] = prof_cats
+                    end
+                    for i = 1, #recipes do
+                        local recipe = recipes[i]
+                        if is_known_prof and recipe.category and recipe.category ~= "" then
+                            local ckey = fold_cached(recipe.category)
+                            local ce = cat_all_by_key[ckey]
+                            if not ce then
+                                ce = {name = recipe.category, count = 0}
+                                cat_all_by_key[ckey] = ce
                             end
-                            entry.count = entry.count + 1
+                            ce.count = ce.count + 1
+                            local pce = prof_cats[ckey]
+                            if not pce then
+                                pce = {name = recipe.category, count = 0}
+                                prof_cats[ckey] = pce
+                            end
+                            pce.count = pce.count + 1
+                        end
+
+                        local key = recipe_group_key(code, recipe)
+                        local g = by_key[key]
+                        if not g then
+                            local rf = get_recipe_fold(recipe)
+                            local gn = #groups + 1
+                            g = {
+                                kind = "recipe",
+                                key = key,
+                                profession = code,
+                                recipe = recipe,
+                                r_item_id = recipe.item_id,
+                                r_recipe_id = recipe.recipe_id,
+                                entries = {entry},
+                                crafters = {book_crafter},
+                                online_count = is_on and 1 or 0,
+                                best_skill = skill,
+                                crafters_sorted = true,
+                                _b = gn,
+                            }
+                            by_key[key] = g
+                            groups[gn] = g
+                            g_first_rec[gn], g_best_rec[gn], g_best_obs[gn], g_best_own[gn] = recipe, recipe, book, owner
+                            if recipe.category then g_cat_rec[gn], g_cat_obs[gn], g_cat_own[gn] = recipe, book, owner end
+                            g_last_own[gn] = owner
+                            g_rf[gn] = rf
+                            if is_known_prof then
+                                counts[code].unique_recipes = counts[code].unique_recipes + 1
+                                total_recipes = total_recipes + 1
+                            end
+                        else
+                            local gn = g._b
+                            if not g.multi_recipe and recipes_differ(recipe, g_first_rec[gn]) then
+                                g.multi_recipe = true
+                                g.copies = {}
+                                local fr = g_first_rec[gn]
+                                local frf = g_rf[gn]
+                                for j = 1, #g.entries do
+                                    g.copies[j] = {
+                                        recipe = fr, entry = g.entries[j],
+                                        name_fold = frf.name, item_fold = frf.item, cat_fold = frf.cat,
+                                    }
+                                end
+                            end
+                            if g.multi_recipe then
+                                local crf = get_recipe_fold(recipe)
+                                g.copies[#g.copies + 1] = {
+                                    recipe = recipe, entry = entry,
+                                    name_fold = crf.name, item_fold = crf.item, cat_fold = crf.cat,
+                                }
+                            end
+                            if beats_raw(1, book, owner, recipe, 1, g_best_obs[gn], g_best_own[gn], g_best_rec[gn]) then
+                                g_best_rec[gn], g_best_obs[gn], g_best_own[gn] = recipe, book, owner
+                            end
+                            if recipe.category and (not g_cat_own[gn]
+                                or beats_raw(1, book, owner, recipe, 1, g_cat_obs[gn], g_cat_own[gn], g_cat_rec[gn]))
+                            then
+                                g_cat_rec[gn], g_cat_obs[gn], g_cat_own[gn] = recipe, book, owner
+                            end
+                            if g_last_own[gn] ~= owner then
+                                g_last_own[gn] = owner
+                                if skill > g.best_skill then g.best_skill = skill end
+                                if is_on then g.online_count = g.online_count + 1 end
+                                g.entries[#g.entries + 1] = entry
+                                g.crafters[#g.crafters + 1] = book_crafter
+                                g.crafters_sorted = false
+                            end
                         end
                     end
                 end
             end
         end
     end
-    each_owner(session, add_rows)
-    local list = {}
-    for _, entry in pairs(by_key) do list[#list + 1] = entry end
-    table.sort(list, function(a, b)
-        local la, lb = fold(a.name), fold(b.name)
-        if la ~= lb then return la < lb end
-        return a.name < b.name
+
+    each_owner(session, visit_owner)
+
+    local function sort_cats(map)
+        local list = {}
+        for _, entry in pairs(map) do list[#list + 1] = entry end
+        table.sort(list, function(a, b)
+            local la, lb = fold_cached(a.name), fold_cached(b.name)
+            if la ~= lb then return la < lb end
+            return a.name < b.name
+        end)
+        return list
+    end
+
+    local categories_all = sort_cats(cat_all_by_key)
+    local categories_by_prof = {}
+    for code, map in pairs(cat_by_prof) do
+        categories_by_prof[code] = sort_cats(map)
+    end
+
+    local total_crafters, total_online, active_profs = 0, 0, 0
+    for _ in pairs(seen_crafters) do total_crafters = total_crafters + 1 end
+    for _ in pairs(online_crafters) do total_online = total_online + 1 end
+    local counts_no_recipes = {}
+    for _, code in ipairs(Crafts.codes) do
+        local c = counts[code]
+        if c.crafters > 0 then active_profs = active_profs + 1 end
+        counts_no_recipes[code] = {crafters = c.crafters, online = c.online, recipes = 0, unique_recipes = 0}
+    end
+    local overview = {
+        counts = counts,
+        total_recipes = total_recipes,
+        total_crafters = total_crafters,
+        online_crafters = total_online,
+        active_professions = active_profs,
+    }
+    local overview_no_recipes = {
+        counts = counts_no_recipes,
+        total_recipes = 0,
+        total_crafters = total_crafters,
+        online_crafters = total_online,
+        active_professions = active_profs,
+    }
+
+    local groups_by_prof = {}
+    for i = 1, #groups do
+        local g = groups[i]
+        local gn = g._b
+        if g.multi_recipe and #g.copies > 1 then
+            table.sort(g.copies, compare_copies)
+        end
+        local best_rec = g_best_rec[gn]
+        local cat_rec = g_cat_own[gn] and g_cat_rec[gn] or nil
+        g.title = best_rec.recipe_name
+        g.sort_title = fold(g.title)
+        g.recipe = cat_rec or best_rec
+        if g.multi_recipe then
+            g.cat_recipe = cat_rec
+            local copies = g.copies
+            for j = 1, #copies do
+                local c = copies[j]
+                local cr = c.recipe
+                if cr.recipe_name ~= g.title or cr ~= g.recipe then
+                    c.ui_pub = {
+                        kind = "recipe",
+                        key = g.key,
+                        profession = g.profession,
+                        crafters = g.crafters,
+                        online_count = g.online_count,
+                        best_skill = g.best_skill,
+                        quality = 1,
+                        recipe = cr,
+                        title = cr.recipe_name,
+                    }
+                end
+                if cat_rec and cr.recipe_name ~= g.title then
+                    c.ui_cat_pub = {
+                        kind = "recipe",
+                        key = g.key,
+                        profession = g.profession,
+                        crafters = g.crafters,
+                        online_count = g.online_count,
+                        best_skill = g.best_skill,
+                        quality = 1,
+                        recipe = cat_rec,
+                        title = cr.recipe_name,
+                    }
+                end
+            end
+        end
+    end
+
+    table.sort(groups, function(a, b)
+        if a.sort_title ~= b.sort_title then return a.sort_title < b.sort_title end
+        return a.key < b.key
     end)
-    return list
+
+    local n_groups = #groups
+    local n_single, n_multi = 0, 0
+    local g_prof, g_multi, g_sort, g_key = {}, {}, {}, {}
+    local s_name, s_item, s_cat, s_hay, s_i1, s_c1 = {}, {}, {}, {}, {}, {}
+    local tm_gen, tm_val = {}, {}
+    local one_all_q1, one_all_q2, one_all_q3, one_m_dyn = {}, {}, {}, {}
+    local one_single_n, one_multi_n = {}, {}
+    local bigram_post, bg_seen = {}, {}
+    local ch_seen, ch_best, ch_list = {}, {}, {}
+    local m_ch_cnt, m_ch_bq, m_ch_bc, m_ch_cq, m_ch_cr = {}, {}, {}, {}, {}
+    local mc_seen, mc_best, mc_list = {}, {}, {}
+
+    local function index_bigrams(str, gid)
+        local slen = #str
+        if slen < 2 then return end
+        local prev = sbyte(str, 1)
+        for p = 2, slen do
+            local cur = sbyte(str, p)
+            local bg = prev * 256 + cur
+            prev = cur
+            local post = bigram_post[bg]
+            if post == nil then
+                bigram_post[bg] = {gid}
+                bg_seen[bg] = gid
+            elseif post ~= false and bg_seen[bg] ~= gid then
+                bg_seen[bg] = gid
+                local pn = #post
+                if pn >= 512 then
+                    bigram_post[bg] = false
+                else
+                    post[pn + 1] = gid
+                end
+            end
+        end
+    end
+
+    local function scan_one_chars_single(str, gid, cn)
+        local slen = #str
+        if slen == 0 then return cn end
+        for p = 1, slen do
+            local b = sbyte(str, p)
+            if (b >= 97 and b <= 122) or (b >= 48 and b <= 57) then
+                local qv = p == 1 and (slen == 1 and 1 or 2) or 3
+                if ch_seen[b] ~= gid then
+                    ch_seen[b] = gid
+                    ch_best[b] = qv
+                    cn = cn + 1
+                    ch_list[cn] = b
+                elseif qv < ch_best[b] then
+                    ch_best[b] = qv
+                end
+            end
+        end
+        return cn
+    end
+
+    local function scan_one_chars_copy(str, tag, cn)
+        local slen = #str
+        if slen == 0 then return cn end
+        for p = 1, slen do
+            local b = sbyte(str, p)
+            if (b >= 97 and b <= 122) or (b >= 48 and b <= 57) then
+                local qv = p == 1 and (slen == 1 and 1 or 2) or 3
+                if mc_seen[b] ~= tag then
+                    mc_seen[b] = tag
+                    mc_best[b] = qv
+                    cn = cn + 1
+                    mc_list[cn] = b
+                elseif qv < mc_best[b] then
+                    mc_best[b] = qv
+                end
+            end
+        end
+        return cn
+    end
+
+    local copy_tag = 0
+
+    for gid = 1, n_groups do
+        local g = groups[gid]
+        g.gid = gid
+        local prof = g.profession
+        local pg = groups_by_prof[prof]
+        if not pg then
+            pg = {}
+            groups_by_prof[prof] = pg
+        end
+        pg[#pg + 1] = g
+
+        g_prof[gid] = prof
+        g_multi[gid] = g.multi_recipe
+        g_sort[gid] = g.sort_title
+        g_key[gid] = g.key
+        tm_gen[gid] = 0
+        tm_val[gid] = 4
+
+        local gents = g.entries
+        for j = 1, #gents do
+            local eg = gents[j].gids
+            eg[#eg + 1] = gid
+        end
+
+        if g.multi_recipe then
+            g._b = nil
+            n_multi = n_multi + 1
+            local cn = 0
+            local copies = g.copies
+            local n_copies = #copies
+            for j = 1, n_copies do
+                local c = copies[j]
+                local cnf, citf, ccf = c.name_fold, c.item_fold, c.cat_fold
+                c.hay = (citf == "" and ccf == "") and cnf or (cnf .. "\0" .. citf .. "\0" .. ccf)
+                c.i1 = sbyte(citf, 1) or 0
+                c.c1 = sbyte(ccf, 1) or 0
+                copy_tag = copy_tag + 1
+                local mcn = 0
+                mcn = scan_one_chars_copy(cnf, copy_tag, mcn)
+                mcn = scan_one_chars_copy(citf, copy_tag, mcn)
+                mcn = scan_one_chars_copy(ccf, copy_tag, mcn)
+                local crecipe = c.recipe
+                local has_cat = crecipe.category ~= nil
+                for k = 1, mcn do
+                    local b = mc_list[k]
+                    local qv = mc_best[b]
+                    if ch_seen[b] ~= gid then
+                        ch_seen[b] = gid
+                        cn = cn + 1
+                        ch_list[cn] = b
+                        m_ch_cnt[b] = 1
+                        m_ch_bq[b] = qv
+                        m_ch_bc[b] = c
+                        if has_cat then m_ch_cq[b] = qv; m_ch_cr[b] = crecipe else m_ch_cq[b] = 4; m_ch_cr[b] = nil end
+                    else
+                        m_ch_cnt[b] = m_ch_cnt[b] + 1
+                        if qv < m_ch_bq[b] then m_ch_bq[b] = qv; m_ch_bc[b] = c end
+                        if has_cat and qv < m_ch_cq[b] then m_ch_cq[b] = qv; m_ch_cr[b] = crecipe end
+                    end
+                end
+                index_bigrams(cnf, gid)
+                index_bigrams(citf, gid)
+                index_bigrams(ccf, gid)
+            end
+            for k = 1, cn do
+                local b = ch_list[k]
+                one_multi_n[b] = (one_multi_n[b] or 0) + 1
+
+                local bc = m_ch_bc[b]
+                local final_rec = m_ch_cr[b] or bc.recipe
+                if m_ch_cnt[b] == n_copies and bc.name_fold == g.sort_title
+                    and bc.recipe.recipe_name == g.title and final_rec == g.recipe
+                then
+                    local bq = m_ch_bq[b]
+                    local abuckets = bq == 1 and one_all_q1 or (bq == 2 and one_all_q2 or one_all_q3)
+                    local alist = abuckets[b]
+                    if not alist then alist = {}; abuckets[b] = alist end
+                    alist[#alist + 1] = gid
+                else
+                    local dlist = one_m_dyn[b]
+                    if not dlist then dlist = {}; one_m_dyn[b] = dlist end
+                    dlist[#dlist + 1] = gid
+                end
+            end
+        else
+            n_single = n_single + 1
+            local rf = g_rf[g._b]
+            local nf, itf, cf = rf.name, rf.item, rf.cat
+            g._b = nil
+            s_name[gid] = nf
+            s_item[gid] = itf
+            s_cat[gid] = cf
+            s_hay[gid] = (itf == "" and cf == "") and nf or (nf .. "\0" .. itf .. "\0" .. cf)
+            s_i1[gid] = sbyte(itf, 1) or 0
+            s_c1[gid] = sbyte(cf, 1) or 0
+
+            local cn = 0
+            cn = scan_one_chars_single(nf, gid, cn)
+            cn = scan_one_chars_single(itf, gid, cn)
+            cn = scan_one_chars_single(cf, gid, cn)
+            for k = 1, cn do
+                local b = ch_list[k]
+                local qv = ch_best[b]
+                local abuckets = qv == 1 and one_all_q1 or (qv == 2 and one_all_q2 or one_all_q3)
+                local alist = abuckets[b]
+                if not alist then alist = {}; abuckets[b] = alist end
+                alist[#alist + 1] = gid
+                one_single_n[b] = (one_single_n[b] or 0) + 1
+            end
+            index_bigrams(nf, gid)
+            index_bigrams(itf, gid)
+            index_bigrams(cf, gid)
+        end
+    end
+
+    local idx = {
+        session_rev = session._rev or 0,
+        cache_ref = session.cache,
+        scans_ref = session.own and session.own.scans,
+        own_rows = session.own and session.own.scans and session.own.scans[session.key] or nil,
+        roster_ref = session.roster,
+        key = session.key,
+        cache_rev = session.cache and table_rev[session.cache] or 0,
+        scans_rev = session.own and session.own.scans and table_rev[session.own.scans] or 0,
+        valid_from = valid_from,
+        valid_until = valid_until,
+        owners = owners,
+        cache_count = cache_count,
+        known = known,
+        entries = entries,
+        fallback_entries = fallback_entries,
+        groups = groups,
+        groups_by_prof = groups_by_prof,
+        by_key = by_key,
+        g_ui_pub = {},
+        g_prof = g_prof,
+        g_multi = g_multi,
+        g_sort = g_sort,
+        g_key = g_key,
+        s_name = s_name,
+        s_item = s_item,
+        s_cat = s_cat,
+        s_hay = s_hay,
+        s_i1 = s_i1,
+        s_c1 = s_c1,
+        tm_gen = tm_gen,
+        tm_val = tm_val,
+        tm_seq = 0,
+        one_all_q1 = one_all_q1,
+        one_all_q2 = one_all_q2,
+        one_all_q3 = one_all_q3,
+        one_m_dyn = one_m_dyn,
+        one_single_n = one_single_n,
+        one_multi_n = one_multi_n,
+        n_single = n_single,
+        n_multi = n_multi,
+        bigram_post = bigram_post,
+        categories_all = categories_all,
+        categories_by_prof = categories_by_prof,
+        overview = overview,
+        overview_no_recipes = overview_no_recipes,
+    }
+    session._index = idx
+    return idx
+end
+
+local function index_valid(session, idx, now)
+    if not idx or idx.session_rev ~= (session._rev or 0)
+        or idx.cache_ref ~= session.cache
+        or idx.scans_ref ~= (session.own and session.own.scans)
+        or idx.roster_ref ~= session.roster
+        or idx.key ~= session.key
+        or idx.cache_rev ~= (session.cache and table_rev[session.cache] or 0)
+        or idx.scans_rev ~= (session.own and session.own.scans and table_rev[session.own.scans] or 0)
+        or now < idx.valid_from or now > idx.valid_until
+    then return false end
+    local own_rows = session.own and session.own.scans and session.own.scans[session.key] or nil
+    if own_rows ~= idx.own_rows then return false end
+    local owners = idx.owners
+    for i = 1, #owners do
+        local o = owners[i]
+        if Crafts.is_online(session, o.owner) ~= o.online then return false end
+        if o.owner ~= session.key and (not session.cache or session.cache[o.owner] ~= o.rows) then return false end
+    end
+    local count = 0
+    if session.cache then
+        for owner in pairs(session.cache) do
+            if owner ~= session.key then count = count + 1 end
+        end
+    end
+    return count == idx.cache_count
+end
+
+local function get_index(session, now)
+    local idx = session._index
+    if index_valid(session, idx, now) then return idx end
+    return build_session_index(session, now)
+end
+
+local function make_pub(g, crafters, online_count, best_skill, quality, recipe, title)
+    return {
+        kind = "recipe",
+        key = g.key,
+        profession = g.profession,
+        crafters = crafters,
+        online_count = online_count,
+        best_skill = best_skill,
+        quality = quality,
+        recipe = recipe,
+        title = title,
+    }
+end
+
+local function get_group_pub(g, quality)
+    if quality == 1 then
+        local p = g.pub
+        if not p then
+            p = make_pub(g, g.crafters, g.online_count, g.best_skill, 1, g.recipe, g.title)
+            g.pub = p
+        end
+        return p
+    elseif quality == 2 then
+        local p = g.pub2
+        if not p then
+            p = make_pub(g, g.crafters, g.online_count, g.best_skill, 2, g.recipe, g.title)
+            g.pub2 = p
+        end
+        return p
+    else
+        local p = g.pub3
+        if not p then
+            p = make_pub(g, g.crafters, g.online_count, g.best_skill, 3, g.recipe, g.title)
+            g.pub3 = p
+        end
+        return p
+    end
+end
+
+local function get_copy_pub(g, c, quality, use_cat)
+    if use_cat then
+        local cp = c.cat_pubs
+        if not cp then cp = {}; c.cat_pubs = cp end
+        local p = cp[quality]
+        if not p then
+            p = make_pub(g, g.crafters, g.online_count, g.best_skill, quality, g.cat_recipe, c.recipe.recipe_name)
+            cp[quality] = p
+        end
+        return p
+    else
+        local cp = c.pubs
+        if not cp then cp = {}; c.pubs = cp end
+        local p = cp[quality]
+        if not p then
+            p = make_pub(g, g.crafters, g.online_count, g.best_skill, quality, c.recipe, c.recipe.recipe_name)
+            cp[quality] = p
+        end
+        return p
+    end
+end
+
+local function get_ui_pub(g, idx)
+    local p = g.ui_pub
+    if not p then
+        p = make_pub(g, g.crafters, g.online_count, g.best_skill, 1, g.recipe, g.title)
+        g.ui_pub = p
+        if idx then idx.g_ui_pub[g.gid] = p end
+    end
+    return p
+end
+
+local function rebuild_group_pubs(g, idx)
+    g.pub, g.pub2, g.pub3, g.ui_pub = nil, nil, nil, nil
+    if idx then idx.g_ui_pub[g.gid] = nil end
+    if g.multi_recipe then
+        local copies = g.copies
+        for j = 1, #copies do
+            local c = copies[j]
+            c.pubs, c.cat_pubs, c.ui_pub, c.ui_cat_pub = nil, nil, nil, nil
+        end
+    end
+end
+
+local function ensure_group_crafters_sorted(g, copy_on_sort, idx)
+    if g.crafters_sorted then return end
+    local ents = g.entries
+    if #ents > 1 then
+        table.sort(ents, compare_index_entries)
+        if copy_on_sort then
+            local sorted = {}
+            for i = 1, #ents do sorted[i] = ents[i].crafter end
+            g.unsorted_crafters = g.crafters
+            g.crafters = sorted
+            rebuild_group_pubs(g, idx)
+        else
+            local crafters = g.crafters
+            for i = 1, #ents do crafters[i] = ents[i].crafter end
+        end
+    end
+    g.crafters_sorted = true
+end
+
+-- Returns a sorted crafters list for one selected group without mutating a shared cached recipe table.
+function Crafts.sort_group_crafters(session, group)
+    local crafters = group and group.crafters
+    if type(crafters) ~= "table" or #crafters <= 1 then return crafters or EMPTY_LIST end
+    local idx = session and session._index
+    local g = idx and idx.by_key[group.key]
+    if g and (g.crafters == crafters or g.unsorted_crafters == crafters) then
+        ensure_group_crafters_sorted(g, idx.crafters_exposed == true, idx)
+        return g.crafters
+    end
+    local already = true
+    for i = 2, #crafters do
+        if compare_crafter_entries(crafters[i], crafters[i - 1]) then
+            already = false
+            break
+        end
+    end
+    if already then return crafters end
+    local sorted = {}
+    for i = 1, #crafters do sorted[i] = crafters[i] end
+    table.sort(sorted, compare_crafter_entries)
+    return sorted
+end
+
+function Crafts.categories(session, profession, now)
+    if not session then return {} end
+    local idx = get_index(session, now)
+    if not profession then return idx.categories_all end
+    return idx.categories_by_prof[profession] or EMPTY_LIST
 end
 
 function Crafts.is_online(session, owner)
@@ -1570,178 +2378,1129 @@ function Crafts.is_online(session, owner)
     return type(member) == "table" and member.online == true
 end
 
-local function recipe_group_key(profession, recipe)
-    if recipe.item_id then return profession .. ":item:" .. tostring(recipe.item_id) end
-    if recipe.recipe_id then return profession .. ":recipe:" .. tostring(recipe.recipe_id) end
-    return profession .. ":name:" .. fold(recipe.recipe_name or "")
+function Crafts.overview(session, now, skip_recipes)
+    if not session then
+        local counts = {}
+        for _, code in ipairs(Crafts.codes) do
+            counts[code] = {crafters = 0, online = 0, recipes = 0, unique_recipes = 0}
+        end
+        return {counts = counts, total_recipes = 0, total_crafters = 0, online_crafters = 0, active_professions = 0}
+    end
+    local idx = get_index(session, now)
+    return skip_recipes and idx.overview_no_recipes or idx.overview
 end
 
-function Crafts.overview(session, now, skip_recipes)
-    local counts = {}
-    local seen_recipes = {}
-    local seen_crafters = {}
-    local online_crafters = {}
-    local total_recipes = 0
-    for _, code in ipairs(Crafts.codes) do
-        counts[code] = {crafters = 0, online = 0, recipes = 0, unique_recipes = 0}
-        seen_recipes[code] = {}
+local function resolve_group_crafters(g, crafter_override)
+    local gents = g.entries
+    local changed = false
+    for j = 1, #gents do
+        if crafter_override[gents[j]] then changed = true; break end
     end
-    if session then
-        local function add_rows(owner, rows)
-            local is_on = Crafts.is_online(session, owner)
-            for code, row in pairs(rows or {}) do
-                if Crafts.labels[code] then
-                    local rank = row.rank
-                    local book = row.book
-                    if rank and not Crafts.valid_time(rank.scanned_at, now) then rank = nil end
-                    if book and not Crafts.valid_time(book.scanned_at, now) then book = nil end
-                    if rank or book then
-                        local entry = counts[code]
-                        entry.crafters = entry.crafters + 1
-                        if is_on then entry.online = entry.online + 1 end
-                        seen_crafters[owner] = true
-                        if is_on then online_crafters[owner] = true end
-                        if not skip_recipes and book and book.recipes then
-                            entry.recipes = entry.recipes + #book.recipes
-                            local bucket = seen_recipes[code]
-                            for _, r in ipairs(book.recipes) do
-                                local key = recipe_group_key(code, r)
-                                if not bucket[key] then
-                                    bucket[key] = true
-                                    entry.unique_recipes = entry.unique_recipes + 1
-                                    total_recipes = total_recipes + 1
+    if not changed then return g.crafters, false end
+    local list = {}
+    for j = 1, #gents do
+        local e = gents[j]
+        list[j] = crafter_override[e] or e.crafter
+    end
+    return list, true
+end
+
+local function resolve_single_pub(g, quality, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+    if not lazy_crafters and not g.crafters_sorted then
+        ensure_group_crafters_sorted(g, exposed, idx)
+    end
+    if crafter_override then
+        local crafters, copied = resolve_group_crafters(g, crafter_override)
+        if copied then
+            return make_pub(g, crafters, g.online_count, g.best_skill, quality, g.recipe, g.title)
+        end
+    end
+    if ui_mode then return get_ui_pub(g, idx) end
+    return get_group_pub(g, quality)
+end
+
+local function score_single_rq(s_name, s_item, s_cat, s_hay, s_i1, s_c1, gid, q, q1, qlen, q_has_nul)
+    if q_has_nul then
+        local nf = s_name[gid]
+        local rq
+        if nf == q then
+            rq = 1
+        else
+            local s = sfind(nf, q, 1, true)
+            rq = s == 1 and 2 or (s and 3 or 4)
+        end
+        if rq > 1 then
+            local itf = s_item[gid]
+            if itf ~= "" then
+                if itf == q then rq = 1
+                else
+                    local s = sfind(itf, q, 1, true)
+                    local iq = s == 1 and 2 or (s and 3 or 4)
+                    if iq < rq then rq = iq end
+                end
+            end
+        end
+        if rq > 1 then
+            local cf = s_cat[gid]
+            if cf ~= "" then
+                if cf == q then rq = 1
+                else
+                    local s = sfind(cf, q, 1, true)
+                    local cq = s == 1 and 2 or (s and 3 or 4)
+                    if cq < rq then rq = cq end
+                end
+            end
+        end
+        return rq
+    end
+    local pos = sfind(s_hay[gid], q, 1, true)
+    if not pos then return 4 end
+    if pos == 1 then
+        if #s_name[gid] == qlen then return 1 end
+        if (s_i1[gid] == q1 and s_item[gid] == q) or (s_c1[gid] == q1 and s_cat[gid] == q) then
+            return 1
+        end
+        return 2
+    end
+    local rq = 3
+    if s_i1[gid] == q1 then
+        local itf = s_item[gid]
+        if itf == q then return 1 end
+        if sfind(itf, q, 1, true) == 1 then rq = 2 end
+    end
+    if s_c1[gid] == q1 then
+        local cf = s_cat[gid]
+        if cf == q then return 1 end
+        if rq > 2 and sfind(cf, q, 1, true) == 1 then rq = 2 end
+    end
+    return rq
+end
+
+local function build_title_match_pub(g, online_only, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+    local gents = g.entries
+    local n_ents = #gents
+    if not online_only then
+        local all_match = true
+        local quality = 4
+        local any_matched = false
+        for j = 1, n_ents do
+            local tm = gents[j].title_match
+            if tm < 4 then
+                any_matched = true
+                if tm < quality then quality = tm end
+            else
+                all_match = false
+            end
+        end
+        if not any_matched then return false, nil, 4 end
+        if all_match then
+            return true, resolve_single_pub(g, quality, lazy_crafters, exposed, crafter_override, ui_mode, idx), quality
+        end
+    end
+    local matched_crafters
+    local oc, bs, quality = 0, 0, 4
+    local any_matched = false
+    for j = 1, n_ents do
+        local e = gents[j]
+        if e.title_match < 4 then
+            any_matched = true
+            if not online_only or e.online then
+                if not matched_crafters then
+                    if not lazy_crafters and not g.crafters_sorted then
+                        ensure_group_crafters_sorted(g, exposed, idx)
+                        gents = g.entries
+                        matched_crafters, oc, bs, quality = {}, 0, 0, 4
+                        for k = 1, #gents do
+                            local ek = gents[k]
+                            if ek.title_match < 4 and (not online_only or ek.online) then
+                                matched_crafters[#matched_crafters + 1] = (crafter_override and crafter_override[ek]) or ek.crafter
+                                if ek.skill > bs then bs = ek.skill end
+                                if ek.online then oc = oc + 1 end
+                                if ek.title_match < quality then quality = ek.title_match end
+                            end
+                        end
+                        break
+                    end
+                    matched_crafters = {}
+                end
+                matched_crafters[#matched_crafters + 1] = (crafter_override and crafter_override[e]) or e.crafter
+                if e.skill > bs then bs = e.skill end
+                if e.online then oc = oc + 1 end
+                if e.title_match < quality then quality = e.title_match end
+            end
+        end
+    end
+    if not matched_crafters then return any_matched, nil, 4 end
+    return any_matched, make_pub(g, matched_crafters, oc, bs, quality, g.recipe, g.title), quality
+end
+
+local function eval_multi_group(g, q, q1, qlen, q_has_nul, has_query, cat_filter, online_only, id_type, id, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+    -- g.copies is pre-sorted in exact beats_raw priority order with pre-folded strings.
+    local best_q, best_copy, cat_q, cat_rec = 4, nil, 4, nil
+    local copies = g.copies
+    local n_copies = #copies
+    local matched_count = 0
+    local matched_any = false
+    for j = 1, n_copies do
+        local c = copies[j]
+        local rec, e = c.recipe, c.entry
+        if not cat_filter or c.cat_fold == cat_filter then
+            local quality = 1
+            if has_query then
+                if q_has_nul then
+                    local nf = c.name_fold
+                    if nf == q then
+                        quality = 1
+                    else
+                        local s = sfind(nf, q, 1, true)
+                        quality = s == 1 and 2 or (s and 3 or 4)
+                    end
+                    if quality > 1 then
+                        local itf = c.item_fold
+                        if itf ~= "" then
+                            if itf == q then quality = 1
+                            else
+                                local s = sfind(itf, q, 1, true)
+                                local iq = s == 1 and 2 or (s and 3 or 4)
+                                if iq < quality then quality = iq end
+                            end
+                        end
+                    end
+                    if quality > 1 then
+                        local cf = c.cat_fold
+                        if cf ~= "" then
+                            if cf == q then quality = 1
+                            else
+                                local s = sfind(cf, q, 1, true)
+                                local cq = s == 1 and 2 or (s and 3 or 4)
+                                if cq < quality then quality = cq end
+                            end
+                        end
+                    end
+                else
+                    local pos = sfind(c.hay, q, 1, true)
+                    if not pos then
+                        quality = 4
+                    elseif pos == 1 then
+                        if #c.name_fold == qlen then
+                            quality = 1
+                        elseif (c.i1 == q1 and c.item_fold == q) or (c.c1 == q1 and c.cat_fold == q) then
+                            quality = 1
+                        else
+                            quality = 2
+                        end
+                    else
+                        quality = 3
+                        if c.i1 == q1 then
+                            local itf = c.item_fold
+                            if itf == q then quality = 1
+                            elseif sfind(itf, q, 1, true) == 1 then quality = 2 end
+                        end
+                        if quality > 1 and c.c1 == q1 then
+                            local cf = c.cat_fold
+                            if cf == q then quality = 1
+                            elseif quality > 2 and sfind(cf, q, 1, true) == 1 then quality = 2 end
+                        end
+                    end
+                end
+                if id and ((id_type == "item" and rec.item_id == id) or (id_type == "recipe" and rec.recipe_id == id)) then
+                    quality = 1
+                end
+                if e.title_match < quality then quality = e.title_match end
+            end
+            if quality < 4 then
+                matched_any = true
+                if not online_only or e.online then
+                    matched_count = matched_count + 1
+                    if quality < best_q then
+                        best_q, best_copy = quality, c
+                    end
+                    if rec.category and quality < cat_q then
+                        cat_q, cat_rec = quality, rec
+                    end
+                end
+            end
+        end
+    end
+    if not best_copy then return matched_any, nil, 4, false, nil end
+    local best_rec = best_copy.recipe
+    local final_rec = cat_rec or best_rec
+    local st = best_copy.name_fold
+    local misplaced = st ~= g.sort_title
+    local pub
+    if matched_count == n_copies and not online_only then
+        if not lazy_crafters and not g.crafters_sorted then
+            ensure_group_crafters_sorted(g, exposed, idx)
+        end
+        local crafters, copied = g.crafters, false
+        if crafter_override then
+            crafters, copied = resolve_group_crafters(g, crafter_override)
+        end
+        if not copied and best_rec.recipe_name == g.title and final_rec == g.recipe then
+            pub = ui_mode and get_ui_pub(g, idx) or get_group_pub(g, best_q)
+        elseif not copied and final_rec == best_rec then
+            if ui_mode then
+                local up = best_copy.ui_pub
+                if not up then
+                    up = make_pub(g, g.crafters, g.online_count, g.best_skill, 1, best_rec, best_rec.recipe_name)
+                    best_copy.ui_pub = up
+                end
+                pub = up
+            else
+                pub = get_copy_pub(g, best_copy, best_q, false)
+            end
+        elseif not copied and g.cat_recipe and final_rec == g.cat_recipe then
+            if ui_mode then
+                local up = best_copy.ui_cat_pub
+                if not up then
+                    up = make_pub(g, g.crafters, g.online_count, g.best_skill, 1, g.cat_recipe, best_rec.recipe_name)
+                    best_copy.ui_cat_pub = up
+                end
+                pub = up
+            else
+                pub = get_copy_pub(g, best_copy, best_q, true)
+            end
+        else
+            pub = make_pub(g, crafters, g.online_count, g.best_skill, best_q, final_rec, best_rec.recipe_name)
+        end
+    else
+        local matched_crafters, seen_owner = {}, {}
+        local oc, bs = 0, 0
+        for j = 1, n_copies do
+            local c = copies[j]
+            local rec, e = c.recipe, c.entry
+            if not seen_owner[e.owner] and (not online_only or e.online)
+                and (not cat_filter or c.cat_fold == cat_filter)
+            then
+                local quality = 1
+                if has_query then
+                    quality = match_folded(c.name_fold, q)
+                    if quality > 1 and c.item_fold ~= "" then
+                        local iq = match_folded(c.item_fold, q)
+                        if iq < quality then quality = iq end
+                    end
+                    if quality > 1 and c.cat_fold ~= "" then
+                        local cq = match_folded(c.cat_fold, q)
+                        if cq < quality then quality = cq end
+                    end
+                    if id and ((id_type == "item" and rec.item_id == id) or (id_type == "recipe" and rec.recipe_id == id)) then
+                        quality = 1
+                    end
+                    if e.title_match < quality then quality = e.title_match end
+                end
+                if quality < 4 then
+                    seen_owner[e.owner] = true
+                    matched_crafters[#matched_crafters + 1] = (crafter_override and crafter_override[e]) or e.crafter
+                    if e.skill > bs then bs = e.skill end
+                    if e.online then oc = oc + 1 end
+                end
+            end
+        end
+        if not lazy_crafters and #matched_crafters > 1 then
+            table.sort(matched_crafters, compare_crafter_entries)
+        end
+        pub = make_pub(g, matched_crafters, oc, bs, best_q, final_rec, best_rec.recipe_name)
+    end
+    return matched_any, pub, best_q, misplaced, st
+end
+
+local function merge_one_char_bucket(out, pos, base, pbase1, pbase2, eg, ev, mg, mv, m_list, sort_titles, qv, idx, gen, profession, lazy_crafters, exposed, crafter_override, ui_mode)
+    local groups = idx.groups
+    local g_ui_pub = idx.g_ui_pub
+    local g_prof, g_multi = idx.g_prof, idx.g_multi
+    local g_sort, g_key = idx.g_sort, idx.g_key
+    local tm_gen, tm_val = idx.tm_gen, idx.tm_val
+    local fast_base = ui_mode and not crafter_override and lazy_crafters and not profession
+
+    local m_n = m_list and #m_list or 0
+    if m_n > 1 then
+        table.sort(m_list, function(a, b)
+            local ta, tb = sort_titles[a], sort_titles[b]
+            if ta ~= tb then return ta < tb end
+            return a.key < b.key
+        end)
+    end
+
+    local bn = base and #base or 0
+    local p1n = pbase1 and #pbase1 or 0
+    local p2n = pbase2 and #pbase2 or 0
+    local en = eg and #eg or 0
+    local mn_nm = mg and #mg or 0
+
+    local bi, p1i, p2i, ei, m2i, mi = 1, 1, 1, 1, 1, 1
+    local b_gid, p1_gid, p2_gid
+
+    while bi <= bn do
+        local gid = base[bi]
+        if not (tm_gen[gid] == gen and (tm_val[gid] < qv or g_multi[gid])) and (not profession or g_prof[gid] == profession) then
+            b_gid = gid; break
+        end
+        bi = bi + 1
+    end
+    while p1i <= p1n do
+        local gid = pbase1[p1i]
+        if not g_multi[gid] and tm_gen[gid] == gen and tm_val[gid] == qv and (not profession or g_prof[gid] == profession) then
+            p1_gid = gid; break
+        end
+        p1i = p1i + 1
+    end
+    while p2i <= p2n do
+        local gid = pbase2[p2i]
+        if not g_multi[gid] and tm_gen[gid] == gen and tm_val[gid] == qv and (not profession or g_prof[gid] == profession) then
+            p2_gid = gid; break
+        end
+        p2i = p2i + 1
+    end
+
+    local e_gid = ei <= en and eg[ei] or nil
+    local m2_gid = m2i <= mn_nm and mg[m2i] or nil
+    local m_item = mi <= m_n and m_list[mi] or nil
+    local m_t = m_item and sort_titles[m_item] or nil
+    local m_k = m_item and m_item.key or nil
+
+    -- Tight 2-way merge when only base + misplaced remain (the common q3 hot path).
+    if fast_base and not p1_gid and not p2_gid and not e_gid and not m2_gid then
+        while b_gid and m_item do
+            local gt = g_sort[b_gid]
+            if m_t < gt or (m_t == gt and m_k < g_key[b_gid]) then
+                pos = pos + 1
+                out[pos] = m_item
+                mi = mi + 1
+                if mi <= m_n then
+                    m_item = m_list[mi]
+                    m_t, m_k = sort_titles[m_item], m_item.key
+                else
+                    m_item = nil
+                end
+            else
+                pos = pos + 1
+                out[pos] = g_ui_pub[b_gid] or get_ui_pub(groups[b_gid], idx)
+                bi = bi + 1
+                b_gid = nil
+                while bi <= bn do
+                    local gid = base[bi]
+                    if tm_gen[gid] ~= gen or (tm_val[gid] >= qv and not g_multi[gid]) then b_gid = gid; break end
+                    bi = bi + 1
+                end
+            end
+        end
+        if b_gid then
+            pos = pos + 1
+            out[pos] = g_ui_pub[b_gid] or get_ui_pub(groups[b_gid], idx)
+            for j = bi + 1, bn do
+                local gid = base[j]
+                if tm_gen[gid] ~= gen or (tm_val[gid] >= qv and not g_multi[gid]) then
+                    pos = pos + 1
+                    out[pos] = g_ui_pub[gid] or get_ui_pub(groups[gid], idx)
+                end
+            end
+        end
+        while m_item do
+            pos = pos + 1
+            out[pos] = m_item
+            mi = mi + 1
+            m_item = mi <= m_n and m_list[mi] or nil
+        end
+        return pos
+    end
+
+    while b_gid or p1_gid or p2_gid or e_gid or m2_gid or m_item do
+        -- Fast tight tail loop when only base stream remains.
+        if b_gid and not p1_gid and not p2_gid and not e_gid and not m2_gid and not m_item then
+            if fast_base then
+                pos = pos + 1
+                out[pos] = g_ui_pub[b_gid] or get_ui_pub(groups[b_gid], idx)
+                for j = bi + 1, bn do
+                    local gid = base[j]
+                    if tm_gen[gid] ~= gen or (tm_val[gid] >= qv and not g_multi[gid]) then
+                        pos = pos + 1
+                        out[pos] = g_ui_pub[gid] or get_ui_pub(groups[gid], idx)
+                    end
+                end
+            else
+                pos = pos + 1
+                out[pos] = resolve_single_pub(groups[b_gid], qv, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+                for j = bi + 1, bn do
+                    local gid = base[j]
+                    if (tm_gen[gid] ~= gen or (tm_val[gid] >= qv and not g_multi[gid])) and (not profession or g_prof[gid] == profession) then
+                        pos = pos + 1
+                        out[pos] = resolve_single_pub(groups[gid], qv, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+                    end
+                end
+            end
+            break
+        end
+
+        local pick_gid = b_gid
+        local pick_src = 1
+        if p1_gid and (not pick_gid or p1_gid < pick_gid) then pick_gid, pick_src = p1_gid, 2 end
+        if p2_gid and (not pick_gid or p2_gid < pick_gid) then pick_gid, pick_src = p2_gid, 3 end
+        if e_gid and (not pick_gid or e_gid < pick_gid) then pick_gid, pick_src = e_gid, 4 end
+        if m2_gid and (not pick_gid or m2_gid < pick_gid) then pick_gid, pick_src = m2_gid, 5 end
+
+        if m_item and (not pick_gid or m_t < g_sort[pick_gid] or (m_t == g_sort[pick_gid] and m_k < g_key[pick_gid])) then
+            pos = pos + 1
+            out[pos] = m_item
+            mi = mi + 1
+            if mi <= m_n then
+                m_item = m_list[mi]
+                m_t, m_k = sort_titles[m_item], m_item.key
+            else
+                m_item = nil
+            end
+        elseif pick_src == 1 then
+            pos = pos + 1
+            out[pos] = fast_base and (g_ui_pub[b_gid] or get_ui_pub(groups[b_gid], idx))
+                or resolve_single_pub(groups[b_gid], qv, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+            bi = bi + 1
+            b_gid = nil
+            if fast_base then
+                while bi <= bn do
+                    local gid = base[bi]
+                    if tm_gen[gid] ~= gen or (tm_val[gid] >= qv and not g_multi[gid]) then b_gid = gid; break end
+                    bi = bi + 1
+                end
+            else
+                while bi <= bn do
+                    local gid = base[bi]
+                    if (tm_gen[gid] ~= gen or (tm_val[gid] >= qv and not g_multi[gid])) and (not profession or g_prof[gid] == profession) then
+                        b_gid = gid; break
+                    end
+                    bi = bi + 1
+                end
+            end
+        elseif pick_src == 2 then
+            pos = pos + 1
+            out[pos] = fast_base and (g_ui_pub[p1_gid] or get_ui_pub(groups[p1_gid], idx))
+                or resolve_single_pub(groups[p1_gid], qv, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+            p1i = p1i + 1
+            p1_gid = nil
+            while p1i <= p1n do
+                local gid = pbase1[p1i]
+                if not g_multi[gid] and tm_gen[gid] == gen and tm_val[gid] == qv and (not profession or g_prof[gid] == profession) then
+                    p1_gid = gid; break
+                end
+                p1i = p1i + 1
+            end
+        elseif pick_src == 3 then
+            pos = pos + 1
+            out[pos] = fast_base and (g_ui_pub[p2_gid] or get_ui_pub(groups[p2_gid], idx))
+                or resolve_single_pub(groups[p2_gid], qv, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+            p2i = p2i + 1
+            p2_gid = nil
+            while p2i <= p2n do
+                local gid = pbase2[p2i]
+                if not g_multi[gid] and tm_gen[gid] == gen and tm_val[gid] == qv and (not profession or g_prof[gid] == profession) then
+                    p2_gid = gid; break
+                end
+                p2i = p2i + 1
+            end
+        elseif pick_src == 4 then
+            pos = pos + 1
+            out[pos] = ev[ei]
+            ei = ei + 1
+            e_gid = ei <= en and eg[ei] or nil
+        else
+            pos = pos + 1
+            out[pos] = mv[m2i]
+            m2i = m2i + 1
+            m2_gid = m2i <= mn_nm and mg[m2i] or nil
+        end
+    end
+
+    return pos
+end
+
+local INTO_POOLS = setmetatable({}, {__mode = "k"})
+
+local function finish_into(into, n, known)
+    local pools = INTO_POOLS[into]
+    if not pools then
+        pools = {{}, {}}
+        INTO_POOLS[into] = pools
+    end
+    local pool, rpool = pools[1], pools[2]
+    for i = 1, n do
+        local src = into[i]
+        local sr = src.recipe
+        local dr
+        if sr then
+            dr = rpool[i]
+            if not dr then
+                dr = {
+                    recipe_name = sr.recipe_name,
+                    item_name = sr.item_name,
+                    item_id = sr.item_id,
+                    recipe_id = sr.recipe_id,
+                    category = sr.category,
+                    reagents = sr.reagents,
+                }
+                rpool[i] = dr
+            else
+                dr.recipe_name = sr.recipe_name
+                dr.item_name = sr.item_name
+                dr.item_id = sr.item_id
+                dr.recipe_id = sr.recipe_id
+                dr.category = sr.category
+                dr.reagents = sr.reagents
+            end
+        end
+        local dst = pool[i]
+        if not dst then
+            dst = {
+                kind = src.kind,
+                key = src.key,
+                profession = src.profession,
+                crafters = src.crafters,
+                online_count = src.online_count,
+                best_skill = src.best_skill,
+                quality = src.quality,
+                recipe = dr,
+                title = src.title,
+            }
+            pool[i] = dst
+        else
+            dst.kind = src.kind
+            dst.key = src.key
+            dst.profession = src.profession
+            dst.crafters = src.crafters
+            dst.online_count = src.online_count
+            dst.best_skill = src.best_skill
+            dst.quality = src.quality
+            dst.recipe = dr
+            dst.title = src.title
+        end
+        into[i] = dst
+    end
+    local prev = into._len or #into
+    for i = n + 1, prev do into[i] = nil end
+    into._len = n
+    return {rows = into, n = n}, known
+end
+
+function Crafts.grouped_recipes(session, query, profession, now, display_name, opts)
+    if not session then return {}, false end
+    opts = opts or {}
+    local idx = get_index(session, now)
+    local q = fold(query or "")
+    local has_query = q ~= ""
+    local cat_filter = opts.category and fold(opts.category) or nil
+    if cat_filter == "" then cat_filter = nil end
+    local online_only = opts.online_only == true
+    local lazy_crafters = opts.lazy_crafters == true
+    local sort_mode = opts.sort or "name"
+    local into = opts.into
+    local ui_mode = into ~= nil
+    local id_type, id
+    if has_query then
+        id_type, id = q:match("^(%a+):(%d+)$")
+        id = tonumber(id)
+    end
+
+    local need_resort = sort_mode ~= "name"
+    local qlen = #q
+    local q1 = has_query and sbyte(q, 1) or 0
+    local is_one_char = has_query and qlen == 1 and ((q1 >= 97 and q1 <= 122) or (q1 >= 48 and q1 <= 57))
+    local fast_one_char = is_one_char and not online_only and not need_resort and not cat_filter
+    local one_all_covered = fast_one_char
+        and (idx.one_single_n[q1] or 0) == idx.n_single
+        and (idx.one_multi_n[q1] or 0) == idx.n_multi
+
+    local tm_gen, tm_val = idx.tm_gen, idx.tm_val
+    local gen = idx.tm_seq + 1
+    idx.tm_seq = gen
+    local tm_touched, tm_multi_gids
+    local tm_n, tm_multi_n = 0, 0
+    local min_tm = 4
+    local g_multi = idx.g_multi
+
+    -- Score the ~120 unique (owner, profession) entries once without mutating cached crafter tables.
+    local mains = {}
+    local crafter_override = nil
+    local text_scores = {}
+    local function score_text(text)
+        if not text or text == "" then return 4 end
+        local s = text_scores[text]
+        if s == nil then
+            s = match_folded(text, q)
+            text_scores[text] = s
+        end
+        return s
+    end
+    local exposed = idx.crafters_exposed == true
+    local any_title_match = false
+    local ents = idx.entries
+    for i = 1, #ents do
+        local e = ents[i]
+        if not profession or e.profession == profession then
+            local name = e.character
+            local main = mains[name]
+            if main == nil then
+                main = display_name and display_name(name) or false
+                mains[name] = main
+            end
+            main = main or nil
+            if e.crafter and e.crafter.main ~= main then
+                if not exposed then
+                    e.crafter.main = main
+                else
+                    local ec = e.crafter
+                    crafter_override = crafter_override or {}
+                    crafter_override[e] = {
+                        owner = ec.owner, character = ec.character, main = main,
+                        profession = ec.profession, rank = ec.rank, book = ec.book,
+                        observed = ec.observed, online = ec.online, skill = ec.skill,
+                    }
+                end
+            end
+            if has_query then
+                local tm = score_text(e.profession)
+                if tm > 1 then
+                    local lm = score_text(e.label_fold)
+                    if lm < tm then tm = lm end
+                end
+                if tm > 1 then
+                    local cm = score_text(e.char_fold)
+                    if cm < tm then tm = cm end
+                end
+                if tm > 1 and main then
+                    local mm = match_folded(fold(main), q)
+                    if mm < tm then tm = mm end
+                end
+                e.title_match = tm
+                if tm < 4 then
+                    any_title_match = true
+                    if tm < min_tm then min_tm = tm end
+                    -- When every single and multi group already matches 1-char q1, tm == 3 cannot promote or add any group.
+                    if not (one_all_covered and tm == 3) then
+                        local egids = e.gids
+                        local egn = #egids
+                        if egn > 0 then
+                            if one_all_covered then
+                                for j = 1, egn do
+                                    local gid = egids[j]
+                                    if tm_gen[gid] ~= gen then
+                                        tm_gen[gid] = gen
+                                        tm_val[gid] = tm
+                                        if g_multi[gid] then
+                                            tm_multi_gids = tm_multi_gids or {}
+                                            tm_multi_n = tm_multi_n + 1
+                                            tm_multi_gids[tm_multi_n] = gid
+                                        end
+                                    elseif tm < tm_val[gid] then
+                                        tm_val[gid] = tm
+                                    end
                                 end
+                            else
+                                tm_touched = tm_touched or {}
+                                for j = 1, egn do
+                                    local gid = egids[j]
+                                    if tm_gen[gid] ~= gen then
+                                        tm_gen[gid] = gen
+                                        tm_val[gid] = tm
+                                        tm_n = tm_n + 1
+                                        tm_touched[tm_n] = gid
+                                    elseif tm < tm_val[gid] then
+                                        tm_val[gid] = tm
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            else
+                e.title_match = 1
+            end
+        end
+    end
+
+    idx.crafters_exposed = true
+    local groups_all = idx.groups
+    local g_prof = idx.g_prof
+    local s_name, s_item, s_cat, s_hay = idx.s_name, idx.s_item, idx.s_cat, idx.s_hay
+    local s_i1, s_c1 = idx.s_i1, idx.s_c1
+
+    -- Empty-query browse fast path (all recipes or single profession, default sort, no category/online filter).
+    if not has_query and not cat_filter and not online_only and not need_resort then
+        local source = profession and (idx.groups_by_prof[profession] or EMPTY_LIST) or groups_all
+        local sn = #source
+        if sn > 0 then
+            local out = ui_mode and into or {}
+            if ui_mode and not crafter_override and lazy_crafters then
+                local g_ui_pub = idx.g_ui_pub
+                for i = 1, sn do
+                    local g = source[i]
+                    out[i] = g_ui_pub[g.gid] or get_ui_pub(g, idx)
+                end
+            else
+                for i = 1, sn do
+                    out[i] = resolve_single_pub(source[i], 1, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+                end
+            end
+            if ui_mode then return finish_into(into, sn, idx.known) end
+            return out, idx.known
+        end
+    end
+
+    local q_has_nul = has_query and sfind(q, "\0", 1, true) ~= nil
+    local sort_titles = nil
+
+    -- 1-char ASCII pre-bucket fast path (writes directly into out without intermediate bucket copies).
+    if fast_one_char then
+        local eg1, ev1, eg2, ev2, eg3, ev3
+        local mg1, mv1, mg2, mv2, mg3, mv3
+        local m1, m2, m3
+        local any_recipe_matched = false
+
+        if one_all_covered then
+            if tm_multi_n > 1 then table.sort(tm_multi_gids) end
+        else
+            if tm_n > 1 then table.sort(tm_touched) end
+            -- Only rq == 4 single groups need extra slots; promotions stream directly from one_q2/one_q3.
+            for i = 1, tm_n do
+                local gid = tm_touched[i]
+                if not profession or g_prof[gid] == profession then
+                    if g_multi[gid] then
+                        tm_multi_gids = tm_multi_gids or {}
+                        tm_multi_n = tm_multi_n + 1
+                        tm_multi_gids[tm_multi_n] = gid
+                    else
+                        local rq = score_single_rq(s_name, s_item, s_cat, s_hay, s_i1, s_c1, gid, q, q1, 1, false)
+                        if rq == 4 then
+                            local any_m, pub, mq = build_title_match_pub(groups_all[gid], false, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+                            if any_m then any_recipe_matched = true end
+                            if pub then
+                                if mq == 1 then eg1 = eg1 or {}; ev1 = ev1 or {}; eg1[#eg1 + 1] = gid; ev1[#ev1 + 1] = pub
+                                elseif mq == 2 then eg2 = eg2 or {}; ev2 = ev2 or {}; eg2[#eg2 + 1] = gid; ev2[#ev2 + 1] = pub
+                                else eg3 = eg3 or {}; ev3 = ev3 or {}; eg3[#eg3 + 1] = gid; ev3[#ev3 + 1] = pub end
                             end
                         end
                     end
                 end
             end
         end
-        each_owner(session, add_rows)
-    end
-    local total_crafters, total_online, active_profs = 0, 0, 0
-    for _ in pairs(seen_crafters) do total_crafters = total_crafters + 1 end
-    for _ in pairs(online_crafters) do total_online = total_online + 1 end
-    for _, code in ipairs(Crafts.codes) do
-        if counts[code].crafters > 0 then active_profs = active_profs + 1 end
-    end
-    return {
-        counts = counts,
-        total_recipes = total_recipes,
-        total_crafters = total_crafters,
-        online_crafters = total_online,
-        active_professions = active_profs,
-    }
-end
 
-local function compare_crafter_entries(a, b)
-    if a.online ~= b.online then return a.online end
-    if a.skill ~= b.skill then return a.skill > b.skill end
-    if a.observed.scanned_at ~= b.observed.scanned_at then return a.observed.scanned_at > b.observed.scanned_at end
-    return fold(a.character) < fold(b.character)
-end
-
--- search_less for rows of one group, which share a profession.
-local function beats(row, quality, observed, owner, recipe)
-    if row.quality ~= quality then return row.quality < quality end
-    local scanned_at = row.observed.scanned_at
-    if scanned_at ~= observed.scanned_at then return scanned_at > observed.scanned_at end
-    if row.owner ~= owner then return bytes_less(row.owner, owner) end
-    return recipe_before(row.recipe, recipe)
-end
-
-function Crafts.grouped_recipes(session, query, profession, now, display_name, opts)
-    opts = opts or {}
-    local has_query = fold(query or "") ~= ""
-    local by_key, groups, crafters = {}, {}, {}
-    local last_owner, last_online
-    -- A group keeps the fields of its best row (quality, recipe, observed, owner) and of its best row
-    -- with a category (cat_*). No row is kept, so search_rows reuses one row for every result.
-    local function add(row)
-        local owner = row.owner
-        if owner ~= last_owner then last_owner, last_online = owner, Crafts.is_online(session, owner) end
-        local online = last_online
-        if opts.online_only and not online then return end
-        local recipe = row.recipe
-        local key, kind
-        if recipe then
-            key = recipe_group_key(row.profession, recipe)
-            kind = "recipe"
-        else
-            key = "profession:" .. row.profession
-            kind = "profession"
-        end
-        local group = by_key[key]
-        if not group then
-            group = {
-                kind = kind,
-                key = key,
-                profession = row.profession,
-                crafters = {},
-                online_count = 0,
-                best_skill = 0,
-                quality = row.quality,
-                recipe = recipe,
-                observed = row.observed,
-                owner = owner,
-            }
-            by_key[key] = group
-            groups[#groups + 1] = group
-        elseif beats(row, group.quality, group.observed, group.owner, group.recipe) then
-            group.quality, group.recipe, group.observed, group.owner = row.quality, recipe, row.observed, owner
-        end
-        if recipe and recipe.category and (not group.cat_owner
-            or beats(row, group.cat_quality, group.cat_observed, group.cat_owner, group.cat_recipe))
-        then
-            group.cat_quality, group.cat_recipe, group.cat_observed, group.cat_owner =
-                row.quality, recipe, row.observed, owner
-        end
-        -- search_rows visits each owner once, with all of that owner's recipes together.
-        if group.last_owner ~= owner then
-            group.last_owner = owner
-            local skill = row.rank and row.rank.skill or 0
-            if skill > group.best_skill then group.best_skill = skill end
-            if online then group.online_count = group.online_count + 1 end
-            -- All recipes in a book have the same crafter for this search.
-            local crafter = crafters[row.observed]
-            if not crafter then
-                crafter = {
-                    owner = owner, character = row.character, main = row.main,
-                    profession = row.profession, rank = row.rank, book = row.book,
-                    observed = row.observed, online = online, skill = skill,
-                }
-                crafters[row.observed] = crafter
+        -- Evaluate ONLY dynamic multi-recipe groups (misplaced/partial or touched by title_match).
+        local om = idx.one_m_dyn[q1]
+        local omn = om and #om or 0
+        local oi, ti = 1, 1
+        while oi <= omn or ti <= tm_multi_n do
+            local gid
+            if oi <= omn and ti <= tm_multi_n then
+                local a, b = om[oi], tm_multi_gids[ti]
+                if a < b then gid = a; oi = oi + 1
+                elseif b < a then gid = b; ti = ti + 1
+                else gid = a; oi = oi + 1; ti = ti + 1 end
+            elseif oi <= omn then
+                gid = om[oi]; oi = oi + 1
+            else
+                gid = tm_multi_gids[ti]; ti = ti + 1
             end
-            group.crafters[#group.crafters + 1] = crafter
+            if not profession or g_prof[gid] == profession then
+                local m_any, pub, best_q, misplaced, st = eval_multi_group(
+                    groups_all[gid], q, q1, 1, false, true, nil, false, nil, nil, lazy_crafters, exposed, crafter_override, ui_mode, idx
+                )
+                if m_any then any_recipe_matched = true end
+                if pub then
+                    if misplaced then
+                        sort_titles = sort_titles or {}
+                        sort_titles[pub] = st
+                        if best_q == 1 then m1 = m1 or {}; m1[#m1 + 1] = pub
+                        elseif best_q == 2 then m2 = m2 or {}; m2[#m2 + 1] = pub
+                        else m3 = m3 or {}; m3[#m3 + 1] = pub end
+                    elseif best_q == 1 then mg1 = mg1 or {}; mv1 = mv1 or {}; mg1[#mg1 + 1] = gid; mv1[#mv1 + 1] = pub
+                    elseif best_q == 2 then mg2 = mg2 or {}; mv2 = mv2 or {}; mg2[#mg2 + 1] = gid; mv2[#mv2 + 1] = pub
+                    else mg3 = mg3 or {}; mv3 = mv3 or {}; mg3[#mg3 + 1] = gid; mv3[#mv3 + 1] = pub end
+                end
+            end
+        end
+
+        -- Merge buckets 1, 2, 3 directly into out; single promotions stream zero-alloc from one_all_q2/one_all_q3.
+        local oq2, oq3 = idx.one_all_q2[q1], idx.one_all_q3[q1]
+        local out = ui_mode and into or {}
+        local pos = 0
+        pos = merge_one_char_bucket(out, pos, idx.one_all_q1[q1], min_tm == 1 and oq2 or nil, min_tm == 1 and oq3 or nil, eg1, ev1, mg1, mv1, m1, sort_titles, 1, idx, gen, profession, lazy_crafters, exposed, crafter_override, ui_mode)
+        pos = merge_one_char_bucket(out, pos, oq2, min_tm <= 2 and oq3 or nil, nil, eg2, ev2, mg2, mv2, m2, sort_titles, 2, idx, gen, profession, lazy_crafters, exposed, crafter_override, ui_mode)
+        pos = merge_one_char_bucket(out, pos, oq3, nil, nil, eg3, ev3, mg3, mv3, m3, sort_titles, 3, idx, gen, profession, lazy_crafters, exposed, crafter_override, ui_mode)
+        if pos > 0 or any_recipe_matched then
+            if ui_mode then return finish_into(into, pos, idx.known) end
+            return out, idx.known
+        end
+        -- Fall through to fallback profession rows below when nothing matched.
+    end
+
+    local b1, b2, b3 = {}, {}, {}
+    local n1, n2, n3 = 0, 0, 0
+    local m1, m2, m3
+    local any_recipe_matched = false
+
+    local function visit_group(gid)
+        if profession and g_prof[gid] ~= profession then return end
+        local g = groups_all[gid]
+        if g_multi[gid] then
+            local m_any, pub, best_q, misplaced, st = eval_multi_group(
+                g, q, q1, qlen, q_has_nul, has_query, cat_filter, online_only, id_type, id, lazy_crafters, exposed, crafter_override, ui_mode, idx
+            )
+            if m_any then any_recipe_matched = true end
+            if pub then
+                if misplaced then
+                    sort_titles = sort_titles or {}
+                    sort_titles[pub] = st
+                end
+                if misplaced and sort_mode == "name" then
+                    if best_q == 1 then m1 = m1 or {}; m1[#m1 + 1] = pub
+                    elseif best_q == 2 then m2 = m2 or {}; m2[#m2 + 1] = pub
+                    else m3 = m3 or {}; m3[#m3 + 1] = pub end
+                elseif best_q == 1 then n1 = n1 + 1; b1[n1] = pub
+                elseif best_q == 2 then n2 = n2 + 1; b2[n2] = pub
+                else n3 = n3 + 1; b3[n3] = pub end
+            end
+        elseif not cat_filter or s_cat[gid] == cat_filter then
+            local rq = 1
+            if has_query then
+                rq = score_single_rq(s_name, s_item, s_cat, s_hay, s_i1, s_c1, gid, q, q1, qlen, q_has_nul)
+                if id and ((id_type == "item" and g.r_item_id == id) or (id_type == "recipe" and g.r_recipe_id == id)) then
+                    rq = 1
+                end
+            end
+            if rq < 4 then
+                any_recipe_matched = true
+                if not online_only then
+                    local quality = rq
+                    if has_query and tm_gen[gid] == gen and tm_val[gid] < quality then
+                        quality = tm_val[gid]
+                    end
+                    local pub = resolve_single_pub(g, quality, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+                    if quality == 1 then n1 = n1 + 1; b1[n1] = pub
+                    elseif quality == 2 then n2 = n2 + 1; b2[n2] = pub
+                    else n3 = n3 + 1; b3[n3] = pub end
+                elseif g.online_count > 0 then
+                    if not lazy_crafters and not g.crafters_sorted then
+                        ensure_group_crafters_sorted(g, exposed, idx)
+                    end
+                    local gents = g.entries
+                    local oc = g.online_count
+                    local pub, quality
+                    if oc == #gents then
+                        quality = rq
+                        if has_query and tm_gen[gid] == gen and tm_val[gid] < quality then
+                            quality = tm_val[gid]
+                        end
+                        pub = resolve_single_pub(g, quality, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+                    else
+                        local matched_crafters = {}
+                        local bs = 0
+                        quality = rq
+                        for j = 1, #gents do
+                            local e = gents[j]
+                            if e.online then
+                                matched_crafters[#matched_crafters + 1] = (crafter_override and crafter_override[e]) or e.crafter
+                                if e.skill > bs then bs = e.skill end
+                                if has_query and e.title_match < quality then quality = e.title_match end
+                            end
+                        end
+                        pub = make_pub(g, matched_crafters, oc, bs, quality, g.recipe, g.title)
+                    end
+                    if quality == 1 then n1 = n1 + 1; b1[n1] = pub
+                    elseif quality == 2 then n2 = n2 + 1; b2[n2] = pub
+                    else n3 = n3 + 1; b3[n3] = pub end
+                end
+            elseif any_title_match and tm_gen[gid] == gen then
+                local any_m, pub, quality = build_title_match_pub(g, online_only, lazy_crafters, exposed, crafter_override, ui_mode, idx)
+                if any_m then any_recipe_matched = true end
+                if pub then
+                    if quality == 1 then n1 = n1 + 1; b1[n1] = pub
+                    elseif quality == 2 then n2 = n2 + 1; b2[n2] = pub
+                    else n3 = n3 + 1; b3[n3] = pub end
+                end
+            end
         end
     end
-    local _, known = search_rows(session, query, profession, now, display_name, "recipes", opts.category, add)
-    for _, group in ipairs(groups) do
-        -- The best copy supplies the title. Prefer the best copy with a category for details.
-        local recipe = group.recipe
-        group.title = recipe and recipe.recipe_name or Crafts.labels[group.profession]
-        if group.cat_owner then group.recipe = group.cat_recipe end
-        group.observed, group.owner, group.last_owner = nil, nil, nil
-        group.cat_quality, group.cat_recipe, group.cat_observed, group.cat_owner = nil, nil, nil, nil
-        group.sort_title = fold(group.title)
-        if #group.crafters > 1 then table.sort(group.crafters, compare_crafter_entries) end
-    end
-    local sort_mode = opts.sort or "name"
-    table.sort(groups, function(a, b)
-        if has_query and a.quality ~= b.quality then return a.quality < b.quality end
-        if sort_mode == "crafters" then
-            if a.online_count ~= b.online_count then return a.online_count > b.online_count end
-            if #a.crafters ~= #b.crafters then return #a.crafters > #b.crafters end
-        elseif sort_mode == "skill" then
-            if a.best_skill ~= b.best_skill then return a.best_skill > b.best_skill end
-            if a.online_count ~= b.online_count then return a.online_count > b.online_count end
+
+    -- Skip scan if the 1-char fast path already proved zero recipe matches.
+    if not fast_one_char then
+        local use_post = nil
+        local zero_recipe_text = false
+        if has_query and qlen >= 2 and not id then
+            local bigram_post = idx.bigram_post
+            local best_len = 513
+            local prev = q1
+            for p = 2, qlen do
+                local cur = sbyte(q, p)
+                local post = bigram_post[prev * 256 + cur]
+                prev = cur
+                if post == nil then
+                    zero_recipe_text = true
+                    use_post = nil
+                    break
+                elseif post ~= false then
+                    local pn = #post
+                    if pn < best_len then
+                        best_len = pn
+                        use_post = post
+                    end
+                end
+            end
         end
-        local ta, tb = a.sort_title, b.sort_title
+
+        if zero_recipe_text then
+            if tm_n > 1 then table.sort(tm_touched) end
+            for i = 1, tm_n do visit_group(tm_touched[i]) end
+        elseif use_post then
+            if tm_n == 0 then
+                for i = 1, #use_post do visit_group(use_post[i]) end
+            else
+                if tm_n > 1 then table.sort(tm_touched) end
+                local pi, pn, ti = 1, #use_post, 1
+                while pi <= pn or ti <= tm_n do
+                    local gid
+                    if pi <= pn and ti <= tm_n then
+                        local a, b = use_post[pi], tm_touched[ti]
+                        if a < b then gid = a; pi = pi + 1
+                        elseif b < a then gid = b; ti = ti + 1
+                        else gid = a; pi = pi + 1; ti = ti + 1 end
+                    elseif pi <= pn then
+                        gid = use_post[pi]; pi = pi + 1
+                    else
+                        gid = tm_touched[ti]; ti = ti + 1
+                    end
+                    visit_group(gid)
+                end
+            end
+        else
+            local source = profession and (idx.groups_by_prof[profession] or EMPTY_LIST) or groups_all
+            for i = 1, #source do visit_group(source[i].gid) end
+        end
+    end
+
+    -- Fallback profession rows appear only when no recipe matched at all and no category filter is set.
+    if not any_recipe_matched and not cat_filter then
+        local fb_by_key = {}
+        local fbs = idx.fallback_entries
+        for i = 1, #fbs do
+            local e = fbs[i]
+            if (not profession or e.profession == profession) and (not has_query or e.title_match < 4) then
+                if not online_only or e.online then
+                    local quality = has_query and e.title_match or 1
+                    local key = "profession:" .. e.profession
+                    local fg = fb_by_key[key]
+                    local main = mains[e.character] or nil
+                    local crafter = {
+                        owner = e.owner, character = e.character, main = main,
+                        profession = e.profession, rank = e.rank, book = e.book,
+                        observed = e.newest, online = e.online, skill = e.skill,
+                    }
+                    if not fg then
+                        fg = {
+                            kind = "profession",
+                            key = key,
+                            profession = e.profession,
+                            crafters = {crafter},
+                            online_count = e.online and 1 or 0,
+                            best_skill = e.skill,
+                            quality = quality,
+                            recipe = nil,
+                            title = Crafts.labels[e.profession],
+                            _seen = {[e.owner] = true},
+                        }
+                        fb_by_key[key] = fg
+                    else
+                        if quality < fg.quality then fg.quality = quality end
+                        if not fg._seen[e.owner] then
+                            fg._seen[e.owner] = true
+                            if e.skill > fg.best_skill then fg.best_skill = e.skill end
+                            if e.online then fg.online_count = fg.online_count + 1 end
+                            fg.crafters[#fg.crafters + 1] = crafter
+                        end
+                    end
+                end
+            end
+        end
+        for _, fg in pairs(fb_by_key) do
+            fg._seen = nil
+            if #fg.crafters > 1 then table.sort(fg.crafters, compare_crafter_entries) end
+            sort_titles = sort_titles or {}
+            sort_titles[fg] = fold(fg.title)
+            if fg.quality == 1 then n1 = n1 + 1; b1[n1] = fg
+            elseif fg.quality == 2 then n2 = n2 + 1; b2[n2] = fg
+            else n3 = n3 + 1; b3[n3] = fg end
+            need_resort = true
+        end
+    end
+
+    local by_key = idx.by_key
+    local function title_of(item)
+        if sort_titles and sort_titles[item] then return sort_titles[item] end
+        local g = by_key[item.key]
+        return g and g.sort_title or fold(item.title)
+    end
+    local function cmp_name(a, b)
+        local ta, tb = title_of(a), title_of(b)
         if ta ~= tb then return ta < tb end
         return a.key < b.key
-    end)
-    for _, group in ipairs(groups) do group.sort_title = nil end
-    return groups, known
+    end
+    local function merge_bucket(sorted, extra, n_sorted)
+        if not extra or #extra == 0 then return sorted, n_sorted end
+        if #extra > 1 then table.sort(extra, cmp_name) end
+        if n_sorted == 0 then return extra, #extra end
+        local out, i, j, k = {}, 1, 1, 0
+        local m = #extra
+        while i <= n_sorted and j <= m do
+            k = k + 1
+            if cmp_name(extra[j], sorted[i]) then
+                out[k] = extra[j]; j = j + 1
+            else
+                out[k] = sorted[i]; i = i + 1
+            end
+        end
+        while i <= n_sorted do k = k + 1; out[k] = sorted[i]; i = i + 1 end
+        while j <= m do k = k + 1; out[k] = extra[j]; j = j + 1 end
+        return out, k
+    end
+
+    if not need_resort then
+        b1, n1 = merge_bucket(b1, m1, n1)
+        b2, n2 = merge_bucket(b2, m2, n2)
+        b3, n3 = merge_bucket(b3, m3, n3)
+    else
+        local function cmp_sort(a, b)
+            if sort_mode == "crafters" then
+                if a.online_count ~= b.online_count then return a.online_count > b.online_count end
+                if #a.crafters ~= #b.crafters then return #a.crafters > #b.crafters end
+            elseif sort_mode == "skill" then
+                if a.best_skill ~= b.best_skill then return a.best_skill > b.best_skill end
+                if a.online_count ~= b.online_count then return a.online_count > b.online_count end
+            end
+            return cmp_name(a, b)
+        end
+        if n1 > 1 then table.sort(b1, cmp_sort) end
+        if n2 > 1 then table.sort(b2, cmp_sort) end
+        if n3 > 1 then table.sort(b3, cmp_sort) end
+    end
+
+    if ui_mode then
+        local pos = 0
+        for i = 1, n1 do pos = pos + 1; into[pos] = b1[i] end
+        for i = 1, n2 do pos = pos + 1; into[pos] = b2[i] end
+        for i = 1, n3 do pos = pos + 1; into[pos] = b3[i] end
+        return finish_into(into, pos, idx.known)
+    end
+
+    local groups
+    if n2 == 0 and n3 == 0 then
+        groups = b1
+    elseif n1 == 0 and n3 == 0 then
+        groups = b2
+    elseif n1 == 0 and n2 == 0 then
+        groups = b3
+    else
+        groups = b1
+        local pos = n1
+        for i = 1, n2 do pos = pos + 1; groups[pos] = b2[i] end
+        for i = 1, n3 do pos = pos + 1; groups[pos] = b3[i] end
+    end
+
+    return groups, idx.known
 end
 
 function Crafts.crafter_list(session, query, profession, now, display_name, opts)

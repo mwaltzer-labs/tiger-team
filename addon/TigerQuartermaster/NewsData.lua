@@ -1,0 +1,1 @@
+-- The companion replaces this file when it receives a snapshot.

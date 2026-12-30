@@ -163,6 +163,8 @@ if [ -f .luacheckrc ] && luacheck_bin=$(command -v luacheck 2>/dev/null); then
 fi
 run lua addon/test/manifest.test.lua addon/TigerQuartermaster
 run lua addon/test/restricted-values.test.lua addon/TigerQuartermaster
+run lua addon/test/companion.test.lua
+run lua addon/test/highlight.test.lua
 run lua addon/test/qa-live.test.lua
 run lua addon/test/qa-pending-delivery.test.lua
 run sh addon/test/qa-mutations.sh

@@ -640,7 +640,7 @@ function Calendar.can_check(poll, pending) return poll ~= nil and poll.kind == "
 
 -- ----- The reload that shows the result again
 --
--- The action that queued a command reloads the game. The page and the event come back after the reload, for a short time only.
+-- Restore the last selected page and event for a short time after the player reloads.
 Calendar.RESUME_TTL = 60
 
 function Calendar.set_resume(db, id, now)
@@ -686,14 +686,14 @@ local REFUSALS = {
     command_changed = "The command changed after it was queued. Nothing was sent.",
     not_queued = "This request left the queue before the reply arrived.",
     retry_expired = "The command could not be sent for a week. Try again.",
-    bad_request = "The server rejected this request.",
+    bad_request = "The guild calendar rejected this request.",
 }
 
 function Calendar.result_text(result)
     if type(result) ~= "table" then return "" end
     if result.outcome == "applied" then return result.message ~= "" and result.message or "Done." end
     if result.outcome == "refused" then
-        local why = result.message ~= "" and result.message or REFUSALS[result.reason] or "The server refused the change."
+        local why = result.message ~= "" and result.message or REFUSALS[result.reason] or "The guild calendar refused the change."
         return "Not done. " .. why
     end
     return REFUSALS[result.reason] or "The result is not known. Check the calendar after the next reload."
@@ -701,8 +701,7 @@ end
 
 -- ----- The reload that sends the queue
 --
--- The saved file reaches the installer only when the game writes it, and the game writes it on a reload. This asks
--- for the reload through the client adapter. It waits until combat ends and the player leaves the raid or instance.
+-- The player can send both queues with one reload. Recheck the client state on each click.
 
 function Calendar.request_reload(state, Client, api, resume)
     if Client.orders_reload_reason(api) then
@@ -721,8 +720,7 @@ function Calendar.combat_ended(state, db, Client, api)
         state.calendar_reload_pending = false
         return nil
     end
-    local resume = type(db) == "table" and type(db.calendar) == "table" and db.calendar.resume
-    return Calendar.request_reload(state, Client, api, resume)
+    return Client.orders_reload_reason(api) and "waiting" or "ready"
 end
 
 if type(ns) == "table" then ns.Calendar = Calendar end
