@@ -49,6 +49,8 @@ const policy = splitPolicy(await compiledContent(), policyNotes);
   .qm-policy-section:target > summary h2 { color: var(--accent); }
 
   @media (max-width: 860px) {
+    .qm-policy-tools { align-items: center; }
+    .qm-policy-tools button { display: inline-flex; align-items: center; min-height: 44px; }
     .qm-policy-section > summary { grid-template-columns: 1fr; gap: var(--space-1); min-height: 48px; }
     .qm-policy-section > :not(summary) { margin-inline: 0; }
     .qm-policy-copy { overflow-wrap: anywhere; }

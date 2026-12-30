@@ -52,6 +52,12 @@ export interface EventLazyViews {
 
 type Area = NonNullable<Model["opener"]>;
 
+const PRIMARY_BTN = "events-primary";
+
+const SECONDARY_BTN = "events-secondary";
+
+const QUIET_BTN = "events-quiet";
+
 const localTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
 const shortDay = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
@@ -347,7 +353,7 @@ function emptyCard(h: Tags, data: Extract<Schedule, { view: "list" }>, working: 
   }
 
   const btn = (onPress: EventAction, label: string, primary = false) =>
-    press(h, working, onPress).class(primary ? "events-primary" : "events-secondary").children(label);
+    press(h, working, onPress).class(primary ? PRIMARY_BTN : SECONDARY_BTN).children(label);
 
   if (data.more) {
     return stateCard(h, "No matches loaded yet", "Load older entries to keep looking.", [btn(click("load-more"), "Load more runs", true)], "events-empty");
@@ -602,11 +608,11 @@ function roleActionInfo(role: ReturnType<typeof eventRoster>[number], own: Atten
     return { text, ariaLabel: `${text} as ${role.label}`, cls: "events-role-current" };
   }
 
-  if (role.open === 0) return { text: "Waitlist", ariaLabel: `Join waiting list as ${role.label}`, cls: "events-secondary" };
+  if (role.open === 0) return { text: "Waitlist", ariaLabel: `Join waiting list as ${role.label}`, cls: SECONDARY_BTN };
 
-  if (own) return { text: `Switch to ${role.label}`, ariaLabel: `Switch to ${role.label}`, cls: "events-secondary" };
+  if (own) return { text: `Switch to ${role.label}`, ariaLabel: `Switch to ${role.label}`, cls: SECONDARY_BTN };
 
-  return { text: "Join", ariaLabel: `Join as ${role.label}`, cls: "events-primary" };
+  return { text: "Join", ariaLabel: `Join as ${role.label}`, cls: PRIMARY_BTN };
 }
 
 function attendeeLi(
@@ -733,7 +739,7 @@ function detailView(h: Tags, { event, state, closed, memberId, withdrawn, now }:
               own !== undefined &&
                 !closed &&
                 press(h, working, eventAction.Signup({ optionId: null }))
-                  .class("events-quiet")
+                  .class(QUIET_BTN)
                   .attr("data-withdraw", "")
                   .children("Leave"),
               battleground &&
@@ -744,7 +750,7 @@ function detailView(h: Tags, { event, state, closed, memberId, withdrawn, now }:
                   .class("events-actions")
                   .attr("data-signup-options", "")
                   .children(
-                    optionBtn(h, working, bgOption.id, full ? "events-secondary" : "events-primary", false, full ? "Join waiting list" : "Join group"),
+                    optionBtn(h, working, bgOption.id, full ? SECONDARY_BTN : PRIMARY_BTN, false, full ? "Join waiting list" : "Join group"),
                   ),
             ),
           hasRoles
@@ -767,7 +773,7 @@ function detailView(h: Tags, { event, state, closed, memberId, withdrawn, now }:
                         h,
                         working || closed,
                         option.id,
-                        own === undefined && bucket?.open !== 0 ? "events-primary" : "events-secondary",
+                        own === undefined && bucket?.open !== 0 ? PRIMARY_BTN : SECONDARY_BTN,
                         own?.optionId === option.id,
                         label,
                       );
@@ -853,14 +859,14 @@ function googleSettings(h: Tags, m: Model) {
       h.p.class("events-help").attr("data-google-status", "").children(summary),
       h.div.class("events-actions").children(
         control(h, "google-connect", working)
-          .class("events-primary")
+          .class(PRIMARY_BTN)
           .attr("hidden", hidden(!google?.configured || google.connected || google.disconnectPending))
           .children("Connect Google Calendar"),
         control(h, "google-disconnect", working)
-          .class("events-quiet")
+          .class(QUIET_BTN)
           .attr("hidden", hidden(!google?.connected && !google?.disconnectPending))
           .children(google?.disconnectPending ? "Retry disconnect" : "Disconnect"),
-        control(h, "google-refresh", working).class("events-quiet").children("Refresh connection"),
+        control(h, "google-refresh", working).class(QUIET_BTN).children("Refresh connection"),
       ),
       h.div.attrs({ "data-google-connected": "", hidden: hidden(!google?.connected) }).children(
         h.label.attr("data-calendar-setting", "").children("Calendar", calendarSelect(h, m, false)),
@@ -870,8 +876,8 @@ function googleSettings(h: Tags, m: Model) {
           h.div
             .class("events-actions")
             .children(
-              control(h, "google-auto-save", working).children("Enable automatic sync"),
-              control(h, "google-auto-disable", working).class("events-quiet").children("Disable automatic sync"),
+              control(h, "google-auto-save", working).class(SECONDARY_BTN).children("Enable automatic sync"),
+              control(h, "google-auto-disable", working).class(QUIET_BTN).children("Disable automatic sync"),
             ),
           help(
             h,
@@ -1001,7 +1007,7 @@ function accessStateCard(h: Tags, m: Model) {
 
   const retryBtn = (primary: boolean) =>
     control(h, "retry-access", working)
-      .class(primary ? "events-primary" : "events-secondary")
+      .class(primary ? PRIMARY_BTN : SECONDARY_BTN)
       .children(activity ? "Connect with Discord" : "Try again");
 
   if (access === "expired") {
@@ -1058,10 +1064,10 @@ function content(h: Tags, m: Model, runs: Memberships) {
         h.h1("Guild events"),
         h.div.class("run-actions").children(
           control(h, "rosters-open", working)
-            .class("events-secondary")
+            .class(SECONDARY_BTN)
             .attr("hidden", hidden(!session?.canManageRosters || m.board.open))
             .children("Raid rosters"),
-          control(h, "create", working).class("events-primary").attr("hidden", hidden(!session)).children("Organize a run"),
+          control(h, "create", working).class(PRIMARY_BTN).attr("hidden", hidden(!session)).children("Organize a run"),
         ),
       ),
       session ? status(h, m, "notice") : accessStateCard(h, m),
@@ -1115,6 +1121,7 @@ function management(h: Tags, m: Model, event: GuildEvent) {
         .children(event.creatorId === session?.memberId ? `You organize this ${subject}.` : "Officer controls"),
       h.div.class("events-actions").children(
         control(h, "plan-raid", working)
+          .class(SECONDARY_BTN)
           .attr(
             "hidden",
             hidden(
@@ -1123,17 +1130,18 @@ function management(h: Tags, m: Model, event: GuildEvent) {
           )
           .children("Open roster"),
         control(h, "edit", working)
+          .class(SECONDARY_BTN)
           .attr("hidden", hidden(started))
           .children("Edit " + subject),
         control(h, "publish", working)
-          .class("events-primary")
+          .class(PRIMARY_BTN)
           .attr("hidden", hidden(!session?.canManage || (event.status !== "draft" && !m.retryPublish)))
           .children("Publish in Discord"),
         control(h, "cancel-event", working)
-          .class("events-quiet")
+          .class(QUIET_BTN)
           .children("Cancel " + subject),
         control(h, "cancel-series", working)
-          .class("events-quiet")
+          .class(QUIET_BTN)
           .attr("hidden", hidden(event.seriesId === undefined || !session?.canManage))
           .children("Stop weekly raid"),
       ),
@@ -1150,7 +1158,7 @@ function management(h: Tags, m: Model, event: GuildEvent) {
             .class("events-actions")
             .children(
               control(h, "cancel-yes", working).children(series ? "Stop weekly raid" : "Cancel " + subject),
-              control(h, "cancel-no", working).children(series ? "Keep weekly raid" : "Keep " + subject),
+              control(h, "cancel-no", working).class(SECONDARY_BTN).children(series ? "Keep weekly raid" : "Keep " + subject),
             ),
         ),
     );
@@ -1226,7 +1234,7 @@ function dialog(h: Tags, m: Model, event: GuildEvent) {
           })
           .children(
             h.label.attr("data-run-calendar", "").children("Google Calendar", calendarSelect(h, m, true)),
-            control(h, "google-sync", working).children("Sync this event"),
+            control(h, "google-sync", working).class(SECONDARY_BTN).children("Sync this event"),
             h.p
               .class("events-help")
               .attr("data-event-google-link", "")
@@ -1305,7 +1313,7 @@ function render(h: Tags, m: Model, lazyViews: EventLazyViews) {
                   .class("events-account")
                   .children(
                     h.span.attr("data-account", "").children(m.session?.displayName ?? ""),
-                    control(h, "logout", m.working).class("events-quiet").attr("hidden", hidden(!m.session)).children("Sign out"),
+                    control(h, "logout", m.working).class(QUIET_BTN).attr("hidden", hidden(!m.session)).children("Sign out"),
                   ),
               ),
             m.board.open && lazyViews.rosterView

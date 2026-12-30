@@ -179,8 +179,8 @@ function addonPage(id: string, title: string, bodyHtml: string, status = 200, le
   const nav = publicNavLinks("/addon");
 
   const options = lede === undefined
-    ? { id, title, name: "Tiger Team", back: "Back to the site", wide: true, nav, bodyHtml }
-    : { id, title, lede, name: "Tiger Team", back: "Back to the site", wide: true, nav, bodyHtml };
+    ? { id, title, name: "Tiger Team", back: "Back to the site", wide: true, portal: true, nav, bodyHtml }
+    : { id, title, lede, name: "Tiger Team", back: "Back to the site", wide: true, portal: true, nav, bodyHtml };
 
   return page(renderPage(options), status);
 }
@@ -211,14 +211,10 @@ const ADDON_FEATURE_STYLES = `
 .is-tabbed .addon-feature h3{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.is-tabbed .addon-feature+.addon-feature{margin-top:0}
 .addon-feature-note{color:var(--dim);font-size:var(--text-small);line-height:1.55;max-width:var(--measure)}
 @media(max-width:860px){.addon-feature{grid-template-columns:minmax(0,1fr);gap:var(--space-6)}}
-@media(max-width:560px){.addon-tabs:not([hidden]){gap:var(--space-5)}.addon-tab{font-size:var(--text-h3)}}
+@media(max-width:560px){.addon-tabs:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:0 var(--space-4);overflow-x:visible;border-bottom:0}.addon-tab{text-align:left;font-size:var(--text-h3);border-bottom:1px solid var(--line);box-shadow:inset 0 -3px 0 transparent}.addon-tab[aria-selected="true"]{border-bottom-color:var(--line);box-shadow:inset 0 -3px 0 var(--accent)}}
 `;
 
 const ADDON_PORTAL_STYLES = `
-#p-raider-addon .head,#p-addon .head,#p-addon-install .head,#p-addon-link .head,#p-addon-denied .head{padding:var(--space-6) 0 var(--space-5)}
-#p-raider-addon .head h1,#p-addon .head h1,#p-addon-install .head h1,#p-addon-link .head h1,#p-addon-denied .head h1{font-size:var(--text-statement);line-height:1.05;max-width:24ch;margin-bottom:var(--space-3)}
-#p-raider-addon .head h1:last-child,#p-addon .head h1:last-child,#p-addon-install .head h1:last-child,#p-addon-link .head h1:last-child,#p-addon-denied .head h1:last-child{margin-bottom:0}
-#p-raider-addon .lede,#p-addon .lede{font-size:var(--text-body);color:var(--stone-dim);max-width:var(--measure)}
 .addon-page{display:flex;flex-direction:column;gap:var(--space-10)}
 .addon-portal-wrap{max-width:76rem;display:flex;flex-direction:column;gap:var(--space-6)}
 .addon-hero-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:var(--space-6);align-items:stretch}
@@ -287,8 +283,6 @@ const ADDON_PORTAL_STYLES = `
 .addon-card .addon-actions{margin-top:0}
 @media(max-width:860px){.addon-hero-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){
-  #p-raider-addon .head,#p-addon .head,#p-addon-install .head,#p-addon-link .head,#p-addon-denied .head{padding:var(--space-4) 0 var(--space-4)}
-  #p-raider-addon .head h1,#p-addon .head h1,#p-addon-install .head h1,#p-addon-link .head h1,#p-addon-denied .head h1{font-size:var(--text-h2)}
   .addon-card{padding:var(--space-4)}
   .officer-tiles{grid-template-columns:minmax(0,1fr)}
   .addon-card .addon-download-primary a,.addon-card .addon-btn-primary,.addon-confirm-wrap .addon-download-primary button{width:100%}
@@ -327,6 +321,7 @@ const officerHandbookPage = createStaticAddonPage(() => renderPage({
   name: "Tiger Team",
   back: "Back to the site",
   wide: true,
+  portal: true,
   nav: publicNavLinks("/addon"),
   bodyHtml: HANDBOOK_HTML,
 }));

@@ -1,6 +1,6 @@
 import { escapeHtml } from "./escape-html.ts";
 
-export const SITE_CSS_HASH = "46d597da";
+export const SITE_CSS_HASH = "40809ae5";
 
 export const siteCssHref = `/styles/site.${SITE_CSS_HASH}.css`;
 
@@ -22,6 +22,7 @@ export interface SectionOptions {
   readonly bodyHtml: string;
   readonly lede?: string;
   readonly wide?: boolean;
+  readonly portal?: boolean;
   readonly nav?: readonly SiteLink[];
 }
 
@@ -49,7 +50,7 @@ export function renderSection(options: SectionOptions): string {
   const id = escapeHtml(options.id);
   const lede = options.lede ? `<p class="lede">${escapeHtml(options.lede)}</p>` : "";
 
-  return `<main class="page${options.wide ? " page-wide" : ""}" id="p-${id}" aria-labelledby="t-${id}">
+  return `<main class="page${options.wide ? " page-wide" : ""}${options.portal ? " page-portal" : ""}" id="p-${id}" aria-labelledby="t-${id}">
   <div class="m">
     ${sectionHeaderHtml(options.name, options.back, "section", options.nav)}
     <div class="head"><h1 id="t-${id}">${escapeHtml(options.title)}</h1>${lede}</div>

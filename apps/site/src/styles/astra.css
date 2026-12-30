@@ -84,7 +84,7 @@
 .calc .calc-head { align-items: start; margin-bottom: 1em; }
 .calc h2, .calc #answer h3 { font-family: var(--font-display); font-weight: 700; letter-spacing: 0; line-height: 1.05; }
 .calc h2 { font-size: var(--text-h1); }
-.calc button, .calc select { padding: .55em .7em; font: inherit; border: 1px solid var(--stone-bevel); min-height: 44px; background: var(--stone-control); color: var(--paper); width: auto; margin: 0; }
+.calc button, .calc select { padding: 0 .7em; font: inherit; border: 1px solid var(--stone-bevel); min-height: 44px; background: var(--stone-control); color: var(--paper); width: auto; margin: 0; }
 .calc button:disabled { opacity: .35; cursor: default; }
 .calc button[aria-pressed='true'] { background: var(--orange); color: var(--ink); border-color: var(--orange); }
 .calc .modes { justify-content: start; margin: 1.6em 0 1em; }
@@ -129,7 +129,7 @@
 @media (max-width: 650px) {
   .calc .player { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85em; }
   .calc .modes { gap: 4px; }
-  .calc .modes button { flex: 1; padding: .65em .25em; }
+  .calc .modes button { flex: 1; padding: 0 .25em; }
   .calc .strip button { padding: .7em .5em; }
   .calc #answer { padding: 1em .5em; }
   .calc .delta { font-size: var(--text-note); }
@@ -167,7 +167,7 @@
   #p-home .astra-join { display: block; }
   #p-home .astra-join .hero-actions { margin-top: var(--space-6); }
 }
-.top .sitenav a, #p-home .hero .nav a { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; }
+#p-home .hero .nav a { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; }
 @media (min-width: 861px) {
   #p-home .hero .bar, #p-home .crew-seam, #p-home .addon-band, #p-home .col .band, #p-home .astra-join { padding-inline: var(--edge); }
   #p-home .lockup { width: min(53rem, 60%, 100% - 2 * var(--edge)); margin-left: var(--edge); }

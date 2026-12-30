@@ -1,9 +1,9 @@
 .roster-picker { min-width: 0; color: var(--text); }
 .roster-picker h2 { margin: 0 0 var(--space-3); }
-.events-app .roster-picker input[type="search"] { width: 100%; min-width: 0; border-color: var(--line-link); background: var(--stone-control); }
+.events-app .roster-picker input[type="search"] { width: 100%; min-width: 0; min-height: 2.5rem; padding: var(--space-1) var(--space-2); line-height: 1.5; border-color: var(--line-link); background: var(--stone-control); }
 .events-app .roster-picker input[type="search"]::placeholder { color: var(--stone-dim); opacity: 1; }
 .roster-picker-filters { display: flex; gap: var(--space-1); margin: var(--space-2) 0; }
-.events-app [data-rosters] .roster-picker-filters select { flex: 1; min-width: 0; width: 0; padding: var(--space-1) 0.25rem; font-size: var(--text-note); border-color: var(--line-link); background: var(--stone-control); }
+.events-app [data-rosters] .roster-picker-filters select { flex: 1; min-width: 0; width: 0; min-height: 2.5rem; padding: var(--space-1) 0.25rem; font-size: var(--text-note); line-height: 1.5; border-color: var(--line-link); background: var(--stone-control); }
 .events-app [data-rosters] .roster-picker-filters select:last-child { flex: 1.3; }
 .roster-picker-classes { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: var(--space-1); }
 .events-app .roster-picker-classes button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; min-height: 0; padding: var(--space-1) 1px; border: 1px solid var(--stone-bevel); background: var(--stone-panel); line-height: 1; }
@@ -27,7 +27,7 @@
 .roster-icon-healer { color: var(--class-hunter); }
 .roster-icon-dps { color: var(--role-damage); }
 .roster-picker-tile[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
-.events-app .roster-picker button:focus-visible, .events-app .roster-picker select:focus-visible, .events-app .roster-picker input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.events-app .roster-picker button:focus-visible, .events-app .roster-picker select:focus-visible, .events-app .roster-picker input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 @media (max-width: 48.999rem), (pointer: coarse) {
   .roster-picker-classes { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .events-app .roster-picker-classes button { min-height: 2.75rem; padding: var(--space-1); }

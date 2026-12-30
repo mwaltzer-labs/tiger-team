@@ -44,6 +44,7 @@ const { surface = "website" } = Astro.props;
   /* Controls & focus (Proposal 12: --focus-ring 11:1, --line-link 4.7:1) */
   .events-app button {
     font: inherit;
+    line-height: 1.5;
     color: var(--text);
     border: 1px solid var(--line-link);
     background: transparent;
@@ -87,6 +88,7 @@ const { surface = "website" } = Astro.props;
     gap: var(--space-2);
     min-height: 2.75rem;
     padding: var(--space-2) var(--space-4);
+    line-height: 1.5;
     text-decoration: none;
   }
   @media (hover: hover) and (pointer: fine) {
@@ -265,7 +267,7 @@ const { surface = "website" } = Astro.props;
   .events-month { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); padding: var(--space-3) 0; }
   .events-month h2 { margin: 0; font: 700 var(--text-lead)/1.2 var(--font-display); }
   [data-calendar] .events-month .events-actions { display: flex; flex-wrap: nowrap; gap: var(--space-1); }
-  .events-app [data-month] { padding: 0; min-width: var(--space-10); font-size: var(--text-lead); }
+  .events-app [data-month] { padding: 0; min-width: 2.75rem; font-size: var(--text-lead); }
   .events-app [data-this-month] { padding-inline: var(--space-2); font-size: var(--text-note); white-space: nowrap; }
   .events-calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); background: transparent; gap: 0; border-top: 1px solid var(--stone-bevel); border-left: 1px solid var(--stone-bevel); }
   .events-weekday { padding: var(--space-2); background: var(--bg); color: var(--stone-dim); font-size: var(--text-small); text-align: center; border-right: 1px solid var(--stone-bevel); border-bottom: 1px solid var(--stone-bevel); }
@@ -298,13 +300,13 @@ const { surface = "website" } = Astro.props;
   .events-dialog[open]::backdrop { opacity: 0.75; }
   .events-dialog [tabindex="-1"]:focus { outline: none; }
   .events-dialog [tabindex="-1"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: var(--space-1); }
-  .events-dialog-head { flex: none; position: sticky; top: 0; z-index: 1; background: var(--bg); display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-inline: calc(-1 * var(--dialog-pad)); padding-inline: var(--dialog-pad); padding-block: 6px; margin-block: -6px calc(var(--space-3) - 6px); overflow: hidden; scrollbar-gutter: stable; }
+  .events-dialog-head { flex: none; position: sticky; top: 0; z-index: 1; background: var(--bg); display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-inline: calc(-1 * var(--dialog-pad)); padding-inline: var(--dialog-pad); padding-block: 6px; margin-block: -6px calc(var(--space-3) - 6px); overflow: hidden; scrollbar-gutter: stable both-edges; }
   .events-dialog-head::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--bg); }
   .events-dialog-head button { border-color: transparent; padding: var(--space-1) var(--space-2); color: var(--stone-dim); min-width: 2.75rem; min-height: 2.75rem; }
   .events-dialog-head p { margin: 0; color: var(--stone-dim); font-size: var(--text-small); }
   .events-dialog h2 { font: 700 var(--text-h2)/1.15 var(--font-display); margin: 0; overflow-wrap: anywhere; }
   .events-detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-bottom: var(--space-2); }
-  .events-detail-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-inline: calc(-1 * var(--dialog-pad)); padding-inline: var(--dialog-pad); scrollbar-gutter: stable; }
+  .events-detail-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-inline: calc(-1 * var(--dialog-pad)); padding-inline: var(--dialog-pad); scrollbar-gutter: stable both-edges; }
   .events-dialog[data-short-viewport][open] { display: block; overflow-y: auto; }
   .events-dialog[data-short-viewport] .events-detail-body { overflow: visible; scrollbar-gutter: auto; }
   .events-dialog[data-short-viewport] .events-dialog-head { overflow: visible; scrollbar-gutter: auto; }
@@ -353,7 +355,7 @@ const { surface = "website" } = Astro.props;
   .events-attendance [data-attendees], .events-attendance [data-waiting] { margin-top: var(--space-2); }
 
   /* Detail footer & management (Proposal 12: four-sided frames) */
-  .events-detail-footer { flex: none; margin-inline: calc(-1 * var(--dialog-pad)); padding: var(--space-3) var(--dialog-pad) 6px; margin-bottom: -6px; overflow: hidden; scrollbar-gutter: stable; background: var(--bg); }
+  .events-detail-footer { flex: none; margin-inline: calc(-1 * var(--dialog-pad)); padding: var(--space-3) var(--dialog-pad) 6px; margin-bottom: -6px; overflow: hidden; scrollbar-gutter: stable both-edges; background: var(--bg); }
   .events-detail-footer::before { content: ""; display: block; height: 1px; background: var(--stone-bevel); margin: calc(-1 * var(--space-3)) 0 var(--space-3); }
   .events-detail-footer [data-event-settings] { max-width: var(--measure); font-size: var(--text-note); }
   .events-detail-footer [data-event-settings]:empty { display: none; }
@@ -381,7 +383,7 @@ const { surface = "website" } = Astro.props;
   .events-settings[open] summary::after { transform: rotate(225deg); }
   .events-settings[open] { display: flex; flex-direction: column; gap: var(--space-4); background: var(--stone-panel); border: 1px solid var(--stone-bevel); padding: var(--space-4); }
   .events-settings label, .events-calendar-sync label { display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--text-small); }
-  .events-settings select, .events-calendar-sync select { font: inherit; font-weight: 400; background: var(--stone-control); color: var(--text); border: 1px solid var(--line-link); padding: var(--space-3); min-height: var(--space-12); max-width: 100%; }
+  .events-settings select, .events-calendar-sync select { font: inherit; font-weight: 400; line-height: 1.5; background: var(--stone-control); color: var(--text); border: 1px solid var(--line-link); padding: var(--space-2) var(--space-3); min-height: 2.75rem; max-width: 100%; }
   .events-settings select { width: min(100%, 24rem); }
   .events-calendar-sync { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); margin: var(--space-3) 0; }
   .events-calendar-sync p { width: 100%; }
@@ -390,12 +392,12 @@ const { surface = "website" } = Astro.props;
   .events-editor { width: min(100% - var(--space-8), 38rem); }
   .events-editor .events-dialog-head { flex-shrink: 0; }
   .events-editor form { display: flex; flex-direction: column; min-height: 0; }
-  .events-form-fields { flex: 1; display: flex; flex-direction: column; gap: var(--space-4); overflow-y: auto; min-height: 0; margin-inline: calc(-1 * var(--dialog-pad)); padding: var(--space-1) var(--dialog-pad); scrollbar-gutter: stable; scroll-padding-bottom: var(--space-4); }
+  .events-form-fields { flex: 1; display: flex; flex-direction: column; gap: var(--space-4); overflow-y: auto; min-height: 0; margin-inline: calc(-1 * var(--dialog-pad)); padding: var(--space-1) var(--dialog-pad); scrollbar-gutter: stable both-edges; scroll-padding-bottom: var(--space-4); }
   .events-form-column { min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
   .events-kind-field { display: grid; gap: var(--space-2); }
   .events-field-label { font-size: var(--text-small); font-weight: 600; color: var(--text); }
-  .events-kind-group { display: flex; border: 1px solid var(--line-link); background: var(--stone-control); }
-  .events-app .events-kind-group button { flex: 1; min-width: 0; border: 0; background: var(--stone-control); color: var(--stone-dim); min-height: 3rem; padding: 0 var(--space-2); font-size: var(--text-small); font-weight: 400; }
+  .events-kind-group { display: flex; min-height: 3rem; border: 1px solid var(--line-link); background: var(--stone-control); }
+  .events-app .events-kind-group button { flex: 1; min-width: 0; border: 0; background: var(--stone-control); color: var(--stone-dim); min-height: calc(3rem - 2px); padding: 0 var(--space-2); font-size: var(--text-small); font-weight: 400; }
   .events-app .events-kind-group button + button { box-shadow: inset 1px 0 var(--stone-bevel); }
   .events-app .events-kind-group button[aria-pressed="true"] { background: var(--stone-sel); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent); }
   .events-editor label, .events-date-field, .events-clock legend, .events-raid legend { color: var(--text); font-weight: 600; font-size: var(--text-small); }
@@ -449,15 +451,15 @@ const { surface = "website" } = Astro.props;
   .events-date-trigger[aria-expanded="true"] .events-chevron { transform: rotate(225deg); }
   .events-clock { border: 0; padding: 0; margin: 0; min-width: 0; width: fit-content; max-width: 100%; }
   .events-clock legend { padding: 0; margin-bottom: var(--space-2); }
-  .events-clock-fields { display: grid; grid-template-columns: var(--space-16) auto var(--space-16) auto; align-items: center; border: 1px solid var(--line-link); background: var(--stone-control); }
-  .events-editor .events-clock-fields > input { padding-inline: var(--space-2); border: 0; background: transparent; text-align: center; font-variant-numeric: tabular-nums; appearance: textfield; }
+  .events-clock-fields { display: grid; grid-template-columns: var(--space-16) auto var(--space-16) auto; align-items: stretch; min-height: 3rem; border: 1px solid var(--line-link); background: var(--stone-control); }
+  .events-editor .events-clock-fields > input { min-height: 0; height: 100%; padding-inline: var(--space-2); border: 0; background: transparent; text-align: center; font-variant-numeric: tabular-nums; appearance: textfield; }
   .events-editor .events-clock-fields > input:focus-visible { outline-offset: -2px; }
   .events-clock-fields > input::-webkit-inner-spin-button, .events-clock-fields > input::-webkit-outer-spin-button { appearance: none; margin: 0; }
-  .events-clock-separator { color: var(--stone-dim); }
-  .events-clock-period { display: flex; border-left: 1px solid var(--line-link); }
+  .events-clock-separator { display: grid; place-items: center; color: var(--stone-dim); }
+  .events-clock-period { display: flex; align-items: stretch; border-left: 1px solid var(--line-link); }
   .events-editor .events-clock-period label { position: relative; display: grid; place-items: center; cursor: pointer; font-weight: 400; }
   .events-editor .events-clock-period input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; opacity: 0; cursor: pointer; }
-  .events-clock-period span { display: grid; place-items: center; width: 100%; height: 100%; min-width: var(--space-12); min-height: 3rem; padding: var(--space-2); }
+  .events-clock-period span { display: grid; place-items: center; width: 100%; height: 100%; min-width: var(--space-12); min-height: 0; padding: var(--space-2); }
   .events-clock-period input:checked + span { color: var(--bg); background: var(--text); font-weight: 600; }
   .events-clock-period input:focus-visible + span { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
   .events-date-picker { padding: var(--space-3); background: var(--stone-panel); border: 1px solid var(--stone-bevel); margin-top: calc(-1 * var(--space-2)); }
@@ -468,7 +470,7 @@ const { surface = "website" } = Astro.props;
   .events-date-grid button { padding: var(--space-2); min-width: 0; min-height: 2.75rem; border-color: var(--stone-bevel); }
   .events-date-grid button[data-outside="true"] { color: var(--dim); }
   .events-app .events-date-grid button[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
-  .events-date-grid button[data-today="true"] { border-bottom: 2px solid var(--accent); }
+  .events-date-grid button[data-today="true"] { border-bottom-color: var(--accent); box-shadow: inset 0 -1px 0 var(--accent); }
   .events-time-help { display: grid; gap: var(--space-1); }
   .events-editor textarea { resize: vertical; }
   .events-raid { display: grid; gap: var(--space-3); margin: 0; padding: 0; border: 0; min-width: 0; }
@@ -478,8 +480,8 @@ const { surface = "website" } = Astro.props;
   .events-raid [data-repeat-until] { margin-left: var(--space-8); }
   .events-editor label.events-checkbox { flex-direction: row; align-items: center; gap: var(--space-2); min-height: 2.75rem; }
   .events-editor .events-checkbox input { width: 1.25rem; min-height: 1.25rem; height: 1.25rem; padding: 0; margin: 0; flex-shrink: 0; accent-color: var(--accent); }
-  .events-form-footer { flex-shrink: 0; background: var(--stone-rail); margin-inline: calc(-1 * var(--dialog-pad)); padding: var(--space-3) var(--dialog-pad) 6px; margin-top: var(--space-3); margin-bottom: -6px; overflow: hidden; scrollbar-gutter: stable; display: grid; gap: var(--space-3); }
-  .events-form-footer::before { content: ""; display: block; height: 1px; background: var(--stone-bevel); margin: calc(-1 * var(--space-3)) 0 0; }
+  .events-form-footer { flex-shrink: 0; background: var(--stone-rail); margin-inline: calc(-1 * var(--dialog-pad)); padding: 0 var(--dialog-pad) var(--space-3); margin-top: var(--space-3); margin-bottom: calc(-1 * var(--dialog-pad)); overflow: hidden; scrollbar-gutter: stable both-edges; display: grid; gap: var(--space-3); }
+  .events-form-footer::before { content: ""; display: block; height: 1px; background: var(--stone-bevel); margin: 0; }
   .events-form-footer .events-actions { justify-content: flex-end; align-items: stretch; }
   .events-form-footer [data-save] { flex: none; }
   .events-discard-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3); width: 100%; }
@@ -562,7 +564,7 @@ const { surface = "website" } = Astro.props;
   .events-app .roster-shortcuts button[aria-current="true"] { background: var(--stone-sel); box-shadow: inset 0 0 0 1px var(--accent); color: var(--text); }
   .roster-layout .drag-target { outline: 2px solid var(--focus-ring); }
   .events-app .roster-layout .roster-empty,
-  .events-app .roster-reserve > button { display: block; width: 100%; margin-top: var(--space-2); border: 1px dashed var(--stone-edge); background: transparent; color: var(--stone-dim); min-height: 2.4rem; padding: var(--space-1); font-size: var(--text-note); }
+  .events-app .roster-reserve > button { display: block; width: 100%; margin-top: var(--space-2); border: 1px dashed var(--stone-edge); background: transparent; color: var(--stone-dim); min-height: 2.5rem; padding: var(--space-1); font-size: var(--text-note); }
   .events-app .roster-layout .roster-empty:hover,
   .events-app .roster-reserve > button:hover { color: var(--text); border-color: var(--text); }
   .roster-bench { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
@@ -669,7 +671,7 @@ const { surface = "website" } = Astro.props;
 
   /* Responsive: Desktop wide schedule & roster */
   @media (min-width: 74rem) {
-    .events-app[data-surface="website"]:has([data-schedule]:not([hidden])):has([data-rosters][hidden]) { width: min(100% - 3rem, 78rem); }
+    .events-app[data-surface="website"]:not(:has([data-rosters]:not([hidden]))) { width: min(100% - 3rem, 78rem); }
     .events-schedule-layout:has([data-my-runs]:not([hidden])) { grid-template-columns: minmax(0, 1fr) 23rem; }
   }
   @media (max-width: 73.999rem) {
@@ -810,6 +812,7 @@ const { surface = "website" } = Astro.props;
     .events-heading h1, .events-app[data-surface="website"] .events-heading h1 { font-size: var(--text-h2); }
     .events-periods, .events-kinds { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: var(--space-3); }
     .events-periods::-webkit-scrollbar, .events-kinds::-webkit-scrollbar { display: none; }
+    .events-app .events-periods button:focus-visible, .events-app .events-kinds button:focus-visible { outline-offset: -2px; }
     .events-row { grid-template-columns: 4.5rem minmax(0, 1fr) var(--space-4); gap: var(--space-1) var(--space-3); padding: var(--space-3); }
     .events-row h3 { font-size: var(--text-body); }
     .events-day-heading { margin: var(--space-3) 0 var(--space-2); }
@@ -828,8 +831,6 @@ const { surface = "website" } = Astro.props;
     .events-app .raid-heading [data-roster-raid],
     .events-app .roster-layout .roster-empty,
     .events-app .roster-reserve > button { min-height: 2.75rem; }
-    .events-app .events-periods button,
-    .events-app .events-kinds button,
     .events-app .events-view button,
     .events-app .events-row > .events-open { min-width: 0; }
     .events-app .buff-strip button.buff-more-toggle { min-width: 0; min-height: 2.75rem; }

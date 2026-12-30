@@ -49,8 +49,8 @@ function isNoticeCode(value: string | null): value is NoticeCode {
 
 function htmlPage(id: string, title: string, bodyHtml: string, status = 200, lede?: string): Response {
   const options = lede === undefined
-    ? { id, title, name: "Tiger Team", back: "Back to the site", wide: true, bodyHtml }
-    : { id, title, lede, name: "Tiger Team", back: "Back to the site", wide: true, bodyHtml };
+    ? { id, title, name: "Tiger Team", back: "Back to the site", wide: true, portal: true, bodyHtml }
+    : { id, title, lede, name: "Tiger Team", back: "Back to the site", wide: true, portal: true, bodyHtml };
 
   return new Response(renderPage(options), {
     status,

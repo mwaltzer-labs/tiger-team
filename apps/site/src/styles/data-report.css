@@ -309,6 +309,7 @@ tbody tr:hover,
   background: var(--stone-control);
   color: var(--text);
   border: 1px solid var(--line-link);
+  font-weight: 500;
   text-decoration: none;
 }
 .error a.secondary:hover {
@@ -542,6 +543,12 @@ tbody tr:hover,
   .readout {
     gap: var(--space-2) var(--space-4);
     font-size: var(--text-small);
+  }
+  .detail > summary,
+  .canvas-details > summary,
+  .chart-table > summary {
+    min-height: 44px;
+    padding-block: 0.65rem;
   }
 
 }

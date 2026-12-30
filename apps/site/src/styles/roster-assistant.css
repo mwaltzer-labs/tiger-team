@@ -29,10 +29,12 @@ body:has(.assistant-open) { --assistant-width: clamp(18rem, 21vw, 25rem); }
 [data-assistant] header { display: flex; align-items: center; justify-content: space-between; padding-block: var(--space-2); border-bottom: 1px solid var(--line); }
 [data-assistant] h2 { margin: 0; display: flex; align-items: center; gap: var(--space-2); }
 [data-assistant] h2::before { content: ""; width: 1.65rem; height: 2rem; background: url("/images/hero-strike-440.webp") center / contain no-repeat; mix-blend-mode: screen; }
-.events-app [data-assistant-close] { width: 2.5rem; font-size: var(--text-figure); }
+.events-app [data-assistant-close] { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; min-width: 2.75rem; min-height: 2.75rem; padding: 0; font-size: var(--text-figure); line-height: 1; }
 [data-assistant-starters] { display: grid; gap: var(--space-2); padding-top: var(--space-4); overflow-y: auto; }
 [data-assistant-starters] strong { font: 600 var(--text-lead)/1.25 var(--font-display); margin-bottom: var(--space-1); }
 .events-app [data-assistant-starters] button { display: flex; justify-content: space-between; align-items: center; text-align: left; font-size: var(--text-small); padding: var(--space-2) var(--space-3); }
+.events-app [data-assistant-starters] button:focus-visible,
+.events-app [data-assistant-log] :is(button, a, input, summary):focus-visible { outline-offset: -2px; }
 [data-assistant-starters] button::after { content: "↗"; color: var(--accent); }
 [data-assistant-log] { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; scrollbar-width: thin; }
 
@@ -45,7 +47,7 @@ body:has(.assistant-open) { --assistant-width: clamp(18rem, 21vw, 25rem); }
 .chat-reply :is(ul,ol) { margin: var(--space-2) 0; padding-left: var(--space-5); list-style: revert; }
 .chat-reply li + li { margin-top: var(--space-1); }
 .chat-reply li::marker { color: var(--focus-ring); }
-.events-app [data-assistant-latest] { margin-left: auto; min-width: 2.5rem; padding: 0; color: var(--focus-ring); font-size: var(--text-lead); }
+.events-app [data-assistant-latest] { margin-left: auto; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; min-width: 2.75rem; min-height: 2.75rem; padding: 0; color: var(--focus-ring); font-size: var(--text-lead); line-height: 1; }
 .events-app [data-assistant-status] button { padding: var(--space-1) var(--space-2); color: var(--focus-ring); }
 .chat-question small { display: block; color: var(--dim); }
 [data-assistant-status] { margin: var(--space-2) 0; font-size: var(--text-small); color: var(--dim); }
@@ -86,8 +88,10 @@ body:has(.assistant-open) { --assistant-width: clamp(18rem, 21vw, 25rem); }
 .events-app [data-assistant-dock] [data-assistant-toggle] {
   display: grid;
   place-items: center;
-  width: 2.5rem;
-  min-height: 2.5rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
   border: 0;
   padding: 0;
   border-radius: 0;
@@ -108,9 +112,9 @@ body:has(.assistant-open) { --assistant-width: clamp(18rem, 21vw, 25rem); }
 .events-app [data-rosters]:has([data-assistant-dock]:not([hidden]):not(:empty)) [data-roster-notice]:not(:empty) { bottom: calc(5rem + var(--events-safe-bottom)); }
 [data-assistant-form]:has(textarea:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
 [data-assistant-form]:has(textarea:focus):not(:has(textarea:focus-visible)) { border-color: var(--focus-ring); }
-.events-app [data-assistant-form] textarea { flex: 1; min-width: 0; min-height: 2.5rem; max-height: 8em; resize: none; color: var(--text); font: inherit; background: transparent; border: 0; outline: none; padding: var(--space-1); }
+.events-app [data-assistant-form] textarea { flex: 1; min-width: 0; min-height: 2.75rem; max-height: 8em; resize: none; color: var(--text); font: inherit; line-height: 1.5; background: transparent; border: 0; outline: none; padding: var(--space-2) var(--space-1); }
 .events-app [data-assistant-form] textarea:focus-visible { outline: none; }
-.events-app [data-assistant-form] :is([data-assistant-send],[data-assistant-stop]) { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; padding: 0; border-radius: 0; }
+.events-app [data-assistant-form] :is([data-assistant-send],[data-assistant-stop]) { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; min-width: 2.75rem; min-height: 2.75rem; padding: 0; border-radius: 0; }
 .events-app [data-assistant-form] [data-assistant-send]:disabled { background: var(--stone-panel); border-color: var(--stone-bevel); color: var(--stone-dim); }
 :is([data-assistant-send],[data-assistant-stop]) svg { width: 1.35rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 [data-assistant] > small { font-size: var(--text-note); line-height: 1.35; color: var(--dim); margin-top: var(--space-3); }

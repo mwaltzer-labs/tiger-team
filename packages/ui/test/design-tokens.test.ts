@@ -82,3 +82,14 @@ test("website stylesheets contain no 2px or 3px colored left-only borders or lef
     assert.doesNotMatch(content, /border-left\s*:\s*[23]px|border-left-color|box-shadow\s*:\s*inset\s+[23]px\s+0/u, `${label} has no left-only accent border`);
   }
 });
+
+test("shared site CSS normalizes Worker nav links, portal headings, focus rings, prized controls, and details.more borders", () => {
+  assert.match(siteCss, /\.top \.sitenav a, \.top > a:not\(\.wm\) \{[^}]*min-height:\s*44px/u, "shared CSS gives desktop Worker nav and back links 44px target height");
+  assert.match(siteCss, /\.page-portal \.m \.head h1 \{[^}]*font-size:\s*var\(--text-statement\)/u, "shared portal heading class normalizes H1 size");
+  assert.doesNotMatch(siteCss, /:focus(?:-visible)?\s*\{[^}]*outline:\s*1px solid var\(--accent\)/u, "focus styles do not drift to 1px --accent");
+  assert.doesNotMatch(siteCss, /:focus(?:-visible)?\s*\{[^}]*outline:\s*2px solid var\(--text\)/u, "focus styles do not drift to --text");
+  assert.doesNotMatch(siteCss, /^\s*\.more\s*\{[^}]*border-top:/mu, "details disclosure top border is scoped to details.more and never hits a.more");
+  assert.match(siteCss, /details\.more\s*\{[^}]*border-top:\s*1px solid var\(--line\)/u, "details.more retains its disclosure top border");
+  assert.match(siteCss, /\.prized-btn\s*\{[^}]*min-height:\s*44px/u, "prized buttons enforce 44px height on desktop and mobile");
+  assert.match(siteCss, /\.prized-select\s*\{[^}]*min-height:\s*44px/u, "prized selects enforce 44px height to match prized buttons");
+});

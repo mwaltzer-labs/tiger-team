@@ -1528,4 +1528,11 @@ test("Astra review: /addon mobile and desktop pages emit zero inline script tags
   assert.match(desktopHtml, /\.m \.body \.addon-card p,[^}]*margin:0/u, "member addon card resets p margin above .m .body p + p specificity");
   assert.match(officerHtml, /\.m \.body \.addon-card p,[^}]*margin:0/u, "officer addon card resets p margin above .m .body p + p specificity");
   assert.match(mobileHtml, /\.addon-card \.addon-actions\{margin-top:0\}/u, "mobile addon card action row keeps uniform 16px card gap");
+
+  for (const [label, html] of [["member /addon", desktopHtml], ["/officers/addon", officerHtml], ["/officers/handbook", handbookHtml]] as const) {
+    assert.match(html, /<main class="page page-wide page-portal"/u, `${label} uses shared page-portal heading class`);
+  }
+
+  assert.doesNotMatch(doorHtml, /page-portal/u, "signed-out /addon public door keeps public hero heading scale");
+  assert.match(desktopHtml, /@media\(max-width:560px\)\{\.addon-tabs:not\(\[hidden\]\)\{[^}]*display:grid;grid-template-columns:1fr 1fr/u, "/addon wraps feature tabs into a two-column grid on phones");
 });

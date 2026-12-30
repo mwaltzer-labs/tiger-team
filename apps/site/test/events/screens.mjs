@@ -144,8 +144,37 @@ async function fixtures(page) {
         return route.fulfill({ json: run });
       case "/events/api/events/13":
         return route.fulfill({ json: group });
+      case "/":
+        return route.fulfill({ path: fileURLToPath(new URL("index.html", dist)) });
+      case "/raiding":
+        return route.fulfill({ path: fileURLToPath(new URL("raiding.html", dist)) });
+      case "/loot-system":
+        return route.fulfill({ path: fileURLToPath(new URL("loot-system.html", dist)) });
       case "/loot-system/rules":
         return route.fulfill({ path: fileURLToPath(new URL("loot-system/rules.html", dist)) });
+      case "/report":
+        return route.fulfill({ path: fileURLToPath(new URL("report.html", dist)) });
+      case "/events/api/reports/1234567890123456":
+        return route.fulfill({
+          json: {
+            kind: "Breakdown",
+            source: "custom",
+            title: "Test breakdown",
+            subtitle: "Recent drops",
+            stats: [{ label: "Total", value: "10" }],
+            columns: [{ label: "Player", format: "text" }, { label: "Count", format: "number" }],
+            rows: [
+              { cells: ["Alex", 6], detail: "Won 6 items across 4 raids." },
+              { cells: ["Blair", 4], detail: "Won 4 items across 4 raids." },
+            ],
+          },
+        });
+      case "/events/api/reports/9999999999999999":
+        return route.fulfill({ status: 500, json: {} });
+      case "/public/roster.json":
+      case "/public/next-night.json":
+      case "/public/prized.json":
+        return route.fulfill({ status: 404, body: "" });
       default:
         return route.fulfill({ path: fileURLToPath(new URL("." + url.pathname, dist)) });
     }
@@ -658,16 +687,25 @@ async function verifyVisibleScrollbarDialogs() {
     await page.locator("[data-detail][open]").waitFor();
 
     const detail = await page.evaluate(() => {
+      const dlg = document.querySelector("[data-detail]")?.getBoundingClientRect();
       const head = document.querySelector("[data-detail] .events-dialog-head")?.getBoundingClientRect();
       const banner = document.querySelector("[data-detail] .events-signup-status")?.getBoundingClientRect();
       const manage = document.querySelector("[data-detail] .events-manage")?.getBoundingClientRect();
       const closeBtn = document.querySelector("[data-detail] [data-close-detail]")?.getBoundingClientRect();
 
-      return { headRight: head?.right ?? 0, bannerRight: banner?.right ?? 0, manageRight: manage?.right ?? 0, closeRight: closeBtn?.right ?? 0 };
+      return {
+        headRight: head?.right ?? 0,
+        bannerRight: banner?.right ?? 0,
+        manageRight: manage?.right ?? 0,
+        closeRight: closeBtn?.right ?? 0,
+        leftInset: dlg && banner ? banner.left - dlg.left - 1 : 0,
+        rightInset: dlg && banner ? dlg.right - 1 - banner.right : 0,
+      };
     });
 
     assert.ok(Math.abs(detail.bannerRight - detail.manageRight) <= 1, `detail banner and manage edges align with visible scrollbars (${detail.bannerRight} vs ${detail.manageRight})`);
     assert.ok(Math.abs(detail.closeRight - detail.manageRight) <= 1, `detail close button and manage edges align with visible scrollbars (${detail.closeRight} vs ${detail.manageRight})`);
+    assert.ok(Math.abs(detail.leftInset - detail.rightInset) <= 1, `detail dialog has symmetric left/right insets with visible scrollbars (${detail.leftInset} vs ${detail.rightInset})`);
     await page.locator("[data-close-detail]").click();
 
     await page.locator("[data-create]").click();
@@ -675,16 +713,31 @@ async function verifyVisibleScrollbarDialogs() {
     await page.locator('.events-kind-group button[value="raid"]').click();
 
     const editor = await page.evaluate(() => {
+      const dlg = document.querySelector("[data-editor]")?.getBoundingClientRect();
       const fields = document.querySelector("[data-editor] .events-form-fields");
+      const firstCol = fields?.firstElementChild?.getBoundingClientRect();
       const fieldRight = fields ? Math.max(...Array.from(fields.children, child => child.getBoundingClientRect().right)) : 0;
+      const footer = document.querySelector("[data-editor] .events-form-footer")?.getBoundingClientRect();
       const footerActions = document.querySelector("[data-editor] .events-form-footer .events-actions")?.getBoundingClientRect();
       const closeBtn = document.querySelector("[data-editor] [data-close-editor]")?.getBoundingClientRect();
 
-      return { fieldRight, footerRight: footerActions?.right ?? 0, closeRight: closeBtn?.right ?? 0 };
+      return {
+        fieldRight,
+        footerRight: footerActions?.right ?? 0,
+        closeRight: closeBtn?.right ?? 0,
+        leftInset: dlg && firstCol ? firstCol.left - dlg.left - 1 : 0,
+        rightInset: dlg ? dlg.right - 1 - fieldRight : 0,
+        footerTopGap: footer && footerActions ? footerActions.top - footer.top - 1 : 0,
+        footerBottomGap: footer && footerActions ? footer.bottom - footerActions.bottom : 0,
+        stripBelowFooter: dlg && footer ? dlg.bottom - 1 - footer.bottom : 0,
+      };
     });
 
     assert.ok(Math.abs(editor.fieldRight - editor.footerRight) <= 1, `editor fields and footer align with visible scrollbars (${editor.fieldRight} vs ${editor.footerRight})`);
     assert.ok(Math.abs(editor.closeRight - editor.fieldRight) <= 1, `editor close button and fields align with visible scrollbars (${editor.closeRight} vs ${editor.fieldRight})`);
+    assert.ok(Math.abs(editor.leftInset - editor.rightInset) <= 1, `editor dialog has symmetric left/right insets with visible scrollbars (${editor.leftInset} vs ${editor.rightInset})`);
+    assert.ok(Math.abs(editor.footerTopGap - editor.footerBottomGap) <= 1, `editor footer has symmetric top/bottom padding (${editor.footerTopGap} vs ${editor.footerBottomGap})`);
+    assert.ok(Math.abs(editor.stripBelowFooter) <= 1, `editor footer sits flush with dialog bottom (${editor.stripBelowFooter})`);
 
     const ringClearance = async selector => page.evaluate(sel => {
       const target = document.querySelector(sel);
@@ -762,6 +815,318 @@ async function verifyVisibleScrollbarDialogs() {
   }
 }
 
+function relativeLuminance(rgb) {
+  const [r, g, b] = rgb.match(/\d+/gu).map(Number).map(channel => {
+    const scaled = channel / 255;
+
+    return scaled <= 0.03928 ? scaled / 12.92 : Math.pow((scaled + 0.055) / 1.055, 2.4);
+  });
+
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(foreground, background) {
+  const lighter = Math.max(relativeLuminance(foreground), relativeLuminance(background));
+  const darker = Math.min(relativeLuminance(foreground), relativeLuminance(background));
+
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+async function verifyNormalization(browser) {
+  const desktop = await browser.newPage({
+    viewport: { width: 1280, height: 720 }, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
+  });
+
+  desktop.setDefaultTimeout(5000);
+  await desktop.clock.setFixedTime(new Date("2030-06-10T12:00:00Z"));
+  await fixtures(desktop);
+
+  for (const width of [1280, 1440]) {
+    await desktop.setViewportSize({ width, height: 900 });
+    await desktop.goto(origin + "/events?state=denied");
+    await desktop.locator(".events-state-card").waitFor();
+
+    const deniedBox = await desktop.locator(".events-app").evaluate(el => {
+      const box = el.getBoundingClientRect();
+
+      return { left: box.left, width: box.width };
+    });
+
+    if (width === 1280) {
+      const stateHeights = await desktop.evaluate(() => ({
+        apply: document.querySelector(".events-state-card a.events-btn-link")?.getBoundingClientRect().height ?? 0,
+        retry: document.querySelector(".events-state-card [data-retry-access]")?.getBoundingClientRect().height ?? 0,
+      }));
+
+      assert.ok(Math.abs(stateHeights.apply - 44) <= 0.5, `state card link height normalizes to 44px (${stateHeights.apply})`);
+      assert.ok(Math.abs(stateHeights.retry - 44) <= 0.5, `state card button height normalizes to 44px (${stateHeights.retry})`);
+    }
+
+    await desktop.goto(origin + "/events?state=officer");
+    await desktop.locator(".events-row").first().waitFor();
+
+    const listBox = await desktop.locator(".events-app").evaluate(el => {
+      const box = el.getBoundingClientRect();
+
+      return { left: box.left, width: box.width };
+    });
+
+    assert.ok(Math.abs(deniedBox.left - listBox.left) <= 1, `/events state page keeps horizontal alignment at ${width}px (${deniedBox.left} vs ${listBox.left})`);
+    assert.ok(Math.abs(deniedBox.width - listBox.width) <= 1, `/events state page keeps container width at ${width}px (${deniedBox.width} vs ${listBox.width})`);
+  }
+
+  await desktop.setViewportSize({ width: 1280, height: 720 });
+
+  const headerHeights = await desktop.evaluate(() => ({
+    rosters: document.querySelector("[data-rosters-open]")?.getBoundingClientRect().height ?? 0,
+    create: document.querySelector("[data-create]")?.getBoundingClientRect().height ?? 0,
+    refresh: document.querySelector("[data-refresh]")?.getBoundingClientRect().height ?? 0,
+  }));
+
+  assert.ok(Math.abs(headerHeights.rosters - 44) <= 0.5 && Math.abs(headerHeights.create - 44) <= 0.5 && Math.abs(headerHeights.refresh - 44) <= 0.5, `events header buttons match at 44px (${JSON.stringify(headerHeights)})`);
+
+  await desktop.locator("[data-google-section] summary").click();
+  assert.equal(await desktop.locator("[data-google-auto-save]").evaluate(el => getComputedStyle(el).fontWeight), "500", "Enable automatic sync uses 500 secondary weight");
+  await desktop.locator("[data-google-section] summary").click();
+
+  await desktop.locator('[data-agenda] [data-open-event="20"]').click();
+  await desktop.locator("[data-detail][open]").waitFor();
+
+  const detailChecks = await desktop.evaluate(() => ({
+    editWeight: getComputedStyle(document.querySelector("[data-edit]")).fontWeight,
+    syncWeight: getComputedStyle(document.querySelector("[data-google-sync]")).fontWeight,
+    selectH: document.querySelector("[data-event-google-calendar]")?.getBoundingClientRect().height ?? 0,
+    syncH: document.querySelector("[data-google-sync]")?.getBoundingClientRect().height ?? 0,
+  }));
+
+  assert.equal(detailChecks.editWeight, "500", "Edit run uses 500 secondary weight");
+  assert.equal(detailChecks.syncWeight, "500", "Sync this event uses 500 secondary weight");
+  assert.ok(Math.abs(detailChecks.selectH - detailChecks.syncH) <= 0.5, `calendar sync select and button align (${detailChecks.selectH} vs ${detailChecks.syncH})`);
+
+  await desktop.locator("[data-cancel-event]").click();
+  assert.equal(await desktop.locator("[data-cancel-no]").evaluate(el => getComputedStyle(el).fontWeight), "500", "Cancel confirmation keep button uses 500 secondary weight");
+  await desktop.locator("[data-cancel-no]").click();
+  await desktop.locator("[data-close-detail]").click();
+
+  await desktop.locator("[data-create]").click();
+  await desktop.locator("[data-editor][open]").waitFor();
+  await desktop.locator("[data-date-toggle]").click();
+
+  const editorChecks = await desktop.evaluate(() => ({
+    saveH: document.querySelector("[data-save]")?.getBoundingClientRect().height ?? 0,
+    discardH: document.querySelector("[data-discard]")?.getBoundingClientRect().height ?? 0,
+    dateH: document.querySelector("[data-date-toggle]")?.getBoundingClientRect().height ?? 0,
+    clockH: document.querySelector(".events-clock-fields")?.getBoundingClientRect().height ?? 0,
+    todayH: document.querySelector('.events-date-grid button[data-today="true"]')?.getBoundingClientRect().height ?? 0,
+    dayH: document.querySelector('.events-date-grid button[data-today="false"]')?.getBoundingClientRect().height ?? 0,
+  }));
+
+  assert.ok(Math.abs(editorChecks.saveH - 44) <= 0.5 && Math.abs(editorChecks.discardH - 44) <= 0.5, `editor footer buttons match at 44px (${JSON.stringify(editorChecks)})`);
+  assert.ok(Math.abs(editorChecks.dateH - editorChecks.clockH) <= 0.5, `editor date trigger and time input match height (${editorChecks.dateH} vs ${editorChecks.clockH})`);
+  assert.ok(Math.abs(editorChecks.todayH - editorChecks.dayH) <= 0.5, `editor date grid today cell matches sibling cells (${editorChecks.todayH} vs ${editorChecks.dayH})`);
+  await desktop.locator("[data-discard]").click();
+  await desktop.locator("[data-editor]").waitFor({ state: "hidden" });
+
+  await desktop.locator("[data-rosters-open]").click();
+  await desktop.locator('[data-group="1"] [data-player="1"]').waitFor();
+  await desktop.locator(".roster-picker-tile").first().focus();
+
+  const rosterChecks = await desktop.evaluate(() => ({
+    searchH: document.querySelector("[data-picker-search]")?.getBoundingClientRect().height ?? 0,
+    filterHs: Array.from(document.querySelectorAll(".roster-picker-filters select"), el => el.getBoundingClientRect().height),
+    openSlotH: document.querySelector(".roster-empty")?.getBoundingClientRect().height ?? 0,
+    dockToggleH: document.querySelector("[data-assistant-dock] [data-assistant-toggle]")?.getBoundingClientRect().height ?? 0,
+    dockTaH: document.querySelector("[data-assistant-dock] textarea")?.getBoundingClientRect().height ?? 0,
+    dockSendH: document.querySelector("[data-assistant-dock] [data-assistant-send]")?.getBoundingClientRect().height ?? 0,
+  }));
+
+  assert.ok(Math.abs(rosterChecks.searchH - 40) <= 0.5, `roster picker search normalizes to 40px (${rosterChecks.searchH})`);
+
+  for (const h of rosterChecks.filterHs) assert.ok(Math.abs(h - rosterChecks.searchH) <= 0.5, `roster picker filter select matches search height (${h} vs ${rosterChecks.searchH})`);
+
+  assert.ok(Math.abs(rosterChecks.openSlotH - rosterChecks.searchH) <= 0.5, `roster open slot matches normalized height (${rosterChecks.openSlotH} vs ${rosterChecks.searchH})`);
+  assert.ok(Math.abs(rosterChecks.dockToggleH - 44) <= 0.5 && Math.abs(rosterChecks.dockTaH - 44) <= 0.5 && Math.abs(rosterChecks.dockSendH - 44) <= 0.5, `assistant dock controls match at 44px (${JSON.stringify(rosterChecks)})`);
+
+  await desktop.keyboard.press("Tab");
+  await desktop.locator("[data-picker-search]").focus();
+  await desktop.keyboard.press("Tab");
+
+  const pickerFocusOffset = await desktop.evaluate(() => {
+    const active = document.activeElement;
+
+    return active ? getComputedStyle(active).outlineOffset : "";
+  });
+
+  assert.equal(pickerFocusOffset, "-2px", `roster picker focus ring uses inset -2px offset (${pickerFocusOffset})`);
+
+  await desktop.locator("[data-assistant-toggle]").click();
+  await desktop.locator("[data-assistant][open]").waitFor();
+  await desktop.locator("[data-assistant-starters] button").first().focus();
+  await desktop.keyboard.press("Shift+Tab");
+  await desktop.keyboard.press("Tab");
+
+  const assistantChecks = await desktop.evaluate(() => {
+    const closeBtn = document.querySelector("[data-assistant-close]")?.getBoundingClientRect();
+    const ta = document.querySelector("[data-assistant] textarea")?.getBoundingClientRect();
+    const send = document.querySelector("[data-assistant] [data-assistant-send]")?.getBoundingClientRect();
+    const starter = document.querySelector("[data-assistant-starters] button");
+
+    return {
+      closeW: closeBtn?.width ?? 0,
+      closeH: closeBtn?.height ?? 0,
+      taH: ta?.height ?? 0,
+      sendH: send?.height ?? 0,
+      starterOffset: starter ? getComputedStyle(starter).outlineOffset : "",
+    };
+  });
+
+  assert.ok(Math.abs(assistantChecks.closeW - 44) <= 0.5 && Math.abs(assistantChecks.closeH - 44) <= 0.5, `assistant close button is 44x44 (${assistantChecks.closeW}x${assistantChecks.closeH})`);
+  assert.ok(Math.abs(assistantChecks.taH - 44) <= 0.5 && Math.abs(assistantChecks.sendH - 44) <= 0.5, `assistant drawer composer matches at 44px (${assistantChecks.taH} vs ${assistantChecks.sendH})`);
+  assert.equal(assistantChecks.starterOffset, "-2px", `assistant starter focus ring uses inset -2px offset (${assistantChecks.starterOffset})`);
+
+  await desktop.goto(origin + "/loot-system");
+  await desktop.locator(".calc button").first().waitFor();
+
+  const lootChecks = await desktop.evaluate(() => {
+    const cleared = document.querySelector(".qm-old");
+
+    cleared?.classList.add("is-cleared");
+
+    return {
+      modeH: document.querySelector(".calc .modes button")?.getBoundingClientRect().height ?? 0,
+      resetH: document.querySelector(".calc #reset")?.getBoundingClientRect().height ?? 0,
+      selectH: document.querySelector(".calc select")?.getBoundingClientRect().height ?? 0,
+      adjustH: document.querySelector(".calc .adjust button")?.getBoundingClientRect().height ?? 0,
+      advanceH: document.querySelector(".calc #advance")?.getBoundingClientRect().height ?? 0,
+      clearedFg: cleared ? getComputedStyle(cleared).color : "",
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+    };
+  });
+
+  for (const [name, value] of Object.entries({ modeH: lootChecks.modeH, resetH: lootChecks.resetH, selectH: lootChecks.selectH, adjustH: lootChecks.adjustH, advanceH: lootChecks.advanceH })) {
+    assert.ok(Math.abs(value - 44) <= 0.5, `calculator ${name} normalizes to 44px (${value})`);
+  }
+
+  const ratio = contrastRatio(lootChecks.clearedFg, lootChecks.bodyBg);
+
+  assert.ok(ratio >= 4.5, `cleared season credit contrast meets WCAG AA >= 4.5:1 (got ${ratio.toFixed(2)}:1)`);
+
+  await desktop.goto(origin + "/");
+
+  const homeChecks = await desktop.evaluate(() => ({
+    aMoreBorderTop: getComputedStyle(document.querySelector("a.more")).borderTopWidth,
+  }));
+
+  assert.equal(homeChecks.aMoreBorderTop, "0px", "a.more carries no stray border-top from details.more");
+
+  await desktop.goto(origin + "/report?id=9999999999999999");
+  await desktop.locator(".error a.secondary").waitFor();
+  assert.equal(await desktop.locator(".error a.secondary").evaluate(el => getComputedStyle(el).fontWeight), "500", "report error secondary link uses 500 weight");
+  await desktop.close();
+
+  const phone = await browser.newPage({
+    viewport: { width: 390, height: 844 }, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
+  });
+
+  phone.setDefaultTimeout(5000);
+  await phone.clock.setFixedTime(new Date("2030-06-10T12:00:00Z"));
+  await fixtures(phone);
+
+  await phone.goto(origin + "/");
+
+  const phoneHome = await phone.evaluate(() => ({
+    discordH: document.querySelector(".hero-actions a:not(.apply)")?.getBoundingClientRect().height ?? 0,
+    aMoreH: document.querySelector("a.more")?.getBoundingClientRect().height ?? 0,
+    overflow: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+
+  assert.ok(phoneHome.discordH >= 44, `phone Discord link >= 44px (${phoneHome.discordH})`);
+  assert.ok(phoneHome.aMoreH >= 44, `phone a.more >= 44px (${phoneHome.aMoreH})`);
+  assert.equal(phoneHome.overflow, false, "phone home has zero horizontal overflow");
+
+  await phone.goto(origin + "/raiding");
+
+  const phoneRaiding = await phone.evaluate(() => ({
+    railLinkH: document.querySelector(".rail-links a")?.getBoundingClientRect().height ?? 0,
+    overflow: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+
+  assert.ok(phoneRaiding.railLinkH >= 44, `phone rail links >= 44px (${phoneRaiding.railLinkH})`);
+  assert.equal(phoneRaiding.overflow, false, "phone raiding has zero horizontal overflow");
+
+  await phone.goto(origin + "/loot-system/rules");
+  await phone.locator("[data-policy-toggle]").waitFor({ state: "visible" });
+
+  const phonePolicy = await phone.evaluate(() => ({
+    toggleH: document.querySelector("[data-policy-toggle]")?.getBoundingClientRect().height ?? 0,
+    overflow: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+
+  assert.ok(phonePolicy.toggleH >= 44, `phone policy toggle >= 44px (${phonePolicy.toggleH})`);
+  assert.equal(phonePolicy.overflow, false, "phone policy page has zero horizontal overflow");
+
+  await phone.goto(origin + "/report?id=1234567890123456");
+  await phone.locator(".detail summary").first().waitFor();
+
+  const phoneReport = await phone.evaluate(() => ({
+    detailH: document.querySelector(".detail summary")?.getBoundingClientRect().height ?? 0,
+    overflow: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+
+  assert.ok(phoneReport.detailH >= 44, `phone report detail summary >= 44px (${phoneReport.detailH})`);
+  assert.equal(phoneReport.overflow, false, "phone report page has zero horizontal overflow");
+
+  await phone.goto(origin + "/events?state=officer");
+  await phone.locator(".events-row").first().waitFor();
+  await phone.locator('.events-kinds button[data-kind="all"]').focus();
+  await phone.keyboard.press("Tab");
+  await phone.keyboard.press("Shift+Tab");
+
+  const phoneEvents = await phone.evaluate(() => {
+    const allKind = document.querySelector('.events-kinds button[data-kind="all"]');
+    const pastPeriod = document.querySelector(".events-periods button:nth-child(2)");
+
+    return {
+      allKindW: allKind?.getBoundingClientRect().width ?? 0,
+      allKindH: allKind?.getBoundingClientRect().height ?? 0,
+      pastPeriodW: pastPeriod?.getBoundingClientRect().width ?? 0,
+      allKindOffset: allKind ? getComputedStyle(allKind).outlineOffset : "",
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
+
+  assert.ok(phoneEvents.allKindW >= 44 && phoneEvents.allKindH >= 44, `phone All kind button >= 44x44 (${phoneEvents.allKindW}x${phoneEvents.allKindH})`);
+  assert.ok(phoneEvents.pastPeriodW >= 44, `phone Past period button >= 44px wide (${phoneEvents.pastPeriodW})`);
+  assert.equal(phoneEvents.allKindOffset, "-2px", `phone filter button focus ring uses inset -2px offset (${phoneEvents.allKindOffset})`);
+  assert.equal(phoneEvents.overflow, false, "phone events list has zero horizontal overflow");
+
+  await phone.locator('[data-view="calendar"]').click();
+  await phone.locator('[data-month="1"]').waitFor();
+
+  const phoneMonth = await phone.locator('[data-month="1"]').evaluate(el => {
+    const box = el.getBoundingClientRect();
+
+    return { width: box.width, height: box.height };
+  });
+
+  assert.ok(phoneMonth.width >= 44 && phoneMonth.height >= 44, `phone calendar month button >= 44x44 (${phoneMonth.width}x${phoneMonth.height})`);
+
+  await phone.locator("[data-rosters-open]").click();
+  await phone.locator('[data-group="1"] [data-player="1"]').waitFor();
+  await phone.locator(".roster-picker-disclosure summary").click();
+
+  const phoneRoster = await phone.evaluate(() => ({
+    searchH: document.querySelector("[data-picker-search]")?.getBoundingClientRect().height ?? 0,
+    filterH: document.querySelector(".roster-picker-filters select")?.getBoundingClientRect().height ?? 0,
+    openSlotH: document.querySelector(".roster-empty")?.getBoundingClientRect().height ?? 0,
+    overflow: document.documentElement.scrollWidth > window.innerWidth,
+  }));
+
+  assert.ok(phoneRoster.searchH >= 44 && phoneRoster.filterH >= 44 && phoneRoster.openSlotH >= 44, `phone roster controls >= 44px (${JSON.stringify(phoneRoster)})`);
+  assert.equal(phoneRoster.overflow, false, "phone roster has zero horizontal overflow");
+  await phone.close();
+}
+
 const browser = await chromium.launch({
   executablePath,
   args: ["--disable-gpu", "--disable-skia-runtime-opts", "--disable-lcd-text", "--font-render-hinting=none", "--force-color-profile=srgb", "--disable-partial-raster"],
@@ -771,6 +1136,7 @@ try {
   for (const width of [390, 1440]) await exercise(browser, width);
   await verifyRegressions(browser);
   await verifyVisibleScrollbarDialogs();
+  await verifyNormalization(browser);
 
   assert.deepEqual(failures, []);
 } finally {

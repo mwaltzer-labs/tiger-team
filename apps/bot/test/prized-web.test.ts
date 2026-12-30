@@ -142,6 +142,7 @@ test("an officer without loot duty sees a read-only view and cannot write", asyn
     const page = await f.get("/officers/prized", SESSION_OTHER);
     assert.equal(page?.status, 200);
     const html = await page?.text() ?? "";
+    assert.match(html, /<main class="page page-wide page-portal"/u, "prized page shares the portal heading class");
     assert.match(html, /viewing read-only/u);
     assert.match(html, /Blade of Forever/u);
     assert.match(html, /Legendary items count as prized\./u, "the review section says how Legendary items count");
