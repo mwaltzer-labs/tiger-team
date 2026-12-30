@@ -5861,7 +5861,7 @@ function LP.build_standings(api, parent, content_x, inner_w, ctx)
         cell.name_fs, cell.rank_fs, cell.meta_fs = line("GameFontDisableSmall", 8), line("GameFontNormalLarge", 21), line("GameFontHighlight", 48)
         Client.apply_font(cell.rank_fs, T.type.figure)
         cell.credit_name, cell.credit = make_fact(api, cell.button, "Credit", 10, -50, 40)
-        cell.turn_name, cell.turn = make_fact(api, cell.button, "Turn", 100, -50, 40)
+        cell.turn_name, cell.turn = make_fact(api, cell.button, "Queue", 100, -50, 40)
         cell.facts = {cell.credit_name, cell.credit, cell.turn_name, cell.turn}
         LP.hover(api, cell.button, function() return page.model and Ledger.cell_tip(page.model, name) end)
         page.cells[index] = cell
@@ -5899,7 +5899,7 @@ function LP.build_standings(api, parent, content_x, inner_w, ctx)
     page.head = {
         LP.header_label(api, well.frame, "#", 8, 28, "RIGHT"), LP.header_label(api, well.frame, "Name", 40, 100, "LEFT"),
         LP.header_label(api, well.frame, "Q", 140, 40, "CENTER"), LP.header_label(api, well.frame, "Credit", 180, 72, "RIGHT"),
-        LP.header_label(api, well.frame, "Turn", 256, 54, "RIGHT"), LP.header_label(api, well.frame, "Wins", 314, 48, "RIGHT"),
+        LP.header_label(api, well.frame, "Queue", 256, 54, "RIGHT"), LP.header_label(api, well.frame, "Wins", 314, 48, "RIGHT"),
     }
     page.q_zone = Client.create_frame(api, "Frame", nil, well.frame)
     Client.method(page.q_zone, "SetPoint", "TOPLEFT", well.frame, "TOPLEFT", 140, -1)
@@ -10022,7 +10022,7 @@ function UI.create_main(api, ui_prefs, on_action)
                         Client.method(row.meta, "SetText", meta)
                         if turn then Client.method(row.meta, "SetWidth", 60) end
                         if not c.excluded and not c.passed and (c.is_winner or c.included) then lp_paint_class(api, row.name, UI.winner_class(state, extra.ledger, c.name)) end
-                        Client.method(row.turn, "SetText", turn and (LP.CODE.muted .. "Turn|r " .. LP.CODE.key .. turn .. "|r") or "")
+                        Client.method(row.turn, "SetText", turn and (LP.CODE.muted .. "Queue|r " .. LP.CODE.key .. turn .. "|r") or "")
                         Client.method(row.button, "Show")
                     else
                         row.slot_key = nil
@@ -10382,7 +10382,7 @@ function UI.create_standings(api)
         LP.hover(api, line, function()
             local r = row.item
             if r then return {{text = r.name, tone = "title"}, {text = "Rank " .. (r.start or r.rank) .. " to " .. r.rank},
-                {text = "Credit " .. r.credit .. "   Turn " .. (r.turn or "?")}} end
+                {text = "Credit " .. r.credit .. "   Queue " .. (r.turn or "?")}} end
         end)
         v.rows[i] = row
     end
@@ -10626,7 +10626,7 @@ function UI.create_loot_master(api, on_action)
                 show(r.pass.button, c.can_pass)
                 if not collecting then
                     Client.method(r.meta, "SetText", c.meta)
-                    Client.method(r.turn, "SetText", c.turn and ("Turn " .. c.turn) or "")
+                    Client.method(r.turn, "SetText", c.turn and ("Queue " .. c.turn) or "")
                     Client.method(r.pass.label, "SetText", c.passed and "Undo" or "Pass")
                     local p = view.confirm
                     if p and c.can_pass and p.record == model.selected.record and p.status == p.record.status

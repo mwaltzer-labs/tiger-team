@@ -459,8 +459,8 @@ function Ledger.own(model, name)
 end
 
 local RULE_CREDIT = {label = "Credit", text = "Highest credit wins."}
-local RULE_TIE = {label = "Ties", text = "Lower Turn # wins (1 is first)."}
-local RULE_ROTATION = {label = "Wins", text = "Contested wins move your Turn to the back."}
+local RULE_TIE = {label = "Ties", text = "Lower Queue # wins (1 is first)."}
+local RULE_ROTATION = {label = "Wins", text = "Contested wins move you to the back."}
 local RULE_PRIZED = {label = "Prized", text = "Raiders with 6+ raids go before recruits."}
 local RULE_LEGENDARY = {label = "Legendaries", text = "No prized items yet. Legendaries always count."}
 
@@ -481,7 +481,7 @@ function Ledger.row_tip(model, name, row)
     local lines = {{text = row.name, tone = "class", class = row.class}}
     if row.display_name and row.display_name ~= row.name then lines[#lines + 1] = {text = row.display_name, tone = "muted"} end
     lines[#lines + 1] = {text = "Credit " .. Ledger.credit_text(row.credit, row.credit_dec), tone = "body"}
-    lines[#lines + 1] = {text = string.format("Turn %s of %d", tostring(row.turn or row.rank), model.ledgers[name].total), tone = "body"}
+    lines[#lines + 1] = {text = string.format("Queue %s of %d", tostring(row.turn or row.rank), model.ledgers[name].total), tone = "body"}
     lines[#lines + 1] = {text = plural(row.wins, "contested win", "contested wins"), tone = "body"}
     if row.new then
         lines[#lines + 1] = {text = "New member: no loot record yet. Shown at the back until the first settlement.", tone = "muted"}

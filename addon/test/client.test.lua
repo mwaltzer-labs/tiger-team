@@ -1447,7 +1447,7 @@ test("one-click Give to <Name>, short reason, Details pass toggle, queue advance
     -- Confirm a pass for Alder Stone.
     assert(h:visible_text():find("Record a factual pass only.", 1, true))
     local first_claimant = h.ns.app.view.claimant_rows[1]
-    assert(first_claimant.turn.text:lower():find("turn", 1, true), "the turn is its own slot")
+    assert(first_claimant.turn.text:lower():find("queue", 1, true), "the queue position is its own slot")
     if first_claimant.button.scripts.OnClick then first_claimant.button.scripts.OnClick() end
     assert(h:give_button("Alder Stone"), "the row does not pass")
     first_claimant.pass_btn.button.scripts.OnClick()
@@ -15516,8 +15516,8 @@ local function rule_bullet(label, text)
 end
 local BASE_RULES = table.concat({
     rule_bullet("Credit", "Highest credit wins."),
-    rule_bullet("Ties", "Lower Turn # wins (1 is first)."),
-    rule_bullet("Wins", "Contested wins move your Turn to the back."),
+    rule_bullet("Ties", "Lower Queue # wins (1 is first)."),
+    rule_bullet("Wins", "Contested wins move you to the back."),
 }, "|")
 local PRIZED_RULE = "|" .. rule_bullet("Prized", "Raiders with 6+ raids go before recruits.")
 local EMPTY_PRIZED_RULE = "|" .. rule_bullet("Legendaries", "No prized items yet. Legendaries always count.")
@@ -15568,7 +15568,7 @@ test("Standings: the three own cells, the selected cell, the rule line and the f
         equal(cells[index].rank_fs.text, spec[2])
         equal(cells[index].meta_fs.text, "", "the facts replace the meta line")
         equal(cells[index].credit_name.text, "Credit"); equal(cells[index].credit.text, spec[3])
-        equal(cells[index].turn_name.text, "Turn"); equal(cells[index].turn.text, spec[4])
+        equal(cells[index].turn_name.text, "Queue"); equal(cells[index].turn.text, spec[4])
         equal(cells[index].credit_name.point[4], 10); equal(cells[index].turn_name.point[4], 100)
         assert(color_is(cells[index].credit_name, index == 1 and C_DIM or C_MUTED)); assert(color_is(cells[index].turn, C_BODY))
         equal(cells[index].credit:IsShown(), true); equal(cells[index].turn_name:IsShown(), true)
@@ -15700,7 +15700,7 @@ test("a row of Standings has a tooltip, and a click opens History for that membe
     local lines = capture_tooltip(h)
     local row = shown_rows(page)[5]
     row.frame.scripts.OnEnter(row.frame)
-    equal(lines[1], "Marrowgate"); equal(lines[2], "Marrowgate#1"); equal(lines[3], "Credit +1/2"); equal(lines[4], "Turn 8 of 10")
+    equal(lines[1], "Marrowgate"); equal(lines[2], "Marrowgate#1"); equal(lines[3], "Credit +1/2"); equal(lines[4], "Queue 8 of 10")
     equal(lines[5], "1 contested win"); equal(lines[6], "Qualified for prized priority"); equal(lines[7], "Click to see loot history")
     local new = shown_rows(page)[10]
     new.frame.scripts.OnEnter(new.frame)

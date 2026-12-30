@@ -347,7 +347,7 @@ end)
 
 test("the rules name the prized rules only on the prized list", function()
     local m = model()
-    local base = "Credit: Highest credit wins.|Ties: Lower Turn # wins (1 is first).|Wins: Contested wins move your Turn to the back."
+    local base = "Credit: Highest credit wins.|Ties: Lower Queue # wins (1 is first).|Wins: Contested wins move you to the back."
     local prized = "|Prized: Raiders with 6+ raids go before recruits."
     local empty_prized = "|Legendaries: No prized items yet. Legendaries always count."
     local function rules(model_, name)
@@ -401,7 +401,7 @@ test("the tooltip of a row", function()
     equal(lines[1].tone, "class")
     equal(lines[2].text, "Marrowgate#1")
     equal(lines[3].text, "Credit +1/2")
-    equal(lines[4].text, "Turn 8 of 10")
+    equal(lines[4].text, "Queue 8 of 10")
     equal(lines[5].text, "1 contested win")
     equal(lines[6].text, "Qualified for prized priority")
     equal(lines[#lines].text, "Click to see loot history")
