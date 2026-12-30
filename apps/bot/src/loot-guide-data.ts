@@ -30,27 +30,31 @@ export const LOOT_GUIDE_SECTIONS: readonly LootGuideSection[] = [
     "topics": [
       {
         "heading": "Install the addon",
-        "text": "- Sign in with Discord at https://tigerteam.gg/addon and run the raider installer.\n- Click Install on this PC in your browser. Only officers use the uploader.\n- For a manual install, or if Windows Defender blocks the installer, download the addon ZIP from the same page. Extract the TigerQuartermaster folder into Interface/AddOns in WoW Forever.\n- To update without a browser, double-click the Update Tiger Team addon shortcut."
+        "text": "- Sign in with Discord at https://tigerteam.gg/addon, run the raider installer, and click Install on this PC. Only officers use the uploader.\n- For a manual install or if Windows Defender blocks the installer, download the ZIP from that page and extract TigerQuartermaster into Interface/AddOns in WoW Forever.\n- Double-click the Update Tiger Team addon shortcut to update without a browser."
+      },
+      {
+        "heading": "What every page is for",
+        "text": "- Me: Profile shows your Character (spec, attendance, enchants, resists) and Coach (28-day goals and raid trends).\n- Loot: Drops holds Tonight, Catalog (prized items, BiS, and owners), and officer Closeout and Records. Standings adds Simulator and Queue rules; History shows settled awards.\n- Raid: Overview, Strategy (plus Duties), Checks (plus Summons), Groups (plus officer Bench), and Recap (plus Autopsy and Survival).\n- Guild: Professions (Browse, Recipes, Crafters, Market, Guild Bank), Orders, Events (List, Calendar, Lockouts, Bounties), and Directory (mains, alts, and Forever News).\n- Footer: Guide opens this help, and Settings -> Windows & HUD holds opacity and scale sliders and shared HUD fonts. Full page guide: https://tigerteam.gg/addon."
       },
       {
         "heading": "Resize windows and HUD",
-        "text": "- Open `/qm settings` and choose Windows & HUD. Use the Hub scale slider (80% to 140% in 5% steps) and Raid windows scale slider (80% to 160%). Right-click a slider or click Reset to restore automatic fit.\n- Adjust global or per-window HUD background opacity, pick a shared HUD font and text outline style, or click the gear icon on any floating raid window to jump straight to its settings.\n- The hub remembers your scale across pages and reloads. Scroll inside the page to read longer lists."
+        "text": "- Open `/qm settings` -> Windows & HUD for Hub scale (80% to 140%) and Raid windows scale (80% to 160%). Right-click a slider or click Reset for auto-fit.\n- Set global or per-window HUD opacity, shared HUD fonts, and text outlines, or click the gear icon on any floating raid window to open its settings.\n- Scale persists across pages and reloads. Scroll inside a page for long lists."
       },
       {
         "heading": "Before raid night",
-        "text": "- Set your main character, class, and spec with `/me character set` in Discord.\n- Set your main, spec, and role at least 30 minutes before the raid. They lock at that point.\n- Use `/qm settings` for preferences. Try `/qm demo raider` to roll on sample loot and see simulated winners."
+        "text": "- Set your main, class, and spec with `/me character set` in Discord at least 30 minutes before raid, when they lock.\n- Use `/qm settings` for preferences, or `/qm demo raider` to practice sample loot rolls."
       },
       {
         "heading": "Find a guild crafter",
-        "text": "- Open each of your profession windows to scan its recipes. Gathering ranks can appear when you open a different profession window.\n- Open Professions or enter `/qm crafts <recipe or profession>`. Use the profession buttons to filter the results.\n- If you see \"Syncing guild crafts,\" you can search the scans that are already available.\n- Log out or reload the WoW interface to save your scans. The raider installer sends eligible shared scans and downloads guild crafts.\n- After the download, log in or reload the interface to find offline crafters. Ask the Discord bot to search the same shared recipes."
+        "text": "- Open each profession window to scan recipes. Open Professions or type `/qm crafts <recipe or profession>` and filter by profession.\n- Log out or reload to save scans. The raider installer sends eligible shared scans and downloads guild crafts.\n- After the download, log in or reload the interface to find offline crafters. Ask the Discord bot to search the same shared recipes."
       },
       {
         "heading": "Claiming loot in raid",
-        "text": "- The loot window shows all drops up for rolls from this boss. Only items your class can equip have buttons.\n- Choose Need for your main spec, Offspec, or Pass. You have up to 30 seconds to change your choice. No answer counts as Pass.\n- Only the loot master receives your choice. A solid button confirms receipt. Point to a dim button to check the send status.\n- When claims close, select a result to see its list. Use `/qm` to reopen hidden results for 10 minutes or until the next drop.\n- Use `/qm standings compact` to see your place. An arrow shows a change since the raid started. A result shows the change for one item."
+        "text": "- Boss drops show only items your class can equip. Choose Need (main spec), Offspec, or Pass within 30 seconds; no answer counts as Pass.\n- Only the loot master receives your pick. A solid button confirms receipt; hover a dim button to check send status.\n- Select any closed result to view its claims, or use `/qm` to reopen hidden results for 10 minutes. Use `/qm standings compact` to check your place."
       },
       {
         "heading": "Wins, prized items, and disconnects",
-        "text": "- Need takes priority over Offspec. Within each group, higher credit wins. Uncontested drops cost no credit.\n- On a prized item, qualified members (6 credited 60+ minute raids) come before recruits in each group. A recruit's Need still comes before a qualified member's Offspec.\n- If you disconnect but stay in the group, your sent claim counts and the item waits until you reconnect. Full rules: https://tigerteam.gg/loot-system."
+        "text": "- Need beats Offspec, then higher credit wins. Uncontested drops cost no credit.\n- On prized items, qualified members (6 credited 60+ minute raids) come before recruits in each group, though a recruit's Need still beats a qualified Offspec.\n- If you disconnect while in the group, your sent claim waits until you reconnect. Full rules: https://tigerteam.gg/loot-system."
       },
       {
         "heading": "Legendary lists",
@@ -58,15 +62,15 @@ export const LOOT_GUIDE_SECTIONS: readonly LootGuideSection[] = [
       },
       {
         "heading": "See the loot lists",
-        "text": "- Under Loot, open Standings to see the three ranked lists. Open History to see awards and claims for this season.\n- History shows wins after settlement. Allow 10 minutes after the scheduled end and 5 minutes after the last new raid upload. Missing records can delay settlement. Use `/reload` after the next guild data update.\n- In Discord: the #loot-standings post, `/loot standings` and `/loot history`."
+        "text": "- Open Loot -> Standings for the three ranked lists and History for this season's settled awards.\n- Settlement runs 10 minutes after scheduled end and 5 minutes after the last raid upload. Use `/reload` after the next guild data update.\n- In Discord: #loot-standings, `/loot standings`, and `/loot history`."
       },
       {
         "heading": "First raid checklist",
-        "text": "- The first raid checklist sits at the top of Overview, Me until you select Dismiss.\n- Check your main, spec, attendance passport, and gear before your first raid night.\n- Select Show first raid checklist below to open Overview, Me again."
+        "text": "- The checklist sits at the top of Overview, Me until you select Dismiss. Check your main, spec, attendance, and gear before your first raid.\n- Select Show first raid checklist below to reopen it."
       },
       {
         "heading": "Hub shortcuts",
-        "text": "- Open Drops and Standings tabs with `/qm drops` (or `/qm loot`), `/qm catalog`, `/qm closeout` (officers), `/qm records` (officers), and `/qm simulator`.\n- Open Profile and Guild tabs with `/qm profile`, `/qm coach`, `/qm directory`, `/qm market`, `/qm bank` (or `/qm stock`), `/qm lockouts`, and `/qm bounties`.\n- Open Raid tabs with `/qm duties`, `/qm summons`, `/qm bench` (officers), `/qm autopsy`, and `/qm survival`.\n- `/qm news` opens addon patch notes, and `/qm strategy` toggles the floating strategy window."
+        "text": "- Loot: `/qm drops` (or `/qm loot`), `/qm catalog`, `/qm closeout` (officers), `/qm records` (officers), `/qm simulator`.\n- Me and Guild: `/qm profile`, `/qm coach`, `/qm directory`, `/qm market`, `/qm bank` (or `/qm stock`), `/qm lockouts`, `/qm bounties`.\n- Raid: `/qm duties`, `/qm summons`, `/qm bench` (officers), `/qm autopsy`, `/qm survival`, `/qm strategy` (floating window).\n- Help: `/qm guide` and `/qm news`."
       }
     ]
   },

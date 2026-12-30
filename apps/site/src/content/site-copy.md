@@ -267,4 +267,5 @@ home.addon.tab.loot: Click Need, Offspec, or Pass in 30 seconds, and guild rules
 home.addon.tab.professions: Find guild crafters, online or offline, and check recipe materials in game.
 home.addon.tab.work-orders: Request a guild craft from any recipe, or claim an available order and mark it ready.
 home.addon.tab.raid-tools: See your Discord boss plan in game with your lines marked, plus readiness checks, timers, and pull recaps.
-home.addon.tab.events: See every raid and run on the guild calendar, then sign up, swap roles, or post your own run without leaving the game.
+home.addon.tab.events: See every raid and run on the guild calendar, check shared lockouts and bounties, and sign up or post a run in game.
+home.addon.tab.profile-guild: Check your character readiness and 28-day coaching goals, browse guild mains and alts, read Forever news, and tune HUD sliders in one place.

@@ -11,7 +11,7 @@ local Store = (type(ns) == "table" and ns.Store) or assert(dofile("addon/TigerQu
 local Client = {}
 local type, pcall, pairs, ipairs, select, math_floor, math_max = type, pcall, pairs, ipairs, select, math.floor, math.max
 local sfind, slower = string.find, string.lower
-Client.ADDON_VERSION = "0.15.4"
+Client.ADDON_VERSION = "0.16.0"
 Client.UPDATE_VERSION = nil
 Client.PREFIX = "TigerQM"
 Client.CHAT_MARK = "|TInterface\\AddOns\\TigerQuartermaster\\Media\\crest:0|t"

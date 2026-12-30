@@ -1751,7 +1751,7 @@ test("error reports: a live failure saves one record with the event and source o
     break_roster(h, 321, "Blair Oak got item 19019 in guild chat: secret words")
     equal(#db.diagnostics, 1)
     local rec = db.diagnostics[1]
-    equal(rec.version, "0.15.4")
+    equal(rec.version, "0.16.0")
     equal(rec.code, "addon_action_failed")
     equal(rec.context, "GROUP_ROSTER_UPDATE@Store.lua:321")
     local keys = 0
@@ -2695,8 +2695,8 @@ test("raider single-item popup: tooltip hover, Need/Offspec change, Hide, and mi
     })
     lm:ready()
     raider:ready()
-    assert(lm.api.sent_addon[1] and lm.api.sent_addon[1].text:find("|P|0.15.4|1", 1, true), "LM must send P|0.15.4|1 on raid join")
-    assert(raider.api.sent_addon[1] and raider.api.sent_addon[1].text:find("|P|0.15.4|0", 1, true), "raider must send P|0.15.4|0 on raid join")
+    assert(lm.api.sent_addon[1] and lm.api.sent_addon[1].text:find("|P|0.16.0|1", 1, true), "LM must send P|0.16.0|1 on raid join")
+    assert(raider.api.sent_addon[1] and raider.api.sent_addon[1].text:find("|P|0.16.0|0", 1, true), "raider must send P|0.16.0|0 on raid join")
 
     -- LM opens loot -> sends O -> relay to raider.
     lm:fire("LOOT_OPENED")
@@ -4352,7 +4352,7 @@ test("the addon registers the version prefix and sends one guild hello about 10 
     h:tick(6)
     local pkts = h:version_packets()
     equal(#pkts, 1)
-    equal(pkts[1].text, "V1|0.15.4")
+    equal(pkts[1].text, "V1|0.16.0")
     equal(pkts[1].channel, "GUILD")
     h:fire("PLAYER_ENTERING_WORLD")
     h:tick(30)
@@ -4365,14 +4365,14 @@ test("a hello from an older version gets one whisper back per sender", function(
     h:send_version_from("Old Timer-Forever", "V1|0.5.0")
     local pkts = h:version_packets()
     equal(#pkts, 1)
-    equal(pkts[1].text, "V1|0.15.4")
+    equal(pkts[1].text, "V1|0.16.0")
     equal(pkts[1].channel, "WHISPER")
     equal(pkts[1].target, "Old Timer-Forever")
     h:send_version_from("Old Timer-Forever", "V1|0.4.0")
     equal(#h:version_packets(), 1, "no second reply to the same sender")
     h:send_version_from("Other Old-Forever", "V1|0.5.0")
     equal(#h:version_packets(), 2)
-    h:send_version_from("Same Ver-Forever", "V1|0.15.4")
+    h:send_version_from("Same Ver-Forever", "V1|0.16.0")
     h:send_version_from("Bad Body-Forever", "V1|bad")
     equal(#h:version_packets(), 2, "no reply to the same version or a bad body")
     h:send_version_from("Whisperer-Forever", "V1|0.5.0", "WHISPER")
@@ -4386,11 +4386,11 @@ test("a hello or a reply with a newer version sets newer_version and prints the 
     local h = boot({ in_guild = true, in_raid = false })
     h:ready()
     equal(h.ns.app.version_session.newer_version, nil)
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
-    equal(h.ns.app.version_session.newer_version, "0.15.5")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
+    equal(h.ns.app.version_session.newer_version, "0.16.1")
     equal(count_update_notices(h), 1)
-    h:send_version_from("Whisperer-Forever", "V1|0.15.6", "WHISPER")
-    equal(h.ns.app.version_session.newer_version, "0.15.6")
+    h:send_version_from("Whisperer-Forever", "V1|0.16.2", "WHISPER")
+    equal(h.ns.app.version_session.newer_version, "0.16.2")
     equal(count_update_notices(h), 1, "the notice prints once per session")
     equal(#h:version_packets(), 0, "a newer version needs no reply")
 end)
@@ -4409,15 +4409,15 @@ test("branded messages use line colors and the update strip can be dismissed", f
     h:command("")
     local view = h.ns.app.view
     equal(view.update_strip:IsShown(), false)
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
-    equal(h.api.messages[#h.api.messages], client.CHAT_PREFIX .. "Tiger Team addon 0.15.5 is available. You have 0.15.4. Run the installer from |cfff2a44etigerteam.gg/addon|r again. The officer uploader updates the addon automatically.")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
+    equal(h.api.messages[#h.api.messages], client.CHAT_PREFIX .. "Tiger Team addon 0.16.1 is available. You have 0.16.0. Run the installer from |cfff2a44etigerteam.gg/addon|r again. The officer uploader updates the addon automatically.")
     equal(h.api.last_chat_color[1], 0.3)
     equal(h.api.last_chat_color[2], 0.4)
     equal(h.api.last_chat_color[3], 0.5)
     equal(view.update_strip:IsShown(), true)
     view.update_dismiss_button.scripts.OnClick()
     equal(view.update_strip:IsShown(), false)
-    h:send_version_from("Other Mate-Forever", "V1|0.15.6")
+    h:send_version_from("Other Mate-Forever", "V1|0.16.2")
     equal(view.update_strip:IsShown(), true)
     h.api.ChatTypeInfo = false
     client.print_notice(h.api, "Notice")
@@ -4450,14 +4450,14 @@ test("the raid presence and the version message share one notice", function()
     h:ready()
     h:send_presence_from("Blair Oak-Forever", "0.5.0", true, "pv0")
     equal(count_update_notices(h), 0)
-    h:send_presence_from("Blair Oak-Forever", "0.15.5", false, "pv1")
+    h:send_presence_from("Blair Oak-Forever", "0.16.1", false, "pv1")
     equal(count_update_notices(h), 1)
-    equal(h.ns.app.version_session.newer_version, "0.15.5")
-    h:send_presence_from("Blair Oak-Forever", "0.15.6", true, "pv2")
+    equal(h.ns.app.version_session.newer_version, "0.16.1")
+    h:send_presence_from("Blair Oak-Forever", "0.16.2", true, "pv2")
     equal(count_update_notices(h), 1)
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.6")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.2")
     equal(count_update_notices(h), 1, "the guild message does not repeat the notice")
-    equal(h.ns.app.version_session.newer_version, "0.15.6")
+    equal(h.ns.app.version_session.newer_version, "0.16.2")
 end)
 
 test("free text after a version never reaches the chat notice or the strip, from any source", function()
@@ -4470,16 +4470,16 @@ test("free text after a version never reaches the chat notice or the strip, from
     })
     h:ready()
     h:command("")
-    h:send_presence_from("Blair Oak-Forever", "0.15.5 visit evil.example now", true, "pbad1")
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5 visit evil.example now")
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5-beta", "WHISPER")
+    h:send_presence_from("Blair Oak-Forever", "0.16.1 visit evil.example now", true, "pbad1")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1 visit evil.example now")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1-beta", "WHISPER")
     equal(count_update_notices(h), 0)
     equal(h.ns.app.version_session.newer_version, nil)
     equal(h.ns.app.view.update_strip:IsShown(), false)
     for _, m in ipairs(h.api.messages) do assert(not m:find("evil", 1, true), "no free text in chat") end
     assert(h.ns.app.state.addon_presence["blair oak"], "the presence is still recorded")
     equal(#h:version_packets(), 0)
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     equal(count_update_notices(h), 1, "a plain version still gives the notice")
 end)
 
@@ -4565,14 +4565,14 @@ test("demo mode does not stop version messages: the real session answers and kee
     local pkts = h:version_packets()
     equal(#pkts, 1, "the reply goes out during the demo")
     equal(pkts[1].channel, "WHISPER")
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     equal(count_update_notices(h), 1)
-    equal(h.ns.app.version_session.newer_version, "0.15.5")
+    equal(h.ns.app.version_session.newer_version, "0.16.1")
     h:click_matching("Exit demo")
     equal(h.ns.app.demo_active, false)
     h:send_version_from("Old Timer-Forever", "V1|0.5.0")
     equal(#h:version_packets(), 1, "no second reply to the same sender after the demo")
-    h:send_version_from("Other Mate-Forever", "V1|0.15.6")
+    h:send_version_from("Other Mate-Forever", "V1|0.16.2")
     equal(count_update_notices(h), 1, "no second notice after the demo")
     h:command("")
     equal(h.ns.app.view.update_strip:IsShown(), true, "the strip shows the newer version")
@@ -4599,18 +4599,18 @@ test("/qm reset does not give a second notice, a second reply or a second hello"
     equal(#h:version_packets(), 1)
     h:send_version_from("Old Timer-Forever", "V1|0.5.0")
     equal(#h:version_packets(), 2)
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     equal(count_update_notices(h), 1)
     h:command("reset")
     h:send_version_from("Old Timer-Forever", "V1|0.5.0")
     equal(#h:version_packets(), 2, "no second reply to the same sender")
-    h:send_version_from("Other Mate-Forever", "V1|0.15.6")
+    h:send_version_from("Other Mate-Forever", "V1|0.16.2")
     equal(count_update_notices(h), 1, "no second notice")
     h:tick(200)
     equal(#h:version_packets(), 2, "no second hello")
     h:command("")
     equal(h.ns.app.view.update_strip:IsShown(), true)
-    assert(h.ns.app.view.update_text.text:find("0.15.6", 1, true), "the visible strip names the newest version")
+    assert(h.ns.app.view.update_text.text:find("0.16.2", 1, true), "the visible strip names the newest version")
 end)
 
 test("a Forever throttle result is a failed send: the hello and the reply are tried again", function()
@@ -4675,13 +4675,13 @@ test("the update strip widens the clamp of the main window by 25 px only while i
     local view = h.ns.app.view
     local function same(a, b) return a and a[1] == b[1] and a[2] == b[2] and a[3] == b[3] and a[4] == b[4] end
     assert(frame.clamp_insets == nil or same(frame.clamp_insets, { 0, 0, 0, 0 }), "no inset without a strip")
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     equal(view.update_strip:IsShown(), true)
     assert(same(frame.clamp_insets, { 0, 0, 0, -25 }), "the strip stays on the screen")
     view.update_dismiss_button.scripts.OnClick()
     equal(view.update_strip:IsShown(), false)
     assert(same(frame.clamp_insets, { 0, 0, 0, 0 }), "the inset is reset when the strip hides")
-    h:send_version_from("Other Mate-Forever", "V1|0.15.6")
+    h:send_version_from("Other Mate-Forever", "V1|0.16.2")
     assert(same(frame.clamp_insets, { 0, 0, 0, -25 }))
 end)
 
@@ -4690,7 +4690,7 @@ test("a client without SetClampRectInsets still shows the strip", function()
     h:ready()
     h:command("")
     h:main_frame().SetClampRectInsets = nil
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     equal(h.ns.app.view.update_strip:IsShown(), true)
 end)
 
@@ -4699,7 +4699,7 @@ test("update popup shows once per session for a raider, keeps the chat line, and
     h:ready()
     equal(h:update_popup_frame(), nil, "no popup before a newer version")
 
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     local popup = assert(h:update_popup_frame(), "update popup must be created")
     equal(popup:IsShown(), true, "popup opens when a newer version arrives")
     equal(popup.strata, "HIGH", "popup stays below DIALOG claim windows")
@@ -4707,7 +4707,7 @@ test("update popup shows once per session for a raider, keeps the chat line, and
 
     local txt = h:visible_text(popup)
     assert(txt:find("Update available", 1, true), "popup title")
-    assert(txt:find("Tiger Team addon 0.15.5 is available. You have 0.15.4.", 1, true), "popup versions")
+    assert(txt:find("Tiger Team addon 0.16.1 is available. You have 0.16.0.", 1, true), "popup versions")
     assert(txt:find("If the Tiger app updated the addon, type /reload. Restart WoW for a new install.", 1, true), "raider desktop step")
     assert(txt:find("Get the Tiger app at |cfff2a44etigerteam.gg/addon|r", 1, true), "raider fallback address")
     assert(h:has_button("OK", popup), "single OK button")
@@ -4715,23 +4715,23 @@ test("update popup shows once per session for a raider, keeps the chat line, and
     h:click_matching("OK", popup)
     equal(popup:IsShown(), false, "clicking OK hides the popup")
 
-    h:send_version_from("Other Mate-Forever", "V1|0.15.6")
-    h:send_version_from("Whisper Mate-Forever", "V1|0.15.6", "WHISPER")
+    h:send_version_from("Other Mate-Forever", "V1|0.16.2")
+    h:send_version_from("Whisper Mate-Forever", "V1|0.16.2", "WHISPER")
     equal(popup:IsShown(), false, "later version messages do not show the popup a second time")
 
     h:command("reset")
-    h:send_version_from("Reset Mate-Forever", "V1|0.15.6")
+    h:send_version_from("Reset Mate-Forever", "V1|0.16.2")
     equal(popup:IsShown(), false, "/qm reset does not allow a second popup in the same session")
 end)
 
 test("update popup waits for a safe start and remains visible in combat", function()
     local h = boot({ in_guild = true, in_raid = false, in_combat = true, data = nil })
     h:ready()
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     equal(count_update_notices(h), 0, "chat notice waits during combat")
     equal(h:update_popup_frame(), nil, "popup must not open in combat")
 
-    h:send_version_from("Other Mate-Forever", "V1|0.15.6")
+    h:send_version_from("Other Mate-Forever", "V1|0.16.2")
     equal(h:update_popup_frame(), nil, "popup still waits in combat")
 
     h.api.mock.in_combat = false
@@ -4739,11 +4739,11 @@ test("update popup waits for a safe start and remains visible in combat", functi
     equal(count_update_notices(h), 1, "one chat notice after combat")
     local popup = assert(h:update_popup_frame(), "popup opens after combat ends")
     equal(popup:IsShown(), true)
-    assert(h:visible_text(popup):find("Tiger Team addon 0.15.6 is available. You have 0.15.4.", 1, true), "shows newest version learned during combat")
+    assert(h:visible_text(popup):find("Tiger Team addon 0.16.2 is available. You have 0.16.0.", 1, true), "shows newest version learned during combat")
 
     local h2 = boot({ in_guild = true, in_raid = false, in_combat = false, data = nil })
     h2:ready()
-    h2:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    h2:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     local p2 = assert(h2:update_popup_frame())
     equal(p2:IsShown(), true)
     h2.api.mock.in_combat = true
@@ -4759,7 +4759,7 @@ test("update and news wait through a combat gap during a boss fight", function()
     h:ready()
     local rt = h.ns.app.raid_tools
     rt:on_event("ENCOUNTER_START", 1, "Boss", 1, 40)
-    h:send_presence_from("Blair Oak-Forever", "0.15.5", true, "hotfix")
+    h:send_presence_from("Blair Oak-Forever", "0.16.1", true, "hotfix")
     h.api.mock.in_combat = false
     h:fire("PLAYER_REGEN_ENABLED")
     h:command("news")
@@ -4782,7 +4782,7 @@ test("update popup recovers after leaving a raid without an encounter end when R
     h.api.mock.in_combat = true
     rt:on_event("ENCOUNTER_START", 1, "Boss", 1, 40)
     assert(not rt.live_pull)
-    h:send_presence_from("Blair Oak-Forever", "0.15.5", true, "late")
+    h:send_presence_from("Blair Oak-Forever", "0.16.1", true, "late")
     h.api.IsInInstance = function() return false, "none" end
     rt:on_event("PLAYER_ENTERING_WORLD")
     h:tick(1)
@@ -4818,7 +4818,7 @@ test("update popup waits until the raider claim window and live loot decision cl
     local cf = assert(raider:claim_frame())
     equal(cf:IsShown(), true)
 
-    raider:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    raider:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     equal(raider:update_popup_frame(), nil, "popup waits while raider claim window is open")
     equal(cf:IsShown(), true, "claim window stays open and undisturbed")
 
@@ -4845,7 +4845,7 @@ test("update popup waits until the raider claim window and live loot decision cl
     lm:click_matching("Open addon")
     equal(lm:main_frame():IsShown(), true)
 
-    lm:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    lm:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     equal(lm:update_popup_frame(), nil, "popup waits while LM claim window is open")
 
     lm:click_matching("Need", lm:main_frame())
@@ -4875,12 +4875,12 @@ test("update popup shows officer uploader text for loot master, stand-in, and ou
     })
     standin:ready()
     equal(standin.ns.app.state.mode, "standin")
-    standin:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    standin:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     local sp = assert(standin:update_popup_frame())
     equal(sp:IsShown(), true)
     local stxt = standin:visible_text(sp)
     assert(stxt:find("Update available", 1, true))
-    assert(stxt:find("Tiger Team addon 0.15.5 is available. You have 0.15.4.", 1, true))
+    assert(stxt:find("Tiger Team addon 0.16.1 is available. You have 0.16.0.", 1, true))
     assert(stxt:find("After the uploader updates the addon, type /reload. Restart WoW for a new install.", 1, true))
     assert(not stxt:find("double-click", 1, true), "officer popup omits desktop shortcut instructions")
     assert(not stxt:find("No shortcut", 1, true), "officer popup omits raider fallback line")
@@ -4893,7 +4893,7 @@ test("update popup shows officer uploader text for loot master, stand-in, and ou
         data = sample_synced_data(),
     })
     officer_town:ready()
-    officer_town:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    officer_town:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     local op = assert(officer_town:update_popup_frame())
     equal(op:IsShown(), true)
     assert(officer_town:visible_text(op):find("After the uploader updates the addon, type /reload. Restart WoW for a new install.", 1, true))
@@ -4912,7 +4912,7 @@ test("update popup shows officer uploader text for loot master, stand-in, and ou
         },
     })
     raider_in_raid:ready()
-    raider_in_raid:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    raider_in_raid:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     local rrp = assert(raider_in_raid:update_popup_frame())
     equal(rrp:IsShown(), true)
     assert(raider_in_raid:visible_text(rrp):find("If the Tiger app updated the addon, type /reload. Restart WoW for a new install.", 1, true))
@@ -5727,7 +5727,7 @@ test("raid presence can arrive before the roster event and survives rehearsal", 
         local h = boot({ data = sample_synced_data(), loot = { epic_ring } })
         h:ready()
         if command ~= "" then h:command(command) end
-        h:send_presence_from("Casey Reed-Forever", "0.15.5", true)
+        h:send_presence_from("Casey Reed-Forever", "0.16.1", true)
         equal(count_update_notices(h), 1, command)
         h.api.mock.roster[4] = { name = "Casey Reed", rank = 0, class = "HUNTER", online = true }
         h:fire("GROUP_ROSTER_UPDATE")
@@ -7817,10 +7817,10 @@ test("the addon answers /qm and /tigerteam and shows the branded sidebar hub", f
     equal(filter.button.height, 24)
     kit.style_filter_segment(filter, true)
     assert(not h:has_button("Records", frame), "Records stays hidden without records")
-    equal(h.ns.app.view.version_fs.text, "v0.15.4")
+    equal(h.ns.app.view.version_fs.text, "v0.16.0")
     equal(h.ns.app.view.footer_status.text, "")
     assert(not txt:find("Raider mode. Opens for live loot claims.", 1, true), "idle raider footer must not show")
-    assert(txt:find("v0.15.4", 1, true), "version label must be visible in main window")
+    assert(txt:find("v0.16.0", 1, true), "version label must be visible in main window")
     h:command("professions")
     equal(frame.height, h.ns.UI.MIN_MAIN_HEIGHT)
     h:command("settings")
@@ -10350,7 +10350,7 @@ test("a C2 whisper fills only a matching raid check row", function()
     rt.actions.run_check()
     local check = rt.check
     local row = check.by_name.Brindle
-    local body = "C2|a|" .. check.nonce .. "|0.15.5|1|0|1|45|-"
+    local body = "C2|a|" .. check.nonce .. "|0.16.1|1|0|1|45|-"
     rt:on_message(body, "RAID", "Brindle")
     rt:on_message(body, "WHISPER", "Other")
     rt:on_message(body:gsub(check.nonce, string.format("%04d", (tonumber(check.nonce) + 1) % 10000)), "WHISPER", "Brindle")
@@ -18342,7 +18342,7 @@ end
 test("news waits for an upgrade, survives interruption, and stays read across characters", function()
     local fresh = boot({in_guild = true})
     fresh:ready()
-    equal(fresh.api.TigerQuartermasterDB.whats_new_seen, "0.15.4")
+    equal(fresh.api.TigerQuartermasterDB.whats_new_seen, "0.16.0")
     fresh:fire("PLAYER_ENTERING_WORLD")
     fresh:tick(4)
     equal(fresh:find_frame("TigerQuartermasterNewsPopup"), nil)
@@ -18357,7 +18357,7 @@ test("news waits for an upgrade, survives interruption, and stays read across ch
     h:tick(1)
     local popup = assert(h:find_frame("TigerQuartermasterNewsPopup"))
     equal(popup:IsShown(), true)
-    assert(h:visible_text(popup):find("Quieter gear check", 1, true))
+    assert(h:visible_text(popup):find("New pages and HUD sliders", 1, true))
     assert(not h:visible_text(popup):find("Try it now", 1, true))
     h.api.mock.in_combat = true
     h:fire("PLAYER_REGEN_DISABLED")
@@ -18371,7 +18371,7 @@ test("news waits for an upgrade, survives interruption, and stays read across ch
     h:tick(1)
     equal(popup:IsShown(), true)
     h:click_matching("Close", popup)
-    equal(saved.whats_new_seen, "0.15.4")
+    equal(saved.whats_new_seen, "0.16.0")
     local other = boot({in_guild = true, saved = saved, player = "Another Player"})
     other:ready()
     other:fire("PLAYER_ENTERING_WORLD")
@@ -18449,7 +18449,7 @@ test("news respects newer versions and opens Totems when Groups is available", f
     h:click_matching("Open Totems", popup)
     h.ns.UI.WHATS_NEW.open_totems = nil
     equal(h.ns.app.raid_tools.groups.mode, "totems")
-    equal(saved.whats_new_seen, "0.15.4")
+    equal(saved.whats_new_seen, "0.16.0")
 end)
 
 test("news yields to an update notice and manual opening waits for combat", function()
@@ -18463,7 +18463,7 @@ test("news yields to an update notice and manual opening waits for combat", func
     equal(h:find_frame("TigerQuartermasterNewsPopup"), nil)
     h:fire("PLAYER_ENTERING_WORLD")
     h:tick(4)
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     h.api.mock.in_combat = false
     h:fire("PLAYER_REGEN_ENABLED")
     h:tick(1)
@@ -18502,11 +18502,11 @@ test("news shows each unread release once, newest first, and a shared line only 
     end
     check_tip("Review your addon settings.")
     assert(text:find("Try it now", 1, true))
-    assert(popup:GetHeight() <= 520, "unread releases fit the popup")
-    assert(text:find("Quieter gear check", 1, true), "the newest headline")
-    assert(text:find("Standings and History update as soon as an item is given.", 1, true), "live standings")
-    assert(text:find("Your choice turns solid when the loot master has it.", 1, true), "the eighth change")
-    assert(not text:find("Use /qm to reopen hidden results", 1, true), "the eight-line cap omits the ninth change")
+    assert(popup:GetHeight() <= 560, "unread releases fit the popup")
+    assert(text:find("New pages and HUD sliders", 1, true), "the newest headline")
+    assert(text:find("Gear checks no longer warn about a missing shoulder enchant.", 1, true), "0.15.4 note")
+    assert(text:find("Logging in or reloading inside a dungeon or raid no longer stops the addon from loading.", 1, true), "the eighth change")
+    assert(not text:find("The bot can now tell you which enchants you are missing.", 1, true), "the eight-line cap omits the ninth change")
     assert(text:find("Review your addon settings.", 1, true))
     assert(not text:find("If you linked the uploader", 1, true), "a release that the player read")
     local version = h.ns.ClientAdapter.ADDON_VERSION
@@ -18515,7 +18515,7 @@ test("news shows each unread release once, newest first, and a shared line only 
     assert(not text:find(version, title_end + 1, true), "the version appears only in the title")
     equal(saved.whats_new_seen, "0.14.11", "opening does not mark the notes read")
     h:click_matching("Close", h:find_frame("TigerQuartermasterNewsPopup"))
-    equal(saved.whats_new_seen, "0.15.4")
+    equal(saved.whats_new_seen, "0.16.0")
 
     local UI = h.ns.UI
     local function lines(notice)
@@ -18525,20 +18525,20 @@ test("news shows each unread release once, newest first, and a shared line only 
     end
     local real = UI.RELEASE_NOTES
     equal(table.concat(lines(UI.news_since("0.14.11")), "|"), table.concat({
+        "Sidebar groups Me, Loot, Raid, and Guild, with Profile (Character, Coach) and Drops (Tonight, Catalog, Closeout, Records).",
+        "Added Directory, Market, Guild Bank, Lockouts, Bounties, Catalog, Simulator, Duties, Summons, Bench, Autopsy, and Survival.",
+        "New Settings -> Windows & HUD tab adds opacity and scale sliders, shared HUD fonts, text outlines, and Lock all.",
+        "Click the gear on any floating HUD window to jump to its settings. Locking a window also disables resizing.",
+        "Use /qm guide or tigerteam.gg/addon to see what every page does.",
         "Gear checks no longer warn about a missing shoulder enchant.",
         "Pull checks show active Spellstones, Firestones and Demonic Sacrifice.",
         "Logging in or reloading inside a dungeon or raid no longer stops the addon from loading.",
-        "The bot can now tell you which enchants you are missing.",
-        "Every page has a new look and shows more at once.",
-        "Standings and History update as soon as an item is given.",
-        "Tonight's loot stays after you relog or reload.",
-        "Your choice turns solid when the loot master has it.",
     }, "|"), "the first eight unread lines")
     h:command("news")
     assert(popup:GetHeight() < 412, "current news uses a compact popup")
     check_tip("Review your addon settings.")
-    assert(h:visible_text(popup):find("Gear checks no longer warn", 1, true))
-    assert(not h:visible_text(popup):find("Pull checks show active Spellstones", 1, true), "the player read the previous release")
+    assert(h:visible_text(popup):find("Sidebar groups Me, Loot, Raid, and Guild", 1, true))
+    assert(not h:visible_text(popup):find("Gear checks no longer warn", 1, true), "the player read the previous release")
     assert(not h:visible_text(popup):find("When you open Loot, Quartermaster now uses less memory", 1, true), "dismissed releases stay read in the same session")
     h:click_matching("Close", popup)
     local function release(version, title, bullets) return {version = version, headline = version, sections = {{title = title, bullets = bullets}}, tips = {{"/qm", version}}} end
@@ -18865,7 +18865,7 @@ test("error details: popups, scans, strategy loads and busy events report once, 
     h.ns.UI.create_update_popup = function() return nil, "update_popup_build_failed" end
     h:fire("PLAYER_ENTERING_WORLD")
     h:tick(4)
-    h:send_version_from("Guild Mate-Forever", "V1|0.15.5")
+    h:send_version_from("Guild Mate-Forever", "V1|0.16.1")
     h:tick(1); h:tick(1); h:tick(1)
     local found = sites()
     assert(found.update_popup, "the update popup failure is reported")
@@ -19532,7 +19532,7 @@ test("open waits for a send that works", function()
     equal(cw.closes_at, h.api.time() + 30)
     equal(count_loot_packets(h, "O"), 1)
     local function presence(id)
-        local p = h.ns.SyncBus.encode_presence({addon_version = "0.15.5"}, id)[1]
+        local p = h.ns.SyncBus.encode_presence({addon_version = "0.16.1"}, id)[1]
         h:fire("CHAT_MSG_ADDON", "TigerQM", p, "RAID", "Casey Reed-Forever")
     end
     local opened = cw.opened_at
@@ -20167,7 +20167,7 @@ test("activation gate: stays closed outside Tiger Team with no startup, scans, m
 
         local client = h.ns.ClientAdapter
         equal((client.send_addon_message(h.api, "x")), false, case.label .. " send_addon_message")
-        equal((client.send_version_message(h.api, "V1|0.15.4")), false, case.label .. " send_version_message")
+        equal((client.send_version_message(h.api, "V1|0.16.0")), false, case.label .. " send_version_message")
         equal((client.send_chain_whisper(h.api, "hi", "Target")), false, case.label .. " send_chain_whisper")
         equal((client.send_strategy_message(h.api, "s")), false, case.label .. " send_strategy_message")
         equal((client.send_raid_tools_message(h.api, "r")), false, case.label .. " send_raid_tools_message")

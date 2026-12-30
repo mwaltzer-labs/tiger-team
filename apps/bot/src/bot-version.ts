@@ -1,1 +1,1 @@
-export const BOT_VERSION = "2.34.62";
+export const BOT_VERSION = "2.35.0";

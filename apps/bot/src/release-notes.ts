@@ -43,6 +43,25 @@ export function addonVersionOf(release: Release): string | undefined {
 
 export const RELEASES: readonly Release[] = [
   {
+    product: "both",
+    version: "2.35.0",
+    addon: "0.16.0",
+    date: "2026-12-30",
+    added: [
+      "**Addon (0.16.0):** Added Profile (Character, Coach), Loot Catalog, Simulator, Market, Guild Bank, Lockouts, Bounties, Directory, News, Duties, Summons, Bench, Autopsy, and Survival views. See what every page is for and how it works at https://tigerteam.gg/addon or with `/qm guide`.",
+      "**Addon:** Added a centralized Settings -> Windows & HUD tab with opacity and scale sliders, shared HUD fonts (including LibSharedMedia), text outline options, Lock all, and gear shortcuts on every floating HUD window.",
+      "**Discord bot:** You can now ask the bot about open guild bounties, guild bank stock, raid lockouts, and guild work orders (and officers can check their addon upload status).",
+    ],
+    improved: [
+      "**Addon:** Reorganized the sidebar into Me, Loot, Raid, and Guild (with Records inside Drops and `/qm profile`), and made labels and Queue loot rules plain English across every screen.",
+      "**Website:** Improved layout consistency, mobile tap targets, and WCAG AAA readability across the site and member portal.",
+      "**Addon, uploader:** Faster companion uploader (0.8.29) with lower memory use and cleaner sync.",
+    ],
+    fixed: [
+      "**Addon:** Locking a floating HUD window now disables resizing, cross-realm Loot Master detection no longer false-triggers, Bank paging no longer skips items when stock shrinks, wide Market savings fit cleanly, Totem dropdown icons stay inside their boxes, and Recap pull headers no longer overlap.",
+    ],
+  },
+  {
     product: "bot",
     version: "2.34.62",
     date: "2026-12-24",

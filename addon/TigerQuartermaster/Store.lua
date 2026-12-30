@@ -14,7 +14,7 @@ local type, pairs, ipairs, math_max, math_ceil = type, pairs, ipairs, math.max, 
 
 Store.DB_SCHEMA = 2
 Store.DATA_SCHEMA = 3
-Store.ADDON_VERSION = "0.15.4"
+Store.ADDON_VERSION = "0.16.0"
 Store.DEFAULT_MAX_OUTBOX = 450
 Store.DEFAULT_ROSTER_DEBOUNCE = 2
 Store.ROSTER_PERIOD_SECONDS = 300

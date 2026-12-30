@@ -11986,6 +11986,24 @@ end
 UI.NEWS_MAX_BULLETS = 8
 UI.RELEASE_NOTES = {
     {
+        version = "0.16.0",
+        headline = "New pages and HUD sliders",
+        sections = {
+            {title = "Navigation and pages", bullets = {
+                "Sidebar groups Me, Loot, Raid, and Guild, with Profile (Character, Coach) and Drops (Tonight, Catalog, Closeout, Records).",
+                "Added Directory, Market, Guild Bank, Lockouts, Bounties, Catalog, Simulator, Duties, Summons, Bench, Autopsy, and Survival.",
+            }},
+            {title = "Windows and HUD", bullets = {
+                "New Settings -> Windows & HUD tab adds opacity and scale sliders, shared HUD fonts, text outlines, and Lock all.",
+                "Click the gear on any floating HUD window to jump to its settings. Locking a window also disables resizing.",
+            }},
+            {title = "Guide", bullets = {
+                "Use /qm guide or tigerteam.gg/addon to see what every page does.",
+            }},
+        },
+        tips = {},
+    },
+    {
         version = "0.15.4",
         headline = "Quieter gear check",
         sections = {
