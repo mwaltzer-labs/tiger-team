@@ -684,6 +684,12 @@ layer(TestStoresLayer, { buildPerTest: true })("AddonSyncStore", suite => {
       const status = yield* Effect.promise(() => runEffect(counted, readOfficerUploadStatus("officer", now)));
 
       assert.strictEqual(status.heldCount, 1);
+      assert.deepStrictEqual(status.personal, {
+        kind: "uploaded",
+        deviceName: "PC-A",
+        lastUploadAt: "2026-09-18T21:15:00.000Z",
+        staleDays: null,
+      });
       assert.deepStrictEqual(status.devices.map(device => [device.installName, device.lastUploadAt, device.state]), [
         ["PC-A", "2026-09-18T21:15:00.000Z", { kind: "working" }],
         ["PC-SYNC", null, { kind: "no_uploads_yet" }],
@@ -696,5 +702,33 @@ layer(TestStoresLayer, { buildPerTest: true })("AddonSyncStore", suite => {
         startsAt: "2026-09-18T17:00:00Z",
         settledAt: "2026-09-18T21:30:00.000Z",
       });
+    }));
+
+  suite.effect("readOfficerUploadStatus does not expose another officer's collecting upload timestamp", () =>
+    Effect.gen(function* () {
+      const { fixture, counted } = yield* AddonTestContext;
+      const now = "2026-09-18T22:00:00.000Z";
+
+      fixture.database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at) VALUES ('other-officer', 'Other Officer', 'officer', '[]', ?)").run(UPLOAD);
+      fixture.database.prepare("INSERT INTO addon_raid_settlements (raid_id, state, last_upload_at, settled_at, updated_at) VALUES (1, 'collecting', '2026-09-18T16:42:00.000Z', NULL, '2026-09-18T16:42:00.000Z')").run();
+      fixture.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES ('dev-a', 'officer', 'ha', 'PC-A', '2026-09-01T12:00:00.000Z', NULL, NULL)").run();
+      fixture.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES ('dev-other', 'other-officer', 'ho', 'PC-OTHER', '2026-09-01T12:00:00.000Z', '2026-09-18T16:42:00.000Z', NULL)").run();
+      fixture.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES ('i-o:1', 'dev-other', 'i-o', 1, 'roster', 100, '{}', 1, 1, '2026-09-18T16:42:00.000Z', 0)").run();
+
+      const status = yield* Effect.promise(() => runEffect(counted, readOfficerUploadStatus("officer", now)));
+
+      assert.deepStrictEqual(status.personal, {
+        kind: "no_uploads_yet",
+        primaryDeviceName: "PC-A",
+      });
+      assert.strictEqual(status.devices.length, 1);
+      assert.strictEqual(status.devices[0]?.lastUploadAt, null);
+      assert.deepStrictEqual(status.latestRaid, {
+        kind: "collecting",
+        raidId: 1,
+        title: "Synthetic test",
+        startsAt: "2026-09-18T17:00:00Z",
+      });
+      assert.strictEqual(JSON.stringify(status).includes("16:42"), false, "other officer upload timestamp must not appear in status");
     }));
 });

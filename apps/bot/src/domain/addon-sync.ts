@@ -394,13 +394,19 @@ export interface OfficerDeviceUploadStatus {
   readonly state: OfficerDeviceUploadState;
 }
 
+export type OfficerPersonalUploadSummary =
+  | { readonly kind: "no_devices" }
+  | { readonly kind: "no_uploads_yet"; readonly primaryDeviceName: string }
+  | { readonly kind: "uploaded"; readonly deviceName: string; readonly lastUploadAt: string; readonly staleDays: number | null };
+
 export type OfficerLatestRaidStatus =
-  | { readonly kind: "settled"; readonly raidId: number; readonly title: string; readonly startsAt: string; readonly settledAt: string }
-  | { readonly kind: "collecting"; readonly raidId: number; readonly title: string; readonly startsAt: string; readonly lastUploadAt: string }
+  | { readonly kind: "settled"; readonly raidId: number; readonly title: string; readonly startsAt: string; readonly settledAt: string | null }
+  | { readonly kind: "collecting"; readonly raidId: number; readonly title: string; readonly startsAt: string }
   | { readonly kind: "in_progress"; readonly raidId: number; readonly title: string; readonly startsAt: string }
   | { readonly kind: "missing"; readonly raidId: number; readonly title: string; readonly startsAt: string };
 
 export interface OfficerUploadStatus {
+  readonly personal: OfficerPersonalUploadSummary;
   readonly devices: readonly OfficerDeviceUploadStatus[];
   readonly latestRaid: OfficerLatestRaidStatus | null;
   readonly heldCount: number;
@@ -1645,6 +1651,39 @@ function classifyDeviceUploadState(row: OfficerDeviceUploadRow, now: string): Of
   return elapsedDays >= STALE_UPLOAD_DAYS ? { kind: "stale", days: elapsedDays } : { kind: "working" };
 }
 
+function summarizePersonalUploads(devices: readonly OfficerDeviceUploadStatus[]): OfficerPersonalUploadSummary {
+  const primaryDevice = devices[0];
+
+  if (primaryDevice === undefined) return { kind: "no_devices" };
+
+  let latestDevice: OfficerDeviceUploadStatus | null = null;
+  let latestUploadAt: string | null = null;
+  let latestMs = Number.NEGATIVE_INFINITY;
+
+  for (const device of devices) {
+    if (device.lastUploadAt === null) continue;
+    const ms = Date.parse(device.lastUploadAt);
+    const comparable = Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+
+    if (latestDevice === null || comparable > latestMs) {
+      latestDevice = device;
+      latestUploadAt = device.lastUploadAt;
+      latestMs = comparable;
+    }
+  }
+
+  if (latestDevice === null || latestUploadAt === null) {
+    return { kind: "no_uploads_yet", primaryDeviceName: primaryDevice.installName };
+  }
+
+  return {
+    kind: "uploaded",
+    deviceName: latestDevice.installName,
+    lastUploadAt: latestUploadAt,
+    staleDays: latestDevice.state.kind === "stale" ? latestDevice.state.days : null,
+  };
+}
+
 function classifyLatestRaidStatus(row: LatestRaidSettlementRow | null, now: string): OfficerLatestRaidStatus | null {
   if (row === null) return null;
 
@@ -1654,7 +1693,7 @@ function classifyLatestRaidStatus(row: LatestRaidSettlementRow | null, now: stri
       raidId: row.id,
       title: row.title,
       startsAt: row.starts_at,
-      settledAt: row.settled_at ?? row.last_upload_at ?? row.ends_at,
+      settledAt: row.settled_at,
     };
   }
 
@@ -1664,7 +1703,6 @@ function classifyLatestRaidStatus(row: LatestRaidSettlementRow | null, now: stri
       raidId: row.id,
       title: row.title,
       startsAt: row.starts_at,
-      lastUploadAt: row.last_upload_at ?? row.ends_at,
     };
   }
 
@@ -1693,18 +1731,23 @@ export const readOfficerUploadStatus = (
   now: string,
 ): Effect.Effect<OfficerUploadStatus, D1Failed, AddonSyncStore> =>
   withSyncStore(store => store.readOfficerUploadStatus(memberId, now)).pipe(
-    Effect.map(rows => ({
-      devices: rows.devices.map(row => ({
+    Effect.map(rows => {
+      const devices = rows.devices.map(row => ({
         id: row.id,
         installName: row.install_name,
         linkedAt: row.created_at,
         lastSeenAt: row.last_seen_at,
         lastUploadAt: row.last_upload_at,
         state: classifyDeviceUploadState(row, now),
-      })),
-      latestRaid: classifyLatestRaidStatus(rows.latestRaid, now),
-      heldCount: rows.heldCount,
-    })),
+      }));
+
+      return {
+        personal: summarizePersonalUploads(devices),
+        devices,
+        latestRaid: classifyLatestRaidStatus(rows.latestRaid, now),
+        heldCount: rows.heldCount,
+      };
+    }),
   );
 
 export const heldEvents = (memberId: string, raidId: number | null = null): Effect.Effect<readonly HeldInstallRow[], D1Failed, AddonSyncStore> =>

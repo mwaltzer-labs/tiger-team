@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import { addonTabsScript, initAddonTabs, nextTab, type AddonTabButton, type AddonTabKeyEvent, type AddonTabPanel } from "@tiger/ui/addon-tabs";
+import { GET as addonFeaturesScriptRoute } from "../pages/scripts/addon-features.js.ts";
 
 test("tab navigation wraps and supports Home and End", () => {
   assert.equal(nextTab("ArrowRight", 2, 3), 0);
@@ -106,4 +108,18 @@ function runTabBehaviorHarness(mode: "init" | "script") {
 test("initAddonTabs and addonTabsScript share identical selection, keyboard navigation, and hash sync behavior", () => {
   runTabBehaviorHarness("init");
   runTabBehaviorHarness("script");
+});
+
+test("static addon portal scripts serve shot dialog, tab hash sync, and mobile copy-link behavior", async () => {
+  const response = addonFeaturesScriptRoute();
+  const featuresJs = await response.text();
+
+  assert.equal(response.headers.get("Content-Type"), "text/javascript; charset=utf-8");
+  assert.match(featuresJs, /const dialog = document\.querySelector\("\[data-shot-dialog\]"\)/u);
+  assert.match(featuresJs, /window\.addEventListener\('hashchange', fromHash\)/u);
+
+  const copyJs = readFileSync(new URL("../../public/scripts/addon-copy.js", import.meta.url), "utf8");
+
+  assert.match(copyJs, /closest\("\[data-copy-url\]"\)/u);
+  assert.match(copyJs, /navigator\.clipboard\?\.writeText/u);
 });

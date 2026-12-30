@@ -292,7 +292,6 @@ export interface LatestRaidSettlementRow {
   readonly starts_at: string;
   readonly ends_at: string;
   readonly state: "collecting" | "settled" | null;
-  readonly last_upload_at: string | null;
   readonly settled_at: string | null;
 }
 
@@ -740,7 +739,7 @@ export class AddonSyncStore extends Context.Service<AddonSyncStore, {
               d.id ASC`)
             .bind(memberId).all<OfficerDeviceUploadRow>(),
           db.prepare(`SELECT r.id, CASE WHEN r.title <> '' THEN r.title ELSE r.instance END AS title,
-              r.starts_at, r.ends_at, s.state, s.last_upload_at, s.settled_at
+              r.starts_at, r.ends_at, s.state, s.settled_at
             FROM raids r
             LEFT JOIN addon_raid_settlements s ON s.raid_id = r.id
             WHERE r.is_optional = 0 AND r.status <> 'cancelled' AND unixepoch(r.starts_at) <= unixepoch(?)

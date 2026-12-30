@@ -919,8 +919,7 @@ test("the /addon page shows one download button for the visitor's system; others
   assert.match(html, /Type \/qm to open the hub\. Then select Events under Guild\./u);
   assert.equal(html.match(/<figure class="shot /gu)?.length, 15, "fifteen ready screenshots render");
   assert.equal(html.match(/<dialog class="shot-dialog"/gu)?.length, 1, "one screenshot dialog renders");
-  assert.equal(html.match(/const dialog = document.querySelector\("\[data-shot-dialog\]"\)/gu)?.length, 1, "one screenshot script renders");
-  assert.match(html, /window.addEventListener\('hashchange', fromHash\)/u, "the hash selects a tab");
+  assert.equal(html.match(/<script defer src="\/scripts\/addon-features\.js"><\/script>/gu)?.length, 1, "one static addon features script renders");
 
   for (const file of ["loot-claim", "loot-master", "professions-browse", "professions-recipe", "work-orders-request", "work-orders-board", "raid-overview", "raid-strategy", "raid-checks", "raid-groups", "raid-recap", "raid-settings", "events-calendar", "events-list", "events-new"]) {
     assert.match(html, new RegExp(`<a class="shot-open" data-shot href="/images/addon/${file}(?:-full)?\\.webp"[^>]*><img src="/images/addon/${file}-600\\.webp" srcset="/images/addon/${file}-600\\.webp 600w`, "u"));
@@ -1328,8 +1327,11 @@ test("Proposal 9: Loot officer tools shows read-only own-PC upload status, respe
   const html = await populated?.text() ?? "";
 
   assert.equal(populated?.status, 200);
-  assert.match(html, /Sunday's raid is uploaded/u);
-  assert.match(html, /Hyjal Summit, Amber\. Records booked at 10:52 PM\./u);
+  const populatedUploads = /<section class="addon-card" id="officer-uploads"[\s\S]*?<\/section>/u.exec(html)?.[0] ?? "";
+  const populatedLatestRaid = /<section[^>]*id="latest-raid-status"[\s\S]*?<\/section>/u.exec(html)?.[0] ?? "";
+
+  assert.match(populatedUploads, /Your last upload: Yesterday, 10:14 PM[\s\S]*From FERN-DESKTOP\./u);
+  assert.match(populatedLatestRaid, /Latest raid: Hyjal Summit, Amber[\s\S]*Sunday raid settled at 10:52 PM\./u);
   assert.match(html, /<td>FERN-DESKTOP<\/td>[\s\S]*?>Apr 14<\/td>[\s\S]*?>Yesterday, 10:14 PM<\/td>[\s\S]*?>Working<\/span>/u);
   assert.match(html, /<td>FERN-SYNC-ONLY<\/td>[\s\S]*?>Apr 20<\/td>[\s\S]*?>Never<\/td>[\s\S]*?>No uploads yet<\/span>/u, "last_seen_at is not misused as last upload");
   assert.match(html, /<td>FERN-LAPTOP<\/td>[\s\S]*?>May 2<\/td>[\s\S]*?>Never<\/td>[\s\S]*?>Not used yet<\/span>/u);
@@ -1344,7 +1346,9 @@ test("Proposal 9: Loot officer tools shows read-only own-PC upload status, respe
   const missingHtml = await missingPage?.text() ?? "";
 
   assert.equal(missingPage?.status, 200);
-  assert.match(missingHtml, /data-attention="true"[\s\S]*Sunday's raid has no loot records from your PCs[\s\S]*FERN-DESKTOP/u);
+  const missingLatestRaid = /<section[^>]*id="latest-raid-status"[\s\S]*?<\/section>/u.exec(missingHtml)?.[0] ?? "";
+
+  assert.match(missingLatestRaid, /data-attention="true"[\s\S]*Latest raid: Hyjal Summit, Amber[\s\S]*No raid upload recorded yet for Sunday's raid\./u);
   assert.doesNotMatch(missingHtml, /BIRCH-SECRET-PC/u);
 
   f.database.prepare("UPDATE members SET rank = 'gm' WHERE id = ?").run(OFFICER);
@@ -1420,4 +1424,95 @@ test("Proposal 9 security: signed-out and non-officer requests to /officers/addo
 
   assert.equal(signedOutAddon?.status, 200);
   assert.doesNotMatch(signedOutAddonHtml, /OFFICER-PRIVATE-PC|Black Temple|0\.4\.0|0\.2\.0|\/downloads\//u);
+});
+
+test("Astra review: Officer A never sees Officer B's upload timestamp under Your uploads when only Officer B uploaded", async t => {
+  const f = fixture();
+
+  t.after(() => f.database.close());
+  await f.session(OFFICER, SESSION_OFFICER);
+  await f.session(OTHER_OFFICER, SESSION_OTHER_OFFICER);
+
+  const checkNow = "2026-06-08T17:00:00.000Z";
+
+  f.database.prepare("INSERT INTO raids (id, starts_at, ends_at, instance, title, size, is_optional, status) VALUES (10, '2026-06-08T01:00:00.000Z', '2026-06-08T03:00:00.000Z', 'Hyjal Summit', 'Hyjal Summit, Amber', 25, 0, 'done')").run();
+  f.database.prepare("INSERT INTO addon_raid_settlements (raid_id, state, last_upload_at, settled_at, updated_at) VALUES (10, 'collecting', '2026-06-08T16:42:00.000Z', NULL, '2026-06-08T16:42:00.000Z')").run();
+  f.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run("dev-fern-main", OFFICER, "h1", "FERN-DESKTOP", "2026-04-14T18:00:00.000Z", null, null);
+  f.database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run("dev-birch-main", OTHER_OFFICER, "h2", "BIRCH-PC", "2026-04-10T18:00:00.000Z", "2026-06-08T16:42:00.000Z", null);
+  f.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES (?, ?, ?, ?, 'roster', ?, '{}', 1, ?, ?, ?)").run("inst-b:1", "dev-birch-main", "inst-b", 1, 1780884000, 10, "2026-06-08T16:42:00.000Z", 0);
+
+  const response = await f.web("/officers/addon", { headers: { Cookie: `tt_event_session=${SESSION_OFFICER}` } }, checkNow);
+  const html = await response?.text() ?? "";
+
+  assert.equal(response?.status, 200);
+  const uploadsSection = /<section class="addon-card" id="officer-uploads"[\s\S]*?<\/section>/u.exec(html)?.[0] ?? "";
+
+  assert.ok(uploadsSection.length > 0, "Your uploads section renders");
+  assert.doesNotMatch(html, /11:42/u, "Officer B's upload timestamp is never shown to Officer A");
+  assert.doesNotMatch(uploadsSection, /Last upload at|raid is uploaded/u, "Your uploads never attributes another officer's upload to Officer A");
+  assert.match(uploadsSection, /No uploads from your PCs yet/u, "Your uploads states Officer A's PCs have not uploaded yet");
+  assert.match(uploadsSection, /<td>FERN-DESKTOP<\/td>[\s\S]*?>Never<\/td>[\s\S]*?>Not used yet<\/span>/u);
+  assert.doesNotMatch(html, /BIRCH-PC/u);
+
+  const latestRaidSection = /<section[^>]*id="latest-raid-status"[\s\S]*?<\/section>/u.exec(html)?.[0] ?? "";
+
+  assert.ok(latestRaidSection.length > 0, "latest guild raid status renders outside Your uploads");
+  assert.match(latestRaidSection, /Latest raid: Hyjal Summit, Amber/u);
+  assert.match(latestRaidSection, /collecting records/iu);
+});
+
+test("Astra review: /addon mobile and desktop pages emit zero inline script tags and enforce script-src self", async t => {
+  const f = fixture({ macInstaller: true });
+
+  t.after(() => f.database.close());
+  await f.session(MEMBER, SESSION_MEMBER);
+  await f.session(OFFICER, SESSION_OFFICER);
+
+  const phoneUa = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148";
+  const desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36";
+
+  const checkNoInlineScripts = (label: string, html: string, requireScripts: boolean) => {
+    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/giu)];
+
+    if (requireScripts) assert.ok(scripts.length > 0, `${label} loads static script tags`);
+
+    for (const [, attrs = "", body = ""] of scripts) {
+      const src = /\bsrc="([^"]+)"/u.exec(attrs)?.[1] ?? "";
+
+      assert.match(src, /^\/[^/]/u, `${label} script uses a same-origin path: ${attrs}`);
+      assert.equal(body.trim(), "", `${label} script body must be empty`);
+    }
+  };
+
+  const mobile = await f.web("/addon", { headers: { Cookie: `tt_event_session=${SESSION_MEMBER}`, "User-Agent": phoneUa } });
+  const mobileHtml = await mobile?.text() ?? "";
+
+  assert.equal(mobile?.status, 200);
+  checkNoInlineScripts("mobile /addon", mobileHtml, true);
+  assert.match(mobile?.headers.get("Content-Security-Policy") ?? "", /script-src 'self';/u, "signed-in /addon drops unsafe-inline from script-src");
+  assert.match(mobileHtml, /<script defer src="\/scripts\/addon-copy\.js"><\/script>/u);
+  assert.match(mobileHtml, /<script defer src="\/scripts\/addon-features\.js"><\/script>/u);
+
+  const desktop = await f.web("/addon", { headers: { Cookie: `tt_event_session=${SESSION_MEMBER}`, "User-Agent": desktopUa } });
+  const desktopHtml = await desktop?.text() ?? "";
+
+  assert.equal(desktop?.status, 200);
+  checkNoInlineScripts("desktop /addon", desktopHtml, true);
+  assert.doesNotMatch(desktopHtml, /addon-copy\.js/u, "desktop /addon omits mobile-only copy script");
+
+  const door = await f.web("/addon");
+  const doorHtml = await door?.text() ?? "";
+
+  assert.equal(door?.status, 200);
+  checkNoInlineScripts("signed-out /addon door", doorHtml, true);
+
+  const handbook = await f.web("/officers/handbook", { headers: { Cookie: `tt_event_session=${SESSION_OFFICER}` } });
+  const handbookHtml = await handbook?.text() ?? "";
+
+  assert.equal(handbook?.status, 200);
+  assert.match(handbook?.headers.get("Content-Security-Policy") ?? "", /script-src 'self';/u);
+  checkNoInlineScripts("/officers/handbook", handbookHtml, true);
+
+  assert.ok(existsSync(new URL("../../site/public/scripts/addon-copy.js", import.meta.url)), "addon-copy.js static asset exists");
+  assert.ok(existsSync(new URL("../../site/src/pages/scripts/addon-features.js.ts", import.meta.url)), "addon-features.js static route exists");
 });

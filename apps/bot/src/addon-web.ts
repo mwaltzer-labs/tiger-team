@@ -4,13 +4,12 @@ import * as Match from "effect/Match";
 import { ADDON_FEATURES } from "@tiger/core/addon-features";
 import { GUILD_TIME_ZONE } from "@tiger/core/raid-schedule";
 import { contentSecurityPolicy, renderPage } from "@tiger/ui";
-import { addonShotsHtml, shotDialogHtml, shotDialogScript } from "@tiger/ui/addon-shots";
-import { addonTabsScript } from "@tiger/ui/addon-tabs";
+import { addonShotsHtml, shotDialogHtml } from "@tiger/ui/addon-shots";
 import { escapeHtml } from "@tiger/ui/escape-html";
 import {
   allowUpdateKeyUse, authenticateAddonUpdateKey, authenticateGrant, confirmInstallRequest, confirmLinkRequest,
   readInstallRequest, readLinkRequest, readOfficerUploadStatus,
-  type OfficerDeviceUploadStatus, type OfficerLatestRaidStatus, type OfficerUploadStatus,
+  type OfficerDeviceUploadStatus, type OfficerLatestRaidStatus, type OfficerPersonalUploadSummary, type OfficerUploadStatus,
 } from "./domain/addon-sync.ts";
 import { applicationSignatures } from "./application-security.ts";
 import { addonVisitor, type Audience, type Visitor } from "./addon-visitor.ts";
@@ -65,9 +64,11 @@ export function platformFor(userAgent: string): Platform | null {
 
 const UTF8_ENCODER = new TextEncoder();
 
+const ADDON_CONTENT_SECURITY_POLICY = contentSecurityPolicy.replace("script-src 'self' 'unsafe-inline'", "script-src 'self'");
+
 const ADDON_PAGE_HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
-  "Content-Security-Policy": contentSecurityPolicy,
+  "Content-Security-Policy": ADDON_CONTENT_SECURITY_POLICY,
   "Cache-Control": "private, no-store",
   "Referrer-Policy": "same-origin",
   "X-Robots-Tag": "noindex, nofollow",
@@ -302,7 +303,9 @@ const ADDON_PORTAL_STYLES = `
 
 const ADDON_PAGE_STYLES = `${ADDON_FEATURE_STYLES}${ADDON_PORTAL_STYLES}`;
 
-const COPY_LINK_SCRIPT = `document.addEventListener("click",e=>{const target=e.target;if(!(target instanceof Element))return;const btn=target.closest("[data-copy-url]");if(!btn)return;const url=btn.getAttribute("data-copy-url");if(!url||!navigator.clipboard||!navigator.clipboard.writeText)return;const prev=btn.textContent;navigator.clipboard.writeText(url).then(()=>{btn.textContent="Link copied";setTimeout(()=>{btn.textContent=prev;},2000);},()=>{});});`;
+const ADDON_COPY_SCRIPT_SRC = "/scripts/addon-copy.js";
+
+const ADDON_FEATURES_SCRIPT_SRC = "/scripts/addon-features.js";
 
 const publicAddonDoor = createStaticPublicDoor(() => ({
   id: "raider-addon",
@@ -394,17 +397,35 @@ function renderDeviceStatusBadge(device: OfficerDeviceUploadStatus): string {
   );
 }
 
-function renderLatestRaidBanner(raid: OfficerLatestRaidStatus | null, primaryDeviceName: string): string {
+function renderPersonalUploadBanner(personal: OfficerPersonalUploadSummary, now: string): string {
+  return Match.value(personal).pipe(
+    Match.discriminatorsExhaustive("kind")({
+      no_devices: () => "",
+      no_uploads_yet: current => `<div class="addon-status-box" data-attention="true"><div><strong>No uploads from your PCs yet</strong><span>Open WoW once, log out, then open the uploader on ${escapeHtml(current.primaryDeviceName)}.</span></div></div>`,
+      uploaded: current => current.staleDays === null
+        ? `<div class="addon-status-box"><div><strong>Your last upload: ${escapeHtml(formatGuildDateTime(current.lastUploadAt, now))}</strong><span>From ${escapeHtml(current.deviceName)}.</span></div></div>`
+        : `<div class="addon-status-box" data-attention="true"><div><strong>No upload from your PCs in ${current.staleDays} day${current.staleDays === 1 ? "" : "s"}</strong><span>Last upload from ${escapeHtml(current.deviceName)} (${escapeHtml(formatGuildDateTime(current.lastUploadAt, now))}). Open WoW once, log out, then open the uploader.</span></div></div>`,
+    }),
+  );
+}
+
+function renderLatestRaidStatus(raid: OfficerLatestRaidStatus | null): string {
   if (raid === null) return "";
 
   const weekday = formatGuildWeekday(raid.startsAt);
 
   return Match.value(raid).pipe(
     Match.discriminatorsExhaustive("kind")({
-      settled: current => `<div class="addon-status-box"><div><strong>${escapeHtml(weekday)}'s raid is uploaded</strong><span>${escapeHtml(current.title)}. Records booked at ${escapeHtml(formatGuildTime(current.settledAt))}.</span></div></div>`,
-      collecting: current => `<div class="addon-status-box"><div><strong>${escapeHtml(weekday)}'s raid is uploaded</strong><span>${escapeHtml(current.title)}. Last upload at ${escapeHtml(formatGuildTime(current.lastUploadAt))}. Waiting to book.</span></div></div>`,
-      in_progress: current => `<div class="addon-status-box"><div><strong>${escapeHtml(weekday)}'s raid is in progress</strong><span>${escapeHtml(current.title)}. Log out after the raid so the uploader can send records.</span></div></div>`,
-      missing: () => `<div class="addon-status-box" data-attention="true"><div><strong>${escapeHtml(weekday)}'s raid has no loot records from your PCs</strong><span>Open WoW once, log out, then open the uploader on ${escapeHtml(primaryDeviceName)}.</span></div></div>`,
+      settled: current => {
+        const detail = current.settledAt === null
+          ? `${weekday} raid settled.`
+          : `${weekday} raid settled at ${formatGuildTime(current.settledAt)}.`;
+
+        return `<section class="addon-status-box" id="latest-raid-status" aria-label="Latest guild raid"><div><strong>Latest raid: ${escapeHtml(current.title)}</strong><span>${escapeHtml(detail)}</span></div></section>`;
+      },
+      collecting: current => `<section class="addon-status-box" id="latest-raid-status" aria-label="Latest guild raid"><div><strong>Latest raid: ${escapeHtml(current.title)}</strong><span>${escapeHtml(weekday)} raid is collecting records.</span></div></section>`,
+      in_progress: current => `<section class="addon-status-box" id="latest-raid-status" aria-label="Latest guild raid"><div><strong>Latest raid: ${escapeHtml(current.title)}</strong><span>${escapeHtml(weekday)} raid is in progress. Log out after the raid so the uploader can send records.</span></div></section>`,
+      missing: current => `<section class="addon-status-box" id="latest-raid-status" aria-label="Latest guild raid" data-attention="true"><div><strong>Latest raid: ${escapeHtml(current.title)}</strong><span>No raid upload recorded yet for ${escapeHtml(weekday)}'s raid.</span></div></section>`,
     }),
   );
 }
@@ -418,8 +439,7 @@ function renderOfficerUploadsSection(status: OfficerUploadStatus, now: string): 
 </section>`;
   }
 
-  const primaryDevice = status.devices[0];
-  const raidBanner = primaryDevice === undefined ? "" : renderLatestRaidBanner(status.latestRaid, primaryDevice.installName);
+  const personalBanner = renderPersonalUploadBanner(status.personal, now);
 
   const rows = status.devices.map(device => `<tr>
 <td>${escapeHtml(device.installName)}</td>
@@ -434,7 +454,7 @@ function renderOfficerUploadsSection(status: OfficerUploadStatus, now: string): 
 
   return `<section class="addon-card" id="officer-uploads" aria-labelledby="officer-uploads-h">
 <h2 id="officer-uploads-h">Your uploads</h2>
-${raidBanner}
+${personalBanner}
 <table class="addon-upload-table">
 <caption>Times are guild time.</caption>
 <thead><tr><th scope="col">PC</th><th scope="col">Linked</th><th scope="col">Last upload</th><th scope="col">Status</th></tr></thead>
@@ -447,11 +467,13 @@ ${heldNotice}
 
 function officerDownloadPage(manifest: Manifest | null, userAgent: string, uploadStatus: OfficerUploadStatus, now: string): Response {
   const uploadsHtml = renderOfficerUploadsSection(uploadStatus, now);
+  const latestRaidHtml = renderLatestRaidStatus(uploadStatus.latestRaid);
 
   if (manifest === null) {
     return addonPage("addon", "Loot officer tools", `<style>${ADDON_PAGE_STYLES}</style><div class="addon-portal-wrap">
 ${OFFICER_TILES_HTML}
 ${uploadsHtml}
+${latestRaidHtml}
 <section class="addon-card" id="addon-download" aria-labelledby="addon-download-h">
 <h2 id="addon-download-h">Get the uploader</h2>
 <p class="addon-copy">The downloads are not published yet. Try again after the next release.</p>
@@ -467,6 +489,7 @@ ${uploadsHtml}
     return addonPage("addon", "Loot officer tools", `<style>${ADDON_PAGE_STYLES}</style><div class="addon-portal-wrap">
 ${OFFICER_TILES_HTML}
 ${uploadsHtml}
+${latestRaidHtml}
 <section class="addon-card" id="addon-download" aria-labelledby="addon-download-h">
 <div class="addon-card-head"><h2 id="addon-download-h">Get the uploader</h2><span class="addon-version-tag">Uploader ${escapeHtml(manifest.uploader.version)} · Addon ${escapeHtml(manifest.addon.version)}</span></div>
 <p class="addon-copy">Uploader downloads are currently unavailable. Try again after the next release.</p>
@@ -504,6 +527,7 @@ ${versionsHtml}
   return addonPage("addon", "Loot officer tools", `<style>${ADDON_PAGE_STYLES}</style><div class="addon-portal-wrap">
 ${OFFICER_TILES_HTML}
 ${uploadsHtml}
+${latestRaidHtml}
 <div class="addon-hero-grid">
 <section class="addon-card" id="addon-download" aria-labelledby="addon-download-h">
 <div class="addon-card-head"><h2 id="addon-download-h">Get the uploader</h2><span class="addon-version-tag">Uploader ${escapeHtml(manifest.uploader.version)} · Addon ${escapeHtml(manifest.addon.version)}</span></div>
@@ -584,8 +608,7 @@ function buildFeaturesHtml(): string {
     return `<section class="addon-feature" id="${feature.id}" aria-labelledby="${feature.id}-h"><div class="addon-feature-text"><h3 id="${feature.id}-h">${escapeHtml(feature.label)}</h3><p class="addon-copy">${escapeHtml(feature.intro)}</p><ol class="addon-steps">${feature.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>${note === "" ? "" : `<p class="addon-feature-note">${note}</p>`}</div>${shots}</section>`;
   }).join("");
 
-  return `<section class="addon-features" aria-labelledby="addon-features-h"><h2 id="addon-features-h">What it does</h2><div class="addon-tabs" role="tablist" aria-label="Addon features" hidden>${tabs}</div>${features}</section>${shotDialogHtml}<script>${shotDialogScript}</script>
-<script>${addonTabsScript(".addon-features", { syncHash: true })}</script>`;
+  return `<section class="addon-features" aria-labelledby="addon-features-h"><h2 id="addon-features-h">What it does</h2><div class="addon-tabs" role="tablist" aria-label="Addon features" hidden>${tabs}</div>${features}</section>${shotDialogHtml}<script defer src="${ADDON_FEATURES_SCRIPT_SRC}"></script>`;
 }
 
 const renderFeatures = lazyHtml(buildFeaturesHtml);
@@ -631,7 +654,7 @@ function renderRaiderTopSection(manifest: Manifest, userAgent: string, siteOrigi
 <div class="addon-actions"><button type="button" class="addon-btn-primary" data-copy-url="${escapeHtml(addonUrl)}">Copy the link</button></div>
 <p class="addon-get-note">Quartermaster is required for guild raids. See <a href="#addon-guide-privacy">what it collects</a>.</p>
 <details class="addon-details"><summary>Download on this device anyway</summary><div class="addon-details-body"><div class="addon-link-row">${allInstallerLinks}${manualZipLink}</div>${renderRaiderManualParagraph(manifest.addon.path)}</div></details>
-</section><script>${COPY_LINK_SCRIPT}</script>`;
+</section><script defer src="${ADDON_COPY_SCRIPT_SRC}"></script>`;
   }
 
   const asset = own === null ? undefined : downloadFor(installer, own);

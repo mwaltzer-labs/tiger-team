@@ -1,4 +1,4 @@
-import { shotDialogHtml, shotDialogScript } from "@tiger/ui/addon-shots";
+import { shotDialogHtml } from "@tiger/ui/addon-shots";
 
 export const HANDBOOK_PATH = "/officers/handbook";
 
@@ -122,4 +122,4 @@ export const HANDBOOK_HTML = `<style>${STYLES}</style><div class="addon-wrap han
 <figure class="shot shot-lead"><a class="shot-open" data-shot href="/images/handbook/standings.webp" data-base="/images/handbook/standings.webp"><img src="/images/handbook/standings.webp" width="1460" height="1203" alt="The Standings page with the three lists and each member’s credit, turn and wins" loading="lazy" decoding="async"><span class="visually-hidden"> View larger</span></a><figcaption>Standings shows all three lists. A green check under Q means qualified.</figcaption></figure>
 <p>If someone asks why they lost an item, point them to <code>/loot why</code>. The full rules are at <a href="/loot-system">tigerteam.gg/loot-system</a>.</p>
 </section>
-</div>${shotDialogHtml}<script>${shotDialogScript}</script>`;
+</div>${shotDialogHtml}<script defer src="/scripts/addon-features.js"></script>`;
