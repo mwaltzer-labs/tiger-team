@@ -566,6 +566,48 @@ check("H12: inline marks scale with Client.icon_drop(frame, 2.5)", function()
     if not ok then error(err, 0) end
 end)
 
+check("H12b: Totem grid icons are 14u with a computed drop and stay centered in the 24u dropdown", function()
+    local orig_phys = _G.GetPhysicalScreenSize
+    _G.GetPhysicalScreenSize = function() return 2560, 1536 end
+    local ok, err = pcall(function()
+        local h, api = make_rich_desk(true)
+        local app = h.ns.app
+        app.command("demo")
+        app.handle_action("open_groups")
+        app.raid_tools.groups:select_mode("totems")
+        local function totem_labels()
+            local found = {}
+            for _, f in ipairs(api.frames) do
+                local fs = f.kind == "Button" and f:IsVisible() and f.fonts[1]
+                if fs and (fs.text or ""):find("|TInterface\\Icons\\", 1, true) then found[#found + 1] = {button = f, label = fs} end
+            end
+            return found
+        end
+        local function check_icon(text)
+            assert(text:find(":14:14:0:-5:64:64:5:59:5:59|t ", 1, true), "totem icon is 14u with the frame drop: " .. text)
+        end
+        local cells = totem_labels()
+        assert(#cells > 0, "found Totem grid cells with an icon")
+        for _, cell in ipairs(cells) do
+            check_icon(cell.label.text)
+            eq(cell.label.point[5], h.ns.UI.kit.label_drop(cell.label), "cell label uses label_drop")
+        end
+        local seen = {}
+        for _, cell in ipairs(cells) do seen[cell.button] = true end
+        cells[1].button.scripts.OnClick(cells[1].button)
+        local items = 0
+        for _, item in ipairs(totem_labels()) do
+            if not seen[item.button] then
+                items = items + 1
+                check_icon(item.label.text)
+            end
+        end
+        assert(items > 0, "found Totem dropdown menu items with an icon")
+    end)
+    _G.GetPhysicalScreenSize = orig_phys
+    if not ok then error(err, 0) end
+end)
+
 check("H13 & H14: My readiness tab fits label and Recap tabs place sequentially in hub.strip", function()
     local h = make_rich_desk(false)
     local app = h.ns.app

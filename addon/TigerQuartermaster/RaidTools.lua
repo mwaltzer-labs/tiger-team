@@ -8177,7 +8177,9 @@ local function create_groups_panel(api, parent, ctx, actions)
         Client.safe_text_color(fs, unpack(C.mut))
     end
     local function redraw() actions.groups_changed() end
-    local function totem_text(option, name) return "|T" .. option.icon .. ":18:18:0:0:64:64:5:59:5:59|t " .. name end
+    local function totem_text(option, name, frame)
+        return "|T" .. option.icon .. ":14:14:0:" .. Client.icon_drop(frame, 2.5) .. ":64:64:5:59:5:59|t " .. name
+    end
     local share = K.make_button(api, panel, 120, H, "Share with the raid", nil, function()
         if ctx.totems() then ctx.totems():share(); redraw() end
     end)
@@ -8202,7 +8204,7 @@ local function create_groups_panel(api, parent, ctx, actions)
         for j, element in ipairs(elements) do
             local cell = K.make_dropdown_trigger(api, totem_panel, first_x + (j - 1) * (CELL_W + COL_GAP), -y, CELL_W, H, "", nil)
             Client.apply_font(cell.label, K.tokens.type.small)
-            Client.method(cell.label, "SetPoint", "LEFT", cell.button, "LEFT", 6, 0)
+            Client.method(cell.label, "SetPoint", "LEFT", cell.button, "LEFT", 6, K.label_drop(cell.label))
             Client.method(cell.label, "SetWidth", CELL_W - 24)
             Client.method(cell.button, "SetMotionScriptsWhileDisabled", true)
             Client.method(cell.button, "SetScript", "OnClick", function(self)
@@ -8217,7 +8219,7 @@ local function create_groups_panel(api, parent, ctx, actions)
                 local selected = row.data.picks[element.key]
                 local items = {{text = "None", active = not selected, action = function() choose(nil) end}}
                 for _, option in ipairs(Totems.totems(element.key)) do
-                    items[#items + 1] = {text = totem_text(option, option.name), active = selected == option.key, action = function() choose(option.key) end}
+                    items[#items + 1] = {text = totem_text(option, option.name, totem_panel), active = selected == option.key, action = function() choose(option.key) end}
                 end
                 if ctx.menu() then ctx.menu():toggle(self, items, CELL_W) end
             end)
@@ -8278,7 +8280,7 @@ local function create_groups_panel(api, parent, ctx, actions)
                     local chosen = key and Totems.totem(element.key, key)
                     cell.full = chosen and chosen.name
                     cell.duplicate = key and (entry.counts[element.key .. ":" .. key] or 0) > 1
-                    Client.method(cell.label, "SetText", chosen and totem_text(chosen, (chosen.name:gsub(" Totem$", ""))) or "None")
+                    Client.method(cell.label, "SetText", chosen and totem_text(chosen, (chosen.name:gsub(" Totem$", "")), totem_panel) or "None")
                     Client.safe_text_color(cell.label, unpack(cell.duplicate and C.fail or (online and chosen and C.ink) or C.mut))
                     Client.method(cell.button, state.can_edit and "Enable" or "Disable")
                     Client.method(cell.arrow, state.can_edit and "Show" or "Hide")
