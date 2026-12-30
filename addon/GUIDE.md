@@ -11,8 +11,9 @@
 - For a manual install, or if Windows Defender blocks the installer, download the addon ZIP from the same page. Extract the TigerQuartermaster folder into Interface/AddOns in WoW Forever.
 - To update without a browser, double-click the Update Tiger Team addon shortcut.
 
-### Resize the guild hub
-- Open `/qm settings`. On General, use the minus and plus buttons to change the window scale in 5% steps. Right-click the percentage to fit your screen.
+### Resize windows and HUD
+- Open `/qm settings` and choose Windows & HUD. Use the Hub scale slider (80% to 140% in 5% steps) and Raid windows scale slider (80% to 160%). Right-click a slider or click Reset to restore automatic fit.
+- Adjust global or per-window HUD background opacity, pick a shared HUD font and text outline style, or click the gear icon on any floating raid window to jump straight to its settings.
 - The hub remembers your scale across pages and reloads. Scroll inside the page to read longer lists.
 
 ### Before raid night

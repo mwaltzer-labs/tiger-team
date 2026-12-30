@@ -4936,7 +4936,7 @@ test("Settings saves preferences and returns to the active claim window", functi
     equal(db.ui.point, "TOPLEFT")
     h:click_matching("Guide", frame)
     h:click_matching("Settings", frame)
-    assert(h:visible_text(frame):find("Preferences", 1, true))
+    assert(h:visible_text(frame):find("Loot and interface", 1, true))
     assert(not h:has_button("Decide now", frame))
     assert(not h:has_button("Back", frame))
     h:click_matching("Drops", frame)
@@ -4950,7 +4950,9 @@ test("Settings saves preferences and returns to the active claim window", functi
     equal(db.ui.auto_close, false)
     equal(db.ui.minimap.hide, true)
     equal(h:minimap_frame():IsShown(), false)
-    h:click_matching("Reset window position", frame)
+    h:click_matching("Windows & HUD", frame)
+    h:click_matching("Reset positions", frame)
+    h:click_matching("Confirm", frame)
     equal(db.ui.point, "CENTER")
     equal(db.ui.x, 0)
     equal(db.ui.y, 0)
@@ -7818,7 +7820,7 @@ test("the addon answers /qm and /tigerteam and shows the branded sidebar hub", f
     equal(frame.height, h.ns.UI.MIN_MAIN_HEIGHT)
     h:command("settings")
     equal(frame.height, h.ns.UI.MIN_MAIN_HEIGHT, "Settings opens on General")
-    assert(h:visible_text(frame):find("Preferences", 1, true))
+    assert(h:visible_text(frame):find("Loot and interface", 1, true))
     h:click_matching("Raid Tools", frame)
     local card_h = 36 + #h.ns.Store.MODULES * 32
     equal(frame.height, h.ns.UI.MIN_MAIN_HEIGHT, "Raid Tools keeps the window height")
@@ -7841,7 +7843,7 @@ test("the addon answers /qm and /tigerteam and shows the branded sidebar hub", f
     equal(frame.height, h.ns.UI.MIN_MAIN_HEIGHT)
     h:command("loot")
     equal(frame.height, h.ns.UI.MIN_MAIN_HEIGHT)
-    assert(not h:visible_text(frame):find("Preferences", 1, true))
+    assert(not h:visible_text(frame):find("Loot and interface", 1, true))
 end)
 
 test("Guide and Records open over any page, including Events, Work Orders and Raid Tools", function()
@@ -9116,7 +9118,7 @@ test("cooldown choices apply immediately, persist in live settings and stay sepa
     rt:demo_cooldowns(0)
     rt:render()
     assert(rt.cooldowns.frame.mouse, "the tracker accepts mouse input before Move frames opens")
-    rt.cooldowns.gear.scripts.OnClick()
+    rt.cooldowns.gear.scripts.OnClick(rt.cooldowns.gear, "RightButton")
     assert(picker:IsShown())
     h:click_matching("Rebirth", picker)
     assert(app.state.db.ui.cd_hidden.rebirth and not prefs.cd_hidden.rebirth)
@@ -9148,6 +9150,7 @@ local function moved_frames()
     h:ready()
     h:command("")
     h.ns.app.handle_action("open_settings")
+    h:click_matching("Windows & HUD", h.ns.app.view.settings.panel)
     h:click_matching("Move frames")
     local rt = h.ns.app.raid_tools
     h:click_matching("Done", rt.edit_grid.bar)
@@ -9211,6 +9214,7 @@ test("Move frames closes the hub, shows mover hints and hides the Pull check clo
     local rt = h.ns.app.raid_tools
     assert(not h:has_button("Move frames"), "Move frames is an action of the Settings page")
     h.ns.app.handle_action("open_settings")
+    h:click_matching("Windows & HUD", h.ns.app.view.settings.panel)
     h:click_matching("Move frames")
     assert(rt:is_editing(), "edit mode is on")
     assert(not h:main_frame():IsShown(), "the hub is closed")
@@ -9310,17 +9314,15 @@ test("the Strategy font menu highlights the whole option and selects the font", 
     local h = boot({in_raid = false, player = "Brindle"})
     h:ready()
     local view = h.ns.app.strategy_view
-    view.frame:Show()
-    view:toggle_settings()
-    h:click_matching(view.face_choices[1].label, view.settings_panel)
-    local first_row
-    for _, f in ipairs(h.api.frames) do
-        if f.kind == "Button" and f.parent and f.parent ~= view.settings_panel and f.fonts[1] and f.fonts[1].text == view.face_choices[1].label then
-            first_row = f; break
-        end
-    end
-    local row = h:click_matching(view.face_choices[2].label, view.frame)
-    equal(view.font_face, view.face_choices[2].path)
+    h:command("settings")
+    h:click_matching("Windows & HUD", h:main_frame())
+    local sp = h.ns.app.view.settings.panel
+    local picker = assert(sp.strat_face_picker, "Strategy font picker in Windows & HUD")
+    picker.trigger.button.scripts.OnClick(picker.trigger.button)
+    local first_row = picker.rows[1].button
+    local row = h:click_matching("Friz Quadrata", picker.list)
+    equal(view.font_face, "Fonts\\FRIZQT__.TTF")
+    picker.trigger.button.scripts.OnClick(picker.trigger.button)
     local sel_count, unsel_count = 0, 0
     for _, tex in ipairs(row.textures) do
         if tex.layer == "HIGHLIGHT" and tex.all_points == row then
@@ -9339,54 +9341,38 @@ test("the Strategy font menu highlights the whole option and selects the font", 
     equal(unsel_count, 1)
 end)
 
-test("raid settings align strategy controls and refresh their values", function()
+test("Windows & HUD aligns strategy sliders, refreshes values, and isolates demo edits", function()
     local h = boot({in_raid = false, player = "Brindle"})
     h:ready()
     h:command("settings")
-    h:click_matching("Raid Tools", h:main_frame())
-    local labels = {"Window size", "Opacity", "Text size", "Font"}
-    local rows, buttons = {}, {}
-    for _, frame in ipairs(h.api.frames) do
-        for _, fs in ipairs(frame.fonts) do
-            for i, label in ipairs(labels) do
-                if fs.text == label and frame.width == 262 and frame.height == 28 then rows[i] = frame end
-            end
-        end
-        if frame.kind == "Button" and frame.point and frame.point[4] then
-            buttons[#buttons + 1] = frame
-        end
-    end
-    for i, row in ipairs(rows) do
-        equal(row.point[4], 294)
-        equal(row.point[5], -(236 + h.ns.UI.PAGE.GAP + i * 32))
-        equal(row.scripts.OnClick, nil)
-    end
-    equal(#rows, 4)
-    local function control(x, y, width)
-        for _, button in ipairs(buttons) do
-            if button.point[4] == x and button.point[5] == -y and button.width == width and button:IsVisible() then return button end
-        end
-        error("strategy control missing")
-    end
-    local y = 236 + h.ns.UI.PAGE.GAP
-    local plus = control(532, y + 34, 24)
+    h:click_matching("Windows & HUD", h:main_frame())
+    local sp = h.ns.app.view.settings.panel
+    local scale_slider = assert(sp.sliders.strategy_scale)
+    local bg_slider = assert(sp.sliders.strategy_bg)
+    local px_slider = assert(sp.sliders.strategy_px)
+    equal(scale_slider.frame.point[4], 8)
+    equal(bg_slider.frame.point[4], 8)
+    equal(px_slider.frame.point[4], 8)
     local view = h.ns.app.strategy_view
     local before = view.frame:GetScale()
-    plus.scripts.OnClick(plus)
-    equal(view.frame:GetScale(), before + 0.1)
-    assert(h:visible_text(h:main_frame()):find(tostring(math.floor((before + 0.1) * 100 + 0.5)) .. "%", 1, true))
-    local trigger = control(412, y + 130, 144)
-    trigger.scripts.OnClick(trigger)
-    h:click_matching("Arial Narrow", h:main_frame())
+    scale_slider.plus.button.scripts.OnClick(scale_slider.plus.button)
+    equal(view.frame:GetScale(), before + 0.05)
+    assert(h:visible_text(h:main_frame()):find(tostring(math.floor((before + 0.05) * 100 + 0.5)) .. "%", 1, true))
+    local picker = sp.strat_face_picker
+    picker.trigger.button.scripts.OnClick(picker.trigger.button)
+    h:click_matching("Arial Narrow", picker.list)
     equal(view.font_face, "Fonts\\ARIALN.TTF")
+    h:click_matching("Raid Tools", h:main_frame())
     h:click_matching("Boss strategy", h:main_frame())
-    equal(plus.enabled, false)
-    equal(trigger.enabled, false)
+    h:click_matching("Windows & HUD", h:main_frame())
+    equal(scale_slider.plus.button.enabled, false)
+    equal(picker.trigger.button.enabled, false)
+    h:click_matching("Raid Tools", h:main_frame())
     h:click_matching("Boss strategy", h:main_frame())
     h:command("demo")
     local saved_scale = view.frame:GetScale()
     local saved_face = view.font_face
-    h.ns.app.handle_action("strategy_scale_up")
+    h.ns.app.handle_action("strategy_scale", 1.2)
     h.ns.app.handle_action("strategy_look", "face_select", "Fonts\\SKURRI.TTF")
     equal(view.frame:GetScale(), 1.2)
     equal(view.font_face, "Fonts\\SKURRI.TTF")
@@ -9639,11 +9625,15 @@ test("the Lead bar has two aligned rows of 24 px buttons with neutral labels and
     equal(bar.height, 64)
     local controls = {}
     for _, button in ipairs(h.api.frames) do
-        if button.kind == "Button" and button.parent == bar and button.point and not button.tq_mover_lock then
+        if button.kind == "Button" and button.parent == bar and button.point and not button.tq_mover_lock and not button.tq_hud_gear then
             equal(button.height, 24)
             controls[-button.point[5] * 1000 + button.point[4]] = button
         end
     end
+    local bar_gear = h.ns.app.raid_tools.bar.gear
+    assert(bar_gear and bar_gear.tq_hud_gear, "Lead bar has hover gear chrome button")
+    equal(bar_gear.width, 20); equal(bar_gear.height, 20)
+    equal(bar_gear.point[4], -4); equal(bar_gear.point[5], -34)
     -- Left column: 6 to 258. Right column: 266 to 394. Both rows end on the same edges.
     equal(controls[6006].width, 252)
     equal(controls[6266].width, 104)
@@ -9831,41 +9821,26 @@ test("the strategy window disables resizing when locked and shows the resize gri
     assert(not frame.resizable, "re-locking disables resizing")
     assert(not grip:IsShown(), "re-locking hides the grip")
     frame:Show()
-    view:toggle_settings()
-    local sp_text = h:visible_text(view.settings_panel)
-    assert(sp_text:find("Click the lock button to move or resize.", 1, true), "settings note explains lock controls move and resize: " .. sp_text)
+    frame.mouse_over = true
+    view:update_controls()
+    view.gear.button.scripts.OnClick(view.gear.button)
+    equal(h.ns.app.view.settings_open, true, "Strategy gear opens centralized Settings")
+    equal(h.ns.app.view.settings_tab, "windows", "Strategy gear selects Windows & HUD")
 end)
 
-test("the strategy settings panel has a close control and closes on a click elsewhere or when the window hides", function()
+test("the strategy gear button routes to Settings Windows & HUD with no floating mini popover", function()
     local h = boot({in_raid = false, player = "Brindle"})
     h:ready()
     local view = h.ns.app.strategy_view
     local frame = view.frame
     frame:Show()
-    local function open() view:toggle_settings(); assert(view.settings_panel:IsShown(), "the panel opens") end
-    open()
-    local panel = view.settings_panel
-    h:click_close(panel)
-    assert(not panel:IsShown(), "the close control closes it")
-    open()
-    -- A click outside closes it; a click inside does not.
-    local down = false
-    h.api.IsMouseButtonDown = function() return down end
-    panel.mouse_over = true
-    down = true
-    frame.scripts.OnUpdate(frame, 0.016)
-    assert(panel:IsShown(), "a click inside the panel keeps it open")
-    down = false
-    frame.scripts.OnUpdate(frame, 0.016)
-    panel.mouse_over = false
-    down = true
-    frame.scripts.OnUpdate(frame, 0.016)
-    assert(not panel:IsShown(), "a click outside closes it")
-    down = false
-    frame.scripts.OnUpdate(frame, 0.016)
-    open()
-    frame.scripts.OnHide(frame)
-    assert(not panel:IsShown(), "hiding the window closes the panel")
+    frame.mouse_over = true
+    view:update_controls()
+    equal(view.settings_panel, nil, "floating Strategy mini popover is retired")
+    view.gear.button.scripts.OnClick(view.gear.button)
+    assert(h:main_frame():IsShown(), "hub opens")
+    equal(h.ns.app.view.settings_open, true)
+    equal(h.ns.app.view.settings_tab, "windows")
 end)
 
 -- The demo starts each check when its page opens. These tests look at a page with no result.
@@ -12000,11 +11975,6 @@ test("close controls are crossed lines, not the text X, and the sign turns brigh
     equal(window_close.point[4], -28)
     equal(window_close.point[5], -4)
     check(window_close, "strategy window")
-    view:toggle_settings()
-    local settings_close
-    for _, f in ipairs(h:close_buttons(view.settings_panel)) do settings_close = f end
-    equal(settings_close.width, 18)
-    check(settings_close, "settings panel")
     h:command("demo")
     h.ns.app.handle_action("open_checks")
     h.ns.app.raid_tools:render()
@@ -12421,20 +12391,15 @@ test("the Groups page: seats are one quiet line, the invite area has two even ro
     h.ns.app.handle_action("demo_exit")
 end)
 
-test("the settings panel of the strategy window is solid, and move mode shows the window with a 0% background", function()
+test("move mode shows a 0% strategy window with the 0.65 dark stone floor and accent border", function()
     local h = boot({in_raid = false, player = "Brindle"})
     h:ready()
     local view = h.ns.app.strategy_view
-    view:toggle_settings()
-    local panel = view.settings_panel
-    view:close_settings()
-    equal(panel.textures[1].color[4], 1, "the background is opaque")
-    equal(panel.strata, "DIALOG", "it is above the text of the window")
     view:set_bg(0)
     local bg = view.frame.textures[1]
     assert(not bg.visible, "locked with 0%: nothing is drawn")
     view:set_locked(false)
-    assert(bg.visible and bg.color[4] >= 0.85, "move mode forces a visible background")
+    assert(bg.visible and bg.color[4] >= 0.65, "move mode forces a visible >= 0.65 background")
     equal(view.frame.textures[2].color[1], 222/255, "and the accent border")
     view:set_locked(true)
     assert(not bg.visible, "back to the saved 0%")
@@ -14778,6 +14743,7 @@ test("Move frames: Reset asks first, and Confirm puts the frames back", function
     h:command("")
     local rt = h.ns.app.raid_tools
     h.ns.app.handle_action("open_settings")
+    h:click_matching("Windows & HUD", h.ns.app.view.settings.panel)
     h:click_matching("Move frames")
     local bar = rt.edit_grid.bar
     local function reset_messages()
@@ -14994,7 +14960,7 @@ test("The hub keeps its size and footer across pages and fits the screen", funct
             equal(h.ns.app.view.version_fs.point[1], "BOTTOMLEFT")
             assert(is_effectively_visible(exit), page)
             if size[1] == 2560 then
-                for percent = 95, 150, 5 do
+                for percent = 80, 140, 5 do
                     h.ns.app.view:restore_scale(percent / 100)
                     equal(frame:GetScale(), percent / 100, page)
                 end
@@ -15031,9 +14997,10 @@ test("The hub keeps the top right corner in place and restores the scale after r
         return h, h:main_frame()
     end
     local h, frame = open()
+    h:click_matching("Windows & HUD", frame)
     function frame:GetRight() return 1520 end
     function frame:GetTop() return 965 end
-    local plus = assert(button_with(h, "+", frame))
+    local plus = assert(h.ns.app.view.settings.panel.sliders.hub_scale.plus.button)
     plus.scripts.OnClick(plus)
     local function check_position(f)
         equal(f:GetScale(), 1.05)
@@ -15056,8 +15023,10 @@ test("The hub saves scale, fits a smaller display and restores the chosen scale"
     h:ready()
     h:command("settings")
     local frame = h:main_frame()
-    local plus = assert(button_with(h, "+", frame))
-    local minus = assert(button_with(h, "-", frame))
+    h:click_matching("Windows & HUD", frame)
+    local hub_slider = assert(h.ns.app.view.settings.panel.sliders.hub_scale)
+    local plus = hub_slider.plus.button
+    local minus = hub_slider.minus.button
     equal(frame:GetScale(), 1)
     plus.scripts.OnClick(plus)
     equal(h.api.TigerQuartermasterDB.ui.scale, 1.05)
@@ -15070,15 +15039,14 @@ test("The hub saves scale, fits a smaller display and restores the chosen scale"
     frame.scripts.OnEvent(frame, "UI_SCALE_CHANGED")
     equal(frame:GetScale(), 1.05)
     for _ = 1, 20 do minus.scripts.OnClick(minus) end
-    equal(frame:GetScale(), 0.95)
+    equal(frame:GetScale(), 0.8)
     equal(minus:IsEnabled(), false)
-    local percent = assert(button_with(h, "95%", frame))
-    percent.scripts.OnClick(percent, "RightButton")
+    hub_slider.well.scripts.OnClick(hub_slider.well, "RightButton")
     equal(frame:GetScale(), 1)
     equal(h.api.TigerQuartermasterDB.ui.scale, nil)
 end)
 
-test("General keeps small text legible at the game UI scale and links to raid setup", function()
+test("Settings keeps small text legible at the game UI scale, caps hub scale at 140%, and links to raid setup", function()
     local h = boot({in_raid = false, player = "Alder"})
     local parent = h.api.UIParent
     function parent:GetWidth() return 2400 end
@@ -15089,7 +15057,7 @@ test("General keeps small text legible at the game UI scale and links to raid se
     h:command("settings")
     local frame = h:main_frame()
     local panel = h.ns.app.view.settings.panel
-    assert(h:has_button("Auto-log", panel))
+    h:click_matching("Windows & HUD", panel)
     assert(h:has_button("Move frames", panel))
     h.ns.app.view:restore_scale(1)
     equal(frame:GetScale(), 1)
@@ -15100,16 +15068,17 @@ test("General keeps small text legible at the game UI scale and links to raid se
     frame.scripts.OnEvent(frame, "UI_SCALE_CHANGED")
     equal(frame:GetScale(), 1)
     h.ns.app.view:restore_scale(2)
-    equal(frame:GetScale(), 2)
+    equal(frame:GetScale(), 1.4)
     h.ns.app.handle_action("save_scale", 2)
     local reloaded = boot({saved = h.api.TigerQuartermasterDB, in_raid = false})
     reloaded:ready()
-    equal(reloaded.api.TigerQuartermasterDB.ui.scale, 2)
+    equal(reloaded.api.TigerQuartermasterDB.ui.scale, 1.4)
     h.ns.app.view:restore_scale(1)
     pixels = 1
     frame.scripts.OnEvent(frame, "UI_SCALE_CHANGED")
     equal(frame:GetScale(), 1)
     h:click_matching("Raid Tools", panel)
+    assert(h:has_button("Auto-log", panel))
     h:click_matching("Setup", panel)
     assert(h.ns.app.view.groups_open)
     equal(h.ns.app.raid_tools.groups.mode, "now")
@@ -20616,7 +20585,6 @@ test("G1 child frames and regions stay above their window after each change of o
         assert(regions > 10, root.qmRoot.id .. " has no content")
     end
     app.strategy_view:open(app.demo_strategies.strategies[1])
-    app.strategy_view:toggle_settings()
     app.raid_tools.cooldowns.frame:Show()
     local windows = {app.raid_tools.check_popup.frame, app.compact_standings.frame, h:main_frame(),
         app.loot_master.frame, app.strategy_view.frame, app.raid_tools.cooldowns.frame}
@@ -22322,9 +22290,10 @@ test("locking disables resizing across Strategy, Totems, and Cooldowns (hover, u
     equal(sv.frame.sizing, nil, "Strategy stops active resize on lock")
     assert(not sv.frame.resizable and not sv.grip:IsShown(), "Strategy disables resizing and hides grip on lock")
     sv.frame:Show()
-    sv:toggle_settings()
-    assert(hs:visible_text(sv.settings_panel):find("Click the lock button to move or resize.", 1, true),
-        "Strategy settings note matches lock-gated resize behavior")
+    sv.frame.mouse_over = true
+    sv:update_controls()
+    sv.gear.button.scripts.OnClick(sv.gear.button)
+    equal(hs.ns.app.view.settings_tab, "windows", "Strategy gear routes to Windows & HUD")
 
     -- 2. Totems window
     local roster = {{name = "Lead", rank = 2, class = "SHAMAN", zone = "Z", online = true, subgroup = 1}}
@@ -22426,6 +22395,309 @@ test("Sidebar four sections (Me, Loot, Raid, Guild), Profile routing, and folded
     equal(view.records_open, false, "Tonight tab leaves Records")
     h:command("drops")
     equal(view.active_page, "loot", "/qm drops opens Drops")
+end)
+
+test("Windows & HUD: Carved Stone slider drag, snap, click-to-type, wheel, right-click reset, and OnUpdate lifecycle", function()
+    local h = boot({in_raid = false, player = "Brindle"})
+    h:ready()
+    local UI = h.ns.UI
+    assert(type(UI.kit.make_slider) == "function", "UI.kit.make_slider exists")
+    local changes, resets = {}, 0
+    local parent = h.api.CreateFrame("Frame", nil, h.api.UIParent)
+    parent:SetSize(278, 120)
+    local slider = UI.kit.make_slider(h.api, parent, {
+        label = "Background",
+        min = 0, max = 100, step = 5, value = 75,
+        fmt = "%d%%", default_tag = "Global",
+        on_change = function(v) changes[#changes + 1] = v end,
+        on_reset = function() resets = resets + 1 end,
+    })
+    assert(slider and slider.frame and slider.hit and slider.trench and slider.thumb and slider.well, "slider parts exist")
+    -- Four-edge borders on trench, thumb, and readout well.
+    for name, f in pairs({trench = slider.trench, thumb = slider.thumb, well = slider.well}) do
+        local edges = 0
+        for _, tex in ipairs(f.textures) do if tex.layer == "BORDER" and tex.point then edges = edges + 1 end end
+        assert(edges >= 4, name .. " has 4-sided border, got " .. edges)
+    end
+    -- Zero idle OnUpdate before drag.
+    equal(slider.hit.scripts.OnUpdate, nil, "no idle OnUpdate")
+    function slider.trench:GetLeft() return 100 end
+    function slider.trench:GetWidth() return 200 end
+    function slider.hit:GetLeft() return 100 end
+    function slider.hit:GetWidth() return 200 end
+    function slider.hit:GetEffectiveScale() return 1 end
+    -- Drag attaches OnUpdate, snaps to 5% step, and fires only on value change.
+    h.api.cursor_x, h.api.cursor_y = 142, 50 -- (42/200)*100 = 21 -> snaps to 20
+    slider.hit.scripts.OnMouseDown(slider.hit, "LeftButton")
+    assert(type(slider.hit.scripts.OnUpdate) == "function", "OnUpdate attached while dragging")
+    equal(changes[#changes], 20)
+    local count_after_down = #changes
+    h.api.cursor_x = 143 -- still snaps to 20
+    slider.hit.scripts.OnUpdate(slider.hit, 0.016)
+    equal(#changes, count_after_down, "no duplicate on_change for same snapped value")
+    h.api.cursor_x = 200 -- 50%
+    slider.hit.scripts.OnUpdate(slider.hit, 0.016)
+    equal(changes[#changes], 50)
+    slider.hit.scripts.OnMouseUp(slider.hit, "LeftButton")
+    equal(slider.hit.scripts.OnUpdate, nil, "OnUpdate cleared on OnMouseUp")
+    -- OnHide also clears drag OnUpdate.
+    slider.hit.scripts.OnMouseDown(slider.hit, "LeftButton")
+    assert(type(slider.hit.scripts.OnUpdate) == "function")
+    slider.hit.scripts.OnHide(slider.hit)
+    equal(slider.hit.scripts.OnUpdate, nil, "OnUpdate cleared on OnHide")
+    -- Mouse wheel and fine-step buttons.
+    slider:set_value(50, false)
+    slider.hit.scripts.OnMouseWheel(slider.hit, 1)
+    equal(changes[#changes], 55)
+    slider:set_value(55, false)
+    slider.minus.button.scripts.OnClick(slider.minus.button)
+    equal(changes[#changes], 50)
+    slider:set_value(50, false)
+    slider.plus.button.scripts.OnClick(slider.plus.button)
+    equal(changes[#changes], 55)
+    -- Click-to-type readout well parses, snaps, clamps, and hides cleanly.
+    slider.well.scripts.OnClick(slider.well, "LeftButton")
+    assert(slider.edit and slider.edit:IsShown(), "click-to-type EditBox opens")
+    slider.edit:SetText("37%")
+    slider.edit.scripts.OnEnterPressed(slider.edit)
+    equal(changes[#changes], 35, "37% snaps to 35")
+    assert(not slider.edit:IsShown(), "EditBox hides after Enter")
+    -- Right-click reset on track and well, and clicking Reset tag.
+    slider.hit.scripts.OnMouseUp(slider.hit, "RightButton")
+    equal(resets, 1)
+    slider.well.scripts.OnClick(slider.well, "RightButton")
+    equal(resets, 2)
+    slider:set_value(35, false)
+    equal(slider.tag.label.text, "Reset")
+    slider.tag.button.scripts.OnClick(slider.tag.button)
+    equal(resets, 3)
+    slider:set_value(75, true)
+    equal(slider.tag.label.text, "Global")
+    -- Gracefully skips EditBox when no_edit_box is set.
+    local no_eb = boot({in_raid = false, player = "Brindle", no_edit_box = true})
+    no_eb:ready()
+    local s2 = no_eb.ns.UI.kit.make_slider(no_eb.api, no_eb.api.UIParent, {
+        label = "Scale", min = 80, max = 140, step = 5, value = 100, on_change = function() end,
+    })
+    equal(s2.edit, nil, "no EditBox when create_search_box is unavailable")
+end)
+
+test("Windows & HUD: global and per-window opacity across 5 passive HUD windows, unlocked 0.65 floor, and solid loot dialogs", function()
+    local roster = {{name = "Lead", rank = 2, class = "SHAMAN", zone = "Z", online = true, subgroup = 1}}
+    local h = boot({in_raid = true, player = "Lead", player_class = "SHAMAN", roster = roster})
+    h.api.GetTime = h.api.time
+    h:ready()
+    local app, rt, UI = h.ns.app, h.ns.app.raid_tools, h.ns.UI
+    assert(rt.totems:set(rt.totems:state().groups[1].shamans[1].id, "earth", "stoneskin"))
+    assert(rt.totems:share())
+    rt:command("timer 30 Shield")
+    h:raid_tick(1); h:raid_tick(1)
+    local sv = app.strategy_view
+    local cv = assert(rt.cooldowns, "cooldowns frame built")
+    local tv = assert(rt.timers, "timers frame built")
+    local mv = assert(rt.my_totems, "totems frame built")
+    local bv = assert(rt.bar, "lead bar built")
+    local passive = {
+        {key = "strategy", frame = sv.frame, unlock = function(u) sv:set_locked(not u) end},
+        {key = "cooldowns", frame = cv.frame, unlock = function(u) cv:set_locked(not u) end},
+        {key = "timers", frame = tv.frame, unlock = function(u) tv:set_locked(not u) end},
+        {key = "totems", frame = mv.frame, unlock = function(u) mv:set_locked(not u) end},
+        {key = "lead_bar", frame = bv.frame, unlock = function(u) bv:set_locked(not u) end},
+    }
+    -- Global background 0% hides backdrop on all 5 passive HUD windows while bar tracks keep >= 0.25 alpha.
+    app.handle_action("hud_bg", 0)
+    equal(h.api.TigerQuartermasterDB.ui.hud_bg, 0)
+    for _, item in ipairs(passive) do
+        local bg = item.frame.textures[1]
+        assert(not bg.visible, item.key .. " backdrop hides at 0% locked")
+    end
+    -- Unlocking any 0% passive window enforces >= 0.65 dark stone body + C.brand border.
+    for _, item in ipairs(passive) do
+        item.unlock(true)
+        local bg = item.frame.textures[1]
+        assert(bg.visible and bg.color[4] >= UI.HUD_MOVE_MIN_ALPHA - 1e-6, item.key .. " unlocked floor >= 0.65")
+        local border_edge = item.frame.qmSurface and item.frame.qmSurface.border and item.frame.qmSurface.border.top or item.frame.textures[2]
+        equal(border_edge.color[1], UI.kit.C.brand[1], item.key .. " unlocked border uses C.brand")
+        item.unlock(false)
+        assert(not bg.visible, item.key .. " re-locked returns to 0%")
+    end
+    -- Per-window override affects only that window; Use global on all clears all overrides.
+    app.handle_action("window_bg", "cooldowns", 100)
+    assert(cv.frame.textures[1].visible and cv.frame.textures[1].color[4] == 1, "cooldowns override is solid 1.0")
+    assert(not tv.frame.textures[1].visible, "timers still inherits global 0%")
+    app.handle_action("reset_hud_overrides")
+    assert(not cv.frame.textures[1].visible, "Use global on all restores cooldowns to global 0%")
+    equal(h.api.TigerQuartermasterDB.ui.window_bg.cooldowns, nil)
+    -- Interactive loot dialogs stay solid 1.0 even when global HUD background is 0%.
+    h.api.mock.loot = {{slot = 1, item_id = 42, name = "Band of Accuria", link = "|cffa335ee|Hitem:42::::::::60:::::::|h[Band of Accuria]|h|r", quality = 4, icon = 133345, guid = "Creature-0-1:1"}}
+    h:fire("LOOT_OPENED")
+    assert(app.loot_master and app.loot_master.frame.textures[1].color[4] == 1, "loot master stays solid 1.0")
+end)
+
+test("Windows & HUD: global HUD font (LibSharedMedia-3.0) and text outline modes across all 5 passive HUD windows", function()
+    local custom_path = "Interface\\Fonts\\CustomRaid.ttf"
+    local roster = {{name = "Lead", rank = 2, class = "SHAMAN", zone = "Z", online = true, subgroup = 1}}
+    local h = boot({in_raid = true, player = "Lead", player_class = "SHAMAN", roster = roster})
+    h.api.GetTime = h.api.time
+    h.api.LibStub = function(name)
+        if name == "LibSharedMedia-3.0" then
+            return {
+                List = function(_, kind) return kind == "font" and {"CustomRaidFont"} or {} end,
+                Fetch = function(_, kind, key) if kind == "font" and key == "CustomRaidFont" then return custom_path end end,
+            }
+        end
+    end
+    h:ready()
+    local app, rt = h.ns.app, h.ns.app.raid_tools
+    assert(rt.totems:set(rt.totems:state().groups[1].shamans[1].id, "earth", "stoneskin"))
+    assert(rt.totems:share())
+    rt:command("timer 30 Shield")
+    h:raid_tick(1); h:raid_tick(1)
+    app.strategy_view:open(h.ns.Demo.strategies("Lead").strategies[1])
+
+    local function first_hud_font(root)
+        for _, f in ipairs(h.api.frames) do
+            if is_descendant(f, root) then
+                for _, fs in ipairs(f.fonts) do
+                    if fs.font_path and fs.shadow_offset and fs.text ~= "" then return fs end
+                end
+            end
+        end
+    end
+    local windows = {
+        strategy = app.strategy_view.frame,
+        cooldowns = rt.cooldowns.frame,
+        timers = rt.timers.frame,
+        totems = rt.my_totems.frame,
+        lead_bar = rt.bar.frame,
+    }
+    -- Global LSM font applies to all 5 passive HUD windows.
+    app.handle_action("hud_font", custom_path)
+    equal(h.api.TigerQuartermasterDB.ui.font_face, custom_path)
+    for name, frame in pairs(windows) do
+        local fs = assert(first_hud_font(frame), name .. " has styled HUD font")
+        equal(fs.font_path, custom_path, name .. " uses global LSM font")
+    end
+    -- Strategy-only font override changes Strategy without touching other HUD windows.
+    app.handle_action("strategy_look", "face_select", "Fonts\\ARIALN.TTF")
+    equal(first_hud_font(windows.strategy).font_path, "Fonts\\ARIALN.TTF")
+    equal(first_hud_font(windows.timers).font_path, custom_path)
+    -- Clearing Strategy font override returns it to global HUD font.
+    app.handle_action("strategy_look", "face_select", nil)
+    equal(first_hud_font(windows.strategy).font_path, custom_path)
+
+    -- Outline modes: auto (<75% -> OUTLINE, >=75% -> ""), always (OUTLINE even at 100%), none ("" even at 0%).
+    app.handle_action("hud_bg", 75)
+    app.handle_action("hud_outline", "auto")
+    for name, frame in pairs(windows) do equal(first_hud_font(frame).font_flags, "", name .. " auto at 75% has no outline") end
+    app.handle_action("hud_bg", 40)
+    for name, frame in pairs(windows) do equal(first_hud_font(frame).font_flags, "OUTLINE", name .. " auto at 40% adds outline") end
+    app.handle_action("hud_bg", 100)
+    app.handle_action("hud_outline", "always")
+    for name, frame in pairs(windows) do equal(first_hud_font(frame).font_flags, "OUTLINE", name .. " always at 100% keeps outline") end
+    app.handle_action("hud_bg", 0)
+    app.handle_action("hud_outline", "none")
+    for name, frame in pairs(windows) do equal(first_hud_font(frame).font_flags, "", name .. " none at 0% clears outline back to empty") end
+end)
+
+test("Windows & HUD: uniform floating gear routing, Cooldowns right-click shortcut, docked panels, ClaimRetry clamp, and combat safety", function()
+    local roster = {{name = "Lead", rank = 2, class = "SHAMAN", zone = "Z", online = true, subgroup = 1}}
+    local h = boot({in_raid = true, player = "Lead", player_class = "SHAMAN", roster = roster})
+    h.api.GetTime = h.api.time
+    h:ready()
+    local app, rt = h.ns.app, h.ns.app.raid_tools
+    assert(rt.totems:set(rt.totems:state().groups[1].shamans[1].id, "earth", "stoneskin"))
+    assert(rt.totems:share())
+    rt:command("timer 30 Shield")
+    h:raid_tick(1); h:raid_tick(1)
+    -- Strategy's old mini popover is retired.
+    equal(app.strategy_view.settings_panel, nil, "Strategy mini settings popover retired")
+    equal(app.strategy_view.toggle_settings, nil, "Strategy toggle_settings retired")
+    -- ClaimRetry is clamped to screen.
+    local retry = assert(h.ns.UI.create_claim_retry(h.api, function() end))
+    assert(retry.frame.clamped == true, "TigerQuartermasterClaimRetry is clamped to screen")
+    -- Uniform gear buttons route directly to Settings -> Windows & HUD and briefly flash the target card border.
+    local gears = {
+        {name = "strategy", btn = app.strategy_view.gear and app.strategy_view.gear.button, expect_x = -52, expect_y = -4, card = "strategy"},
+        {name = "cooldowns", btn = rt.cooldowns.gear, expect_x = -26, expect_y = -4, card = "trackers"},
+        {name = "timers", btn = rt.timers.gear, expect_x = -26, expect_y = -4, card = "trackers"},
+        {name = "totems", btn = rt.my_totems.gear, expect_x = -26, expect_y = -4, card = "trackers"},
+        {name = "lead_bar", btn = rt.bar.gear, expect_x = -4, expect_y = -34, card = "trackers"},
+    }
+    app.strategy_view.frame:Show()
+    app.strategy_view.frame.mouse_over = true
+    app.strategy_view:update_controls()
+    for _, g in ipairs(gears) do
+        assert(g.btn, g.name .. " gear button exists")
+        equal(g.btn.point[4], g.expect_x, g.name .. " gear x")
+        equal(g.btn.point[5], g.expect_y, g.name .. " gear y")
+        if app.view then app.view:hide() end
+        g.btn.scripts.OnClick(g.btn, "LeftButton")
+        assert(app.view:is_shown(), g.name .. " gear opens hub")
+        equal(app.view.settings_open, true, g.name .. " gear opens Settings")
+        equal(app.view.settings_tab, "windows", g.name .. " gear selects Windows & HUD")
+        local target_card = app.view.settings.panel.cards[g.card]
+        equal(target_card.qmSurface.border.top.color[1], h.ns.UI.kit.C.brandHover[1], g.name .. " flashes brandHover border")
+        assert(type(target_card.scripts.OnUpdate) == "function", g.name .. " flash timer attached")
+        target_card.scripts.OnUpdate(target_card, 0.7)
+        equal(target_card.scripts.OnUpdate, nil, g.name .. " flash timer clears after 0.6s")
+        equal(target_card.qmSurface.border.top.color[1], h.ns.UI.kit.C.stroke[1], g.name .. " border restores to C.stroke")
+    end
+    -- Right-clicking Cooldowns gear opens the spell picker shortcut directly.
+    app.view:hide()
+    rt.cooldowns.gear.scripts.OnClick(rt.cooldowns.gear, "RightButton")
+    assert(app.cooldown_picker and app.cooldown_picker:IsShown(), "Cooldowns gear right-click opens cooldown picker")
+    -- Docked side_mover panels are unaffected by raid_scale.
+    local docked = h.api.CreateFrame("Frame", nil, h.api.UIParent)
+    docked:SetSize(352, 200)
+    rt:side_mover(docked, "Guild order mail", "mail_panel")
+    app.handle_action("raid_scale", 1.4)
+    equal(rt.timers.frame:GetScale(), 1.4, "floating raid frame scales with raid_scale")
+    equal(docked:GetScale(), 1, "docked side_mover panel stays 1:1 with Blizzard frame")
+    -- Combat lockdown: Lead bar protected geometry refuses with status message, while opacity/font remain safe.
+    h.api.mock.in_combat = true
+    local before_scale = rt.bar.frame:GetScale()
+    app.handle_action("raid_scale", 1.2)
+    equal(rt.bar.frame:GetScale(), before_scale, "Lead bar scale does not mutate in combat")
+    app.handle_action("hud_bg", 20)
+    assert(rt.bar.frame.textures[1].color[4] == h.ns.UI.hud_bg_alpha(20), "Lead bar opacity updates safely in combat")
+    app.handle_action("toggle_lock_all")
+    assert(h.api.messages[#h.api.messages]:find("combat", 1, true), "Unlock all warns about Lead bar in combat")
+    h.api.mock.in_combat = false
+end)
+
+test("Windows & HUD: demo mode isolates opacity, font, outline, and scale edits and restores live values on exit", function()
+    local h = boot({in_raid = false, player = "Brindle"})
+    h.api.GetTime = h.api.time
+    h:ready()
+    local app, rt = h.ns.app, h.ns.app.raid_tools
+    app.handle_action("hud_bg", 80)
+    app.handle_action("window_bg", "timers", 50)
+    app.handle_action("hud_font", "Fonts\\ARIALN.TTF")
+    app.handle_action("hud_outline", "always")
+    app.handle_action("raid_scale", 1.1)
+    local live_ui = h.api.TigerQuartermasterDB.ui
+    h:command("demo")
+    app.handle_action("hud_bg", 10)
+    app.handle_action("window_bg", "cooldowns", 90)
+    app.handle_action("hud_font", "Fonts\\MORPHEUS.TTF")
+    app.handle_action("hud_outline", "none")
+    app.handle_action("raid_scale", 1.3)
+    -- Live SavedVariables untouched during demo.
+    equal(live_ui.hud_bg, 80)
+    equal(live_ui.window_bg.timers, 50)
+    equal(live_ui.window_bg.cooldowns, nil)
+    equal(live_ui.font_face, "Fonts\\ARIALN.TTF")
+    equal(live_ui.hud_outline, "always")
+    equal(live_ui.raid_scale, 1.1)
+    -- Demo windows show ephemeral preview values.
+    equal(rt.bar.frame:GetScale(), 1.3)
+    equal(rt.bar.frame.textures[1].color[4], h.ns.UI.hud_bg_alpha(10))
+    -- Exiting demo restores live values cleanly.
+    app.handle_action("demo_exit")
+    equal(rt.bar.frame:GetScale(), 1.1)
+    equal(rt.bar.frame.textures[1].color[4], h.ns.UI.hud_bg_alpha(80))
+    equal(rt.timers.frame.textures[1].color[4], h.ns.UI.hud_bg_alpha(50))
 end)
 
 if selected then assert(count == 1, "Expected one client test named " .. selected) end

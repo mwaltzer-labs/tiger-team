@@ -2691,7 +2691,13 @@ local function finish_drag(api, m)
     local prefs = m.prefs()
     local e = edit_prefs(prefs)
     if EDIT.on and e.snap and not Client.shift_down(api) then snap_frame(api, m.frame, e.grid, m.handle) end
-    if m.demo and m.demo() then m.demo_moved = true else save_point(m.frame, prefs, m.key) end
+    if m.demo and m.demo() then
+        m.demo_moved = true
+    elseif m.on_save then
+        m.on_save()
+    else
+        save_point(m.frame, prefs, m.key)
+    end
 end
 
 local function defer_combat_drag(mover)
@@ -2723,7 +2729,7 @@ local function flush_pending_combat_moves(api)
             mover.pending_restore = nil
             mover.pending_save = nil
         elseif mover.pending_save then
-            save_point(mover.frame, mover.prefs(), mover.key)
+            if mover.on_save then mover.on_save() else save_point(mover.frame, mover.prefs(), mover.key) end
             mover.pending_save = nil
         end
     end
@@ -2807,12 +2813,22 @@ local function ensure_mover_plate(api, m)
 end
 
 -- A mover: a name plate over the frame in edit mode. It takes the drag for the whole frame.
-local function register_mover(api, frame, label, key, prefs_fn, default_point, dx, dy, demo, on_drag)
+local function register_mover(api, frame, label, key, prefs_fn, default_point, dx, dy, demo, on_drag, opts)
     if not frame or not kit() then return end
+    opts = opts or {}
     local m = {frame = frame, label = label, plate = nil, key = key, prefs = prefs_fn,
-        point = default_point, x = dx, y = dy, demo = demo}
+        point = default_point, x = dx, y = dy, demo = demo,
+        docked = opts.docked == true, own_scale = opts.own_scale == true, own_lock = opts.own_lock == true,
+        on_save = opts.on_save, on_reset = opts.on_reset, plate_visible = opts.plate_visible}
     EDIT.movers[#EDIT.movers + 1] = m
-    if prefs_fn().raid_scale and ns.UI then Client.method(frame, "SetScale", ns.UI.raid_window_scale(api)) end
+    if not m.docked and not m.own_scale and prefs_fn().raid_scale and ns.UI then
+        Client.method(frame, "SetScale", ns.UI.raid_window_scale(api, prefs_fn()))
+    end
+    if m.own_lock then
+        m.unlocked = opts.unlocked or function() return false end
+        m.update_icon = function() end
+        return m
+    end
     -- A window can open before the player uses Move frames for the first time.
     Client.method(frame, "EnableMouse", true)
     local button = Client.create_frame(api, "Button", nil, frame)
@@ -3047,6 +3063,32 @@ local function create_edit_grid(api, ctx)
     return view
 end
 
+-- Shared hover gear icon for passive HUD frames (left-click routes to Settings -> Windows & HUD).
+EDIT.make_gear = function(api, parent, x, y, on_click, tip_title, tip_body)
+    local K = kit()
+    local gear = Client.create_frame(api, "Button", nil, parent)
+    gear.tq_hud_gear = true
+    Client.method(gear, "SetSize", 20, 20)
+    Client.method(gear, "SetPoint", "TOPRIGHT", parent, "TOPRIGHT", x, y)
+    Client.method(gear, "SetFrameLevel", (Client.method(parent, "GetFrameLevel") or 1) + 5)
+    Client.method(gear, "EnableMouse", true)
+    Client.method(gear, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
+    local icon = K.make_icon(gear, "settings", 16)
+    Client.method(icon, "SetVertexColor", unpack(C.mut))
+    Client.method(gear, "SetScript", "OnClick", function(_, button)
+        if on_click then on_click(button) end
+    end)
+    Client.method(gear, "SetScript", "OnEnter", function(self)
+        Client.method(icon, "SetVertexColor", unpack(C.ink))
+        Client.strategy_tooltip(api, self, tip_title or "Window settings", tip_body or "Open opacity, font, and layout settings.")
+    end)
+    Client.method(gear, "SetScript", "OnLeave", function()
+        Client.method(icon, "SetVertexColor", unpack(C.mut))
+        Client.hide_item_tooltip(api)
+    end)
+    return gear, icon
+end
+
 -- The Timers frame: 24u pull clock over a 6u shared bar, then 22u shared bars with name left and time right inside.
 local function create_timers(api, ctx)
     local K = kit()
@@ -3061,33 +3103,48 @@ local function create_timers(api, ctx)
     local first = RaidTools.DEFAULT_POINTS.timers
     apply_saved_point(api, frame, prefs.timers_frame, first[1], first[2], first[3])
     local mover = register_mover(api, frame, "Raid timers", "timers_frame", ctx.prefs, first[1], first[2], first[3], ctx.demo)
-    local view = {frame = frame, locked = true}
+    local view = {frame = frame, locked = true, mover = mover}
+    local gear = EDIT.make_gear(api, frame, -26, -4, function()
+        if ctx.open_window_settings then ctx.open_window_settings("timers") end
+    end)
+    view.gear = gear
     local timer_hover = {}
     local function update_timer_lock(animate)
-        if not mover or not mover.lock_button then return end
         local over = next(timer_hover) ~= nil
             or Client.method(frame, "IsMouseOver") == true
-            or Client.method(mover.lock_button, "IsMouseOver") == true
-        local show_lock = not view.locked or (mover.unlocked and mover.unlocked()) or over
-        if show_lock then
-            local was = Client.method(mover.lock_button, "IsShown") == true
-            Client.method(mover.lock_button, "Show")
-            if animate and not was then Client.play_fade_in(api, mover.lock_button, 0.08)
-            else Client.method(mover.lock_button, "SetAlpha", 1) end
-        else
-            Client.method(mover.lock_button, "Hide")
+            or (mover and mover.lock_button and Client.method(mover.lock_button, "IsMouseOver") == true)
+            or Client.method(gear, "IsMouseOver") == true
+        local show_lock = not view.locked or (mover and mover.unlocked and mover.unlocked()) or over
+        local lock_btn = mover and mover.lock_button
+        if lock_btn then
+            local was = Client.method(lock_btn, "IsShown") == true
+            if show_lock then
+                if not was then Client.method(lock_btn, "Show") end
+                if animate and not was then Client.play_fade_in(api, lock_btn, 0.08)
+                else Client.method(lock_btn, "SetAlpha", 1) end
+            elseif was then
+                Client.method(lock_btn, "Hide")
+            end
+        end
+        if gear then
+            local was = Client.method(gear, "IsShown") == true
+            if show_lock then
+                if not was then Client.method(gear, "Show") end
+                if animate and not was then Client.play_fade_in(api, gear, 0.08)
+                else Client.method(gear, "SetAlpha", 1) end
+            elseif was then
+                Client.method(gear, "Hide")
+            end
         end
     end
-    for _, widget in ipairs({frame, mover and mover.lock_button}) do
+    for _, widget in ipairs({frame, mover and mover.lock_button, gear}) do
         if widget then
             Client.method(widget, "HookScript", "OnEnter", function(self) timer_hover[self] = true; update_timer_lock(true) end)
             Client.method(widget, "HookScript", "OnLeave", function(self) timer_hover[self] = nil; update_timer_lock(false) end)
         end
     end
     Client.method(frame, "HookScript", "OnHide", function() for k in pairs(timer_hover) do timer_hover[k] = nil end end)
-    if mover then mover.on_lock_changed = function() update_timer_lock(false) end end
-    update_timer_lock(false)
-    local border = K.make_passive(api, frame)
+    K.make_passive(api, frame)
     local BAR = 224
     local pull_text = K.make_font(api, frame, "GameFontNormalLarge", "CENTER")
     Client.method(pull_text, "SetPoint", "TOP", frame, "TOP", 0, -6)
@@ -3115,10 +3172,29 @@ local function create_timers(api, ctx)
     end
     Client.method(pull_text, "Hide"); Client.method(pull_bar.frame, "Hide")
 
+    function view:apply_style()
+        local ui = (ctx.hud_prefs and ctx.hud_prefs()) or ctx.prefs()
+        local pct = K.effective_hud_bg(ui, "timers")
+        local unlocked = (not self.locked) or (mover and mover.unlocked and mover.unlocked()) or EDIT.on == true
+        local a = K.set_surface_alpha(frame, pct, unlocked)
+        pull_bar:set_track_alpha(a)
+        local face = K.effective_hud_font(api, ui)
+        local ol = K.hud_outline_active(ui, pct)
+        Client.apply_hud_font(api, pull_text, K.tokens.type.clock, face, ol)
+        for i = 1, #rows do
+            rows[i].bar:set_track_alpha(a)
+            Client.apply_hud_font(api, rows[i].name, K.tokens.type.section, face, ol)
+            Client.apply_hud_font(api, rows[i].time, K.tokens.type.section, face, ol)
+        end
+    end
+    if mover then mover.on_lock_changed = function() update_timer_lock(false); view:apply_style() end end
+    update_timer_lock(false)
+    view:apply_style()
+
     function view:set_locked(value)
         self.locked = value
         Client.method(frame, "EnableMouse", true)
-        K.set_border_color(border, Client.channels(value and C.stroke or C.brand, 1))
+        self:apply_style()
         update_timer_lock(false)
     end
 
@@ -3661,10 +3737,17 @@ local function create_lead_bar(api, ctx, actions)
     Client.method(frame, "RegisterForDrag", "LeftButton")
     local first = RaidTools.DEFAULT_POINTS.lead_bar
     apply_saved_point(api, frame, ctx.prefs().lead_bar_frame, first[1], first[2], first[3])
-    register_mover(api, frame, "Lead bar", "lead_bar_frame", ctx.prefs, first[1], first[2], first[3], ctx.demo)
-    local view = {frame = frame, locked = true}
-    -- E1 ground at 0.90 alpha; no 24u hub shadow on a combat HUD bar.
-    local _, border = K.make_panel_surface(frame, 0.90)
+    local mover = register_mover(api, frame, "Lead bar", "lead_bar_frame", ctx.prefs, first[1], first[2], first[3], ctx.demo)
+    local view = {frame = frame, locked = true, mover = mover}
+    -- E1 passive HUD ground; no 24u hub shadow on a combat HUD bar.
+    K.make_panel_surface(frame, 0.90)
+    -- Gear button sits below the lock inside the existing 24px right margin, never shifting secure marker anchors.
+    local gear = EDIT.make_gear(api, frame, -4, -34, function()
+        if ctx.open_window_settings then ctx.open_window_settings("lead_bar") end
+    end)
+    Client.method(gear, "Hide")
+    view.gear = gear
+    view._gear_shown = false
     local menu = ctx.menu or kit().menu(api)
     view.menu = menu
     -- Buttons keep the neutral label color of the hub. Only the Pull button is highlighted.
@@ -3871,9 +3954,24 @@ local function create_lead_bar(api, ctx, actions)
     end
     view:ensure_markers()
 
+    function view:apply_style()
+        local ui = (ctx.hud_prefs and ctx.hud_prefs()) or ctx.prefs()
+        local pct = K.effective_hud_bg(ui, "lead_bar")
+        local unlocked = (not self.locked) or (mover and mover.unlocked and mover.unlocked()) or EDIT.on == true
+        K.set_surface_alpha(frame, pct, unlocked)
+        local face = K.effective_hud_font(api, ui)
+        local ol = K.hud_outline_active(ui, pct)
+        Client.apply_hud_font(api, boss.label, K.tokens.type.section, face, ol)
+        Client.apply_hud_font(api, pull.label, K.tokens.type.action, face, ol)
+        for _, control in ipairs({ready, pull_check, timer}) do
+            Client.apply_hud_font(api, control.label, K.tokens.type.action, face, ol)
+        end
+    end
+
     function view:set_locked(value)
         self.locked = value
-        K.set_border_color(border, Client.channels(value and C.stroke or C.brand, 1))
+        self:apply_style()
+        if self.refresh_quiet then self:refresh_quiet() end
         if not combat_locked(api) and not self._mouse_enabled then
             self._mouse_enabled = true
             Client.method(frame, "EnableMouse", true)
@@ -3902,6 +4000,8 @@ local function create_lead_bar(api, ctx, actions)
     local function mouse_over_bar()
         if next(hover_set) ~= nil then return true end
         if Client.method(frame, "IsMouseOver") == true then return true end
+        if Client.method(gear, "IsMouseOver") == true then return true end
+        if mover and mover.lock_button and Client.method(mover.lock_button, "IsMouseOver") == true then return true end
         for i = 1, #bar_controls do
             if Client.method(bar_controls[i].button, "IsMouseOver") == true then return true end
         end
@@ -3931,6 +4031,12 @@ local function create_lead_bar(api, ctx, actions)
         local target = ctx.has_target() == true
         local over = mouse_over_bar()
         local menu_open = menu and menu.frame and Client.method(menu.frame, "IsShown") == true
+        local unlocked = (not self.locked) or (mover and mover.unlocked and mover.unlocked()) or EDIT.on == true
+        local show_gear = unlocked or over
+        if show_gear ~= self._gear_shown then
+            self._gear_shown = show_gear
+            Client.method(gear, show_gear and "Show" or "Hide")
+        end
         local quiet = self.locked and not target and not self._last_has_timer and not over and not menu_open
         apply_quiet_state(quiet, target)
     end
@@ -3945,6 +4051,9 @@ local function create_lead_bar(api, ctx, actions)
         end)
     end
     hook_hover(frame)
+    hook_hover(gear)
+    if mover and mover.lock_button then hook_hover(mover.lock_button) end
+    if mover then mover.on_lock_changed = function() view:apply_style(); view:refresh_quiet() end end
     Client.method(frame, "HookScript", "OnHide", function()
         for k in pairs(hover_set) do hover_set[k] = nil end
     end)
@@ -3952,6 +4061,7 @@ local function create_lead_bar(api, ctx, actions)
     for i = 1, #markers do hook_hover(markers[i].button) end
     view.is_quiet = function() return view._quiet == true end
     view._hook_marker_hover = hook_hover
+    view:apply_style()
 
     function view:render(st, now)
         local pick = ctx.current_pick()
@@ -6022,7 +6132,11 @@ local function create_my_totems(api, ctx)
     Client.method(frame, "RegisterForDrag", "LeftButton")
     apply_saved_point(api, frame, ctx.prefs().my_totems_frame, "RIGHT", -510, 40)
     local mover = register_mover(api, frame, "Totems", "my_totems_frame", ctx.prefs, "RIGHT", -510, 40, ctx.demo)
-    local border, title = K.make_passive(api, frame, "Your totems")
+    local _, title = K.make_passive(api, frame, "Your totems")
+    local gear = EDIT.make_gear(api, frame, -26, -4, function()
+        if ctx.open_window_settings then ctx.open_window_settings("totems") end
+    end)
+    Client.method(gear, "Hide")
     local shared = K.make_font(api, frame, "GameFontDisableSmall", "LEFT")
     Client.method(shared, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 8, -30)
     Client.method(shared, "SetPoint", "RIGHT", frame, "RIGHT", -8, 0)
@@ -6100,6 +6214,41 @@ local function create_my_totems(api, ctx)
     end)
     Client.method(grip, "SetScript", "OnEnter", function(self) tooltip(api, self, "Resize totem window", "Drag to adjust width and height.\nRight-click to reset to default size.") end)
     Client.method(grip, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
+    local view = {frame = frame, grip = grip, mover = mover, gear = gear, locked = true}
+    local totem_hover = {}
+    local function update_totem_gear()
+        local over = next(totem_hover) ~= nil
+            or Client.method(frame, "IsMouseOver") == true
+            or Client.method(gear, "IsMouseOver") == true
+            or (mover and mover.lock_button and Client.method(mover.lock_button, "IsMouseOver") == true)
+        local unlocked = (not view.locked) or (mover and mover.unlocked and mover.unlocked()) or EDIT.on == true
+        local show_gear = unlocked or over
+        if show_gear ~= view._gear_shown then
+            view._gear_shown = show_gear
+            Client.method(gear, show_gear and "Show" or "Hide")
+        end
+    end
+    for _, widget in ipairs({frame, gear, mover and mover.lock_button}) do
+        if widget then
+            Client.method(widget, "HookScript", "OnEnter", function(self) totem_hover[self] = true; update_totem_gear() end)
+            Client.method(widget, "HookScript", "OnLeave", function(self) totem_hover[self] = nil; update_totem_gear() end)
+        end
+    end
+    Client.method(frame, "HookScript", "OnHide", function() for k in pairs(totem_hover) do totem_hover[k] = nil end end)
+    function view:apply_style()
+        local ui = (ctx.hud_prefs and ctx.hud_prefs()) or ctx.prefs()
+        local pct = K.effective_hud_bg(ui, "totems")
+        local unlocked = (not self.locked) or (mover and mover.unlocked and mover.unlocked()) or EDIT.on == true
+        K.set_surface_alpha(frame, pct, unlocked)
+        local face = K.effective_hud_font(api, ui)
+        local ol = K.hud_outline_active(ui, pct)
+        Client.apply_hud_font(api, title, K.tokens.type.title, face, ol)
+        Client.apply_hud_font(api, shared, K.tokens.type.small, face, ol)
+        for i = 1, #rows do
+            Client.apply_hud_font(api, rows[i].label, K.tokens.type.small, face, ol)
+            Client.apply_hud_font(api, rows[i].name, K.tokens.type.body, face, ol)
+        end
+    end
     mover.on_lock_changed = function(moving)
         Client.method(frame, "SetResizable", moving)
         if not moving and resizing then
@@ -6107,17 +6256,25 @@ local function create_my_totems(api, ctx)
             Client.method(frame, "StopMovingOrSizing")
         end
         Client.method(grip, moving and "Show" or "Hide")
+        update_totem_gear()
+        view:apply_style()
     end
     mover.on_lock_changed(mover.unlocked())
-    local view = {frame = frame, grip = grip, mover = mover}
     function view:restore_size() apply_size(); layout() end
+    function view:reset_size()
+        if not ctx.demo() then ctx.prefs().my_totems_size = nil end
+        Client.method(frame, "SetSize", default_size())
+        layout()
+    end
     function view:set_locked(value)
+        self.locked = value
         Client.method(frame, "SetResizable", not value)
         if value and resizing then
             resizing = false
             Client.method(frame, "StopMovingOrSizing")
         end
-        K.set_border_color(border, Client.channels(value and C.line or C.brand, 1))
+        update_totem_gear()
+        self:apply_style()
     end
     function view:render(own, publisher, visible, raid_rows)
         local next_raid = raid_rows ~= nil
@@ -6229,8 +6386,8 @@ local function create_cooldowns(api, ctx)
     end)
     Client.method(grip, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
     view.grip = grip
-    local border, title_fs, title_rule = K.make_passive(api, frame, "Raid cooldowns")
-    view.title_fs, view.title_rule = title_fs, title_rule
+    local _, title_fs, title_rule = K.make_passive(api, frame, "Raid cooldowns")
+    view.title_fs, view.title_rule, view.mover = title_fs, title_rule, mover
     local labels, bars = {}, {}
     local cd_hover = {}
     local function cd_is_hovered()
@@ -6244,19 +6401,25 @@ local function create_cooldowns(api, ctx)
         local show_ctrl = not view.locked or view.grip_visible == true or cd_is_hovered()
         local changed = view._cd_ctrl_shown ~= show_ctrl
         view._cd_ctrl_shown = show_ctrl
-        for _, btn in ipairs({view.gear, mover.lock_button}) do
-            if btn then
-                if show_ctrl then
-                    local was = Client.method(btn, "IsShown") == true
-                    Client.method(btn, "Show")
-                    if animate and not was then
-                        Client.play_fade_in(api, btn, 0.08)
-                    else
-                        Client.method(btn, "SetAlpha", 1)
-                    end
-                else
-                    Client.method(btn, "Hide")
-                end
+        local lock_btn = mover.lock_button
+        if view.gear then
+            local was = Client.method(view.gear, "IsShown") == true
+            if show_ctrl then
+                if not was then Client.method(view.gear, "Show") end
+                if animate and not was then Client.play_fade_in(api, view.gear, 0.08)
+                else Client.method(view.gear, "SetAlpha", 1) end
+            elseif was then
+                Client.method(view.gear, "Hide")
+            end
+        end
+        if lock_btn then
+            local was = Client.method(lock_btn, "IsShown") == true
+            if show_ctrl then
+                if not was then Client.method(lock_btn, "Show") end
+                if animate and not was then Client.play_fade_in(api, lock_btn, 0.08)
+                else Client.method(lock_btn, "SetAlpha", 1) end
+            elseif was then
+                Client.method(lock_btn, "Hide")
             end
         end
         if changed and view.last_groups and labels[1] then
@@ -6282,17 +6445,15 @@ local function create_cooldowns(api, ctx)
     Client.method(frame, "HookScript", "OnHide", function()
         for k in pairs(cd_hover) do cd_hover[k] = nil end
     end)
-    local gear = Client.create_frame(api, "Button", nil, frame)
-    Client.method(gear, "SetSize", 20, 20)
-    Client.method(gear, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -26, -4)
-    local gear_icon = K.make_icon(gear, "settings", 16)
-    Client.method(gear_icon, "SetVertexColor", unpack(C.mut))
-    Client.method(gear, "SetScript", "OnClick", ctx.choose)
-    Client.method(gear, "SetScript", "OnEnter", function(self)
-        Client.method(gear_icon, "SetVertexColor", unpack(C.ink))
-        tooltip(api, self, "Choose cooldowns", "Select the spells to show on your screen.")
-    end)
-    Client.method(gear, "SetScript", "OnLeave", function() Client.method(gear_icon, "SetVertexColor", unpack(C.mut)); Client.hide_item_tooltip(api) end)
+    local gear = EDIT.make_gear(api, frame, -26, -4, function(button)
+        if button == "RightButton" then
+            if ctx.choose then ctx.choose() end
+        elseif ctx.open_window_settings then
+            ctx.open_window_settings("cooldowns")
+        elseif ctx.choose then
+            ctx.choose()
+        end
+    end, "Window settings", "Left-click for opacity and layout.\nRight-click to choose spells.")
     view.gear = gear
     view.update_controls = update_cd_controls
     hook_cd_hover(frame)
@@ -6307,6 +6468,7 @@ local function create_cooldowns(api, ctx)
         Client.method(grip, moving and "Show" or "Hide")
         view.grip_visible = moving
         update_cd_controls(false)
+        if view.apply_style then view:apply_style() end
         if view.last_groups then view:render(view.last_groups, view.last_visible) end
     end
     for i = 1, 4 do
@@ -6369,7 +6531,45 @@ local function create_cooldowns(api, ctx)
         Client.method(state, "SetPoint", "RIGHT", bar, "RIGHT", -4, K.label_drop(state))
         Client.method(state, "SetWidth", 56)
         bars[i] = {frame = bar, sb = sb, fill = sb.fill, icon = icon, icon_border = icon_border, name = name, detail = detail, state = state}
+        if view._style_a ~= nil then
+            sb:set_track_alpha(view._style_a)
+            Client.apply_hud_font(api, name, K.tokens.type.body, view._style_face, view._style_ol)
+            Client.apply_hud_font(api, detail, K.tokens.type.body, view._style_face, view._style_ol)
+            Client.apply_hud_font(api, state, K.tokens.type.body, view._style_face, view._style_ol)
+        end
         return bars[i]
+    end
+
+    function view:apply_style()
+        local ui = (ctx.hud_prefs and ctx.hud_prefs()) or ctx.prefs()
+        local pct = K.effective_hud_bg(ui, "cooldowns")
+        local unlocked = (not self.locked) or (mover and mover.unlocked and mover.unlocked()) or EDIT.on == true
+        local a = K.set_surface_alpha(frame, pct, unlocked)
+        local face = K.effective_hud_font(api, ui)
+        local ol = K.hud_outline_active(ui, pct)
+        self._style_a, self._style_face, self._style_ol = a, face, ol
+        if title_fs then Client.apply_hud_font(api, title_fs, K.tokens.type.title, face, ol) end
+        for i = 1, #labels do
+            Client.apply_hud_font(api, labels[i].text, K.tokens.type.small, face, ol)
+            Client.apply_hud_font(api, labels[i].right, K.tokens.type.small, face, ol)
+        end
+        for i = 1, #bars do
+            local b = bars[i]
+            if b then
+                b.sb:set_track_alpha(a)
+                Client.apply_hud_font(api, b.name, K.tokens.type.body, face, ol)
+                Client.apply_hud_font(api, b.detail, K.tokens.type.body, face, ol)
+                Client.apply_hud_font(api, b.state, K.tokens.type.body, face, ol)
+            end
+        end
+    end
+
+    function view:reset_size()
+        self.width, self.max_h, self.scroll = 220, nil, 0
+        self._fw, self._fh = nil, nil
+        if not ctx.demo() then ctx.prefs().cooldowns_size = nil end
+        Client.method(frame, "SetWidth", 220)
+        if self.last_groups then self:render(self.last_groups, self.last_visible) end
     end
 
     function view:set_locked(value)
@@ -6380,10 +6580,10 @@ local function create_cooldowns(api, ctx)
             Client.method(frame, "StopMovingOrSizing")
         end
         Client.method(frame, "EnableMouse", true)
-        K.set_border_color(border, Client.channels(value and C.stroke or C.brand, 1))
         -- Hide "Raid cooldowns" title when locked (keep group labels visible).
         if title_fs then Client.method(title_fs, value and "Hide" or "Show") end
         if title_rule then Client.method(title_rule, value and "Hide" or "Show") end
+        self:apply_style()
         update_cd_controls(false)
     end
     view:set_locked(true)
@@ -10292,7 +10492,7 @@ function RaidTools.install(api, ctx)
         judged.missing_text = table.concat(judged.problems, ", ")
         return judged
     end
-    local ensure_cooldowns, ensure_check_popup, ensure_notice, ensure_pull_notice
+    local ensure_cooldowns, ensure_my_totems, ensure_check_popup, ensure_notice, ensure_pull_notice
     local function own_result(rules, now_t)
         local facts = own_facts()
         local result = RaidTools.evaluate(rules, facts)
@@ -11805,12 +12005,23 @@ function RaidTools.install(api, ctx)
         check_old = function() return rt:check_is_old() end,
         hub_open = function() return ctx.hub_open ~= nil and ctx.hub_open() == true end,
     }
-    rt.timers = create_timers(api, {prefs = prefs, demo = ctx.demo})
+    local hud_prefs = ctx.cooldown_prefs or prefs
+    bar_ctx.hud_prefs = hud_prefs
+    bar_ctx.open_window_settings = ctx.open_window_settings
+    rt.timers = create_timers(api, {prefs = prefs, hud_prefs = hud_prefs, demo = ctx.demo, open_window_settings = ctx.open_window_settings})
     rt.bar = create_lead_bar(api, bar_ctx, actions)
 
     ensure_cooldowns = function()
-        if not rt.cooldowns then rt.cooldowns = create_cooldowns(api, {prefs = prefs, demo = ctx.demo, choose = ctx.choose_cooldowns}) end
+        if not rt.cooldowns then
+            rt.cooldowns = create_cooldowns(api, {prefs = prefs, hud_prefs = hud_prefs, demo = ctx.demo, choose = ctx.choose_cooldowns, open_window_settings = ctx.open_window_settings})
+        end
         return rt.cooldowns
+    end
+    ensure_my_totems = function()
+        if not rt.my_totems then
+            rt.my_totems = create_my_totems(api, {prefs = prefs, hud_prefs = hud_prefs, demo = ctx.demo, open_window_settings = ctx.open_window_settings})
+        end
+        return rt.my_totems
     end
     ensure_check_popup = function()
         if not rt.check_popup then rt.check_popup = create_check_popup(api, {prefs = prefs, demo = ctx.demo, is_lead_view = function() return ctx.demo() or is_lead() end}) end
@@ -12583,8 +12794,19 @@ function RaidTools.install(api, ctx)
     function rt:side_mover(frame, label, key)
         Client.method(frame, "SetMovable", true)
         Client.method(frame, "RegisterForDrag", "LeftButton")
-        register_mover(api, frame, label, key, prefs, "CENTER", 0, 0, ctx.demo)
+        register_mover(api, frame, label, key, prefs, "CENTER", 0, 0, ctx.demo, nil, {docked = true})
         apply_saved_point(api, frame, prefs()[key], "CENTER", 0, 0)
+    end
+    function rt:strategy_mover(strategy_view)
+        if not strategy_view or not strategy_view.frame then return nil end
+        return register_mover(api, strategy_view.frame, "Boss strategy", "strategy_frame", prefs, "LEFT", 24, 60, ctx.demo, nil, {
+            own_scale = true,
+            own_lock = true,
+            unlocked = function() return not strategy_view.locked end,
+            on_save = strategy_view.save_position,
+            on_reset = function() strategy_view:reset_position(false) end,
+            plate_visible = function() return ctx.enabled("strategy") end,
+        })
     end
     function rt:loot_mover(frame, label, key)
         local point, _, _, x, y = Client.method(frame, "GetPoint")
@@ -12598,10 +12820,62 @@ function RaidTools.install(api, ctx)
     end
     function rt:scale_frames(scale)
         if combat_locked(api) then return end
-        for _, m in ipairs(EDIT.movers) do Client.method(m.frame, "SetScale", scale) end
+        for _, m in ipairs(EDIT.movers) do
+            if not m.docked and not m.own_scale then
+                Client.method(m.frame, "SetScale", scale)
+            end
+        end
         ns.UI.refresh_borders()
     end
-    function rt:reset_frames()
+    function rt:apply_hud_style()
+        if self.timers and self.timers.apply_style then self.timers:apply_style() end
+        if self.cooldowns and self.cooldowns.apply_style then self.cooldowns:apply_style() end
+        if self.my_totems and self.my_totems.apply_style then self.my_totems:apply_style() end
+        if self.bar and self.bar.apply_style then self.bar:apply_style() end
+    end
+    function rt:reset_cooldowns_size()
+        if not ctx.demo() then prefs().cooldowns_size = nil end
+        if self.cooldowns and self.cooldowns.reset_size then self.cooldowns:reset_size() end
+    end
+    function rt:reset_totems_size()
+        if not ctx.demo() then prefs().my_totems_size = nil end
+        if self.my_totems and self.my_totems.reset_size then self.my_totems:reset_size() end
+    end
+    local HUD_LOCK_KEYS = {timers_frame = true, cooldowns_frame = true, my_totems_frame = true, lead_bar_frame = true}
+    function rt:any_hud_unlocked()
+        if EDIT.on then return true end
+        for _, m in ipairs(EDIT.movers) do
+            if HUD_LOCK_KEYS[m.key] and m.unlocked and m.unlocked() then return true end
+        end
+        return false
+    end
+    function rt:set_hud_locks(locked)
+        local combat_skipped = false
+        if locked and EDIT.on then self:set_edit_mode(false) end
+        for _, m in ipairs(EDIT.movers) do
+            if HUD_LOCK_KEYS[m.key] then
+                if m.key == "lead_bar_frame" and combat_locked(api) then
+                    combat_skipped = true
+                else
+                    if ctx.demo() then
+                        m.demo_unlocked = not locked
+                    else
+                        local p = prefs()
+                        if type(p.frame_unlocked) ~= "table" then p.frame_unlocked = {} end
+                        p.frame_unlocked[m.key] = not locked
+                    end
+                    m.update_icon()
+                end
+            end
+        end
+        if self.timers then self.timers:set_locked(locked) end
+        if self.cooldowns then self.cooldowns:set_locked(locked) end
+        if self.my_totems then self.my_totems:set_locked(locked) end
+        if self.bar and not combat_skipped then self.bar:set_locked(locked) end
+        self:apply_hud_style()
+        return combat_skipped
+    end
+    function rt:reset_frames(reset_sizes)
         if combat_locked(api) then ctx.message("Wait for combat to end.") return end
         if not ctx.demo() then
             for _, key in ipairs({"mail_panel", "trade_panel", "claim_frame", "standings_frame", "loot_master_frame", "chain_offer_frame", "check_popup_frame", "ready_check_frame",
@@ -12610,10 +12884,26 @@ function RaidTools.install(api, ctx)
             end
         end
         for _, m in ipairs(EDIT.movers) do
-            if ctx.demo() then m.demo_moved = true else prefs()[m.key] = nil end
-            apply_saved_point(api, m.frame, nil, m.point, m.x, m.y)
+            if m.on_reset then
+                m.on_reset()
+            else
+                if ctx.demo() then m.demo_moved = true else prefs()[m.key] = nil end
+                apply_saved_point(api, m.frame, nil, m.point, m.x, m.y)
+            end
+        end
+        if reset_sizes then
+            self:reset_cooldowns_size()
+            self:reset_totems_size()
         end
         ctx.message("Raid windows are back in their default positions.")
+    end
+    local function totems_edit_eligible()
+        if not ctx.enabled("groups") or prefs().show_totem_box == false then return false end
+        local demo = ctx.demo()
+        local shaman = (demo and ctx.demo_kind and ctx.demo_kind() == "raider") or (not demo and ctx.player_class() == "SHAMAN")
+        local totems = rt:active_totems()
+        local st = totems and totems:state() or nil
+        return st ~= nil and st.in_raid == true and (shaman or st.can_edit == true)
     end
     function rt:is_editing() return EDIT.on == true end
     function rt:selected_mover() return EDIT.selected end
@@ -12625,9 +12915,11 @@ function RaidTools.install(api, ctx)
             select_mover(nil)
             hide_align_guides()
         end
+        local totems_ok = on and totems_edit_eligible()
         if on then
             if ctx.prepare_loot then ctx.prepare_loot() end
             ensure_cooldowns()
+            if totems_ok then ensure_my_totems() end
             ensure_check_popup()
             ensure_notice()
             ensure_pull_notice()
@@ -12641,13 +12933,20 @@ function RaidTools.install(api, ctx)
         end
         if self.edit_grid then self.edit_grid:show(on) end
         for _, m in ipairs(EDIT.movers) do
-            if on and m.key ~= "my_totems_frame" then
+            local show_plate = on
+            if show_plate and m.key == "my_totems_frame" then
+                show_plate = totems_ok
+            elseif show_plate and m.plate_visible then
+                show_plate = m.plate_visible() == true
+            end
+            if show_plate then
                 local plate = ensure_mover_plate(api, m)
                 if plate then Client.method(plate, "Show") end
             elseif m.plate then
                 Client.method(m.plate, "Hide")
             end
         end
+        self:apply_hud_style()
         -- Frames that show only now and then are visible while you place them.
         if self.check_popup then
             if self.check_popup.close then Client.method(self.check_popup.close.button, on and "Hide" or "Show") end
@@ -12714,13 +13013,16 @@ function RaidTools.install(api, ctx)
                         if mover.frame and mover.frame.qmRoot then mover.frame.qmRoot.dragging = nil end
                         stop_moving(api, mover)
                     end
-                    apply_saved_point(api, mover.frame, mover.prefs()[mover.key], mover.point, mover.x, mover.y)
+                    if not mover.on_save then
+                        apply_saved_point(api, mover.frame, mover.prefs()[mover.key], mover.point, mover.x, mover.y)
+                    end
                     mover.demo_moved = nil
                     mover.pending_restore = nil
                     mover.pending_save = nil
                 end
             end
         end
+        self:apply_hud_style()
     end
 
     function rt:set_locked(value)
@@ -12964,7 +13266,7 @@ function RaidTools.install(api, ctx)
             for _, row in ipairs(raid_rows or {}) do signature = signature .. ":" .. row.label .. ":" .. row.name .. ":" .. row.text end
             if signature ~= self._my_totems_signature then
                 self._my_totems_signature = signature
-                if visible and not self.my_totems then self.my_totems = create_my_totems(api, {prefs = prefs, demo = ctx.demo}) end
+                if visible and not self.my_totems then ensure_my_totems() end
                 if self.my_totems then
                     if visible and EDIT.on then ensure_mover_plate(api, self.my_totems.mover) end
                     self.my_totems:render(own, publisher, visible, raid_rows)

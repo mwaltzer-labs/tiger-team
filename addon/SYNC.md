@@ -663,9 +663,15 @@ TigerQuartermasterDB = {
 The local `ui` table also holds `claim_frame`, `standings_frame`,
 `chain_offer_frame` and `loot_master_frame` (anchor point, optional relative
 point and x and y offsets). Frame reset clears these positions.
-`raid_scale` is a factor from 0.8 to 1.6. The hub scale can reach 2.
-`disable_tt` is true to leave /tt free. A missing choice respects an
-existing handler. None of these fields goes to the server.
+`raid_scale` is a factor from 0.8 to 1.6. `scale` (hub scale) is a factor
+from 0.8 to 1.4. `hud_bg` is an integer from 0 to 100 in steps of 5
+(default 75). `window_bg` is an optional map of per-window background
+overrides (`strategy`, `cooldowns`, `timers`, `totems`, `lead_bar`), each
+an integer from 0 to 100 in steps of 5 (`nil` inherits `hud_bg`).
+`font_face` is an optional global HUD font path (`nil` uses the addon or
+locale default). `hud_outline` is `"auto"`, `"always"`, or `"none"` (default
+`"auto"`). `disable_tt` is true to leave /tt free. A missing choice respects
+an existing handler. None of these fields goes to the server.
 
 The addon keeps every unacknowledged event (`seq > acked_seq`) until a later
 `Data.lua` has `acked[install_id]` (its own `install_id`) at or above its

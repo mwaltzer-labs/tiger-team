@@ -125,14 +125,58 @@ function Store.set_module(db, name, enabled)
     return false
 end
 
+Store.HUD_WINDOWS = {"strategy", "cooldowns", "timers", "totems", "lead_bar"}
+Store.HUD_BG_DEFAULT = 75
+Store.HUD_OUTLINES = {auto = true, always = true, none = true}
+
+local function clamp_bg(value)
+    return math.max(0, math.min(100, math.floor(value / 5 + 0.5) * 5))
+end
+
 local function default_ui(existing)
     local ui = type(existing) == "table" and existing or {}
     if type(ui.point) ~= "string" then ui.point = "CENTER" end
     if type(ui.x) ~= "number" then ui.x = 0 end
     if type(ui.y) ~= "number" then ui.y = 0 end
     ui.height = nil
-    if type(ui.scale) ~= "number" or ui.scale ~= ui.scale or ui.scale < 0.7 or ui.scale > 2 then ui.scale = nil end
-    if type(ui.raid_scale) ~= "number" or not (ui.raid_scale >= 0.8 and ui.raid_scale <= 1.6) then ui.raid_scale = nil end
+    if not finite_number(ui.scale) or ui.scale < 0.5 or ui.scale > 2.5 then
+        ui.scale = nil
+    else
+        ui.scale = math.max(0.8, math.min(1.4, math.floor(ui.scale * 20 + 0.5) / 20))
+    end
+    if not finite_number(ui.raid_scale) or not (ui.raid_scale >= 0.8 and ui.raid_scale <= 1.6) then ui.raid_scale = nil end
+    ui.hud_bg = finite_number(ui.hud_bg) and clamp_bg(ui.hud_bg) or Store.HUD_BG_DEFAULT
+    local wbg = {}
+    if type(ui.window_bg) == "table" then
+        for _, key in ipairs(Store.HUD_WINDOWS) do
+            local v = ui.window_bg[key]
+            if finite_number(v) then wbg[key] = clamp_bg(v) end
+        end
+    end
+    ui.window_bg = wbg
+    if type(ui.font_face) ~= "string" or ui.font_face == "" then ui.font_face = nil end
+    if not Store.HUD_OUTLINES[ui.hud_outline] then ui.hud_outline = "auto" end
+    if type(ui.strategy_frame) == "table" and ui.strategy_frame.look ~= 4 then
+        local sf = ui.strategy_frame
+        local old_v2 = sf.look ~= 2 and sf.look ~= 3
+        local old_v3 = sf.look ~= 3
+        local old_bg = sf.bg == nil
+            or (old_v2 and (sf.bg == 0 or sf.bg == 55 or sf.bg == 45))
+            or (old_v3 and sf.look == 2 and sf.bg == 45)
+        local old_scale = sf.scale == nil or (old_v2 and finite_number(sf.scale) and math.abs(sf.scale - 1.3) < 0.01)
+        local migrated_bg = old_bg and Store.HUD_BG_DEFAULT or (finite_number(sf.bg) and clamp_bg(sf.bg) or Store.HUD_BG_DEFAULT)
+        if migrated_bg ~= Store.HUD_BG_DEFAULT then
+            ui.window_bg.strategy = migrated_bg
+        else
+            ui.window_bg.strategy = nil
+        end
+        sf.bg = migrated_bg
+        if old_scale then sf.scale = 1 end
+        if old_v2 and sf.font_px == 13 then
+            sf.font_px = ({11, 13, 16})[sf.text_size] or 12
+        end
+        sf.look = 4
+    end
     if type(ui.disable_tt) ~= "boolean" then ui.disable_tt = nil end
     if type(ui.auto_open) ~= "boolean" then ui.auto_open = true end
     if type(ui.auto_close) ~= "boolean" then ui.auto_close = true end

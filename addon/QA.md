@@ -43,7 +43,7 @@ Check that the receipt version matches the first release with receipt support.
 4. Run a sample check. A player who passes must leave Problems even during hover. Check that 42% and the game reply can appear together. Point to each grid icon to read its name. Compare both groups of 20 on basic Detail. Check the last player on the wide table.
 5. Read a strategy and its assignments. Check that no strategy alert or phase control appears. Check the cooldown panel at its saved size.
 6. Open a menu over the hub. Press Esc once for the menu and again for the hub. Check chat and a game prompt separately. Check that cancelling an edit keeps the unsent text. Pressing Esc must never submit a claim or end the demo.
-7. Compare each view with the approved sample. Check the selected page, longest name, last row, missing textures and all four text sizes. Test the hub from 95% to 150% at the normal game scale and the reader from 80% to 160%. Repeat with a small display.
+7. Compare each view with the approved sample. Check the selected page, longest name, last row, missing textures and all four text sizes. Test the hub from 80% to 140% at the normal game scale and the reader from 80% to 160% in Settings, Windows & HUD. Check global and per-window HUD opacity, HUD font, text outline, and floating window gear routing. Repeat with a small display.
 8. Enter `/qm demo off`. Use an approved group for delivery and mixed versions.
 
 ## Checks for an approved test group

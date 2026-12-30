@@ -1629,6 +1629,9 @@ function Main.install(api, name)
                 last_pull_notice = app.raid_tools ~= nil and app.raid_tools:last_pull_notice_on() == true,
                 strategy_look = (v.settings_open and app.strategy_view) and {bg = app.strategy_view.bg, px = app.strategy_view.font_px,
                     face = app.strategy_view.font_face, scale = math.floor((Client.method(app.strategy_view.frame, "GetScale") or 1) * 100 + 0.5)} or nil,
+                hud_any_unlocked = (v.settings_open and ((app.strategy_view and not app.strategy_view.locked)
+                    or (app.raid_tools and app.raid_tools:any_hud_unlocked()))) == true,
+                settings_focus = v.settings_focus,
                 -- Raid members can read the shared plan on the Groups page.
                 raid_lead_view = groups_view(),
                 craft_session = (not demo or v.crafts_open) and crafts or nil,
@@ -1674,6 +1677,7 @@ function Main.install(api, name)
                 desk_bank_owner = (v.settings_open and app.guild_ops and app.guild_ops.me
                     and app.live_state.db.bank_owner == app.guild_ops.me) == true,
             })
+            v.settings_focus = nil
             if app.guild_ops then app.guild_ops:hub(v) end
             if v.groups_open and not v.sub and app.raid_tools and app.raid_tools.groups
                 and app.raid_tools.groups._last_strip_right ~= v.strip_right then
@@ -2753,11 +2757,35 @@ function Main.install(api, name)
         "order_offset", "order_reagent_offset",
     }
 
+    local function apply_all_hud_styles(persist)
+        if app.strategy_view and app.strategy_view.apply_hud_style then
+            app.strategy_view:apply_hud_style(persist)
+        end
+        if app.raid_tools and app.raid_tools.apply_hud_style then
+            app.raid_tools:apply_hud_style()
+        end
+    end
+
     local function start_demo_pages(now)
         app.demo_pages = Demo.pages(now, api)
         app.state.db.modules = {}
         for _, module in ipairs(Store.MODULES) do
             Store.set_module(app.state.db, module.name, Store.module_enabled(app.live_state.db, module.name))
+        end
+        local live_ui = app.live_state and app.live_state.db and app.live_state.db.ui
+        local demo_ui = app.state and app.state.db and app.state.db.ui
+        if live_ui and demo_ui then
+            demo_ui.scale = live_ui.scale
+            demo_ui.raid_scale = live_ui.raid_scale
+            demo_ui.hud_bg = live_ui.hud_bg
+            demo_ui.font_face = live_ui.font_face
+            demo_ui.hud_outline = live_ui.hud_outline
+            demo_ui.window_bg = {}
+            if type(live_ui.window_bg) == "table" then
+                for _, key in ipairs(Store.HUD_WINDOWS) do
+                    if type(live_ui.window_bg[key]) == "number" then demo_ui.window_bg[key] = live_ui.window_bg[key] end
+                end
+            end
         end
         app.pages_before_demo = {calendar_hint = app.calendar_hint, orders_hint = app.orders_hint}
         app.calendar_hint, app.calendar_form_hint, app.orders_hint = nil, nil, nil
@@ -2829,7 +2857,14 @@ function Main.install(api, name)
             end
             if app.view then app.view.strategy_open = false end
         end
+        local was_demo_exit = offline_demo_active()
         set_session("live", app.live_state)
+        if was_demo_exit then
+            if app.raid_tools and not Client.in_combat(api) then
+                app.raid_tools:scale_frames(UI.raid_window_scale(api, app.live_state.db.ui))
+            end
+            apply_all_hud_styles(false)
+        end
         app.demo_schedule = nil
         app.demo_opened_at = nil
         app.demo_batch_id = nil
@@ -3691,12 +3726,15 @@ function Main.install(api, name)
                     ui.show_fight_time = ui.show_fight_time == false
                     refresh_ui()
                 end
+            elseif kind == "strategy_scale" and type(a) == "number" then
+                if app.strategy_view then app.strategy_view:set_scale(a); refresh_ui() end
             elseif kind == "strategy_scale_down" or kind == "strategy_scale_up" then
                 if app.strategy_view then app.strategy_view:scale_by(kind == "strategy_scale_up" and 0.1 or -0.1); refresh_ui() end
             elseif kind == "strategy_look" then
                 local v = app.strategy_view
                 if v and a == "bg" then v:set_bg(v.bg + b)
                 elseif v and a == "px" then v:set_font_px(v.font_px + b)
+                elseif v and a == "px_set" then v:set_font_px(b)
                 elseif v and a == "face_select" then v:set_font_face(b)
                 elseif v and a == "face" then
                     local faces = UI.strategy_faces(api)
@@ -3706,7 +3744,60 @@ function Main.install(api, name)
                 end
                 refresh_ui()
             elseif kind == "strategy_reset" then
-                if app.strategy_view then app.strategy_view:reset_position() end
+                if app.strategy_view then app.strategy_view:reset_position(true); refresh_ui() end
+            elseif kind == "hud_bg" then
+                local ui = cooldown_prefs()
+                ui.hud_bg = a == nil and UI.HUD_BG_DEFAULT or UI.clamp_bg(a)
+                apply_all_hud_styles(true)
+                refresh_ui()
+            elseif kind == "window_bg" and type(a) == "string" then
+                local ui = cooldown_prefs()
+                if type(ui.window_bg) ~= "table" then ui.window_bg = {} end
+                local valid = false
+                for _, key in ipairs(Store.HUD_WINDOWS) do if key == a then valid = true; break end end
+                if valid then
+                    ui.window_bg[a] = b == nil and nil or UI.clamp_bg(b)
+                    apply_all_hud_styles(true)
+                    refresh_ui()
+                end
+            elseif kind == "reset_hud_overrides" then
+                local ui = cooldown_prefs()
+                ui.window_bg = {}
+                apply_all_hud_styles(true)
+                refresh_ui()
+            elseif kind == "hud_font" then
+                local ui = cooldown_prefs()
+                ui.font_face = (type(a) == "string" and a ~= "" and a ~= UI.default_strategy_face(api)) and a or nil
+                apply_all_hud_styles(true)
+                refresh_ui()
+            elseif kind == "hud_outline" and Store.HUD_OUTLINES[a] then
+                cooldown_prefs().hud_outline = a
+                apply_all_hud_styles(true)
+                refresh_ui()
+            elseif kind == "toggle_lock_all" then
+                local any_open = (app.strategy_view and not app.strategy_view.locked)
+                    or (app.raid_tools and app.raid_tools:any_hud_unlocked())
+                local lock_target = any_open == true
+                if app.strategy_view then app.strategy_view:set_locked(lock_target) end
+                local combat_skipped = app.raid_tools and app.raid_tools:set_hud_locks(lock_target)
+                if combat_skipped then
+                    Client.message(api, lock_target and "Wait for combat to end to lock the Lead bar." or "Wait for combat to end to unlock the Lead bar.")
+                end
+                refresh_ui()
+            elseif kind == "reset_all_pos" then
+                if Client.in_combat(api) then Client.message(api, "Wait for combat to end.") return end
+                local ui = cooldown_prefs()
+                ui.point, ui.x, ui.y = "CENTER", 0, 0
+                if app.view then app.view:restore_position(ui) end
+                if app.raid_tools then app.raid_tools:reset_frames(true) end
+                if app.strategy_view then app.strategy_view:reset_position(false) end
+                refresh_ui()
+            elseif kind == "reset_cooldowns_size" then
+                if app.raid_tools then app.raid_tools:reset_cooldowns_size() end
+                refresh_ui()
+            elseif kind == "reset_totems_size" then
+                if app.raid_tools then app.raid_tools:reset_totems_size() end
+                refresh_ui()
             elseif kind == "select_item" then
                 app.state.selected_slot_key = a
                 app.action_hint = ""
@@ -3864,6 +3955,16 @@ function Main.install(api, name)
                 app.view.settings_tab = a or "general"
                 app.view.settings_advanced = (a == "advanced")
                 refresh_ui()
+            elseif kind == "open_window_settings" then
+                open_window()
+                if app.view then
+                    close_auxiliary_panels()
+                    app.view.settings_open = true
+                    app.view.settings_advanced = false
+                    app.view.settings_tab = "windows"
+                    app.view.settings_focus = a
+                    refresh_ui()
+                end
             elseif (kind == "open_settings" or kind == "open_section_settings") and app.view then
                 local tab = (app.view.strategy_open or app.view.checks_open or app.view.recap_open or app.view.groups_open or app.view.overview_open) and "raid" or "general"
                 close_auxiliary_panels()
@@ -4137,10 +4238,11 @@ function Main.install(api, name)
                 Client.bind_tt(api)
                 Client.message(api, "Type /reload to apply the /tt setting.")
                 refresh_ui()
-            elseif kind == "raid_scale" and app.run_mode == "live" and type(a) == "number" and a >= 0.8 and a <= 1.6 then
+            elseif kind == "raid_scale" and (app.run_mode == "live" or offline_demo_active()) and (a == nil or (type(a) == "number" and a >= 0.8 and a <= 1.6)) then
                 if Client.in_combat(api) then Client.message(api, "Wait for combat to end.") return end
-                cooldown_prefs().raid_scale = a
-                if app.raid_tools then app.raid_tools:scale_frames(a) end
+                local ui = cooldown_prefs()
+                ui.raid_scale = a
+                if app.raid_tools then app.raid_tools:scale_frames(UI.raid_window_scale(api, ui)) end
                 refresh_ui()
             elseif kind == "save_scale" then
                 cooldown_prefs().scale = a
@@ -5423,6 +5525,8 @@ function Main.install(api, name)
             source.on_strip_change = function()
                 if app.view and app.view:is_shown() then refresh_ui() end
             end
+            source.hud_prefs = cooldown_prefs
+            source.open_window_settings = function(target_key) app.handle_action("open_window_settings", target_key) end
             load_strategies(api.TigerQuartermasterStrategies, "ADDON_LOADED")
             restore_live_edits()
             load_calendar(api.TigerQuartermasterCalendar)
@@ -5498,6 +5602,7 @@ function Main.install(api, name)
                 prefs = prefs,
                 cooldown_prefs = cooldown_prefs,
                 choose_cooldowns = function() app.handle_action("choose_cooldowns") end,
+                open_window_settings = function(target_key) app.handle_action("open_window_settings", target_key) end,
                 enabled = module_enabled,
                 demo = offline_demo_active,
                 demo_kind = function() return app.demo_kind end,
@@ -5602,6 +5707,7 @@ function Main.install(api, name)
                     return name
                 end,
             })
+            if app.raid_tools and app.strategy_view then app.raid_tools:strategy_mover(app.strategy_view) end
             if module_enabled("groups") then app.raid_tools.totems.refresh() end
             -- A pick waits for the next reload of the same raid night only (12 hours at most).
             local pending_at = tonumber(app.live_state.db.strategy_pending_at) or 0

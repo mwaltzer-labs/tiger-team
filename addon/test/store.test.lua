@@ -3644,4 +3644,73 @@ test("SavedVariables bounds cap chain_raids and chain_passes deterministically",
     equal(st.db.chain_passes["copy:080:AB12"], "confirmed", "newest pass retained")
 end)
 
+test("HUD settings validation, scale clamping, and look 3 to 4 migration", function()
+    local function load_ui(raw_ui)
+        local db = { schema = Store.DB_SCHEMA, ui = raw_ui }
+        return assert(Store.init(db, nil)).db.ui
+    end
+
+    -- Hub scale smoothly clamps [0.5, 2.5] into [0.80, 1.40] at 0.05 steps, and drops out-of-range / NaN.
+    equal(load_ui({ scale = 1.50 }).scale, 1.4)
+    equal(load_ui({ scale = 2.0 }).scale, 1.4)
+    equal(load_ui({ scale = 0.70 }).scale, 0.8)
+    equal(load_ui({ scale = 1.07 }).scale, 1.05)
+    equal(load_ui({ scale = 0.40 }).scale, nil)
+    equal(load_ui({ scale = 2.60 }).scale, nil)
+    equal(load_ui({ scale = 0 / 0 }).scale, nil)
+
+    -- HUD opacity defaults, clamping, per-window sanitization, font face, and outline mode.
+    local fresh = load_ui({})
+    equal(fresh.hud_bg, 75)
+    equal(type(fresh.window_bg), "table")
+    equal(next(fresh.window_bg), nil)
+    equal(fresh.font_face, nil)
+    equal(fresh.hud_outline, "auto")
+
+    local sanitized = load_ui({
+        hud_bg = 42,
+        window_bg = { strategy = 105, cooldowns = -10, timers = 43, totems = "bad", bogus = 50, lead_bar = 0 },
+        font_face = "Fonts\\ARIALN.TTF",
+        hud_outline = "always",
+    })
+    equal(sanitized.hud_bg, 40)
+    equal(sanitized.window_bg.strategy, 100)
+    equal(sanitized.window_bg.cooldowns, 0)
+    equal(sanitized.window_bg.timers, 45)
+    equal(sanitized.window_bg.totems, nil)
+    equal(sanitized.window_bg.bogus, nil)
+    equal(sanitized.window_bg.lead_bar, 0)
+    equal(sanitized.font_face, "Fonts\\ARIALN.TTF")
+    equal(sanitized.hud_outline, "always")
+
+    equal(load_ui({ font_face = "" }).font_face, nil)
+    equal(load_ui({ hud_outline = "none" }).hud_outline, "none")
+    equal(load_ui({ hud_outline = "thick" }).hud_outline, "auto")
+
+    -- Strategy look 3 -> 4 migration: custom bg moves into window_bg.strategy; default 75 inherits hud_bg.
+    local custom_v3 = load_ui({ strategy_frame = { look = 3, bg = 40, font_px = 12, scale = 1 } })
+    equal(custom_v3.strategy_frame.look, 4)
+    equal(custom_v3.window_bg.strategy, 40)
+    equal(custom_v3.strategy_frame.bg, 40)
+
+    local default_v3 = load_ui({ strategy_frame = { look = 3, bg = 75, font_px = 12, scale = 1 } })
+    equal(default_v3.strategy_frame.look, 4)
+    equal(default_v3.window_bg.strategy, nil)
+
+    local legacy_v2_default = load_ui({ strategy_frame = { look = 2, bg = 45, font_px = 12, scale = 1 } })
+    equal(legacy_v2_default.strategy_frame.look, 4)
+    equal(legacy_v2_default.window_bg.strategy, nil)
+    equal(legacy_v2_default.strategy_frame.bg, 75)
+
+    local legacy_v2_custom = load_ui({ strategy_frame = { look = 2, bg = 0, font_px = 13, scale = 1 } })
+    equal(legacy_v2_custom.strategy_frame.look, 4)
+    equal(legacy_v2_custom.window_bg.strategy, 0)
+    equal(legacy_v2_custom.strategy_frame.bg, 0)
+
+    -- Already look 4 stays inherited even when global hud_bg differs from strategy_frame.bg.
+    local already_v4 = load_ui({ hud_bg = 30, window_bg = {}, strategy_frame = { look = 4, bg = 75, font_px = 12, scale = 1 } })
+    equal(already_v4.strategy_frame.look, 4)
+    equal(already_v4.window_bg.strategy, nil)
+end)
+
 print(string.format("%d store tests passed", count))

@@ -3766,32 +3766,27 @@ check("Opus #6: Settings borders keep positive thickness >= 1u with pixel-grid s
             return found
         end
 
+        -- Windows & HUD tab: check Move frames, right-side HUD appearance card, Strategy window card, and slider trench/readout borders.
+        app.handle_action("settings_tab", "windows")
         local move_btn = assert(find_by_label(sp, "Move frames"), "Move frames button found in Settings")
         check_four_edges(move_btn, "Move frames")
 
-        -- Right-side card ("Window") sits strictly inside scroll clip right bound.
-        local window_card = assert(find_by_label(sp, "Window"), "Window card found")
-        check_four_edges(window_card, "Window card")
+        local appear_card = assert(find_by_label(sp, "HUD appearance"), "HUD appearance card found")
+        check_four_edges(appear_card, "HUD appearance card")
         local page_main = content.children[1]
         local page_dx = (page_main and page_main.point and page_main.point[4]) or 0
-        local card_left_in_scroll = page_dx + (window_card.point[4] or 0)
-        local card_right_in_panel = scroll_left + card_left_in_scroll + window_card.width
+        local card_left_in_scroll = page_dx + (appear_card.point[4] or 0)
+        local card_right_in_panel = scroll_left + card_left_in_scroll + appear_card.width
         assert(card_left_in_scroll >= 1, "left/top cards inset from scroll clip left edge")
         assert(card_right_in_panel <= clip_right_in_panel - 1,
-            string.format("Window card right (%d) sits strictly inside scroll clip right (%d)", card_right_in_panel, clip_right_in_panel))
+            string.format("HUD appearance card right (%d) sits strictly inside scroll clip right (%d)", card_right_in_panel, clip_right_in_panel))
 
-        -- Raid Tools tab: check Text size well borders and right-side Strategy window card.
-        app.handle_action("settings_tab", "raid")
         local strat_card = assert(find_by_label(sp, "Strategy window"), "Strategy window card found")
         check_four_edges(strat_card, "Strategy window card")
-        local text_well
-        for _, f in ipairs(api.frames) do
-            if f.kind == "Frame" and f.width == 96 and f.height == 24 and f.point and f.point[4] == 436 then
-                text_well = f
-            end
-        end
-        assert(text_well, "Text size stepper well found")
-        check_four_edges(text_well, "Text size well")
+        local px_slider = assert(sp.sliders and sp.sliders.strategy_px, "Text size slider found")
+        check_four_edges(px_slider.trench, "Text size slider trench")
+        check_four_edges(px_slider.thumb, "Text size slider thumb")
+        check_four_edges(px_slider.well, "Text size slider readout well")
     end)
     _G.GetPhysicalScreenSize = orig_phys
     if not ok then error(err, 0) end

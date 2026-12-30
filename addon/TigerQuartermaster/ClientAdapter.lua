@@ -338,21 +338,55 @@ function Client.apply_strategy_font(api, fs, font_name, outline, role, face)
     Client.method(fs, "SetShadowColor", 0, 0, 0, 0.90)
     Client.method(fs, "SetShadowOffset", 1, -1)
     fs._qm_sf_name, fs._qm_sf_ol, fs._qm_sf_size, fs._qm_sf_weight, fs._qm_sf_face = font_name, ol, role.size, role.weight, face
-    fs._qm_f_size = nil
+    fs._qm_f_size, fs._qm_hf_path, fs._qm_hud_ol = nil, nil, ol
 end
 
--- Apply HUD text legibility shadow (and optional OUTLINE on translucent grounds below 0.80).
+-- Apply HUD text legibility shadow and explicit outline flag (clearing OUTLINE when outline is false).
 function Client.apply_hud_shadow(fs, outline)
     if not fs then return end
-    if outline then
+    local ol = outline == true
+    if fs._qm_hud_ol ~= ol then
         local path, size = Client.method(fs, "GetFont")
         if type(path) == "string" and type(size) == "number" then
-            Client.method(fs, "SetFont", path, size, "OUTLINE")
-            fs._qm_f_size, fs._qm_sf_size = nil, nil
+            Client.method(fs, "SetFont", path, size, ol and "OUTLINE" or "")
+            fs._qm_f_size, fs._qm_sf_size, fs._qm_hf_path = nil, nil, nil
         end
+        fs._qm_hud_ol = ol
     end
     Client.method(fs, "SetShadowColor", 0, 0, 0, 0.90)
     Client.method(fs, "SetShadowOffset", 1, -1)
+end
+
+-- Apply a chosen HUD font face (Quartermaster, game font, or LibSharedMedia-3.0), role size/weight, outline, and shadow.
+function Client.apply_hud_font(api, fs, role, face, outline)
+    if not fs or not role then return end
+    local ol = outline == true
+    local use_native = fs.qmNativeScript == true or Client.use_locale_font(api)
+    local path = face
+    if type(path) ~= "string" or path == "" then
+        path = not use_native and (faces[role.weight] or Client.READER_FACE) or nil
+    elseif path == Client.READER_FACE then
+        path = not use_native and (faces[role.weight] or path) or nil
+    end
+    if not path then
+        path = fs.qmNativeFont or Client.method(fs, "GetFont")
+    end
+    if fs._qm_hf_path == path and fs._qm_hf_size == role.size and fs._qm_hf_ol == ol then
+        return
+    end
+    if type(path) == "string" and path ~= "" then
+        local ok, loaded = call_method(fs, "SetFont", path, role.size, ol and "OUTLINE" or "")
+        if not ok or loaded == false then
+            local fallback = fs.qmNativeFont or Client.method(fs, "GetFont")
+            if type(fallback) == "string" and fallback ~= "" then
+                Client.method(fs, "SetFont", fallback, role.size, ol and "OUTLINE" or "")
+            end
+        end
+        fs._qm_f_size, fs._qm_sf_size = nil, nil
+    end
+    Client.method(fs, "SetShadowColor", 0, 0, 0, 0.90)
+    Client.method(fs, "SetShadowOffset", 1, -1)
+    fs._qm_hf_path, fs._qm_hf_size, fs._qm_hf_ol, fs._qm_hud_ol = path, role.size, ol, ol
 end
 
 local native_locale = {koKR = true, zhCN = true, zhTW = true}
@@ -403,7 +437,7 @@ function Client.apply_font(fs, role, selected, skip_same)
     Client.method(fs, "SetShadowColor", 0, 0, 0, 0)
     fs.line_height, fs.weight = role.line, weight
     fs._qm_f_size, fs._qm_f_line, fs._qm_f_weight, fs._qm_f_native = role.size, role.line, weight, native
-    fs._qm_sf_size = nil
+    fs._qm_sf_size, fs._qm_hf_path, fs._qm_hud_ol = nil, nil, nil
 end
 
 function Client.use_locale_font(api)

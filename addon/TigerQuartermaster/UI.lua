@@ -618,8 +618,414 @@ function UI.make_panel_surface(frame, alpha)
         Client.method(bevel, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -px, -px)
         frame.qmBevel = bevel
     end
+    local border = add_border(frame, Client.channels(C.stroke, a))
     frame._qmE1 = true
-    return bg, add_border(frame, Client.channels(C.stroke, a))
+    frame.qmSurface = {bg = bg, border = border, bevel = bevel}
+    return bg, border, bevel
+end
+
+-- Shared passive HUD opacity, font, and outline helpers.
+UI.HUD_BG_DEFAULT = Store.HUD_BG_DEFAULT or 75
+UI.HUD_OUTLINE_BELOW = 75
+UI.HUD_MOVE_MIN_ALPHA = 0.65
+UI.HUD_BAR_TRACK_MIN_ALPHA = 0.25
+UI.HUD_WINDOWS = Store.HUD_WINDOWS or {"strategy", "cooldowns", "timers", "totems", "lead_bar"}
+
+function UI.clamp_bg(value)
+    local n = tonumber(value)
+    if not n or n ~= n then return 0 end
+    return math.max(0, math.min(100, math.floor(n / 5 + 0.5) * 5))
+end
+
+function UI.hud_bg_alpha(percent)
+    local p = math.max(0, math.min(100, tonumber(percent) or 0)) / 100
+    if p <= 0 then return 0 end
+    if p >= 1 then return 1 end
+    return 0.97 * (p ^ 0.6)
+end
+UI.strategy_bg_alpha = UI.hud_bg_alpha
+
+function UI.effective_hud_bg(ui, key)
+    local overrides = type(ui) == "table" and type(ui.window_bg) == "table" and ui.window_bg or nil
+    if key and overrides and type(overrides[key]) == "number" then
+        return UI.clamp_bg(overrides[key])
+    end
+    local global_bg = type(ui) == "table" and type(ui.hud_bg) == "number" and ui.hud_bg or UI.HUD_BG_DEFAULT
+    return UI.clamp_bg(global_bg)
+end
+
+function UI.has_hud_bg_overrides(ui)
+    local overrides = type(ui) == "table" and type(ui.window_bg) == "table" and ui.window_bg or nil
+    if not overrides then return false end
+    for _, key in ipairs(UI.HUD_WINDOWS) do
+        if type(overrides[key]) == "number" then return true end
+    end
+    return false
+end
+
+function UI.hud_outline_active(ui, percent)
+    local mode = type(ui) == "table" and ui.hud_outline or "auto"
+    if mode == "always" then return true end
+    if mode == "none" then return false end
+    return (tonumber(percent) or UI.HUD_BG_DEFAULT) < UI.HUD_OUTLINE_BELOW
+end
+
+function UI.effective_hud_font(api, ui, window_override)
+    if type(window_override) == "string" and window_override ~= "" then
+        return window_override
+    end
+    if type(ui) == "table" and type(ui.font_face) == "string" and ui.font_face ~= "" then
+        return ui.font_face
+    end
+    return UI.default_strategy_face(api)
+end
+
+-- Background-only opacity for passive HUD frames; unlocked frames enforce a 0.65 stone floor + brand border.
+function UI.set_surface_alpha(surface, percent, unlocked)
+    if type(surface) ~= "table" then return 0, 0 end
+    local s = surface.qmSurface or surface
+    local raw_a = UI.hud_bg_alpha(percent)
+    local a = unlocked and math.max(raw_a, UI.HUD_MOVE_MIN_ALPHA) or raw_a
+    if s.bg then
+        set_bg_color(s.bg, Client.channels(C.panel, a))
+        Client.method(s.bg, a > 0 and "Show" or "Hide")
+    end
+    if s.border then
+        if unlocked then
+            set_border_color(s.border, Client.channels(C.brand, 0.90))
+        else
+            set_border_color(s.border, Client.channels(C.stroke, a))
+        end
+    end
+    if s.bevel then
+        if unlocked then
+            set_bg_color(s.bevel, Client.channels(C.brand, 0.60))
+        else
+            set_bg_color(s.bevel, Client.channels(C.bevel, T.alpha.bevel * a))
+        end
+    end
+    if s.rule then
+        Client.method(s.rule, "SetVertexColor", Client.channels(C.track, a))
+    end
+    return a, raw_a
+end
+
+-- Carved Stone pure mouse-track drag slider (zero idle OnUpdate, zero WoW Slider dependency).
+function UI.make_slider(api, parent, opts)
+    opts = opts or {}
+    local width = opts.width or 262
+    local min_v = opts.min or 0
+    local max_v = opts.max or 100
+    local step = opts.step or 5
+    local eff_min, eff_max = min_v, max_v
+    local well_w = 52
+    local has_tag = opts.default_tag ~= nil
+    local tag_w = has_tag and 48 or 0
+    local track_w = math.max(40, width - 44)
+    local current = opts.value ~= nil and opts.value or min_v
+    local inherited = opts.inherited == true
+    local enabled = true
+    local dragging, hovered = false, false
+
+    local row = Client.create_frame(api, "Frame", nil, parent)
+    Client.method(row, "SetSize", width, 38)
+    if opts.x or opts.y then
+        Client.method(row, "SetPoint", "TOPLEFT", parent, "TOPLEFT", opts.x or 8, -(opts.y or 0))
+    end
+    local base_level = opts.level or ((Client.method(parent, "GetFrameLevel") or 1) + 2)
+    Client.method(row, "SetFrameLevel", base_level)
+
+    local label = make_font(api, row, "GameFontHighlight", "LEFT")
+    Client.apply_font(label, T.type.body)
+    Client.method(label, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, -1)
+    Client.method(label, "SetWidth", math.max(40, width - well_w - (has_tag and (tag_w + 8) or 4)))
+    Client.method(label, "SetWordWrap", false)
+    Client.method(label, "SetText", opts.label or "")
+    Client.safe_text_color(label, unpack(C.ink))
+
+    local tag
+    if has_tag then
+        local tag_btn = Client.create_frame(api, "Button", nil, row)
+        Client.method(tag_btn, "SetSize", tag_w, 18)
+        Client.method(tag_btn, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", -(well_w + 4), 0)
+        Client.method(tag_btn, "SetFrameLevel", base_level + 1)
+        Client.method(tag_btn, "RegisterForClicks", "LeftButtonUp")
+        local tag_label = make_font(api, tag_btn, "GameFontDisableSmall", "RIGHT")
+        Client.apply_font(tag_label, T.type.small)
+        Client.method(tag_label, "SetPoint", "RIGHT", tag_btn, "RIGHT", -2, UI.label_drop(tag_label, true))
+        Client.method(tag_label, "SetWidth", tag_w - 2)
+        Client.method(tag_label, "SetWordWrap", false)
+        tag = {button = tag_btn, label = tag_label}
+        Client.method(tag_btn, "SetScript", "OnEnter", function()
+            if enabled and not inherited then Client.safe_text_color(tag_label, unpack(C.ink)) end
+        end)
+        Client.method(tag_btn, "SetScript", "OnLeave", function()
+            if not inherited then Client.safe_text_color(tag_label, unpack(C.brandHover)) end
+        end)
+        Client.method(tag_btn, "SetScript", "OnClick", function()
+            if enabled and not inherited and opts.on_reset then opts.on_reset() end
+        end)
+    end
+
+    local well = Client.create_frame(api, "Button", nil, row)
+    Client.method(well, "SetSize", well_w, 18)
+    Client.method(well, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, 0)
+    Client.method(well, "SetFrameLevel", base_level + 1)
+    Client.method(well, "EnableMouse", true)
+    Client.method(well, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
+    local well_bg = Client.safe_color_texture(well, "BACKGROUND", Client.channels(C.dark, 0.98))
+    if well_bg then Client.method(well_bg, "SetAllPoints", well) end
+    local well_border = add_border(well, unpack(C.line))
+    local readout = make_font(api, well, "GameFontHighlightSmall", "CENTER")
+    Client.apply_font(readout, T.type.action)
+    Client.method(readout, "SetPoint", "CENTER", well, "CENTER", 0, UI.label_drop(readout, true))
+    Client.method(readout, "SetWidth", well_w - 2)
+    Client.method(readout, "SetWordWrap", false)
+
+    local edit = Client.create_search_box(api, well)
+    if edit then
+        Client.method(edit, "SetAllPoints", well)
+        Client.method(edit, "SetFrameLevel", base_level + 3)
+        Client.method(edit, "SetMaxBytes", 12)
+        Client.method(edit, "SetTextInsets", 4, 4, 0, 0)
+        Client.method(edit, "SetJustifyH", "CENTER")
+        local edit_bg = Client.safe_color_texture(edit, "BACKGROUND", unpack(C.dark))
+        if edit_bg then Client.method(edit_bg, "SetAllPoints", edit) end
+        add_border(edit, unpack(C.brandHover))
+        Client.method(edit, "Hide")
+    end
+
+    local minus = make_button(api, row, 18, 16, "-", "GameFontHighlightSmall", function() end)
+    Client.method(minus.button, "SetFrameLevel", base_level + 1)
+    Client.method(minus.button, "SetPoint", "TOPLEFT", row, "TOPLEFT", 0, -20)
+    Client.apply_font(minus.label, T.type.small)
+    Client.method(minus.label, "ClearAllPoints")
+    Client.method(minus.label, "SetPoint", "CENTER", minus.button, "CENTER", 0, UI.label_drop(minus.label, true))
+
+    local plus = make_button(api, row, 18, 16, "+", "GameFontHighlightSmall", function() end)
+    Client.method(plus.button, "SetFrameLevel", base_level + 1)
+    Client.method(plus.button, "SetPoint", "TOPRIGHT", row, "TOPRIGHT", 0, -20)
+    Client.apply_font(plus.label, T.type.small)
+    Client.method(plus.label, "ClearAllPoints")
+    Client.method(plus.label, "SetPoint", "CENTER", plus.button, "CENTER", 0, UI.label_drop(plus.label, true))
+
+    local hit = Client.create_frame(api, "Frame", nil, row)
+    Client.method(hit, "SetSize", track_w, 16)
+    Client.method(hit, "SetPoint", "TOPLEFT", row, "TOPLEFT", 22, -20)
+    Client.method(hit, "SetFrameLevel", base_level + 1)
+    Client.method(hit, "EnableMouse", true)
+    Client.method(hit, "EnableMouseWheel", true)
+
+    local trench = Client.create_frame(api, "Frame", nil, hit)
+    Client.method(trench, "SetSize", track_w, 6)
+    Client.method(trench, "SetPoint", "CENTER", hit, "CENTER", 0, 0)
+    local trench_bg = Client.safe_color_texture(trench, "BACKGROUND", Client.channels(C.dark, 0.98))
+    if trench_bg then Client.method(trench_bg, "SetAllPoints", trench) end
+    local trench_border = add_border(trench, unpack(C.line))
+    local fill = Client.safe_color_texture(trench, "ARTWORK", unpack(C.brand))
+    if fill then
+        Client.method(fill, "SetPoint", "TOPLEFT", trench, "TOPLEFT", 1, -1)
+        Client.method(fill, "SetPoint", "BOTTOMLEFT", trench, "BOTTOMLEFT", 1, 1)
+        Client.method(fill, "SetWidth", 1)
+    end
+
+    local thumb = Client.create_frame(api, "Frame", nil, hit)
+    Client.method(thumb, "SetSize", 10, 14)
+    Client.method(thumb, "SetFrameLevel", base_level + 3)
+    local thumb_bg = Client.safe_color_texture(thumb, "BACKGROUND", unpack(C.ink))
+    if thumb_bg then Client.method(thumb_bg, "SetAllPoints", thumb) end
+    local thumb_border = add_border(thumb, unpack(C.stroke))
+
+    local function snap_value(raw)
+        local lo, hi = math.max(min_v, eff_min), math.min(max_v, eff_max)
+        if hi < lo then hi = lo end
+        local snapped = min_v + math.floor(((raw - min_v) / step) + 0.5) * step
+        return math.max(lo, math.min(hi, snapped))
+    end
+
+    local function format_value(v)
+        if type(opts.format) == "function" then return opts.format(v) end
+        return string.format(opts.fmt or "%d%%", v)
+    end
+
+    local function paint()
+        local active = hovered or dragging
+        local span = max_v - min_v
+        local ratio = span > 0 and math.max(0, math.min(1, (current - min_v) / span)) or 0
+        local thumb_x = 5 + math.floor(ratio * (track_w - 10) + 0.5)
+        local fill_w = math.max(0, thumb_x - 1)
+        set_border_color(trench_border, unpack(active and C.edge or C.line))
+        if fill then
+            local fc = active and C.brandHover or C.brand
+            set_bg_color(fill, Client.channels(fc, inherited and 0.55 or 1))
+            if ratio <= 0 or fill_w < 1 then
+                Client.method(fill, "Hide")
+            else
+                Client.method(fill, "SetWidth", fill_w)
+                Client.method(fill, "Show")
+            end
+        end
+        set_bg_color(thumb_bg, unpack(active and C.white or C.ink))
+        Client.method(thumb, "ClearAllPoints")
+        Client.method(thumb, "SetPoint", "CENTER", trench, "LEFT", thumb_x, 0)
+        Client.method(readout, "SetText", format_value(current))
+        Client.safe_text_color(readout, unpack(inherited and C.dim or C.ink))
+        if tag then
+            Client.method(tag.label, "SetText", inherited and opts.default_tag or "Reset")
+            Client.safe_text_color(tag.label, unpack(inherited and C.mut or C.brandHover))
+            Client.method(tag.button, (enabled and not inherited) and "Enable" or "Disable")
+        end
+        Client.method(minus.button, (enabled and current > eff_min) and "Enable" or "Disable")
+        Client.method(plus.button, (enabled and current < eff_max) and "Enable" or "Disable")
+    end
+
+    local function commit(v, force)
+        if not enabled then return end
+        local snapped = snap_value(v)
+        if snapped ~= current or (force and inherited) then
+            current = snapped
+            inherited = false
+            paint()
+            if opts.on_change then opts.on_change(snapped) end
+        end
+    end
+
+    local function value_from_cursor()
+        local cx = Client.cursor_position(api, hit)
+        local left = Client.method(trench, "GetLeft") or Client.method(hit, "GetLeft")
+        local w = Client.method(trench, "GetWidth") or track_w
+        if type(cx) ~= "number" or type(left) ~= "number" or type(w) ~= "number" or w <= 0 then return nil end
+        local ratio = math.max(0, math.min(1, (cx - left) / w))
+        return snap_value(min_v + ratio * (max_v - min_v))
+    end
+
+    local function on_drag_update()
+        if not dragging or not enabled then
+            dragging = false
+            Client.method(hit, "SetScript", "OnUpdate", nil)
+            return
+        end
+        local v = value_from_cursor()
+        if v ~= nil then commit(v, true) end
+    end
+
+    local function stop_drag()
+        if dragging then
+            dragging = false
+            Client.method(hit, "SetScript", "OnUpdate", nil)
+            paint()
+        end
+    end
+
+    local function close_edit()
+        if edit and Client.method(edit, "IsShown") then
+            Client.method(edit, "Hide")
+            Client.method(edit, "ClearFocus")
+        end
+    end
+
+    Client.method(minus.button, "SetScript", "OnClick", function() commit(current - step, true) end)
+    Client.method(plus.button, "SetScript", "OnClick", function() commit(current + step, true) end)
+
+    Client.method(hit, "SetScript", "OnEnter", function(self)
+        hovered = true
+        paint()
+        if opts.tooltip then Client.strategy_tooltip(api, self, opts.tooltip[1], opts.tooltip[2]) end
+    end)
+    Client.method(hit, "SetScript", "OnLeave", function()
+        hovered = false
+        paint()
+        if opts.tooltip then Client.hide_item_tooltip(api) end
+    end)
+    Client.method(hit, "SetScript", "OnMouseDown", function(_, button)
+        if not enabled then return end
+        if button == "LeftButton" then
+            close_edit()
+            dragging = true
+            local v = value_from_cursor()
+            if v ~= nil then commit(v, true) end
+            paint()
+            Client.method(hit, "SetScript", "OnUpdate", on_drag_update)
+        end
+    end)
+    Client.method(hit, "SetScript", "OnMouseUp", function(_, button)
+        if button == "LeftButton" then
+            stop_drag()
+        elseif button == "RightButton" then
+            stop_drag()
+            if enabled and opts.on_reset then opts.on_reset() end
+        end
+    end)
+    Client.method(hit, "SetScript", "OnHide", function()
+        stop_drag()
+        close_edit()
+    end)
+    Client.method(hit, "SetScript", "OnMouseWheel", function(_, delta)
+        if not enabled then return end
+        commit(current + (delta > 0 and step or -step), true)
+    end)
+
+    Client.method(well, "SetScript", "OnEnter", function(self)
+        if enabled then set_border_color(well_border, unpack(C.edge)) end
+        if opts.well_tip then Client.strategy_tooltip(api, self, opts.well_tip[1], opts.well_tip[2]) end
+    end)
+    Client.method(well, "SetScript", "OnLeave", function()
+        set_border_color(well_border, unpack(C.line))
+        if opts.well_tip then Client.hide_item_tooltip(api) end
+    end)
+    Client.method(well, "SetScript", "OnClick", function(_, button)
+        if not enabled then return end
+        if button == "RightButton" then
+            close_edit()
+            if opts.on_reset then opts.on_reset() end
+        elseif edit then
+            Client.method(edit, "SetText", tostring(current))
+            Client.method(edit, "Show")
+            Client.method(edit, "SetFocus")
+            Client.method(edit, "HighlightText")
+        end
+    end)
+
+    if edit then
+        Client.method(edit, "SetScript", "OnEnterPressed", function(self)
+            local raw = Client.method(self, "GetText") or ""
+            local parsed = tonumber(raw:match("%-?%d+%.?%d*"))
+            Client.method(self, "Hide")
+            Client.method(self, "ClearFocus")
+            if parsed ~= nil then commit(parsed, true) end
+        end)
+        Client.method(edit, "SetScript", "OnEscapePressed", function(self)
+            Client.method(self, "Hide")
+            Client.method(self, "ClearFocus")
+        end)
+        Client.method(edit, "SetScript", "OnEditFocusLost", function(self)
+            Client.method(self, "Hide")
+        end)
+    end
+
+    local slider = {
+        frame = row, label = label, tag = tag, well = well, readout = readout, edit = edit,
+        minus = minus, plus = plus, hit = hit, trench = trench, fill = fill, thumb = thumb,
+        trench_border = trench_border, thumb_border = thumb_border, well_border = well_border,
+    }
+    function slider:set_value(value, is_inherited, new_min, new_max)
+        if type(new_min) == "number" then eff_min = math.max(min_v, new_min) end
+        if type(new_max) == "number" then eff_max = math.min(max_v, new_max) end
+        current = snap_value(tonumber(value) or min_v)
+        inherited = is_inherited == true
+        paint()
+    end
+    function slider:set_enabled(on)
+        enabled = on ~= false
+        if not enabled then stop_drag(); close_edit() end
+        Client.method(well, enabled and "Enable" or "Disable")
+        Client.method(row, "SetAlpha", enabled and 1 or 0.45)
+        paint()
+    end
+    function slider:get_value() return current end
+
+    paint()
+    return slider
 end
 
 -- E3 lifted menu/tooltip surface: lift fill, 1px controlEdge border, 12u outside shadow.
@@ -702,6 +1108,13 @@ function UI.make_bar(api, parent, w, h, opts)
                 Client.method(self.lead, "SetPoint", "BOTTOM", self.frame, "BOTTOMLEFT", x, 1)
             end
         end
+    end
+    function bar:set_track_alpha(alpha)
+        local a = math.max(UI.HUD_BAR_TRACK_MIN_ALPHA, math.min(1, tonumber(alpha) or 1))
+        if self._track_a == a then return end
+        self._track_a = a
+        if self.track then set_bg_color(self.track, Client.channels(opts.track or C.panel, a)) end
+        if self.border then set_border_color(self.border, Client.channels(C.stroke, a)) end
     end
     return bar
 end
@@ -1030,10 +1443,11 @@ local function make_confirm(api, ui_button, perform, opts)
     opts = opts or {}
     local btn = ui_button.button
     local cover = Client.create_frame(api, "Frame", nil, btn)
-    local w = opts.text and 106 or 80
-    Client.method(cover, "SetSize", w * 2 + 8, 24)
-    if opts.right then Client.method(cover, "SetPoint", "LEFT", btn, "RIGHT", 8, 0)
-    else Client.method(cover, "SetPoint", "RIGHT", opts.before or btn, "LEFT", -8, 0) end
+    local w = opts.btn_w or (opts.text and 106 or 80)
+    local gap = opts.gap or 8
+    Client.method(cover, "SetSize", w * 2 + gap, 24)
+    if opts.right then Client.method(cover, "SetPoint", "LEFT", btn, "RIGHT", gap, 0)
+    else Client.method(cover, "SetPoint", "RIGHT", opts.before or btn, "LEFT", -gap, 0) end
     Client.method(cover, "SetFrameLevel", (Client.method(btn, "GetFrameLevel") or 1) + 4)
     local handle = {cover = cover}
     local armed, pressed, target, left
@@ -1280,6 +1694,7 @@ function UI.make_passive(api, frame, text)
     local rule = UI.make_cut(frame, C.track)
     Client.method(rule, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 8, -23)
     Client.method(rule, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -8, -23)
+    if frame.qmSurface then frame.qmSurface.rule = rule end
     return border, title, rule
 end
 
@@ -2092,14 +2507,14 @@ end
 
 local make_dropdown_trigger, make_menu_option, make_strategy_face_picker
 
-local function build_settings_panel(api, parent, content_x, inner_w, on_action, add_scale)
+local function build_settings_panel(api, parent, content_x, inner_w, on_action, hub_scale_api)
     local panel = Client.create_frame(api, "Frame", nil, parent)
     Client.method(panel, "SetPoint", "TOPLEFT", parent, "TOPLEFT", content_x, -UI.PAGE.TOP)
     Client.method(panel, "SetSize", inner_w, UI.PAGE.H)
     Client.method(panel, "Hide")
 
     local tab_bar = {}
-    local TAB_SPECS = {{"general", "General", 88}, {"raid", "Raid Tools", 100}, {"advanced", "Advanced", 96}}
+    local TAB_SPECS = {{"general", "General", 84}, {"windows", "Windows & HUD", 124}, {"raid", "Raid Tools", 100}, {"advanced", "Advanced", 96}}
     local tx = 0
     for _, spec in ipairs(TAB_SPECS) do
         local tb = UI.make_view_tab(api, panel, spec[2], function() on_action("settings_tab", spec[1]) end)
@@ -2122,13 +2537,17 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     end)
     local page_main = Client.create_frame(api, "Frame", nil, content)
     local page_pref = Client.create_frame(api, "Frame", nil, page_main)
+    local page_windows = Client.create_frame(api, "Frame", nil, page_main)
     local page_raid = Client.create_frame(api, "Frame", nil, page_main)
     local page_adv = Client.create_frame(api, "Frame", nil, content)
     Client.method(page_main, "SetPoint", "TOPLEFT", content, "TOPLEFT", 1, -1)
     Client.method(page_main, "SetPoint", "BOTTOMRIGHT", content, "BOTTOMRIGHT", -1, 1)
+    local general_height = 172
+    local windows_height = 472
     Client.method(page_pref, "SetPoint", "TOPLEFT", page_main, "TOPLEFT", 0, 0)
-    local general_height = 352
     Client.method(page_pref, "SetSize", inner_w, general_height)
+    Client.method(page_windows, "SetPoint", "TOPLEFT", page_main, "TOPLEFT", 0, 0)
+    Client.method(page_windows, "SetSize", inner_w, windows_height)
     Client.method(page_raid, "SetPoint", "TOPLEFT", page_main, "TOPLEFT", 0, 0)
     Client.method(page_raid, "SetSize", inner_w, UI.raid_card_height())
     Client.method(page_adv, "SetPoint", "TOPLEFT", content, "TOPLEFT", 1, -1)
@@ -2152,12 +2571,13 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
         return fs
     end
 
-    local function action_button(label, action, x, y, width)
-        local btn = make_button(api, target, width, 24, label, "GameFontNormalSmall", function()
-            on_action(action)
+    local function action_button(label, action, x, y, width, host, arg)
+        local owner = host or target
+        local btn = make_button(api, owner, width, 24, label, "GameFontNormalSmall", function()
+            on_action(action, arg)
         end)
         Client.method(btn.button, "SetFrameLevel", base_level + 3)
-        Client.method(btn.button, "SetPoint", "TOPLEFT", target, "TOPLEFT", x, -y)
+        Client.method(btn.button, "SetPoint", "TOPLEFT", owner, "TOPLEFT", x, -y)
         return btn
     end
 
@@ -2225,128 +2645,241 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
         Client.method(row.button, "SetAlpha", enabled and 1 or 0.45)
     end
 
-    -- Card 1: Preferences
-    local pref_card = card(0, 202)
-    section_title(pref_card, "Preferences")
-    local window_card = card(0, 202, 286)
-    section_title(window_card, "Window")
-    add_scale(window_card)
-    action_button("Move frames", "move_frames", 294, 70, 100)
-    action_button("Reset window position", "reset_pos", 402, 70, 154)
-    local combat_log = toggle_row("Auto-log", "combat_log", 102, nil, 294, 262)
-    local alias = toggle_row("Use /tt if available", "toggle_tt", 164)
-    local raid_scale = action_button("", "raid_scale", 294, 138, 262)
-    Client.method(raid_scale.button, "SetScript", "OnClick", function()
-        local rows = {}
-        local active = math.floor(UI.raid_window_scale(api) * 100 + 0.5)
-        for percent = 80, 160, 5 do
-            rows[#rows + 1] = {text = percent .. "%", active = percent == active,
-                action = function() on_action("raid_scale", percent / 100) end}
+    local function row_label(host, text, y, w)
+        local fs = make_font(api, host, "GameFontHighlight", "LEFT")
+        Client.apply_font(fs, T.type.body)
+        Client.method(fs, "SetPoint", "TOPLEFT", host, "TOPLEFT", 8, -(y + 4))
+        Client.method(fs, "SetWidth", w or 90)
+        Client.method(fs, "SetWordWrap", false)
+        Client.method(fs, "SetText", text)
+        Client.safe_text_color(fs, unpack(C.ink))
+        return fs
+    end
+
+    -- Group panel widgets in one table to stay well below Lua 5.1's 60-upvalue closure limit.
+    local w = {}
+
+    -- Tab 1: General (Loot and interface + Guild sharing, zero scrolling).
+    local pref_card = card(0, 166)
+    section_title(pref_card, "Loot and interface")
+    w.auto_open = toggle_row("Auto-open on boss loot", "toggle_auto_open", 34)
+    w.auto_close = toggle_row("Auto-close when done", "toggle_auto_close", 66)
+    w.minimap = toggle_row("Show minimap button", "toggle_minimap", 98)
+    w.alias = toggle_row("Use /tt if available", "toggle_tt", 130)
+
+    local right_x = UI.PAGE.COLUMNS[2][1] + UI.PAGE.GAP
+    w.desk_card = card(0, 166, right_x)
+    section_title(w.desk_card, "Guild sharing")
+    w.share_crafts = toggle_row("Share crafts with guild", "toggle_share_crafts", 34, nil, right_x + 8, 262)
+    w.guild_wins = toggle_row("Announce loot wins in guild chat", "toggle_guild_wins", 66, nil, right_x + 8, 262)
+    w.share_locks = toggle_row("Share lockouts with guild", "toggle_share_locks", 98, nil, right_x + 8, 262)
+    w.bank_owner = toggle_row("Use as guild bank", "toggle_bank_owner", 130, nil, right_x + 8, 262)
+
+    -- Tab 2: Windows & HUD (Layout and scale, HUD appearance, Strategy window, Raid trackers).
+    target = page_windows
+    local layout_card = card(0, 192, 0)
+    section_title(layout_card, "Layout and scale")
+    action_button("Move frames", "move_frames", 8, 32, 128, layout_card)
+    w.lock_all_btn = action_button("Unlock all", "toggle_lock_all", 142, 32, 128, layout_card)
+    local reset_all_btn = action_button("Reset positions", "reset_all_pos", 8, 60, 130, layout_card)
+    make_confirm(api, reset_all_btn, function() on_action("reset_all_pos") end, {right = true, btn_w = 62, gap = 4})
+
+    w.hub_scale = UI.make_slider(api, layout_card, {
+        label = "Hub scale", x = 8, y = 94, width = 262, level = base_level + 2,
+        min = 80, max = 140, step = 5, value = 100, default_tag = "Auto", fmt = "%d%%",
+        well_tip = {"Hub scale", "Click to type a percentage. Right-click to fit your screen."},
+        on_change = function(v) if hub_scale_api then hub_scale_api.set(v) end end,
+        on_reset = function() if hub_scale_api then hub_scale_api.set(nil) end end,
+    })
+    local function sync_hub_scale()
+        if not hub_scale_api then return end
+        local pct, is_auto, lo, hi = hub_scale_api.state()
+        w.hub_scale:set_value(pct, is_auto, lo, hi)
+    end
+    if hub_scale_api then hub_scale_api.bind(sync_hub_scale); sync_hub_scale() end
+
+    w.raid_scale = UI.make_slider(api, layout_card, {
+        label = "Raid windows scale", x = 8, y = 138, width = 262, level = base_level + 2,
+        min = 80, max = 160, step = 5, value = 100, default_tag = "Auto", fmt = "%d%%",
+        well_tip = {"Raid windows scale", "Click to type a percentage. Right-click to restore Auto."},
+        on_change = function(v) on_action("raid_scale", v / 100) end,
+        on_reset = function() on_action("raid_scale", nil) end,
+    })
+
+    local appear_card = card(0, 192, right_x)
+    section_title(appear_card, "HUD appearance")
+    w.global_bg = UI.make_slider(api, appear_card, {
+        label = "Global background", x = 8, y = 30, width = 262, level = base_level + 2,
+        min = 0, max = 100, step = 5, value = UI.HUD_BG_DEFAULT, fmt = "%d%%",
+        well_tip = {"Global HUD background", "Click to type a percentage. Right-click to reset to 75%."},
+        on_change = function(v) on_action("hud_bg", v) end,
+        on_reset = function() on_action("hud_bg", UI.HUD_BG_DEFAULT) end,
+    })
+    local bg_caption = make_font(api, appear_card, "GameFontDisableSmall", "LEFT")
+    Client.method(bg_caption, "SetPoint", "TOPLEFT", appear_card, "TOPLEFT", 8, -70)
+    Client.method(bg_caption, "SetWidth", 262)
+    Client.method(bg_caption, "SetWordWrap", true)
+    Client.method(bg_caption, "SetText", "Fades tracker backgrounds. Text, icons, and bars stay sharp.")
+    Client.safe_text_color(bg_caption, unpack(C.mut))
+    w.use_global_btn = action_button("Use global on all", "reset_hud_overrides", 8, 98, 152, appear_card)
+    row_label(appear_card, "HUD font", 128, 90)
+    w.hud_face = make_strategy_face_picker(api, appear_card, 104, 128, 166, false, base_level + 4, function(path)
+        on_action("hud_font", path)
+    end, UI.PAGE.ACTION_H)
+    row_label(appear_card, "Text outline", 158, 90)
+    w.outline_btns = {}
+    local OUTLINE_SPECS = {{"auto", "Auto", 104, 50}, {"always", "Always", 156, 56}, {"none", "Shadow", 214, 56}}
+    for _, spec in ipairs(OUTLINE_SPECS) do
+        w.outline_btns[spec[1]] = action_button(spec[2], "hud_outline", spec[3], 158, spec[4], appear_card, spec[1])
+    end
+
+    local bottom_y = 200
+    local strat_card = card(bottom_y, 202, 0)
+    section_title(strat_card, "Strategy window")
+    w.strat_reset_btn = action_button("Reset", "strategy_reset", 210, 4, 60, strat_card)
+    w.strat_scale = UI.make_slider(api, strat_card, {
+        label = "Window scale", x = 8, y = 34, width = 262, level = base_level + 2,
+        min = 80, max = 160, step = 5, value = 100, fmt = "%d%%",
+        on_change = function(v) on_action("strategy_scale", v / 100) end,
+        on_reset = function() on_action("strategy_scale", 1) end,
+    })
+    w.strat_bg = UI.make_slider(api, strat_card, {
+        label = "Background", x = 8, y = 78, width = 262, level = base_level + 2,
+        min = 0, max = 100, step = 5, value = UI.HUD_BG_DEFAULT, default_tag = "Global", fmt = "%d%%",
+        on_change = function(v) on_action("window_bg", "strategy", v) end,
+        on_reset = function() on_action("window_bg", "strategy", nil) end,
+    })
+    w.strat_px = UI.make_slider(api, strat_card, {
+        label = "Text size", x = 8, y = 122, width = 262, level = base_level + 2,
+        min = UI.STRATEGY_FONT_MIN, max = UI.STRATEGY_FONT_MAX, step = 1, value = UI.STRATEGY_FONT_DEFAULT, fmt = "%d px",
+        on_change = function(v) on_action("strategy_look", "px_set", v) end,
+        on_reset = function() on_action("strategy_look", "px_set", UI.STRATEGY_FONT_DEFAULT) end,
+    })
+    w.strat_font_label = row_label(strat_card, "Font", 166, 90)
+    w.strat_face = make_strategy_face_picker(api, strat_card, 104, 166, 166, true, base_level + 4, function(path)
+        on_action("strategy_look", "face_select", path)
+    end, UI.PAGE.ACTION_H, {include_global = true, global_label = "Use global"})
+
+    local trackers_card = card(bottom_y, 268, right_x)
+    section_title(trackers_card, "Raid trackers")
+    w.cd_bg = UI.make_slider(api, trackers_card, {
+        label = "Cooldown bars", x = 8, y = 32, width = 262, level = base_level + 2,
+        min = 0, max = 100, step = 5, value = UI.HUD_BG_DEFAULT, default_tag = "Global", fmt = "%d%%",
+        on_change = function(v) on_action("window_bg", "cooldowns", v) end,
+        on_reset = function() on_action("window_bg", "cooldowns", nil) end,
+    })
+    w.cd_choose_btn = action_button("Choose spells", "choose_cooldowns", 8, 72, 112, trackers_card)
+    w.cd_reset_btn = action_button("Reset size", "reset_cooldowns_size", 126, 72, 92, trackers_card)
+    w.timers_bg = UI.make_slider(api, trackers_card, {
+        label = "Raid timers", x = 8, y = 104, width = 262, level = base_level + 2,
+        min = 0, max = 100, step = 5, value = UI.HUD_BG_DEFAULT, default_tag = "Global", fmt = "%d%%",
+        on_change = function(v) on_action("window_bg", "timers", v) end,
+        on_reset = function() on_action("window_bg", "timers", nil) end,
+    })
+    w.totems_bg = UI.make_slider(api, trackers_card, {
+        label = "Totem window", x = 8, y = 148, width = 262, level = base_level + 2,
+        min = 0, max = 100, step = 5, value = UI.HUD_BG_DEFAULT, default_tag = "Global", fmt = "%d%%",
+        on_change = function(v) on_action("window_bg", "totems", v) end,
+        on_reset = function() on_action("window_bg", "totems", nil) end,
+    })
+    w.totems_reset_btn = action_button("Reset size", "reset_totems_size", 8, 188, 92, trackers_card)
+    w.lead_bg = UI.make_slider(api, trackers_card, {
+        label = "Lead bar", x = 8, y = 220, width = 262, level = base_level + 2,
+        min = 0, max = 100, step = 5, value = UI.HUD_BG_DEFAULT, default_tag = "Global", fmt = "%d%%",
+        on_change = function(v) on_action("window_bg", "lead_bar", v) end,
+        on_reset = function() on_action("window_bg", "lead_bar", nil) end,
+    })
+
+    -- Brief C.brandHover border flash when a floating HUD gear button routes into Windows & HUD.
+    local FLASH_TARGETS = {
+        strategy = {frame = strat_card, y = bottom_y},
+        cooldowns = {frame = trackers_card, y = bottom_y},
+        timers = {frame = trackers_card, y = bottom_y},
+        totems = {frame = trackers_card, y = bottom_y},
+        lead_bar = {frame = trackers_card, y = bottom_y},
+        layout = {frame = layout_card, y = 0},
+        appearance = {frame = appear_card, y = 0},
+    }
+    local active_flash_card
+    local function clear_card_flash()
+        if not active_flash_card then return end
+        local f = active_flash_card
+        active_flash_card = nil
+        Client.method(f, "SetScript", "OnUpdate", nil)
+        if f.qmSurface and f.qmSurface.border then
+            set_border_color(f.qmSurface.border, unpack(C.stroke))
         end
-        UI.menu(api):toggle(raid_scale.button, rows, 128)
+    end
+    local function focus_window_card(key)
+        clear_card_flash()
+        local hit = FLASH_TARGETS[key]
+        if not hit or not hit.frame then return end
+        local range = Client.method(scroll, "GetVerticalScrollRange") or 0
+        Client.method(scroll, "SetVerticalScroll", math.max(0, math.min(range, hit.y)))
+        local f = hit.frame
+        if f.qmSurface and f.qmSurface.border then
+            set_border_color(f.qmSurface.border, unpack(C.brandHover))
+            active_flash_card = f
+            local elapsed_sum = 0
+            Client.method(f, "SetScript", "OnUpdate", function(_, dt)
+                elapsed_sum = elapsed_sum + (dt or 0)
+                if elapsed_sum >= 0.6 then clear_card_flash() end
+            end)
+        end
+    end
+    Client.method(page_windows, "HookScript", "OnHide", function()
+        w.hud_face:hide()
+        w.strat_face:hide()
+        clear_card_flash()
     end)
-    local auto_open = toggle_row("Auto-open on boss loot", "toggle_auto_open", 36)
-    local auto_close = toggle_row("Auto-close when done", "toggle_auto_close", 68)
-    local minimap = toggle_row("Show minimap button", "toggle_minimap", 100)
-    local share_crafts = toggle_row("Share crafts with guild", "toggle_share_crafts", 132)
 
-    -- Card 2 (General): Guild sharing switches.
-    local desk_card = card(210, 134, 0, inner_w)
-    section_title(desk_card, "Guild sharing")
-    local guild_wins = toggle_row("Announce loot wins in guild chat", "toggle_guild_wins", 244, nil, 8, inner_w - 16)
-    local share_locks = toggle_row("Share lockouts with guild", "toggle_share_locks", 276, nil, 8, inner_w - 16)
-    local bank_owner = toggle_row("Designate this guild bank", "toggle_bank_owner", 308, nil, 8, inner_w - 16)
-
-    -- Card 2: Raid Tools. One switch per module first, then the settings of the modules.
+    -- Tab 3: Raid Tools. One switch per module on the left; Behavior on the right.
     target = page_raid
     local module_h = 36 + #Store.MODULES * 32
     local check_y = module_h + UI.PAGE.GAP
-    local right_x = UI.PAGE.COLUMNS[2][1] + UI.PAGE.GAP
     local raid_card = card(0, module_h)
     local check_card = card(check_y, 168)
-    local behavior_card = card(0, 236, right_x)
+    local behavior_card = card(0, 272, right_x)
     section_title(raid_card, "Raid tools")
     local module_hint = make_font(api, raid_card, "GameFontDisableSmall", "RIGHT")
     Client.method(module_hint, "SetPoint", "TOPRIGHT", raid_card, "TOPRIGHT", -12, -10)
     Client.method(module_hint, "SetWidth", 128)
     Client.method(module_hint, "SetText", "Select modules")
     Client.safe_text_color(module_hint, unpack(C.mut))
-    local module_rows = {}
+    w.module_rows = {}
     for i, module in ipairs(Store.MODULES) do
         local short = (module.label:match("^[^%(]+") or module.label):gsub("%s+$", "")
-        module_rows[i] = toggle_row(short, "toggle_module", 28 + (i - 1) * 32, module.name)
+        w.module_rows[i] = toggle_row(short, "toggle_module", 28 + (i - 1) * 32, module.name)
         local tip_text = module.label
-        Client.method(module_rows[i].button, "HookScript", "OnEnter", function(self)
+        Client.method(w.module_rows[i].button, "HookScript", "OnEnter", function(self)
             Client.strategy_tooltip(api, self, tip_text)
         end)
-        Client.method(module_rows[i].button, "HookScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
+        Client.method(w.module_rows[i].button, "HookScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
     end
     local options_y = 36
     section_title(behavior_card, "Behavior")
-    local strategy_auto = toggle_row("Open boss strategy", "strategy_auto", options_y, nil, 294, 262)
-    local fight_time = toggle_row("Show the fight time", "fight_time", options_y + 32, nil, 294, 262)
-    local cd_interrupts = toggle_row("Interrupts", "cd_interrupts", options_y + 64, nil, 294, 126)
-    action_button("Choose cooldowns", "choose_cooldowns", 428, options_y + 66, 128)
-    local accept_inv = toggle_row("Accept guild invites", "accept_invites", options_y + 96, nil, 294, 262)
-    local setup = action_button("Setup", "open_setup", 294, options_y + 132, 74)
-    action_button("Move frames", "move_frames", 372, options_y + 132, 100)
-    local finish = action_button("End raid", "end_raid", 476, options_y + 132, 80)
-    UI.confirm_raid_end(api, finish, on_action)
+    w.strategy_auto = toggle_row("Open boss strategy", "strategy_auto", options_y, nil, 294, 262)
+    w.fight_time = toggle_row("Show the fight time", "fight_time", options_y + 32, nil, 294, 262)
+    w.combat_log = toggle_row("Auto-log", "combat_log", options_y + 64, nil, 294, 262)
+    w.cd_interrupts = toggle_row("Interrupts", "cd_interrupts", options_y + 96, nil, 294, 126)
+    action_button("Choose cooldowns", "choose_cooldowns", 428, options_y + 98, 128)
+    w.accept_inv = toggle_row("Accept guild invites", "accept_invites", options_y + 128, nil, 294, 262)
+    w.setup = action_button("Setup", "open_setup", 294, options_y + 164, 126)
+    w.finish = action_button("End raid", "end_raid", 430, options_y + 164, 126)
+    UI.confirm_raid_end(api, w.finish, on_action)
+    local windows_link = make_flat_button(api, target, 262, 24, "Window layout and opacity", function()
+        on_action("settings_tab", "windows")
+    end, "LEFT")
+    Client.method(windows_link.button, "SetFrameLevel", base_level + 3)
+    Client.method(windows_link.button, "SetPoint", "TOPLEFT", target, "TOPLEFT", 294, -(options_y + 200))
+    Client.safe_text_color(windows_link.label, unpack(C.brandHover))
+    windows_link.rest = C.brandHover
+
     section_title(check_card, "Pull checks and notices")
-    local check_on_ready = toggle_row("Check on ready check", "check_on_ready", check_y + 32)
-    local check_popup = toggle_row("Show pull check", "check_popup", check_y + 64)
-    local last_pull_notice = toggle_row("Show recap notices", "last_pull_notice", check_y + 96)
-    local show_totem = toggle_row("Show totem window", "show_totem_box", check_y + 128)
-    local strategy_y = 236 + UI.PAGE.GAP
-    local strategy_card = card(strategy_y, UI.raid_card_height() - strategy_y, right_x)
-    section_title(strategy_card, "Strategy window")
-    local size_reset = action_button("Reset position", "strategy_reset", 446, strategy_y + 6, 110)
-    local look_controls = {}
-    local function setting_row(label, y)
-        local row = Client.create_frame(api, "Frame", nil, target)
-        Client.method(row, "SetSize", 262, 28)
-        Client.method(row, "SetPoint", "TOPLEFT", target, "TOPLEFT", 294, -y)
-        Client.method(row, "SetFrameLevel", base_level + 2)
-        local text = make_font(api, row, "GameFontHighlight", "LEFT")
-        Client.method(text, "SetPoint", "LEFT", row, "LEFT", 0, 0)
-        Client.method(text, "SetWidth", 86)
-        Client.method(text, "SetText", label)
-        Client.safe_text_color(text, unpack(C.ink))
-        look_controls[#look_controls + 1] = row
-    end
-    local function stepper(label, y, minus_action, plus_action, key, step)
-        setting_row(label, y)
-        local minus = action_button("-", minus_action, 412, y + 2, 24)
-        local plus = action_button("+", plus_action, 532, y + 2, 24)
-        if key then
-            Client.method(minus.button, "SetScript", "OnClick", function() on_action(minus_action, key, -step) end)
-            Client.method(plus.button, "SetScript", "OnClick", function() on_action(plus_action, key, step) end)
-        end
-        local well = Client.create_frame(api, "Frame", nil, target)
-        Client.method(well, "SetSize", 96, 24)
-        Client.method(well, "SetPoint", "TOPLEFT", target, "TOPLEFT", 436, -(y + 2))
-        Client.method(well, "SetFrameLevel", base_level + 3)
-        local fill = Client.safe_color_texture(well, "BACKGROUND", Client.channels(C.dark, 0.98))
-        Client.method(fill, "SetAllPoints", well)
-        add_border(well, Client.channels(C.line, 0.96, 1))
-        local value = make_font(api, well, "GameFontHighlightSmall", "CENTER")
-        Client.method(value, "SetPoint", "CENTER", well, "CENTER", 0, 0)
-        Client.method(value, "SetWidth", 96)
-        look_controls[#look_controls + 1] = minus.button
-        look_controls[#look_controls + 1] = plus.button
-        look_controls[#look_controls + 1] = well
-        return value
-    end
-    local look_scale = stepper("Window size", strategy_y + 32, "strategy_scale_down", "strategy_scale_up")
-    local look_bg = stepper("Opacity", strategy_y + 64, "strategy_look", "strategy_look", "bg", 10)
-    local look_px = stepper("Text size", strategy_y + 96, "strategy_look", "strategy_look", "px", 1)
-    setting_row("Font", strategy_y + 128)
-    local face_picker = make_strategy_face_picker(api, target, 412, strategy_y + 130, 144, true, base_level + 3, function(path)
-        on_action("strategy_look", "face_select", path)
-    end, UI.PAGE.ACTION_H)
-    local look_face = face_picker.trigger
-    look_controls[#look_controls + 1] = look_face.button
-    Client.method(page_raid, "HookScript", "OnHide", function() face_picker:hide() end)
+    w.check_on_ready = toggle_row("Check on ready check", "check_on_ready", check_y + 32)
+    w.check_popup = toggle_row("Show pull check", "check_popup", check_y + 64)
+    w.last_pull_notice = toggle_row("Show recap notices", "last_pull_notice", check_y + 96)
+    w.show_totem = toggle_row("Show totem window", "show_totem_box", check_y + 128)
 
     target = page_adv
     local hint = make_font(api, page_adv, "GameFontDisableSmall", "RIGHT")
@@ -2357,10 +2890,10 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     local link_card = card(30, 158)
     local link_title = section_title(link_card, "Link by hand")
     Client.method(link_title, "SetWidth", 262)
-    local link_status = make_font(api, link_card, "GameFontHighlightSmall", "LEFT")
-    Client.method(link_status, "SetPoint", "TOPLEFT", link_card, "TOPLEFT", 8, -29)
-    Client.method(link_status, "SetWidth", 262)
-    Client.method(link_status, "SetWordWrap", true)
+    w.link_status = make_font(api, link_card, "GameFontHighlightSmall", "LEFT")
+    Client.method(w.link_status, "SetPoint", "TOPLEFT", link_card, "TOPLEFT", 8, -29)
+    Client.method(w.link_status, "SetWidth", 262)
+    Client.method(w.link_status, "SetWordWrap", true)
     local install_label = make_font(api, link_card, "GameFontDisableSmall", "LEFT")
     Client.method(install_label, "SetPoint", "TOPLEFT", link_card, "TOPLEFT", 8, -56)
     Client.method(install_label, "SetWidth", 66)
@@ -2368,52 +2901,52 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     Client.safe_text_color(install_label, unpack(C.mut))
     -- The install ID is a box that the member can select and copy, so nobody
     -- retypes it. A change to the text is put back at once.
-    local install_box = Client.create_search_box(api, link_card)
-    local install_text = ""
-    if install_box then
-        Client.method(install_box, "SetPoint", "TOPLEFT", link_card, "TOPLEFT", 80, -51)
-        Client.method(install_box, "SetSize", 190, 24)
-        Client.method(install_box, "SetMaxBytes", 128)
-        Client.method(install_box, "EnableMouse", true)
-        local fill = Client.safe_color_texture(install_box, "BACKGROUND", Client.channels(C.dark, 0.98))
-        if fill then Client.method(fill, "SetAllPoints", install_box) end
-        add_border(install_box, Client.channels(C.line, 0.96, 1))
-        Client.method(install_box, "SetScript", "OnEditFocusGained", function(self) Client.method(self, "HighlightText") end)
-        Client.method(install_box, "SetScript", "OnTextChanged", function(self)
-            if Client.method(self, "GetText") ~= install_text then
-                Client.method(self, "SetText", install_text)
+    w.install_box = Client.create_search_box(api, link_card)
+    w.install_text = ""
+    if w.install_box then
+        Client.method(w.install_box, "SetPoint", "TOPLEFT", link_card, "TOPLEFT", 80, -51)
+        Client.method(w.install_box, "SetSize", 190, 24)
+        Client.method(w.install_box, "SetMaxBytes", 128)
+        Client.method(w.install_box, "EnableMouse", true)
+        local fill = Client.safe_color_texture(w.install_box, "BACKGROUND", Client.channels(C.dark, 0.98))
+        if fill then Client.method(fill, "SetAllPoints", w.install_box) end
+        add_border(w.install_box, Client.channels(C.line, 0.96, 1))
+        Client.method(w.install_box, "SetScript", "OnEditFocusGained", function(self) Client.method(self, "HighlightText") end)
+        Client.method(w.install_box, "SetScript", "OnTextChanged", function(self)
+            if Client.method(self, "GetText") ~= w.install_text then
+                Client.method(self, "SetText", w.install_text)
                 Client.method(self, "HighlightText")
             end
         end)
     end
-    local install_fallback = make_font(api, link_card, "GameFontHighlightSmall", "LEFT")
-    Client.method(install_fallback, "SetPoint", "TOPLEFT", link_card, "TOPLEFT", 80, -56)
-    Client.method(install_fallback, "SetWidth", 190)
+    w.install_fallback = make_font(api, link_card, "GameFontHighlightSmall", "LEFT")
+    Client.method(w.install_fallback, "SetPoint", "TOPLEFT", link_card, "TOPLEFT", 80, -56)
+    Client.method(w.install_fallback, "SetWidth", 190)
     local manual_steps = make_font(api, link_card, "GameFontDisableSmall", "LEFT")
     Client.method(manual_steps, "SetPoint", "TOPLEFT", link_card, "TOPLEFT", 8, -82)
     Client.method(manual_steps, "SetWidth", 262)
     Client.method(manual_steps, "SetWordWrap", true)
     Client.method(manual_steps, "SetText", "On your PC: run qm-installer orders bind, paste the Install ID, then paste its output in Link by hand.")
     Client.safe_text_color(manual_steps, unpack(C.mut))
-    local manual = action_button("Link by hand", "orders_manual", 8, 154, 154)
+    w.manual = action_button("Link by hand", "orders_manual", 8, 154, 154)
 
     -- Card 2: Practice and testing
     local test_card = card(30, 170, 286)
     section_title(test_card, "Practice and testing")
-    local practice_hint = make_font(api, test_card, "GameFontDisableSmall", "LEFT")
-    Client.method(practice_hint, "SetPoint", "TOPLEFT", test_card, "TOPLEFT", 8, -130)
-    Client.method(practice_hint, "SetWidth", 262)
-    Client.safe_text_color(practice_hint, unpack(C.mut))
+    w.practice_hint = make_font(api, test_card, "GameFontDisableSmall", "LEFT")
+    Client.method(w.practice_hint, "SetPoint", "TOPLEFT", test_card, "TOPLEFT", 8, -130)
+    Client.method(w.practice_hint, "SetWidth", 262)
+    Client.safe_text_color(w.practice_hint, unpack(C.mut))
 
     local half_w = 127
     action_button("Try raider popup", "demo_raider", 294, 62, half_w)
     action_button("Loot master demo", "demo_lm", 294 + half_w + 8, 62, half_w)
-    local dry_run = action_button("Raid dry run", "live_test", 294, 94, half_w)
-    local dry_run_hint = make_font(api, test_card, "GameFontHighlightSmall", "LEFT")
-    Client.method(dry_run_hint, "SetPoint", "TOPLEFT", test_card, "TOPLEFT", 143, -62)
-    Client.method(dry_run_hint, "SetWidth", 127)
-    Client.safe_text_color(dry_run_hint, unpack(C.mut))
-    local practice = toggle_row("Practice loot", "toggle_practice", 130, nil, 294, 262)
+    w.dry_run = action_button("Raid dry run", "live_test", 294, 94, half_w)
+    w.dry_run_hint = make_font(api, test_card, "GameFontHighlightSmall", "LEFT")
+    Client.method(w.dry_run_hint, "SetPoint", "TOPLEFT", test_card, "TOPLEFT", 143, -62)
+    Client.method(w.dry_run_hint, "SetWidth", 127)
+    Client.safe_text_color(w.dry_run_hint, unpack(C.mut))
+    w.practice = toggle_row("Practice loot", "toggle_practice", 130, nil, 294, 262)
 
     -- Card 3: Diagnostics
     local diag_card = card(208, 104)
@@ -2425,142 +2958,199 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     Client.safe_text_color(diag_sub, unpack(C.mut))
     action_button("Run diagnostics", "diagnostic", 8, 274, 134)
 
+    w.demo_rows = {w.strategy_auto, w.check_popup, w.check_on_ready, w.last_pull_notice,
+        w.combat_log, w.accept_inv, w.show_totem, w.cd_interrupts, w.fight_time, w.practice}
+    w.demo_controls = {w.strategy_auto.button, w.check_popup.button, w.check_on_ready.button,
+        w.last_pull_notice.button, w.combat_log.button, w.accept_inv.button, w.show_totem.button,
+        w.cd_interrupts.button, w.fight_time.button, w.practice.button, w.dry_run.button}
+    w.pages = {main = page_main, pref = page_pref, windows = page_windows, raid = page_raid, adv = page_adv}
+    w.sync_hub_scale = sync_hub_scale
+    w.focus_window_card = focus_window_card
+
     local previous_tab
+    local function set_button_enabled(btn, on)
+        Client.method(btn.button, on and "Enable" or "Disable")
+        Client.method(btn.button, "SetAlpha", on and 1 or 0.45)
+    end
     local function render(prefs, extra, advanced, id, tab, raid)
-        finish:set_raid(raid)
-        local active_tab = advanced and "advanced" or (tab == "raid" and "raid" or "general")
+        w.finish:set_raid(raid)
+        local active_tab = advanced and "advanced" or (tab == "raid" and "raid" or (tab == "windows" and "windows" or "general"))
         if active_tab ~= previous_tab then
-            Client.method(content, "SetHeight", (active_tab == "raid" and UI.raid_card_height() or (active_tab == "advanced" and 316 or general_height)) + 2)
+            local tab_h = active_tab == "raid" and UI.raid_card_height()
+                or active_tab == "windows" and windows_height
+                or active_tab == "advanced" and 316
+                or general_height
+            Client.method(content, "SetHeight", tab_h + 2)
             Client.method(scroll, "SetVerticalScroll", 0)
             previous_tab = active_tab
         end
         for key, tb in pairs(tab_bar) do style_choice_button(tb, "segment", active_tab == key) end
         local is_adv = active_tab == "advanced"
-        Client.method(page_main, is_adv and "Hide" or "Show")
-        Client.method(page_adv, is_adv and "Show" or "Hide")
+        Client.method(w.pages.main, is_adv and "Hide" or "Show")
+        Client.method(w.pages.adv, is_adv and "Show" or "Hide")
         if not is_adv then
-            local show_pref = active_tab == "general"
-            local show_raid = active_tab == "raid"
-            Client.method(page_pref, show_pref and "Show" or "Hide")
-            Client.method(page_raid, show_raid and "Show" or "Hide")
+            Client.method(w.pages.pref, active_tab == "general" and "Show" or "Hide")
+            Client.method(w.pages.windows, active_tab == "windows" and "Show" or "Hide")
+            Client.method(w.pages.raid, active_tab == "raid" and "Show" or "Hide")
         end
+
         local orders, live = extra.orders, extra.run_mode == "live"
         local linked = orders and orders.binding_id
         local demo = extra.run_mode == "demo_lm" or extra.run_mode == "demo_raider"
         local status = demo and "Exit demo to link work orders." or not orders and "Work orders are not available in this build." or not live and "Exit practice to use work orders." or linked and (extra.orders_auto and "Linked by the Tiger app. Nothing to do here." or "Linked by hand.") or "Linking with the Tiger app. This finishes by itself after your next login or reload."
-        Client.method(link_status, "SetText", status)
-        if not orders or not live then Client.safe_text_color(link_status, unpack(C.mut))
-        elseif not linked then Client.safe_text_color(link_status, unpack(C.warn))
-        elseif extra.orders_auto then Client.safe_text_color(link_status, unpack(C.ok))
-        else Client.safe_text_color(link_status, unpack(C.ink)) end
-        install_text = id or ""
-        if install_box then
-            if Client.method(install_box, "GetText") ~= install_text then Client.method(install_box, "SetText", install_text) end
-            Client.method(install_fallback, "SetText", "")
+        Client.method(w.link_status, "SetText", status)
+        if not orders or not live then Client.safe_text_color(w.link_status, unpack(C.mut))
+        elseif not linked then Client.safe_text_color(w.link_status, unpack(C.warn))
+        elseif extra.orders_auto then Client.safe_text_color(w.link_status, unpack(C.ok))
+        else Client.safe_text_color(w.link_status, unpack(C.ink)) end
+        w.install_text = id or ""
+        if w.install_box then
+            if Client.method(w.install_box, "GetText") ~= w.install_text then Client.method(w.install_box, "SetText", w.install_text) end
+            Client.method(w.install_fallback, "SetText", "")
         else
-            Client.method(install_fallback, "SetText", install_text)
+            Client.method(w.install_fallback, "SetText", w.install_text)
         end
-        Client.method(manual.label, "SetText", linked and "Import by hand" or "Link by hand")
-        Client.method(manual.button, orders and live and "Show" or "Hide")
+        Client.method(w.manual.label, "SetText", linked and "Import by hand" or "Link by hand")
+        Client.method(w.manual.button, orders and live and "Show" or "Hide")
+
         for i, module in ipairs(Store.MODULES) do
-            style_toggle(module_rows[i], Store.module_enabled(extra.module_db, module.name) and "On" or "Off")
+            style_toggle(w.module_rows[i], Store.module_enabled(extra.module_db, module.name) and "On" or "Off")
         end
-        Client.method(combat_log.button, "Enable")
-        Client.method(combat_log.button, "SetAlpha", 1)
+        Client.method(w.combat_log.button, "Enable")
+        Client.method(w.combat_log.button, "SetAlpha", 1)
+
         local strategy_on = Store.module_enabled(extra.module_db, "strategy")
-        module_toggle(strategy_auto, strategy_on, prefs.strategy_auto_open ~= false, "Boss strategy is off")
-        Client.method(size_reset.button, strategy_on and "Enable" or "Disable")
-        Client.method(size_reset.button, "SetAlpha", strategy_on and 1 or 0.45)
-        
-        if not strategy_on then face_picker:hide() end
-        local look = extra.strategy_look
-        if look then
-            Client.method(look_scale, "SetText", look.scale .. "%")
-            Client.method(look_bg, "SetText", look.bg .. "%")
-            Client.method(look_px, "SetText", tostring(look.px))
-            face_picker:refresh(look.face)
-        end
-        for _, control in ipairs(look_controls) do
-            if control.Enable then Client.method(control, strategy_on and "Enable" or "Disable") end
-            Client.method(control, "SetAlpha", strategy_on and 1 or 0.45)
-        end
         local timers_on = Store.module_enabled(extra.module_db, "timers")
-        module_toggle(fight_time, timers_on, prefs.show_fight_time ~= false, "Raid timers are off")
         local cds_on = Store.module_enabled(extra.module_db, "cooldowns")
-        module_toggle(cd_interrupts, cds_on, prefs.cd_interrupts == true, "Cooldown bars are off")
-        style_toggle(alias, prefs.disable_tt and "Off" or "On")
-        Client.method(raid_scale.label, "SetText", "Raid windows   " .. math.floor(UI.raid_window_scale(api) * 100 + 0.5) .. "%")
-        style_toggle(combat_log, prefs.auto_combat_log == true and "On" or "Off")
-        local pc_on = Store.module_enabled(extra.module_db, "pull_check")
-        module_toggle(check_on_ready, pc_on, prefs.check_on_ready ~= false, "Pull check is off")
-        module_toggle(check_popup, pc_on, prefs.check_popup ~= false, "Pull check is off")
-        local recap_on = Store.module_enabled(extra.module_db, "recap")
-        module_toggle(last_pull_notice, recap_on, extra.last_pull_notice == true, "Fight recap is off")
         local groups_on = Store.module_enabled(extra.module_db, "groups")
-        Client.method(setup.button, groups_on and "Enable" or "Disable")
-        module_toggle(show_totem, groups_on, prefs.show_totem_box ~= false, "Raid groups are off")
-        module_toggle(accept_inv, groups_on, prefs.accept_guild_invites == true, "Raid groups are off")
-        style_toggle(auto_open, prefs.auto_open and "On" or "Off")
-        style_toggle(auto_close, prefs.auto_close and "On" or "Off")
-        style_toggle(minimap, prefs.minimap.hide and "Off" or "On")
+        local lead_on = Store.module_enabled(extra.module_db, "lead_bar")
+        local pc_on = Store.module_enabled(extra.module_db, "pull_check")
+        local recap_on = Store.module_enabled(extra.module_db, "recap")
+
+        -- Windows & HUD controls.
+        Client.method(w.lock_all_btn.label, "SetText", extra.hud_any_unlocked and "Lock all" or "Unlock all")
+        w.sync_hub_scale()
+        local r_scale = math.floor(UI.raid_window_scale(api, prefs) * 100 + 0.5)
+        w.raid_scale:set_value(r_scale, prefs.raid_scale == nil)
+        local global_bg = UI.effective_hud_bg(prefs, nil)
+        w.global_bg:set_value(global_bg, false)
+        set_button_enabled(w.use_global_btn, UI.has_hud_bg_overrides(prefs))
+        w.hud_face:refresh(prefs.font_face)
+        local outline_mode = prefs.hud_outline or "auto"
+        for key, btn in pairs(w.outline_btns) do
+            style_choice_button(btn, "tab", outline_mode == key)
+        end
+
+        local wbg = type(prefs.window_bg) == "table" and prefs.window_bg or {}
+        local look = extra.strategy_look
+        w.strat_scale:set_value(look and look.scale or 100, false)
+        w.strat_bg:set_value(UI.effective_hud_bg(prefs, "strategy"), wbg.strategy == nil)
+        w.strat_px:set_value(look and look.px or UI.STRATEGY_FONT_DEFAULT, false)
+        w.strat_face:refresh(look and look.face or nil)
+        if not strategy_on then w.strat_face:hide() end
+        set_button_enabled(w.strat_reset_btn, strategy_on)
+        w.strat_scale:set_enabled(strategy_on)
+        w.strat_bg:set_enabled(strategy_on)
+        w.strat_px:set_enabled(strategy_on)
+        Client.method(w.strat_font_label, "SetAlpha", strategy_on and 1 or 0.45)
+        set_button_enabled(w.strat_face.trigger, strategy_on)
+
+        w.cd_bg:set_value(UI.effective_hud_bg(prefs, "cooldowns"), wbg.cooldowns == nil)
+        w.cd_bg:set_enabled(cds_on)
+        set_button_enabled(w.cd_choose_btn, cds_on)
+        set_button_enabled(w.cd_reset_btn, cds_on)
+
+        w.timers_bg:set_value(UI.effective_hud_bg(prefs, "timers"), wbg.timers == nil)
+        w.timers_bg:set_enabled(timers_on)
+
+        local totems_active = groups_on and prefs.show_totem_box ~= false
+        w.totems_bg:set_value(UI.effective_hud_bg(prefs, "totems"), wbg.totems == nil)
+        w.totems_bg:set_enabled(totems_active)
+        set_button_enabled(w.totems_reset_btn, totems_active)
+
+        w.lead_bg:set_value(UI.effective_hud_bg(prefs, "lead_bar"), wbg.lead_bar == nil)
+        w.lead_bg:set_enabled(lead_on)
+
+        if active_tab == "windows" and extra.settings_focus then
+            w.focus_window_card(extra.settings_focus)
+        end
+
+        -- Raid Tools behavior and General toggles.
+        module_toggle(w.strategy_auto, strategy_on, prefs.strategy_auto_open ~= false, "Boss strategy is off")
+        module_toggle(w.fight_time, timers_on, prefs.show_fight_time ~= false, "Raid timers are off")
+        module_toggle(w.cd_interrupts, cds_on, prefs.cd_interrupts == true, "Cooldown bars are off")
+        style_toggle(w.alias, prefs.disable_tt and "Off" or "On")
+        style_toggle(w.combat_log, prefs.auto_combat_log == true and "On" or "Off")
+        module_toggle(w.check_on_ready, pc_on, prefs.check_on_ready ~= false, "Pull check is off")
+        module_toggle(w.check_popup, pc_on, prefs.check_popup ~= false, "Pull check is off")
+        module_toggle(w.last_pull_notice, recap_on, extra.last_pull_notice == true, "Fight recap is off")
+        Client.method(w.setup.button, groups_on and "Enable" or "Disable")
+        module_toggle(w.show_totem, groups_on, prefs.show_totem_box ~= false, "Raid groups are off")
+        module_toggle(w.accept_inv, groups_on, prefs.accept_guild_invites == true, "Raid groups are off")
+        style_toggle(w.auto_open, prefs.auto_open and "On" or "Off")
+        style_toggle(w.auto_close, prefs.auto_close and "On" or "Off")
+        style_toggle(w.minimap, prefs.minimap.hide and "Off" or "On")
         local sharing = extra.craft_session and extra.craft_session.own.share_crafts
         local craft_off = (extra.run_mode == "demo_lm" or extra.run_mode == "demo_raider") and "Off in demo"
             or (extra.run_mode == "live_test" and "Off in a test raid")
             or (extra.run_mode ~= "live" and "Off in practice" or "Not loaded yet")
-        style_toggle(share_crafts, extra.craft_session and (sharing and "On" or "Off") or craft_off)
+        style_toggle(w.share_crafts, extra.craft_session and (sharing and "On" or "Off") or craft_off)
         local desk_live = extra.desk_live == true and not demo
         local desk_off = demo and "Off in demo" or "Not loaded yet"
-        style_toggle(guild_wins, desk_live and (extra.desk_guild_wins ~= false and "On" or "Off") or desk_off)
-        style_toggle(share_locks, desk_live and (extra.desk_share_locks == true and "On" or "Off") or desk_off)
-        Client.method(guild_wins.button, desk_live and "Enable" or "Disable")
-        Client.method(guild_wins.button, "SetAlpha", desk_live and 1 or 0.45)
-        Client.method(share_locks.button, desk_live and "Enable" or "Disable")
-        Client.method(share_locks.button, "SetAlpha", desk_live and 1 or 0.45)
+        style_toggle(w.guild_wins, desk_live and (extra.desk_guild_wins ~= false and "On" or "Off") or desk_off)
+        style_toggle(w.share_locks, desk_live and (extra.desk_share_locks == true and "On" or "Off") or desk_off)
+        Client.method(w.guild_wins.button, desk_live and "Enable" or "Disable")
+        Client.method(w.guild_wins.button, "SetAlpha", desk_live and 1 or 0.45)
+        Client.method(w.share_locks.button, desk_live and "Enable" or "Disable")
+        Client.method(w.share_locks.button, "SetAlpha", desk_live and 1 or 0.45)
         local show_bank = desk_live and extra.desk_officer == true
-        Client.method(bank_owner.button, show_bank and "Show" or "Hide")
-        Client.method(desk_card, "SetHeight", show_bank and 134 or 102)
+        Client.method(w.bank_owner.button, show_bank and "Show" or "Hide")
+        Client.method(w.desk_card, "SetHeight", show_bank and 166 or 134)
         if show_bank then
-            style_toggle(bank_owner, extra.desk_bank_owner == true and "On" or "Off")
-            Client.method(bank_owner.button, "Enable")
-            Client.method(bank_owner.button, "SetAlpha", 1)
+            style_toggle(w.bank_owner, extra.desk_bank_owner == true and "On" or "Off")
+            Client.method(w.bank_owner.button, "Enable")
+            Client.method(w.bank_owner.button, "SetAlpha", 1)
         end
-        style_toggle(practice, extra.practice_loot and "On" or "Off")
-        Client.method(practice_hint, "SetText", demo and "Exit demo to use practice and testing." or extra.live_loot_busy or "Never changes real ledgers or saved data.")
+        style_toggle(w.practice, extra.practice_loot and "On" or "Off")
+        Client.method(w.practice_hint, "SetText", demo and "Exit demo to use practice and testing." or extra.live_loot_busy or "Never changes real ledgers or saved data.")
         if demo then
-            for _, row in ipairs({strategy_auto, check_popup, check_on_ready, last_pull_notice,
-                combat_log, accept_inv, show_totem, cd_interrupts, fight_time, practice}) do
-                style_toggle(row, "Off in demo")
-            end
-        end
-        for _, control in ipairs({strategy_auto.button, check_popup.button, check_on_ready.button,
-            last_pull_notice.button, combat_log.button, accept_inv.button, show_totem.button,
-            cd_interrupts.button, fight_time.button, practice.button, dry_run.button}) do
-            if demo then
+            for _, row in ipairs(w.demo_rows) do style_toggle(row, "Off in demo") end
+            for _, control in ipairs(w.demo_controls) do
                 Client.method(control, "Disable")
                 Client.method(control, "SetAlpha", 0.45)
             end
-        end
-        if not demo then
-            Client.method(practice.button, "Enable")
-            Client.method(practice.button, "SetAlpha", 1)
-            Client.method(dry_run.button, "Enable")
-            Client.method(dry_run.button, "SetAlpha", 1)
+        else
+            Client.method(w.practice.button, "Enable")
+            Client.method(w.practice.button, "SetAlpha", 1)
+            Client.method(w.dry_run.button, "Enable")
+            Client.method(w.dry_run.button, "SetAlpha", 1)
         end
         local running = extra.run_mode == "live_test"
-        Client.method(dry_run.label, "SetText", running and "Exit dry run" or "Run live raid dry run")
+        Client.method(w.dry_run.label, "SetText", running and "Exit dry run" or "Run live raid dry run")
         local info = extra.roster_info
-        local hint = ""
+        local hint_text = ""
         if not running then
             if not info or not info.in_raid then
-                hint = "Join a raid to run a dry run."
+                hint_text = "Join a raid to run a dry run."
             elseif not extra.active_writer then
-                hint = "Only available to the active loot master."
+                hint_text = "Only available to the active loot master."
             end
         end
-        Client.method(dry_run_hint, "SetText", hint)
+        Client.method(w.dry_run_hint, "SetText", hint_text)
         Client.method(panel, "Show")
     end
 
+    panel.cards = {layout = layout_card, appearance = appear_card, strategy = strat_card, trackers = trackers_card}
+    panel.sliders = {
+        hub_scale = w.hub_scale, raid_scale = w.raid_scale,
+        global_bg = w.global_bg, strategy_scale = w.strat_scale,
+        strategy_bg = w.strat_bg, strategy_px = w.strat_px,
+        cooldowns_bg = w.cd_bg, timers_bg = w.timers_bg,
+        totems_bg = w.totems_bg, lead_bar_bg = w.lead_bg,
+    }
+    panel.hud_face_picker = w.hud_face
+    panel.strat_face_picker = w.strat_face
+    panel.outline_btns = w.outline_btns
     return panel, render
 end
 
@@ -2716,7 +3306,10 @@ make_menu_option = function(api, parent, w, h, x, y, label_text, font, on_click)
     return item
 end
 
-make_strategy_face_picker = function(api, parent, x, y, width, upwards, level, on_select, height)
+make_strategy_face_picker = function(api, parent, x, y, width, upwards, level, on_select, height, opts)
+    opts = opts or {}
+    local include_global = opts.include_global == true
+    local global_label = opts.global_label or "Use global"
     local picker = {scroll = 0, rows = {}}
     local list = Client.create_frame(api, "Frame", nil, parent)
     picker.list = list
@@ -2738,20 +3331,34 @@ make_strategy_face_picker = function(api, parent, x, y, width, upwards, level, o
     for i = 1, 8 do
         picker.rows[i] = make_menu_option(api, list, width - 4, 20, 2, 2 + (i - 1) * 20, "", "GameFontHighlightSmall", function()
             local face = picker.choices[i + picker.scroll]
-            if face then on_select(face.path); picker:hide() end
+            if face then on_select(face.path or nil); picker:hide() end
         end)
     end
     function picker:refresh(face)
         self.face = face
-        self.choices = UI.strategy_faces(api)
+        local base = UI.strategy_faces(api)
+        if include_global then
+            local merged = {{path = false, label = global_label}}
+            for _, entry in ipairs(base) do merged[#merged + 1] = entry end
+            self.choices = merged
+        else
+            self.choices = base
+        end
         Client.method(list, "SetHeight", math.min(#self.choices, #self.rows) * 20 + 4)
-        Client.method(self.trigger.label, "SetText", UI.strategy_face_label(api, face))
+        local trig_text = (include_global and (face == nil or face == false)) and global_label or UI.strategy_face_label(api, face)
+        Client.method(self.trigger.label, "SetText", trig_text)
         for i, row in ipairs(self.rows) do
             local choice = self.choices[i + self.scroll]
             Client.method(row.button, choice and "Show" or "Hide")
             if choice then
                 Client.method(row.label, "SetText", choice.label)
-                style_choice_button(row, "row", (face or UI.default_strategy_face(api)) == choice.path)
+                local active
+                if include_global then
+                    active = (face == nil or face == false) and (choice.path == false) or (face ~= nil and choice.path == face)
+                else
+                    active = (face or UI.default_strategy_face(api)) == choice.path
+                end
+                style_choice_button(row, "row", active)
             end
         end
     end
@@ -6974,17 +7581,17 @@ function UI.create_main(api, ui_prefs, on_action)
         Client.method(close_btn.button, "SetFrameLevel", header_level)
 
         local saved_scale = ui_prefs and type(ui_prefs.scale) == "number" and ui_prefs.scale or nil
-        local scale_label, down, up, scale_listener
+        local scale_listener, hub_slider_sync
         local function fit_scale()
             local height = Client.method(api.UIParent, "GetHeight") or 720
             local width = Client.method(api.UIParent, "GetWidth") or 1080
             return math.max(0.05, math.floor(math.min(0.96 * height / UI.BASE_HEIGHT, 0.96 * width / UI.WIDTH) * 20) / 20)
         end
         local function minimum_scale()
-            return 0.95
+            return 0.80
         end
         local function apply_scale(save_position)
-            local cap = math.min(2, fit_scale())
+            local cap = math.min(1.4, fit_scale())
             local floor = minimum_scale()
             local previous = Client.method(frame, "GetScale") or 1
             local scale = math.min(cap, math.max(floor, saved_scale or 1))
@@ -6998,42 +7605,32 @@ function UI.create_main(api, ui_prefs, on_action)
                 Client.method(frame, "SetPoint", "TOPRIGHT", api.UIParent, "TOPRIGHT", x, y)
                 if on_action then on_action("save_pos", "TOPRIGHT", math.floor(x + 0.5), math.floor(y + 0.5)) end
             end
-            if scale_label then Client.method(scale_label, "SetText", math.floor(scale * 100 + 0.5) .. "%") end
-            if down then Client.method(down.button, scale > floor + 0.001 and "Enable" or "Disable") end
-            if up then Client.method(up.button, scale < cap - 0.001 and "Enable" or "Disable") end
+            if hub_slider_sync then hub_slider_sync() end
             if scale_listener and not Client.reload_blocked(api) then scale_listener() end
         end
-        local function change_scale(delta)
-            local current = Client.method(frame, "GetScale") or 1
-            local cap = math.min(2, fit_scale())
-            if minimum_scale() > cap then return end
-            saved_scale = math.min(cap, math.max(minimum_scale(), math.floor(current * 20 + delta + 0.5) / 20))
-            if on_action then on_action("save_scale", saved_scale) end
-            apply_scale(true)
-        end
-        local function add_scale(card)
-            down = make_button(api, card, 24, 24, "-", "GameFontNormalSmall", function() change_scale(-1) end)
-            Client.method(down.button, "SetPoint", "TOPLEFT", card, "TOPLEFT", 8, -34)
-            local percent = make_button(api, card, 156, 24, "", "GameFontDisableSmall", function() end)
-            Client.method(percent.button, "SetPoint", "LEFT", down.button, "RIGHT", 0, 0)
-            scale_label = percent.label
-            Client.method(percent.button, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
-            Client.method(percent.button, "SetScript", "OnClick", function(_, button)
-                if button == "RightButton" then
+        local hub_scale_api = {
+            state = function()
+                local cap = math.min(1.4, fit_scale())
+                local floor = minimum_scale()
+                local current = Client.method(frame, "GetScale") or 1
+                return math.floor(current * 100 + 0.5), saved_scale == nil, math.floor(floor * 100 + 0.5), math.floor(cap * 100 + 0.5)
+            end,
+            set = function(percent)
+                if percent == nil then
                     saved_scale = nil
                     if on_action then on_action("save_scale", nil) end
                     apply_scale(true)
+                    return
                 end
-            end)
-            Client.method(percent.button, "SetScript", "OnEnter", function(self)
-                local tip = api.GameTooltip
-                if tip then Client.method(tip, "SetOwner", self, "ANCHOR_TOP"); Client.method(tip, "SetText", "Window scale. Right-click to fit your screen."); Client.method(tip, "Show") end
-            end)
-            Client.method(percent.button, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
-            up = make_button(api, card, 24, 24, "+", "GameFontNormalSmall", function() change_scale(1) end)
-            Client.method(up.button, "SetPoint", "LEFT", percent.button, "RIGHT", 0, 0)
-            apply_scale()
-        end
+                local cap = math.min(1.4, fit_scale())
+                local floor = minimum_scale()
+                if floor > cap then return end
+                saved_scale = math.min(cap, math.max(floor, math.floor((percent / 100) * 20 + 0.5) / 20))
+                if on_action then on_action("save_scale", saved_scale) end
+                apply_scale(true)
+            end,
+            bind = function(fn) hub_slider_sync = fn end,
+        }
         Client.method(frame, "RegisterEvent", "UI_SCALE_CHANGED")
         Client.method(frame, "RegisterEvent", "DISPLAY_SIZE_CHANGED")
         Client.method(frame, "SetScript", "OnEvent", function() apply_scale() end)
@@ -8286,7 +8883,7 @@ function UI.create_main(api, ui_prefs, on_action)
         end
         function lazy.settings()
             if not settings_panel then
-                settings_panel, render_settings = build_settings_panel(api, frame, pad, inner_w, on_action, add_scale)
+                settings_panel, render_settings = build_settings_panel(api, frame, pad, inner_w, on_action, hub_scale_api)
                 view.settings.panel = settings_panel
                 view.settings.render = render_settings
             end
@@ -10084,9 +10681,9 @@ function UI.create_main(api, ui_prefs, on_action)
 end
 
 -- Leave a column each for Standings, the ready check and loot.
-function UI.raid_window_scale(api)
-    local db = api.TigerQuartermasterDB
-    local scale = db and db.ui and db.ui.raid_scale
+function UI.raid_window_scale(api, prefs)
+    local ui = type(prefs) == "table" and prefs or (api and api.TigerQuartermasterDB and api.TigerQuartermasterDB.ui)
+    local scale = ui and ui.raid_scale
     if type(scale) == "number" then return math.max(0.8, math.min(1.6, scale)) end
     local width = Client.method(api.UIParent, "GetWidth")
     return width and width > 0 and math.min(1, width / (T.panel.standings[1] + T.width.check + UI.CLAIM_WIDTH + 48)) or 1
@@ -11245,6 +11842,7 @@ function UI.create_claim_retry(api, on_action)
         Client.method(btn, "SetSize", 310, 34)
         Client.method(btn, "SetFrameStrata", "DIALOG")
         Client.method(btn, "EnableMouse", true)
+        Client.method(btn, "SetClampedToScreen", true)
         Client.method(btn, "RegisterForClicks", "LeftButtonUp")
         Client.method(btn, "SetPoint", "BOTTOMRIGHT", api.UIParent, "BOTTOMRIGHT", -24, 120)
 
@@ -11855,30 +12453,15 @@ UI.STRATEGY_FACES = {
     {path = "Fonts\\SKURRI.TTF", label = "Skurri"},
 }
 UI.STRATEGY_FONT_MIN, UI.STRATEGY_FONT_MAX, UI.STRATEGY_FONT_DEFAULT = 10, 20, 12
-UI.STRATEGY_BG_DEFAULT = 75
--- Below 0.80 ground opacity (setting < 75%), add crisp OUTLINE alongside the (1, -1) HUD shadow.
-UI.STRATEGY_OUTLINE_BELOW = 75
+UI.STRATEGY_BG_DEFAULT = UI.HUD_BG_DEFAULT
+UI.STRATEGY_OUTLINE_BELOW = UI.HUD_OUTLINE_BELOW
 -- A game language that the addon font cannot show starts with the font of the game.
 function UI.default_strategy_face(api)
     return UI.STRATEGY_FACES[Client.use_locale_font(api) and 2 or 1].path
 end
 
 UI.STRATEGY_PANEL_ALPHA = 1
--- In move mode the window must be seen even with a 0% background.
-UI.STRATEGY_MOVE_ALPHA = 0.85
-
--- The alpha of the background for a setting of 0 to 100. A dark background over a dark world hides
--- little at a straight 40%, so the setting follows a curve: 20% is already clear, 100% is solid.
-function UI.strategy_bg_alpha(percent)
-    local p = math.max(0, math.min(100, tonumber(percent) or 0)) / 100
-    return p == 0 and 0 or 0.97 * p ^ 0.6
-end
-
-function UI.clamp_bg(value)
-    local n = tonumber(value)
-    if not n then return 0 end
-    return math.max(0, math.min(100, math.floor(n / 5 + 0.5) * 5))
-end
+UI.STRATEGY_MOVE_ALPHA = UI.HUD_MOVE_MIN_ALPHA
 
 function UI.clamp_font(value)
     local n = tonumber(value)
@@ -12242,6 +12825,9 @@ function UI.create_strategy(api, prefs, source, send)
     local frame = Client.create_frame(api, "Frame", nil, api.UIParent)
     if not frame then return nil end
     local view = {frame = frame, scroll = 0, locked = true, filter = "all"}
+    local function active_prefs()
+        return (source and source.hud_prefs and source.hud_prefs()) or prefs()
+    end
     local saved = prefs().strategy_frame
     if type(saved) ~= "table" then saved = {} end
     local function save()
@@ -12250,19 +12836,27 @@ function UI.create_strategy(api, prefs, source, send)
         prefs().strategy_frame = {point = point or "LEFT", x = Client.snap_pixel(frame, x or 24), y = Client.snap_pixel(frame, y or 60),
             w = Client.method(frame, "GetWidth") or 320, h = Client.method(frame, "GetHeight") or 340,
             scale = Client.method(frame, "GetScale") or 1, locked = view.locked,
-            look = 3, filter = view.filter, bg = view.bg, font_px = view.font_px, font_face = view.font_face}
+            look = 4, filter = view.filter, bg = view.bg, font_px = view.font_px, font_face = view.font_face}
     end
+    view.save_position = save
     view.locked = saved.locked ~= false
     -- An old save has mine = true and text_size. Both are read once; the next save drops them.
     view.filter = UI.STRATEGY_FILTER_BY_KEY[saved.filter] and saved.filter or (saved.mine == true and "mine" or "all")
-    -- Migrate untouched legacy defaults (look < 2: 0/55; look == 2: 45) to the Carved Stone default (75). Custom values stay intact.
-    local old_v2 = saved.look ~= 2 and saved.look ~= 3
-    local old_v3 = saved.look ~= 3
+    local old_v2 = saved.look ~= 2 and saved.look ~= 3 and saved.look ~= 4
+    local old_v3 = saved.look ~= 3 and saved.look ~= 4
     local old_bg = saved.bg == nil
         or (old_v2 and (saved.bg == 0 or saved.bg == 55 or saved.bg == 45))
         or (old_v3 and saved.look == 2 and saved.bg == 45)
     local old_scale = saved.scale == nil or (old_v2 and math.abs(saved.scale - 1.3) < 0.01)
-    view.bg = old_bg and UI.STRATEGY_BG_DEFAULT or UI.clamp_bg(saved.bg)
+    if saved.look ~= 4 then
+        local ui = prefs()
+        if type(ui.window_bg) ~= "table" then ui.window_bg = {} end
+        local migrated_bg = old_bg and UI.HUD_BG_DEFAULT or UI.clamp_bg(saved.bg)
+        ui.window_bg.strategy = migrated_bg ~= UI.HUD_BG_DEFAULT and migrated_bg or nil
+        saved.bg = migrated_bg
+        saved.look = 4
+    end
+    view.bg = UI.effective_hud_bg(active_prefs(), "strategy")
     view.font_px = not (old_v2 and saved.font_px == 13) and UI.clamp_font(saved.font_px) or ({11, 13, 16})[saved.text_size] or UI.STRATEGY_FONT_DEFAULT
     view.font_face = type(saved.font_face) == "string" and saved.font_face ~= "" and saved.font_face or nil
     Client.method(frame, "SetSize", saved.w or 320, saved.h or 340)
@@ -12281,13 +12875,14 @@ function UI.create_strategy(api, prefs, source, send)
     Client.method(frame, "RegisterForDrag", "LeftButton")
     Client.method(frame, "SetScript", "OnDragStart", function(self) if not view.locked then Client.method(self, "StartMoving") end end)
     Client.method(frame, "SetScript", "OnDragStop", function(self) Client.method(self, "StopMovingOrSizing"); save() end)
-    local bg = Client.safe_color_texture(frame, "BACKGROUND", Client.channels(C.panel, UI.strategy_bg_alpha(view.bg)))
+    local bg = Client.safe_color_texture(frame, "BACKGROUND", Client.channels(C.panel, UI.hud_bg_alpha(view.bg)))
     Client.method(bg, "SetAllPoints", frame)
     local frame_border = add_border(frame, Client.channels(C.stroke, 0.9, 1))
     local frame_bevel = make_line(frame, "top", 1, C.bevel, "ARTWORK", T.alpha.bevel)
     local header_line = UI.make_cut(frame, C.track)
     Client.method(header_line, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 6, -30)
     Client.method(header_line, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -6, -30)
+    frame.qmSurface = {bg = bg, border = frame_border, bevel = frame_bevel, rule = header_line}
     local crest = Client.safe_icon_texture(frame, "ARTWORK")
     Client.method(crest, "SetTexture", "Interface\\AddOns\\TigerQuartermaster\\Media\\crest")
     Client.method(crest, "SetSize", 16, 16)
@@ -12296,15 +12891,18 @@ function UI.create_strategy(api, prefs, source, send)
     Client.method(title, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 10, -8)
     Client.method(title, "SetWordWrap", false)
     -- One font face for the header, the summary and every line. The header is two points larger.
-    local function face() return view.font_face or UI.default_strategy_face(api) end
-    local function outline() return view.bg < UI.STRATEGY_OUTLINE_BELOW end
+    local function face() return UI.effective_hud_font(api, active_prefs(), view.font_face) end
+    local function outline() return UI.hud_outline_active(active_prefs(), view.bg) end
     local function style_title() Client.apply_strategy_font(api, title, "GameFontNormalLarge", outline(), T.type.title, face()) end
     style_title()
-    -- Controls on the right of the header. They show on mouse-over (and stay visible while menus/settings are open or unlocked).
+    -- Controls on the right of the header. They show on mouse-over (and stay visible while menus are open or unlocked).
     local close = make_close_button(api, frame, 20, function() Client.method(frame, "Hide") end,
         {"Hide", "Type /qm strategy to show the window again."})
-    local gear = make_button(api, frame, 20, 20, "", nil, function() view:toggle_settings() end)
+    local gear = make_button(api, frame, 20, 20, "", nil, function()
+        if source.open_window_settings then source.open_window_settings("strategy") end
+    end)
     make_icon(gear.button, "gear")
+    view.gear = gear
     local lock_btn = make_button(api, frame, 20, 20, "", nil, function()
         view:set_locked(not view.locked)
     end)
@@ -12369,22 +12967,13 @@ function UI.create_strategy(api, prefs, source, send)
         Client.method(frame, "StopMovingOrSizing"); save(); view:render()
     end)
     Client.method(frame, "SetScript", "OnSizeChanged", function() if view.sizing then view:render() end end)
-    local control_wait, mouse_was_down = 0, false
+    local control_wait = 0
     Client.method(frame, "SetScript", "OnUpdate", function(_, elapsed)
         control_wait = control_wait + (elapsed or 0)
         if control_wait >= 0.15 then control_wait = 0; view:update_controls() end
-        -- A click anywhere outside the settings panel closes it. The check runs on each frame while open.
-        if view._settings_shown then
-            local down = type(api.IsMouseButtonDown) == "function" and select(2, pcall(api.IsMouseButtonDown, "LeftButton")) == true
-            if down and not mouse_was_down and not view:over_settings() then view:close_settings() end
-            mouse_was_down = down
-        elseif mouse_was_down then
-            mouse_was_down = false
-        end
     end)
-    Client.method(frame, "HookScript", "OnHide", function() if view.close_settings then view:close_settings() end end)
     for _, spec in ipairs({{edit.button, "Edit the strategy", "Opens the editor in the hub. Only the raid lead and assistants can edit."},
-        {gear.button, "Opacity, text size and font"},
+        {gear.button, "Window settings", "Open opacity, font, and layout settings."},
         {chip.button, "Lines to show", "Choose the lines that this window shows. The full plan stays in the hub."},
         {done.button, "Lock the raid frames"}}) do
         Client.method(spec[1], "SetScript", "OnEnter", function(owner) Client.strategy_tooltip(api, owner, spec[2], spec[3]) end)
@@ -12434,88 +13023,6 @@ function UI.create_strategy(api, prefs, source, send)
     Client.method(frame, "SetScript", "OnMouseWheel", wheel)
     Client.method(scroll_frame, "EnableMouseWheel", true)
     Client.method(scroll_frame, "SetScript", "OnMouseWheel", wheel)
-    -- The settings panel of the gear: background opacity, text size and font (built on first open).
-    local settings_panel, face_list, face_picker
-    local settings_rows = {}
-    local settings_built = false
-    local function ensure_settings_panel()
-        if settings_built then return settings_panel end
-        settings_built = true
-        settings_panel = Client.create_frame(api, "Frame", nil, frame)
-        if settings_panel then
-            Client.method(settings_panel, "SetSize", 236, 132)
-            Client.method(settings_panel, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", 0, -32)
-            Client.method(settings_panel, "SetFrameLevel", (Client.method(frame, "GetFrameLevel") or 1) + 6)
-            Client.method(settings_panel, "EnableMouse", true)
-            -- The panel is solid and above the strategy text, so nothing shows through it.
-            Client.method(settings_panel, "SetFrameStrata", "DIALOG")
-            local sp_bg = Client.safe_color_texture(settings_panel, "BACKGROUND", Client.channels(C.dark, UI.STRATEGY_PANEL_ALPHA))
-            Client.method(sp_bg, "SetAllPoints", settings_panel)
-            add_border(settings_panel, unpack(C.line))
-            local function row_label(text, y)
-                local fs = make_font(api, settings_panel, "GameFontHighlightSmall", "LEFT")
-                Client.method(fs, "SetPoint", "TOPLEFT", settings_panel, "TOPLEFT", 10, -y - 5)
-                Client.method(fs, "SetWidth", 90)
-                Client.method(fs, "SetText", text)
-                Client.safe_text_color(fs, unpack(C.ink))
-            end
-            local function stepper(y, on_minus, on_plus, tip_title, tip_line)
-                local minus = make_button(api, settings_panel, 22, 22, "-", nil, on_minus)
-                Client.method(minus.button, "SetPoint", "TOPLEFT", settings_panel, "TOPLEFT", 104, -y)
-                local value = make_font(api, settings_panel, "GameFontHighlightSmall", "CENTER")
-                Client.method(value, "SetPoint", "LEFT", minus.button, "RIGHT", 0, 0)
-                Client.method(value, "SetWidth", 56)
-                local plus = make_button(api, settings_panel, 22, 22, "+", nil, on_plus)
-                Client.method(plus.button, "SetPoint", "LEFT", minus.button, "RIGHT", 56, 0)
-                if tip_title then
-                    for _, b in ipairs({minus.button, plus.button}) do
-                        Client.method(b, "HookScript", "OnEnter", function(owner)
-                            Client.strategy_tooltip(api, owner, tip_title, tip_line)
-                        end)
-                        Client.method(b, "HookScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
-                    end
-                end
-                return value
-            end
-            local close_settings = make_close_button(api, settings_panel, 18, function() view:close_settings() end, "Close")
-            Client.method(close_settings.button, "SetPoint", "TOPRIGHT", settings_panel, "TOPRIGHT", -4, -4)
-            row_label("Opacity", 8)
-            settings_rows.bg = stepper(8, function() view:set_bg(view.bg - 10) end, function() view:set_bg(view.bg + 10) end,
-                "Opacity", "A clear background lowers readability.")
-            row_label("Text size", 38)
-            settings_rows.px = stepper(38, function() view:set_font_px(view.font_px - 1) end, function() view:set_font_px(view.font_px + 1) end)
-            row_label("Font", 68)
-            face_picker = make_strategy_face_picker(api, settings_panel, 104, 68, 126, false, (Client.method(settings_panel, "GetFrameLevel") or 1) + 1, function(path) view:set_font_face(path) end)
-            face_list = face_picker.list
-            local note = make_font(api, settings_panel, "GameFontDisableSmall", "LEFT")
-            Client.method(note, "SetPoint", "TOPLEFT", settings_panel, "TOPLEFT", 10, -98)
-            Client.method(note, "SetWidth", 216)
-            Client.method(note, "SetText", "Click the lock button to move or resize.")
-            view.settings_panel = settings_panel
-            Client.method(settings_panel, "Hide")
-        end
-        return settings_panel
-    end
-    function view:refresh_settings()
-        if not settings_panel then return end
-        Client.method(settings_rows.bg, "SetText", self.bg .. "%")
-        Client.method(settings_rows.px, "SetText", tostring(self.font_px))
-        face_picker:refresh(self.font_face)
-        self.face_choices = face_picker.choices
-    end
-    view._settings_shown = false
-    function view:over_settings()
-        for _, part in ipairs({settings_panel or false, face_list or false, gear.button}) do
-            if part and Client.method(part, "IsMouseOver") == true then return true end
-        end
-        return false
-    end
-    function view:close_settings()
-        if not settings_panel then return end
-        self._settings_shown = false
-        Client.method(settings_panel, "Hide")
-        Client.method(face_list, "Hide")
-    end
     -- Move mode (not locked): every frame of the addon can be moved. The window shows Done and a hint.
     function view:set_locked(value)
         self.locked = value
@@ -12534,34 +13041,31 @@ function UI.create_strategy(api, prefs, source, send)
         save()
         self:render()
     end
-    -- The background and the border show at the chosen opacity. Unlocked, the border always shows, so the edge can be seen.
+    -- Background-only opacity; unlocked frames keep the 0.65 dark stone floor and brand perimeter border.
     function view:apply_look()
-        local a = UI.strategy_bg_alpha(self.bg)
-        if not self.locked then a = math.max(a, UI.STRATEGY_MOVE_ALPHA) end
-        set_bg_color(bg, Client.channels(C.panel, a))
-        Client.method(bg, a > 0 and "Show" or "Hide")
-        if self.locked then
-            set_border_color(frame_border, Client.channels(C.stroke, a))
-            if frame_bevel then set_bg_color(frame_bevel, Client.channels(C.bevel, T.alpha.bevel * a)) end
-        else
-            set_border_color(frame_border, Client.channels(C.brand, 0.9))
-            if frame_bevel then set_bg_color(frame_bevel, Client.channels(C.brand, 0.6)) end
+        self.bg = UI.effective_hud_bg(active_prefs(), "strategy")
+        UI.set_surface_alpha(frame, self.bg, not self.locked)
+    end
+    function view:apply_hud_style(persist)
+        self:apply_look()
+        if persist and not source.demo() then
+            local sf = prefs().strategy_frame
+            if type(sf) == "table" then sf.bg = self.bg end
         end
-        Client.method(header_line, "SetVertexColor", Client.channels(C.track, a))
+        self:render()
     end
     -- Idle state shows boss name and lines only. Lock, gear, close and edit appear on hover; grip shows only when unlocked.
     -- When shown, the lock keeps its exact corner anchor.
     function view:update_controls()
-        local settings_open = self._settings_shown == true
         local menu = source.menu and source.menu()
         local menu_open = menu and menu.frame and Client.method(menu.frame, "IsShown") == true
-        local over = Client.method(frame, "IsMouseOver") == true or settings_open or menu_open
+        local over = Client.method(frame, "IsMouseOver") == true or menu_open
         local moving = not self.locked
         local on_lock = moving or over
         local can_edit = not moving and over and self.selected ~= nil
             and source.can_edit ~= nil and source.can_edit() == true
         local on_close = not moving and over
-        local on_gear = moving or settings_open or over
+        local on_gear = moving or over
         local on_chip = not moving and (over or self.filter ~= "all")
         local on_grip = moving
         local width = Client.method(frame, "GetWidth") or 320
@@ -12654,47 +13158,55 @@ function UI.create_strategy(api, prefs, source, send)
         Client.method(frame, "Show")
     end
     function view:set_bg(value)
-        self.bg = UI.clamp_bg(value)
+        local ui = active_prefs()
+        if type(ui.window_bg) ~= "table" then ui.window_bg = {} end
+        if value == nil then
+            ui.window_bg.strategy = nil
+        else
+            ui.window_bg.strategy = UI.clamp_bg(value)
+        end
+        self.bg = UI.effective_hud_bg(ui, "strategy")
         self:apply_look()
         save()
         self:render()
-        self:refresh_settings()
         if source.style_changed then source.style_changed() end
     end
     function view:set_font_px(value)
         self.font_px = UI.clamp_font(value) or self.font_px
         save()
         self:render()
-        self:refresh_settings()
         if source.style_changed then source.style_changed() end
     end
     function view:set_font_face(path)
         self.font_face = type(path) == "string" and path ~= "" and path or nil
         save()
         self:render()
-        self:refresh_settings()
         if source.style_changed then source.style_changed() end
     end
-    function view:toggle_settings()
-        if not ensure_settings_panel() then return end
-        local shown = self._settings_shown == true
-        self._settings_shown = not shown
-        Client.method(settings_panel, shown and "Hide" or "Show")
-        Client.method(face_list, "Hide")
-        self:refresh_settings()
-        self:update_controls()
-    end
-    function view:scale_by(delta)
-        local current = Client.method(frame, "GetScale") or initial_scale
-        local scale = math.max(0.8, math.min(1.6, math.floor((current + delta) * 10 + 0.5) / 10))
+    function view:set_scale(value)
+        local n = tonumber(value)
+        if not n or n ~= n then return end
+        local scale = math.max(0.8, math.min(1.6, math.floor(n * 20 + 0.5) / 20))
         Client.method(frame, "SetScale", scale)
         UI.refresh_borders()
         save()
     end
-    function view:reset_position()
+    function view:scale_by(delta)
+        local current = Client.method(frame, "GetScale") or initial_scale
+        self:set_scale(current + delta)
+    end
+    function view:reset_position(reset_look)
         Client.method(frame, "ClearAllPoints")
         Client.method(frame, "SetPoint", "LEFT", api.UIParent, "LEFT", 24, 60)
         Client.method(frame, "SetSize", 320, 340)
+        if reset_look then
+            Client.method(frame, "SetScale", 1)
+            UI.refresh_borders()
+            local ui = active_prefs()
+            if type(ui.window_bg) == "table" then ui.window_bg.strategy = nil end
+            self.font_face = nil
+            self:apply_look()
+        end
         save()
         self:render()
     end
@@ -13511,6 +14023,11 @@ UI.kit = {
     set_border_color = set_border_color, style_menu_item = style_menu_item, style_choice_button = style_choice_button, style_craft_control = style_craft_control,
     make_icon = make_icon, make_well = make_well, set_primary = UI.set_primary, make_caret = make_caret, set_caret = set_caret, set_caret_color = set_caret_color,
     make_scrollbar = make_scrollbar, update_scrollbar = update_scrollbar, MEDIA = UI.MEDIA,
+    make_slider = UI.make_slider, hud_bg_alpha = UI.hud_bg_alpha, effective_hud_bg = UI.effective_hud_bg,
+    has_hud_bg_overrides = UI.has_hud_bg_overrides, hud_outline_active = UI.hud_outline_active,
+    effective_hud_font = UI.effective_hud_font, set_surface_alpha = UI.set_surface_alpha,
+    HUD_BG_DEFAULT = UI.HUD_BG_DEFAULT, HUD_OUTLINE_BELOW = UI.HUD_OUTLINE_BELOW,
+    HUD_MOVE_MIN_ALPHA = UI.HUD_MOVE_MIN_ALPHA, HUD_BAR_TRACK_MIN_ALPHA = UI.HUD_BAR_TRACK_MIN_ALPHA,
     PAGE = UI.PAGE, SEGMENT_H = UI.SEGMENT_H, make_view_tab = UI.make_view_tab, fit_tab = UI.fit_tab, make_split = UI.make_split, make_filter_segment = UI.make_filter_segment, style_filter_segment = UI.style_filter_segment, make_close_button = make_close_button, draw_close_glyph = draw_close_glyph, CLOSE_REST = CLOSE_REST, CLOSE_HOVER = CLOSE_HOVER,
 }
 

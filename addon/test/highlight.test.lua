@@ -440,7 +440,7 @@ check("highlight walker: single-line centered <= 0.5u and multi-line clickable b
     for _, k in ipairs({"loot", "standings", "history", "passport", "records", "overview", "strategy", "checks", "groups", "recap", "crafts", "orders", "calendar", "directory", "guide", "settings"}) do
         go(k, act("open_" .. k))
     end
-    for _, t in ipairs({"general", "raid", "advanced"}) do
+    for _, t in ipairs({"general", "windows", "raid", "advanced"}) do
         go("settings:" .. t, act("settings_tab", t))
     end
     for _, p in ipairs({"Closeout", "Bench", "Summons", "Duties", "Autopsy", "Survival", "Passport", "Simulator", "Catalog", "Bounties", "Coach", "Market", "Bank", "Lockouts", "Directory", "News"}) do
@@ -1067,7 +1067,7 @@ check("Pass 2B #1: every visible thin border or hairline texture has pixel-grid 
         app.handle_action("open_" .. k)
         audit_snapping(k)
     end
-    for _, tab in ipairs({"general", "raid", "advanced"}) do
+    for _, tab in ipairs({"general", "windows", "raid", "advanced"}) do
         app.handle_action("settings_tab", tab)
         audit_snapping("settings:" .. tab)
     end
@@ -1121,7 +1121,7 @@ check("Pass 2B #2: ScrollFrame wells keep >= 0.5u border clearance and 1-item Lo
     end
 
     app.handle_action("open_settings")
-    for _, tab in ipairs({"general", "raid", "advanced"}) do
+    for _, tab in ipairs({"general", "windows", "raid", "advanced"}) do
         app.handle_action("settings_tab", tab)
         check_scroll_bounds("settings:" .. tab)
     end

@@ -33,8 +33,8 @@ export const LOOT_GUIDE_SECTIONS: readonly LootGuideSection[] = [
         "text": "- Sign in with Discord at https://tigerteam.gg/addon and run the raider installer.\n- Click Install on this PC in your browser. Only officers use the uploader.\n- For a manual install, or if Windows Defender blocks the installer, download the addon ZIP from the same page. Extract the TigerQuartermaster folder into Interface/AddOns in WoW Forever.\n- To update without a browser, double-click the Update Tiger Team addon shortcut."
       },
       {
-        "heading": "Resize the guild hub",
-        "text": "- Open `/qm settings`. On General, use the minus and plus buttons to change the window scale in 5% steps. Right-click the percentage to fit your screen.\n- The hub remembers your scale across pages and reloads. Scroll inside the page to read longer lists."
+        "heading": "Resize windows and HUD",
+        "text": "- Open `/qm settings` and choose Windows & HUD. Use the Hub scale slider (80% to 140% in 5% steps) and Raid windows scale slider (80% to 160%). Right-click a slider or click Reset to restore automatic fit.\n- Adjust global or per-window HUD background opacity, pick a shared HUD font and text outline style, or click the gear icon on any floating raid window to jump straight to its settings.\n- The hub remembers your scale across pages and reloads. Scroll inside the page to read longer lists."
       },
       {
         "heading": "Before raid night",
