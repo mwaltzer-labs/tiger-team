@@ -775,7 +775,7 @@ function UI.make_slider(api, parent, opts)
     Client.method(well, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
     local well_bg = Client.safe_color_texture(well, "BACKGROUND", Client.channels(C.dark, 0.98))
     if well_bg then Client.method(well_bg, "SetAllPoints", well) end
-    local well_border = add_border(well, unpack(C.line))
+    local well_border = add_border(well, unpack(C.edge))
     local readout = make_font(api, well, "GameFontHighlightSmall", "CENTER")
     Client.apply_font(readout, T.type.action)
     Client.method(readout, "SetPoint", "CENTER", well, "CENTER", 0, UI.label_drop(readout, true))
@@ -821,7 +821,7 @@ function UI.make_slider(api, parent, opts)
     Client.method(trench, "SetPoint", "CENTER", hit, "CENTER", 0, 0)
     local trench_bg = Client.safe_color_texture(trench, "BACKGROUND", Client.channels(C.dark, 0.98))
     if trench_bg then Client.method(trench_bg, "SetAllPoints", trench) end
-    local trench_border = add_border(trench, unpack(C.line))
+    local trench_border = add_border(trench, unpack(C.edge))
     local fill = Client.safe_color_texture(trench, "ARTWORK", unpack(C.brand))
     if fill then
         Client.method(fill, "SetPoint", "TOPLEFT", trench, "TOPLEFT", 1, -1)
@@ -848,13 +848,25 @@ function UI.make_slider(api, parent, opts)
         return string.format(opts.fmt or "%d%%", v)
     end
 
+    local unit = (opts.fmt or "%d%%"):gsub("^%%[^a-zA-Z%%]*[a-zA-Z]", ""):gsub("%%%%", "%%"):match("^%s*(.-)%s*$"):lower()
+    local function parse_input(raw)
+        if type(raw) ~= "string" then return nil end
+        local s = raw:match("^%s*(.-)%s*$")
+        if s == "" then return nil end
+        if unit ~= "" and #s >= #unit and s:sub(-#unit):lower() == unit then
+            s = s:sub(1, -#unit - 1):match("^(.-)%s*$")
+        end
+        if not (s:match("^%-?%d+$") or s:match("^%-?%d+%.%d+$")) then return nil end
+        return tonumber(s)
+    end
+
     local function paint()
         local active = hovered or dragging
         local span = max_v - min_v
         local ratio = span > 0 and math.max(0, math.min(1, (current - min_v) / span)) or 0
         local thumb_x = 5 + math.floor(ratio * (track_w - 10) + 0.5)
         local fill_w = math.max(0, thumb_x - 1)
-        set_border_color(trench_border, unpack(active and C.edge or C.line))
+        set_border_color(trench_border, unpack(active and C.brandHover or C.edge))
         if fill then
             local fc = active and C.brandHover or C.brand
             set_bg_color(fill, Client.channels(fc, inherited and 0.55 or 1))
@@ -879,18 +891,51 @@ function UI.make_slider(api, parent, opts)
         Client.method(plus.button, (enabled and current < eff_max) and "Enable" or "Disable")
     end
 
+    local drag_left, drag_w
+    local function stop_drag()
+        drag_left, drag_w = nil, nil
+        if dragging then
+            dragging = false
+            Client.method(hit, "SetScript", "OnUpdate", nil)
+            paint()
+        end
+    end
+
+    local function capture_drag_bounds()
+        local left = Client.method(trench, "GetLeft") or Client.method(hit, "GetLeft")
+        local w = Client.method(trench, "GetWidth") or track_w
+        local scale = Client.method(hit, "GetEffectiveScale") or Client.method(trench, "GetEffectiveScale")
+        if type(scale) ~= "number" or scale <= 0 then scale = 1 end
+        if type(left) == "number" and type(w) == "number" and w > 0 then
+            drag_left, drag_w = left * scale, w * scale
+        else
+            drag_left, drag_w = nil, nil
+        end
+    end
+
     local function commit(v, force)
         if not enabled then return end
         local snapped = snap_value(v)
         if snapped ~= current or (force and inherited) then
+            local prev_value, prev_inherited = current, inherited
             current = snapped
             inherited = false
             paint()
-            if opts.on_change then opts.on_change(snapped) end
+            if opts.on_change and opts.on_change(snapped) == false then
+                current, inherited = prev_value, prev_inherited
+                stop_drag()
+                paint()
+            end
         end
     end
 
     local function value_from_cursor()
+        if drag_left and drag_w and drag_w > 0 then
+            local raw_x = Client.cursor_position(api)
+            if type(raw_x) ~= "number" then return nil end
+            local ratio = math.max(0, math.min(1, (raw_x - drag_left) / drag_w))
+            return snap_value(min_v + ratio * (max_v - min_v))
+        end
         local cx = Client.cursor_position(api, hit)
         local left = Client.method(trench, "GetLeft") or Client.method(hit, "GetLeft")
         local w = Client.method(trench, "GetWidth") or track_w
@@ -901,20 +946,13 @@ function UI.make_slider(api, parent, opts)
 
     local function on_drag_update()
         if not dragging or not enabled then
+            drag_left, drag_w = nil, nil
             dragging = false
             Client.method(hit, "SetScript", "OnUpdate", nil)
             return
         end
         local v = value_from_cursor()
         if v ~= nil then commit(v, true) end
-    end
-
-    local function stop_drag()
-        if dragging then
-            dragging = false
-            Client.method(hit, "SetScript", "OnUpdate", nil)
-            paint()
-        end
     end
 
     local function close_edit()
@@ -942,10 +980,11 @@ function UI.make_slider(api, parent, opts)
         if button == "LeftButton" then
             close_edit()
             dragging = true
+            capture_drag_bounds()
             local v = value_from_cursor()
             if v ~= nil then commit(v, true) end
             paint()
-            Client.method(hit, "SetScript", "OnUpdate", on_drag_update)
+            if dragging then Client.method(hit, "SetScript", "OnUpdate", on_drag_update) end
         end
     end)
     Client.method(hit, "SetScript", "OnMouseUp", function(_, button)
@@ -966,11 +1005,11 @@ function UI.make_slider(api, parent, opts)
     end)
 
     Client.method(well, "SetScript", "OnEnter", function(self)
-        if enabled then set_border_color(well_border, unpack(C.edge)) end
+        if enabled then set_border_color(well_border, unpack(C.brandHover)) end
         if opts.well_tip then Client.strategy_tooltip(api, self, opts.well_tip[1], opts.well_tip[2]) end
     end)
     Client.method(well, "SetScript", "OnLeave", function()
-        set_border_color(well_border, unpack(C.line))
+        set_border_color(well_border, unpack(C.edge))
         if opts.well_tip then Client.hide_item_tooltip(api) end
     end)
     Client.method(well, "SetScript", "OnClick", function(_, button)
@@ -989,10 +1028,15 @@ function UI.make_slider(api, parent, opts)
     if edit then
         Client.method(edit, "SetScript", "OnEnterPressed", function(self)
             local raw = Client.method(self, "GetText") or ""
-            local parsed = tonumber(raw:match("%-?%d+%.?%d*"))
+            local parsed = parse_input(raw)
             Client.method(self, "Hide")
             Client.method(self, "ClearFocus")
-            if parsed ~= nil then commit(parsed, true) end
+            if parsed ~= nil then
+                commit(parsed, true)
+            else
+                Client.method(self, "SetText", tostring(current))
+                paint()
+            end
         end)
         Client.method(edit, "SetScript", "OnEscapePressed", function(self)
             Client.method(self, "Hide")
@@ -2708,7 +2752,10 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
         label = "Raid windows scale", x = 8, y = 138, width = 262, level = base_level + 2,
         min = 80, max = 160, step = 5, value = 100, default_tag = "Auto", fmt = "%d%%",
         well_tip = {"Raid windows scale", "Click to type a percentage. Right-click to restore Auto."},
-        on_change = function(v) on_action("raid_scale", v / 100) end,
+        on_change = function(v)
+            on_action("raid_scale", v / 100)
+            if Client.in_combat(api) then return false end
+        end,
         on_reset = function() on_action("raid_scale", nil) end,
     })
 

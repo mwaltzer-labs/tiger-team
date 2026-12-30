@@ -2043,8 +2043,8 @@ function Store.init(saved_db, raw_data, opts)
                         multi_slot = ms,
                         order = ord,
                         winner = ev.winner,
-                        ledger = ev.chain and nil or ev.ledger,
-                        selected_group = ev.chain and nil or ev.selected_group,
+                        ledger = (not ev.chain) and ev.ledger or nil,
+                        selected_group = (not ev.chain) and ev.selected_group or nil,
                         contested = (not ev.chain) and (ev.contested == true) or false,
                         status = (ev.winner and "give_to" or "no_claims"),
                         unclaimed = (not ev.chain) and (ev.winner == nil) or false,
@@ -2067,7 +2067,11 @@ function Store.init(saved_db, raw_data, opts)
                         rec.prized = (not rec.no_ledger) and ((ev.ledger == "prized") or Rule.is_prized(ev.name or rec.name, ev.item_id or rec.item_id, data and data.prized or {}, rec.quality)) or false
                         rec.claimants = copy_deep(ev.claimants or rec.claimants)
                         rec.passes = copy_deep(ev.passes or rec.passes)
-                        rec.selected_group = ev.chain and nil or (ev.selected_group or rec.selected_group)
+                        if ev.chain then
+                            rec.selected_group = nil
+                        else
+                            rec.selected_group = ev.selected_group or rec.selected_group
+                        end
                         rec.award_emitted = true
                     end
                     if not keep and rec.data_state ~= "delivered" and rec.status ~= "confirmed" then
@@ -2077,7 +2081,11 @@ function Store.init(saved_db, raw_data, opts)
                         rec.boss = ev.boss or rec.boss
                         if not is_terminal_delivery_status(rec.status) then
                             rec.winner = ev.winner
-                            rec.ledger = rec.no_ledger and nil or ev.ledger
+                            if rec.no_ledger then
+                                rec.ledger = nil
+                            else
+                                rec.ledger = ev.ledger
+                            end
                             rec.status = (ev.winner and "give_to" or "no_claims")
                             rec.unclaimed = (not rec.no_ledger) and (ev.winner == nil) or false
                         end

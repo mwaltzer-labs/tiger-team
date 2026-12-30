@@ -22734,6 +22734,367 @@ test("microcopy contracts: Legendary offer warns before passing, non-order confi
     assert(help_msg:find("profile", 1, true) and not help_msg:find("passport", 1, true), help_msg)
 end)
 
+test("Astra fix #1: window opacity Reset clears per-window override to nil and restores global inheritance in live and demo", function()
+    local roster = {{name = "Lead", rank = 2, class = "SHAMAN", zone = "Z", online = true, subgroup = 1}}
+    local h = boot({in_raid = true, player = "Lead", player_class = "SHAMAN", roster = roster})
+    h.api.GetTime = h.api.time
+    h:ready()
+    local app, rt, UI = h.ns.app, h.ns.app.raid_tools, h.ns.UI
+    assert(rt.totems:set(rt.totems:state().groups[1].shamans[1].id, "earth", "stoneskin"))
+    assert(rt.totems:share())
+    rt:command("timer 30 Shield")
+    h:raid_tick(1); h:raid_tick(1)
+
+    h:command("settings")
+    local sp = app.view.settings.panel
+    h:click_matching("Windows & HUD", sp)
+    local db_ui = h.api.TigerQuartermasterDB.ui
+
+    app.handle_action("hud_bg", 80)
+    local specs = {
+        {key = "strategy", slider = sp.sliders.strategy_bg, frame = app.strategy_view.frame},
+        {key = "cooldowns", slider = sp.sliders.cooldowns_bg, frame = rt.cooldowns.frame},
+        {key = "timers", slider = sp.sliders.timers_bg, frame = rt.timers.frame},
+        {key = "totems", slider = sp.sliders.totems_bg, frame = rt.my_totems.frame},
+        {key = "lead_bar", slider = sp.sliders.lead_bar_bg, frame = rt.bar.frame},
+    }
+    for _, s in ipairs(specs) do
+        app.handle_action("window_bg", s.key, 40)
+        equal(db_ui.window_bg[s.key], 40, s.key .. " live override saved as 40")
+        equal(s.slider.tag.label.text, "Reset", s.key .. " shows Reset tag before reset")
+        s.slider.tag.button.scripts.OnClick(s.slider.tag.button)
+        equal(db_ui.window_bg[s.key], nil, s.key .. " Reset clears live override to nil (not 0)")
+        equal(UI.effective_hud_bg(db_ui, s.key), 80, s.key .. " inherits global 80% after Reset")
+        equal(s.slider.tag.label.text, "Global", s.key .. " tag returns to Global")
+        equal(s.frame.textures[1].color[4], UI.hud_bg_alpha(80), s.key .. " backdrop matches global 80%")
+    end
+
+    -- Demo mode also clears per-window override to nil without mutating live SavedVariables.
+    h:command("demo")
+    app.handle_action("hud_bg", 80)
+    app.handle_action("window_bg", "timers", 40)
+    equal(app.state.db.ui.window_bg.timers, 40, "demo timers override saved as 40")
+    app.handle_action("window_bg", "timers", nil)
+    equal(app.state.db.ui.window_bg.timers, nil, "demo Reset clears timers override to nil")
+    equal(UI.effective_hud_bg(app.state.db.ui, "timers"), 80, "demo timers inherits demo global 80%")
+    equal(rt.timers.frame.textures[1].color[4], UI.hud_bg_alpha(80), "demo timers backdrop matches 80%")
+    equal(db_ui.window_bg.timers, nil, "live timers override remains nil")
+    app.handle_action("demo_exit")
+end)
+
+test("Astra fix #2: Hub scale slider drag stays steady under self-scaling and fixed-scale drags stay accurate", function()
+    local h = boot({in_raid = false, player = "Brindle"})
+    h.api.GetTime = h.api.time
+    h:ready()
+    local app = h.ns.app
+    h:command("settings")
+    local sp = app.view.settings.panel
+    h:click_matching("Windows & HUD", sp)
+    local hub = h:main_frame()
+    local hs = sp.sliders.hub_scale
+    local gs = sp.sliders.global_bg
+
+    local ui_scale = 0.8
+    local right_u = 1400
+    local trench_offset = 180
+    local trench_w = hs.trench.width or 218
+    h.api.UIParent.width, h.api.UIParent.height = 1920, 1080
+    function h.api.UIParent:GetWidth() return 1920 end
+    function h.api.UIParent:GetHeight() return 1080 end
+    function h.api.UIParent:GetRight() return 1920 end
+    function h.api.UIParent:GetTop() return 1080 end
+    function h.api.UIParent:GetEffectiveScale() return ui_scale end
+    function hub:GetRight() return right_u / (self:GetScale() or 1) end
+    function hub:GetTop() return 900 / (self:GetScale() or 1) end
+    function hub:GetEffectiveScale() return ui_scale * (self:GetScale() or 1) end
+    function hs.hit:GetEffectiveScale() return hub:GetEffectiveScale() end
+    function hs.trench:GetEffectiveScale() return hub:GetEffectiveScale() end
+    function hs.trench:GetLeft() return (right_u / (hub:GetScale() or 1) - 732) + trench_offset end
+    function hs.trench:GetWidth() return trench_w end
+    function hs.hit:GetLeft() return hs.trench:GetLeft() end
+    function hs.hit:GetWidth() return trench_w end
+
+    -- Start at Hub scale 1.0, hold cursor steady at 110% across multiple OnUpdate frames.
+    app.view:restore_scale(1.0)
+    equal(hub:GetScale(), 1.0)
+    local start_eff = hs.hit:GetEffectiveScale()
+    local start_left_px = hs.trench:GetLeft() * start_eff
+    local start_w_px = trench_w * start_eff
+    h.api.cursor_x, h.api.cursor_y = start_left_px + 0.5 * start_w_px, 400 -- (110-80)/(140-80) = 0.5
+    hs.hit.scripts.OnMouseDown(hs.hit, "LeftButton")
+    equal(hs:get_value(), 110, "initial press snaps to 110%")
+    equal(hub:GetScale(), 1.1, "hub scale becomes 1.1")
+    for frame_i = 1, 6 do
+        hs.hit.scripts.OnUpdate(hs.hit, 0.016)
+        equal(hs:get_value(), 110, "frame " .. frame_i .. " stays at 110% without runaway")
+        equal(hub:GetScale(), 1.1, "hub scale stays 1.1 on frame " .. frame_i)
+    end
+    hs.hit.scripts.OnMouseUp(hs.hit, "LeftButton")
+    equal(hs.hit.scripts.OnUpdate, nil, "OnUpdate cleared on OnMouseUp")
+
+    -- Reset to Hub scale 1.0 and hold cursor steady at 95% across multiple OnUpdate frames.
+    app.view:restore_scale(1.0)
+    start_eff = hs.hit:GetEffectiveScale()
+    start_left_px = hs.trench:GetLeft() * start_eff
+    start_w_px = trench_w * start_eff
+    h.api.cursor_x = start_left_px + 0.25 * start_w_px -- (95-80)/(140-80) = 0.25
+    hs.hit.scripts.OnMouseDown(hs.hit, "LeftButton")
+    equal(hs:get_value(), 95, "initial press snaps to 95%")
+    equal(hub:GetScale(), 0.95, "hub scale becomes 0.95")
+    for frame_i = 1, 6 do
+        hs.hit.scripts.OnUpdate(hs.hit, 0.016)
+        equal(hs:get_value(), 95, "frame " .. frame_i .. " stays at 95% without dropping to 80%")
+        equal(hub:GetScale(), 0.95, "hub scale stays 0.95 on frame " .. frame_i)
+    end
+    hs.hit.scripts.OnMouseUp(hs.hit, "LeftButton")
+
+    -- Fixed-scale dragging stays accurate across Hub scales 0.8, 1.0, 1.2, 1.35 at UIParent scale 0.8.
+    local gs_w = gs.trench.width or 218
+    function gs.hit:GetEffectiveScale() return hub:GetEffectiveScale() end
+    function gs.trench:GetEffectiveScale() return hub:GetEffectiveScale() end
+    function gs.trench:GetLeft() return (right_u / (hub:GetScale() or 1) - 732) + 460 end
+    function gs.trench:GetWidth() return gs_w end
+    function gs.hit:GetLeft() return gs.trench:GetLeft() end
+    function gs.hit:GetWidth() return gs_w end
+    for _, sc in ipairs({0.8, 1.0, 1.2, 1.35}) do
+        app.view:restore_scale(sc)
+        local eff = gs.hit:GetEffectiveScale()
+        local lp, wp = gs.trench:GetLeft() * eff, gs_w * eff
+        h.api.cursor_x = lp + 0.25 * wp
+        gs.hit.scripts.OnMouseDown(gs.hit, "LeftButton")
+        equal(gs:get_value(), 25, "fixed drag 25% accurate at hub scale " .. sc)
+        h.api.cursor_x = lp + 0.75 * wp
+        gs.hit.scripts.OnUpdate(gs.hit, 0.016)
+        equal(gs:get_value(), 75, "fixed drag 75% accurate at hub scale " .. sc)
+        gs.hit.scripts.OnMouseUp(gs.hit, "LeftButton")
+    end
+    -- OnHide clears captured drag bounds so a subsequent drag at a new scale uses fresh bounds.
+    app.view:restore_scale(1.0)
+    local eff1 = gs.hit:GetEffectiveScale()
+    h.api.cursor_x = gs.trench:GetLeft() * eff1 + 0.5 * gs_w * eff1
+    gs.hit.scripts.OnMouseDown(gs.hit, "LeftButton")
+    gs.hit.scripts.OnHide(gs.hit)
+    equal(gs.hit.scripts.OnUpdate, nil, "OnHide clears drag OnUpdate")
+    app.view:restore_scale(1.2)
+    local eff2 = gs.hit:GetEffectiveScale()
+    h.api.cursor_x = gs.trench:GetLeft() * eff2 + 0.25 * gs_w * eff2
+    gs.hit.scripts.OnMouseDown(gs.hit, "LeftButton")
+    equal(gs:get_value(), 25, "fresh drag bounds captured after OnHide + rescale")
+    gs.hit.scripts.OnMouseUp(gs.hit, "LeftButton")
+end)
+
+test("Astra fix #3: demo exit in combat restores live raid_scale on PLAYER_REGEN_ENABLED for both demos", function()
+    local roster = {{name = "Lead", rank = 2, class = "SHAMAN", zone = "Z", online = true, subgroup = 1}}
+    local h = boot({in_raid = true, player = "Lead", player_class = "SHAMAN", roster = roster})
+    h.api.GetTime = h.api.time
+    h:ready()
+    local app, rt = h.ns.app, h.ns.app.raid_tools
+    app.handle_action("raid_scale", 1.1)
+    equal(rt.bar.frame:GetScale(), 1.1)
+    equal(rt.timers.frame:GetScale(), 1.1)
+
+    for _, demo_cmd in ipairs({"demo", "demo raider"}) do
+        h:command(demo_cmd)
+        app.handle_action("raid_scale", 1.4)
+        equal(rt.bar.frame:GetScale(), 1.4, demo_cmd .. " applies 1.4 to Lead bar")
+        equal(rt.timers.frame:GetScale(), 1.4, demo_cmd .. " applies 1.4 to Timers")
+
+        h.api.mock.in_combat = true
+        h:fire("PLAYER_REGEN_DISABLED")
+        rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_DISABLED")
+        h:command("demo off")
+        equal(h.api.TigerQuartermasterDB.ui.raid_scale, 1.1, demo_cmd .. " keeps saved live raid_scale 1.1")
+        equal(rt.bar.frame:GetScale(), 1.4, demo_cmd .. " defers protected scale restore during combat")
+
+        h.api.mock.in_combat = false
+        h:fire("PLAYER_REGEN_ENABLED")
+        rt.events.scripts.OnEvent(rt.events, "PLAYER_REGEN_ENABLED")
+        equal(rt.bar.frame:GetScale(), 1.1, demo_cmd .. " restores Lead bar to 1.1 on PLAYER_REGEN_ENABLED")
+        equal(rt.timers.frame:GetScale(), 1.1, demo_cmd .. " restores Timers to 1.1 on PLAYER_REGEN_ENABLED")
+    end
+end)
+
+test("Astra fix #4: single unified lock state across Unlock all, per-window locks, and demo exit", function()
+    local roster = {{name = "Lead", rank = 2, class = "SHAMAN", zone = "Z", online = true, subgroup = 1}}
+    local h = boot({in_raid = true, player = "Lead", player_class = "SHAMAN", roster = roster})
+    h.api.GetTime = h.api.time
+    h:ready()
+    local app, rt, UI = h.ns.app, h.ns.app.raid_tools, h.ns.UI
+    assert(rt.totems:set(rt.totems:state().groups[1].shamans[1].id, "earth", "stoneskin"))
+    assert(rt.totems:share())
+    rt:command("timer 30 Shield")
+    h:raid_tick(1); h:raid_tick(1)
+    local cv, tv, mv, bv, sv = rt.cooldowns, rt.timers, rt.my_totems, rt.bar, app.strategy_view
+
+    app.handle_action("hud_bg", 0)
+    app.handle_action("toggle_lock_all") -- Unlock all
+    assert(cv.title_fs:IsShown(), "Cooldowns title visible when unlocked via Unlock all")
+    assert(cv.frame.resizable and cv.grip:IsShown(), "Cooldowns resizable when unlocked")
+    assert(cv.frame.textures[1].visible and cv.frame.textures[1].color[4] >= UI.HUD_MOVE_MIN_ALPHA - 1e-6)
+    assert(tv.frame.textures[1].visible and tv.frame.textures[1].color[4] >= UI.HUD_MOVE_MIN_ALPHA - 1e-6)
+    assert(bv.frame.textures[1].visible and bv.frame.textures[1].color[4] >= UI.HUD_MOVE_MIN_ALPHA - 1e-6)
+    assert(mv.frame.textures[1].visible and mv.frame.textures[1].color[4] >= UI.HUD_MOVE_MIN_ALPHA - 1e-6)
+
+    -- Locking Cooldowns individually clears resizing, title, 0.65 floor, and brand border together.
+    local cd_lock = assert(mover_lock(h, cv.frame))
+    cd_lock.scripts.OnClick(cd_lock)
+    assert(not cv.frame.resizable and not cv.grip:IsShown(), "Cooldowns stops resizing on individual lock")
+    assert(not cv.title_fs:IsShown(), "Cooldowns title hides on individual lock after Unlock all")
+    assert(not cv.title_rule:IsShown(), "Cooldowns title rule hides on individual lock after Unlock all")
+    assert(not cv.frame.textures[1].visible, "Cooldowns opacity returns to 0% on individual lock")
+    equal(cv.frame.qmSurface.border.top.color[1], UI.kit.C.stroke[1], "Cooldowns border returns to C.stroke")
+
+    -- Locking Timers, Lead bar, and Totems individually also clears their 0.65 floor and brand border.
+    for _, spec in ipairs({
+        {name = "timers", view = tv},
+        {name = "lead_bar", view = bv},
+        {name = "totems", view = mv},
+    }) do
+        local btn = assert(mover_lock(h, spec.view.frame))
+        btn.scripts.OnClick(btn)
+        assert(not spec.view.frame.textures[1].visible, spec.name .. " opacity returns to 0% on individual lock")
+        equal(spec.view.frame.qmSurface.border.top.color[1], UI.kit.C.stroke[1], spec.name .. " border returns to C.stroke")
+    end
+    sv:set_locked(true)
+    assert(not sv.frame.textures[1].visible, "Strategy returns to 0% on lock")
+
+    -- Both /qm demo and /qm demo raider isolate Unlock all and restore live locked + 0% state on exit.
+    for _, demo_cmd in ipairs({"demo", "demo raider"}) do
+        h:command(demo_cmd)
+        app.handle_action("toggle_lock_all") -- Unlock all inside demo
+        assert(bv.frame.textures[1].visible and bv.frame.textures[1].color[4] >= UI.HUD_MOVE_MIN_ALPHA - 1e-6, demo_cmd .. " Lead bar unlocked in demo")
+        assert(tv.frame.textures[1].visible and tv.frame.textures[1].color[4] >= UI.HUD_MOVE_MIN_ALPHA - 1e-6, demo_cmd .. " Timers unlocked in demo")
+        assert(cv.title_fs:IsShown(), demo_cmd .. " Cooldowns title shown when unlocked in demo")
+        assert(not (h.api.TigerQuartermasterDB.ui.frame_unlocked and h.api.TigerQuartermasterDB.ui.frame_unlocked.timers_frame), demo_cmd .. " does not leak unlocked state to live DB")
+
+        h:command("demo off")
+        assert(not bv.frame.textures[1].visible, demo_cmd .. " exit restores Lead bar to locked 0%")
+        assert(not tv.frame.textures[1].visible, demo_cmd .. " exit restores Timers to locked 0%")
+        assert(not cv.frame.textures[1].visible, demo_cmd .. " exit restores Cooldowns to locked 0%")
+        assert(not cv.title_fs:IsShown(), demo_cmd .. " exit hides Cooldowns title")
+        assert(not cv.frame.resizable, demo_cmd .. " exit disables Cooldowns resizing")
+        assert(not mv.frame.textures[1].visible, demo_cmd .. " exit restores Totems to locked 0%")
+        assert(not sv.frame.textures[1].visible, demo_cmd .. " exit restores Strategy to locked 0%")
+    end
+end)
+
+test("Astra fix #5: Unlock all outside a raid persists lock state for lazily created Cooldowns and Totems", function()
+    local h = boot({in_raid = false, player = "Lead", player_class = "SHAMAN"})
+    h.api.GetTime = h.api.time
+    h:ready()
+    local app, rt = h.ns.app, h.ns.app.raid_tools
+    equal(rt.cooldowns, nil, "Cooldowns not created outside a raid")
+    equal(rt.my_totems, nil, "Totems not created outside a raid")
+
+    app.handle_action("toggle_lock_all") -- Unlock all outside a raid
+    local locks = h.api.TigerQuartermasterDB.ui.frame_unlocked
+    assert(type(locks) == "table" and locks.cooldowns_frame == true, "cooldowns_frame persisted unlocked")
+    assert(locks.my_totems_frame == true, "my_totems_frame persisted unlocked")
+    assert(locks.timers_frame == true and locks.lead_bar_frame == true, "timers and lead_bar persisted unlocked")
+
+    -- Join a raid so Cooldowns and Totems are lazily created.
+    h.api.mock.in_raid = true
+    h.api.mock.roster = {{name = "Lead", rank = 2, class = "SHAMAN", zone = "Z", online = true, subgroup = 1}}
+    h:fire("GROUP_ROSTER_UPDATE")
+    rt:on_event("GROUP_ROSTER_UPDATE")
+    assert(rt.totems:set(rt.totems:state().groups[1].shamans[1].id, "earth", "stoneskin"))
+    assert(rt.totems:share())
+    h:raid_tick(1); h:raid_tick(1)
+
+    local cv = assert(rt.cooldowns, "Cooldowns created lazily in raid")
+    assert(cv.mover.unlocked(), "lazily created Cooldowns initializes unlocked")
+    assert(cv.frame.resizable and cv.grip:IsShown(), "lazily created Cooldowns is resizable with grip shown")
+    assert(cv.title_fs:IsShown(), "lazily created Cooldowns shows title when unlocked")
+    cv.grip.scripts.OnMouseDown(cv.grip, "LeftButton")
+    equal(cv.frame.sizing, "BOTTOMRIGHT", "lazily created Cooldowns can start resizing immediately")
+    cv.grip.scripts.OnMouseUp(cv.grip, "LeftButton")
+
+    local mv = assert(rt.my_totems, "Totems created lazily in raid")
+    assert(mv.mover.unlocked(), "lazily created Totems initializes unlocked")
+    assert(mv.frame.resizable and mv.grip:IsShown(), "lazily created Totems is resizable with grip shown")
+end)
+
+test("Astra fix #6: Raid windows scale slider readout does not drift during combat refusal", function()
+    local h = boot({in_raid = false, player = "Brindle"})
+    h.api.GetTime = h.api.time
+    h:ready()
+    local app = h.ns.app
+    h:command("settings")
+    local sp = app.view.settings.panel
+    h:click_matching("Windows & HUD", sp)
+    local rs = sp.sliders.raid_scale
+    equal(rs:get_value(), 100)
+    equal(rs.readout.text, "100%")
+    equal(rs.tag.label.text, "Auto")
+
+    -- Combat refusal must not mutate slider value, readout, or Auto tag.
+    h.api.mock.in_combat = true
+    rs.hit.scripts.OnMouseWheel(rs.hit, 1)
+    assert(h.api.messages[#h.api.messages]:find("combat", 1, true), "combat refusal message emitted")
+    equal(rs:get_value(), 100, "slider value stays 100 after combat wheel refusal")
+    equal(rs.readout.text, "100%", "readout stays 100% after combat wheel refusal")
+    equal(rs.tag.label.text, "Auto", "tag stays Auto after combat wheel refusal")
+    rs.plus.button.scripts.OnClick(rs.plus.button)
+    equal(rs:get_value(), 100, "slider value stays 100 after combat + click refusal")
+    equal(rs.readout.text, "100%", "readout stays 100% after combat + click refusal")
+
+    -- After combat, one wheel step moves from 100% to 105% (not 110%).
+    h.api.mock.in_combat = false
+    rs.hit.scripts.OnMouseWheel(rs.hit, 1)
+    equal(rs:get_value(), 105, "first post-combat wheel step lands on 105% (not 110%)")
+    equal(rs.readout.text, "105%")
+    equal(h.api.TigerQuartermasterDB.ui.raid_scale, 1.05)
+end)
+
+test("Astra fix #8: Slider EditBox rejects malformed strings and restores prior readout", function()
+    local h = boot({in_raid = false, player = "Brindle"})
+    h:ready()
+    local UI = h.ns.UI
+    local pct_changes, px_changes = {}, {}
+    local parent = h.api.CreateFrame("Frame", nil, h.api.UIParent)
+    local pct_slider = UI.kit.make_slider(h.api, parent, {
+        label = "Background", min = 0, max = 100, step = 5, value = 50, fmt = "%d%%",
+        on_change = function(v) pct_changes[#pct_changes + 1] = v end,
+    })
+    local px_slider = UI.kit.make_slider(h.api, parent, {
+        label = "Text size", min = 10, max = 20, step = 1, value = 12, fmt = "%d px",
+        on_change = function(v) px_changes[#px_changes + 1] = v end,
+    })
+
+    for _, bad in ipairs({"90abc", "12.5.6", ".5", "5.", "abc50", "90%%", "90px", "", "   ", "%"}) do
+        pct_slider.well.scripts.OnClick(pct_slider.well, "LeftButton")
+        pct_slider.edit:SetText(bad)
+        pct_slider.edit.scripts.OnEnterPressed(pct_slider.edit)
+        equal(#pct_changes, 0, "pct slider rejects malformed input: " .. bad)
+        equal(pct_slider:get_value(), 50, "pct slider keeps 50 after rejecting: " .. bad)
+        equal(pct_slider.readout.text, "50%", "pct readout stays 50% after rejecting: " .. bad)
+        assert(not pct_slider.edit:IsShown(), "pct edit hides after rejecting: " .. bad)
+    end
+    for _, bad in ipairs({"14%", "14abc", "12.5.6", ".5", "px"}) do
+        px_slider.well.scripts.OnClick(px_slider.well, "LeftButton")
+        px_slider.edit:SetText(bad)
+        px_slider.edit.scripts.OnEnterPressed(px_slider.edit)
+        equal(#px_changes, 0, "px slider rejects malformed input: " .. bad)
+        equal(px_slider:get_value(), 12, "px slider keeps 12 after rejecting: " .. bad)
+        equal(px_slider.readout.text, "12 px", "px readout stays 12 px after rejecting: " .. bad)
+    end
+
+    -- Valid inputs with optional matching unit still parse cleanly.
+    pct_slider.well.scripts.OnClick(pct_slider.well, "LeftButton")
+    pct_slider.edit:SetText(" 85 % ")
+    pct_slider.edit.scripts.OnEnterPressed(pct_slider.edit)
+    equal(pct_slider:get_value(), 85)
+    pct_slider.well.scripts.OnClick(pct_slider.well, "LeftButton")
+    pct_slider.edit:SetText("12.5")
+    pct_slider.edit.scripts.OnEnterPressed(pct_slider.edit)
+    equal(pct_slider:get_value(), 15)
+
+    px_slider.well.scripts.OnClick(px_slider.well, "LeftButton")
+    px_slider.edit:SetText("15PX")
+    px_slider.edit.scripts.OnEnterPressed(px_slider.edit)
+    equal(px_slider:get_value(), 15)
+end)
+
 if selected then assert(count == 1, "Expected one client test named " .. selected) end
 if filter then assert(count >= 1, "Expected at least one client test matching filter: " .. filter) end
 print(string.format("%d client/UI integration tests passed (%s)", count, root))

@@ -2860,8 +2860,12 @@ function Main.install(api, name)
         local was_demo_exit = offline_demo_active()
         set_session("live", app.live_state)
         if was_demo_exit then
-            if app.raid_tools and not Client.in_combat(api) then
-                app.raid_tools:scale_frames(UI.raid_window_scale(api, app.live_state.db.ui))
+            if app.raid_tools then
+                if Client.in_combat(api) or not app.raid_tools:scale_frames(UI.raid_window_scale(api, app.live_state.db.ui)) then
+                    app.raid_tools.pending_scale_restore = true
+                else
+                    app.raid_tools.pending_scale_restore = nil
+                end
             end
             apply_all_hud_styles(false)
         end
@@ -3756,7 +3760,11 @@ function Main.install(api, name)
                 local valid = false
                 for _, key in ipairs(Store.HUD_WINDOWS) do if key == a then valid = true; break end end
                 if valid then
-                    ui.window_bg[a] = b == nil and nil or UI.clamp_bg(b)
+                    if b == nil then
+                        ui.window_bg[a] = nil
+                    else
+                        ui.window_bg[a] = UI.clamp_bg(b)
+                    end
                     apply_all_hud_styles(true)
                     refresh_ui()
                 end
@@ -4239,7 +4247,11 @@ function Main.install(api, name)
                 Client.message(api, "Type /reload to apply the /tt setting.")
                 refresh_ui()
             elseif kind == "raid_scale" and (app.run_mode == "live" or offline_demo_active()) and (a == nil or (type(a) == "number" and a >= 0.8 and a <= 1.6)) then
-                if Client.in_combat(api) then Client.message(api, "Wait for combat to end.") return end
+                if Client.in_combat(api) then
+                    Client.message(api, "Wait for combat to end.")
+                    refresh_ui()
+                    return
+                end
                 local ui = cooldown_prefs()
                 ui.raid_scale = a
                 if app.raid_tools then app.raid_tools:scale_frames(UI.raid_window_scale(api, ui)) end
@@ -4489,6 +4501,9 @@ function Main.install(api, name)
                 local pending = app.pending_modules
                 app.pending_modules = nil
                 for name, enabled in pairs(pending) do app.set_module(name, enabled) end
+            end
+            if event == "PLAYER_REGEN_ENABLED" and not offline_demo_active() and app.raid_tools then
+                app.raid_tools:flush_pending_scale()
             end
             local craft_roster_refreshed = false
             if event == "PLAYER_REGEN_ENABLED" then

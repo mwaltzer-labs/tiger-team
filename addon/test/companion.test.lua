@@ -5346,4 +5346,58 @@ check("Microcopy rewrite 1.07x real TTF width fit across buttons, confirm pairs,
     assert(found_int, "Show interrupts toggle rendered in Raid Tools")
     assert(found_groups, "Groups action button rendered in Raid Tools")
 end)
+
+check("Astra fix #7: Slider trench and readout rest borders meet WCAG 1.4.11 >= 3.0:1 contrast and restore cleanly", function()
+    local h = boot_measured()
+    local UI = h.ns.UI
+    local C = UI.kit.tokens.color
+    local function srgb_lum(rgb)
+        local function chan(c) return c <= 0.04045 and (c / 12.92) or (((c + 0.055) / 1.055) ^ 2.4) end
+        return 0.2126 * chan(rgb[1]) + 0.7152 * chan(rgb[2]) + 0.0722 * chan(rgb[3])
+    end
+    local function contrast_ratio(fg, bg)
+        local l1, l2 = srgb_lum(fg), srgb_lum(bg)
+        if l1 < l2 then l1, l2 = l2, l1 end
+        return (l1 + 0.05) / (l2 + 0.05)
+    end
+
+    h:command("settings")
+    local sp = h.ns.app.view.settings.panel
+    h:click_matching("Windows & HUD", sp)
+    local expected = {
+        "hub_scale", "raid_scale", "global_bg", "strategy_scale", "strategy_bg",
+        "strategy_px", "cooldowns_bg", "timers_bg", "totems_bg", "lead_bar_bg",
+    }
+    for _, key in ipairs(expected) do
+        local s = assert(sp.sliders[key], "missing slider: " .. key)
+        local tb = assert(s.trench_border and s.trench_border.top and s.trench_border.top.color, key .. " trench border color")
+        local wb = assert(s.well_border and s.well_border.top and s.well_border.top.color, key .. " well border color")
+        assert(contrast_ratio(tb, C.panel) >= 3.0, string.format("%s trench rest border %.2f:1 < 3.0:1 on C.panel", key, contrast_ratio(tb, C.panel)))
+        assert(contrast_ratio(tb, C.dark) >= 3.0, string.format("%s trench rest border %.2f:1 < 3.0:1 on C.dark", key, contrast_ratio(tb, C.dark)))
+        assert(contrast_ratio(wb, C.panel) >= 3.0, string.format("%s well rest border %.2f:1 < 3.0:1 on C.panel", key, contrast_ratio(wb, C.panel)))
+        assert(contrast_ratio(wb, C.dark) >= 3.0, string.format("%s well rest border %.2f:1 < 3.0:1 on C.dark", key, contrast_ratio(wb, C.dark)))
+
+        -- Hover increases contrast to accent and leave restores rest border (>= 3.0:1).
+        local rest_tb_cr = contrast_ratio(tb, C.panel)
+        s.hit.scripts.OnEnter(s.hit)
+        local hover_tb = s.trench_border.top.color
+        assert(contrast_ratio(hover_tb, C.panel) > rest_tb_cr, key .. " trench hover border has higher contrast than rest")
+        s.hit.scripts.OnLeave(s.hit)
+        local after_tb = s.trench_border.top.color
+        assert(contrast_ratio(after_tb, C.panel) >= 3.0 and after_tb[1] == C.edge[1], key .. " trench OnLeave restores C.edge")
+
+        local rest_wb_cr = contrast_ratio(wb, C.panel)
+        s.well.scripts.OnEnter(s.well)
+        local hover_wb = s.well_border.top.color
+        assert(contrast_ratio(hover_wb, C.panel) > rest_wb_cr, key .. " well hover border has higher contrast than rest")
+        s.well.scripts.OnLeave(s.well)
+        local after_wb = s.well_border.top.color
+        assert(contrast_ratio(after_wb, C.panel) >= 3.0 and after_wb[1] == C.edge[1], key .. " well OnLeave restores C.edge")
+
+        -- Drag end also restores trench border to C.edge.
+        s.hit.scripts.OnMouseDown(s.hit, "LeftButton")
+        s.hit.scripts.OnMouseUp(s.hit, "LeftButton")
+        assert(s.trench_border.top.color[1] == C.edge[1], key .. " trench drag-end restores C.edge")
+    end
+end)
 assert(failed == 0, failed .. " companion regressions")
