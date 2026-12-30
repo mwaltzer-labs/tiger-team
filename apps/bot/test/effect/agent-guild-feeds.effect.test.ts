@@ -16,6 +16,7 @@ import {
   GUILD_BANK_STOCK_NOT_MEMBER_MESSAGE,
   GUILD_BOUNTIES_INVALID_MESSAGE,
   GUILD_BOUNTIES_NOT_MEMBER_MESSAGE,
+  GuildBountiesOutput,
   GuildFeedsReads,
   RAID_LOCKOUTS_INVALID_MESSAGE,
   RAID_LOCKOUTS_NOT_MEMBER_MESSAGE,
@@ -34,6 +35,7 @@ import {
   GUILD_WORK_ORDERS_INVALID_MESSAGE,
   GUILD_WORK_ORDERS_NOT_MEMBER_MESSAGE,
   GuildWorkOrderReads,
+  GuildWorkOrdersOutput,
   guildWorkOrdersAction,
 } from "../../src/capabilities/work-orders.ts";
 import { readAgentOfficerUploadStatus } from "../../src/domain/addon-sync.ts";
@@ -42,7 +44,7 @@ import { AddonSyncStore } from "../../src/stores/addon-sync-store.ts";
 import { BountyStore } from "../../src/stores/bounty-store.ts";
 import { D1Failed } from "../../src/stores/d1.ts";
 import { botStoresLayer } from "../../src/stores/layers.ts";
-import { MemberKeyStore } from "../../src/stores/member-key-store.ts";
+import { CONFIRMED_IDENTITY_SAFETY_LIMIT, MemberKeyStore } from "../../src/stores/member-key-store.ts";
 import { WorkOrderStore } from "../../src/stores/work-order-store.ts";
 import { withFakeOperation } from "../run-effect.ts";
 import { expectD1Failure, measureEffect, TestDatabase, TestStoresLayer } from "./store-fixture.ts";
@@ -61,6 +63,10 @@ function makeBrokenBatchDb(base: D1Database, mode: "truncated" | "failed-entry")
 }
 
 const decodeQueryPlan = Schema.decodeUnknownSync(Schema.Array(looseStruct({ detail: Schema.String })));
+
+const decodeGuildBountiesOutput = Schema.decodeUnknownSync(GuildBountiesOutput);
+
+const decodeGuildWorkOrdersOutput = Schema.decodeUnknownSync(GuildWorkOrdersOutput);
 
 interface RecordedQuery {
   readonly sql: string;
@@ -450,10 +456,17 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
       const incompleteBank = JSON.parse(yield* incompleteTool.run("{}", { id: "b-inc" }).pipe(Effect.provide(ops)));
       assert.strictEqual(incompleteBank.incomplete, true);
 
+      assert.strictEqual(CONFIRMED_IDENTITY_SAFETY_LIMIT, 2_000);
       const identityLimitTool = guildFeedTools("m1", NOW, { maxIdentities: 3 }).find(t => t.definition.function.name === "guild_bank_stock");
       assert.ok(identityLimitTool !== undefined);
       const limitExit = yield* Effect.exit(identityLimitTool.run("{}", { id: "b-lim" }).pipe(Effect.provide(ops)));
       assert.strictEqual(Exit.isFailure(limitExit), true, "exceeding identity safety limit must fail closed");
+
+      const lockoutLimitExit = yield* Effect.exit(
+        Effect.flatMap(MemberKeyStore, store => store.readConfirmedSettings({ kind: "guild_lockouts", memberId: "m1" }, { maxIdentities: 3 })),
+      );
+
+      expectD1Failure(lockoutLimitExit, "member-key.readConfirmedSettings");
 
       const mineLockouts = yield* measureEffect(counted, lockoutTool.run("{}", { id: "l1" }).pipe(Effect.provide(ops)));
       assert.deepStrictEqual(mineLockouts.counts, { statements: 4, batches: 1 });
@@ -566,6 +579,113 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
 
         expectD1Failure(exit, "work-order.readAgentLists");
       }
+    }));
+
+  suite.effect("guild_work_orders orders claimedByMe by claimed_at ASC, id ASC matching WorkOrderStore.claimedByMe when 6 orders are claimed in reverse creation order", () =>
+    Effect.gen(function* () {
+      const { database, counted } = yield* TestDatabase;
+      const future = "2026-12-27T18:00:00.000Z";
+
+      database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at, left_at) VALUES (?, ?, 'raider', '[]', ?, NULL)").run("m1", "Crafter", NOW);
+      database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at, left_at) VALUES (?, ?, 'raider', '[]', ?, NULL)").run("m2", "Requester", NOW);
+
+      const insertOrder = database.prepare(`INSERT INTO guild_work_orders
+        (id, request_key, requester_id, target_member_id, crafter_id, profession, recipe_key, recipe_name, item_name, item_id, recipe_id,
+          quantity, materials, note, state, created_at, updated_at, claimed_at, ready_at, closed_at, expires_at)
+        VALUES (?, ?, 'm2', NULL, 'm1', 'tailoring', ?, ?, ?, 14046, 18405, 1, 'have', NULL, 'claimed', ?, ?, ?, NULL, NULL, ?)`);
+
+      for (let i = 1; i <= 6; i += 1) {
+        const created = new Date(Date.parse(NOW) + i * 1_000).toISOString();
+        const claimed = new Date(Date.parse(NOW) + (7 - i) * 60_000).toISOString();
+        insertOrder.run(
+          `wo_${String(i).padStart(32, "0")}`,
+          `k-rev-claim-${i}`,
+          `r-rev-${i}`,
+          `Claimed Order ${i}`,
+          `Item ${i}`,
+          created,
+          claimed,
+          claimed,
+          future,
+        );
+      }
+
+      const ops = botOperationLayer({ DB: counted });
+      const orderTool = workOrderTools({ requester: "m1", requestId: "req-rev-claim", now: NOW }).find(t => t.definition.function.name === "guild_work_orders");
+      assert.ok(orderTool !== undefined);
+
+      const parsed = decodeGuildWorkOrdersOutput(JSON.parse(yield* orderTool.run("{}", { id: "c-rev-claim" }).pipe(Effect.provide(ops))));
+
+      assert.strictEqual(parsed.claimedByMe.truncated, true);
+      assert.deepStrictEqual(
+        parsed.claimedByMe.orders.map(order => order.recipe),
+        ["Claimed Order 6", "Claimed Order 5", "Claimed Order 4", "Claimed Order 3", "Claimed Order 2"],
+      );
+
+      const storeClaimed = yield* Effect.flatMap(WorkOrderStore, store => store.claimedByMe("m1", NOW, 5));
+      assert.deepStrictEqual(
+        parsed.claimedByMe.orders.map(order => order.id),
+        storeClaimed.map(order => order.id),
+      );
+    }));
+
+  suite.effect("guild_bounties breaks equal created_at ties by id ASC for both runs and participants matching BountyStore.listOpenRuns", () =>
+    Effect.gen(function* () {
+      const { database, counted } = yield* TestDatabase;
+
+      database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at, left_at) VALUES (?, ?, 'raider', '[]', ?, NULL)").run("m1", "Raider One", NOW);
+      database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at, left_at) VALUES (?, ?, 'raider', '[]', ?, NULL)").run("m2", "Recruit Two", NOW);
+
+      const insRun = database.prepare("INSERT INTO bounty_runs (id, need_key, label, state, channel_id, created_at, updated_at) VALUES (?, ?, ?, 'open', 'ch1', ?, ?)");
+
+      for (let i = 11; i >= 1; i -= 1) {
+        insRun.run(`run_${String(i).padStart(8, "0")}`, `eq-key-${i}`, `Equal Time Run ${i}`, NOW, NOW);
+      }
+
+      database.prepare("INSERT INTO bounty_needs (member_id, slot, need_key, label, updated_at) VALUES ('m2', 1, 'eq-key-1', 'Equal Time Run 1', ?)").run(NOW);
+      database.prepare("INSERT INTO bounty_run_members (run_id, member_id, role, need_key, joined_at) VALUES ('run_00000001', 'm2', 'recruit', 'eq-key-1', ?)").run(NOW);
+      database.prepare("INSERT INTO bounty_run_members (run_id, member_id, role, need_key, joined_at) VALUES ('run_00000001', 'm1', 'healer', 'eq-key-1', ?)").run(NOW);
+
+      const ops = botOperationLayer({ DB: counted });
+      const bountyTool = guildFeedTools("m1", NOW).find(t => t.definition.function.name === "guild_bounties");
+      assert.ok(bountyTool !== undefined);
+
+      const parsed11 = decodeGuildBountiesOutput(JSON.parse(yield* bountyTool.run("{}", { id: "c-eq-11" }).pipe(Effect.provide(ops))));
+      assert.strictEqual(parsed11.truncated, true);
+      assert.deepStrictEqual(
+        parsed11.runs.map(run => run.text),
+        Array.from({ length: 10 }, (_, idx) => `Equal Time Run ${idx + 1}`),
+      );
+      assert.deepStrictEqual(parsed11.runs[0], {
+        text: "Equal Time Run 1",
+        recruits: 1,
+        missing_roles: ["tank"],
+        my_role: "healer",
+      });
+
+      insRun.run("run_00000000", "eq-key-0", "Equal Time Run 0", NOW, NOW);
+      database.prepare("INSERT INTO bounty_needs (member_id, slot, need_key, label, updated_at) VALUES ('m2', 2, 'eq-key-0', 'Equal Time Run 0', ?)").run(NOW);
+      database.prepare("INSERT INTO bounty_run_members (run_id, member_id, role, need_key, joined_at) VALUES ('run_00000000', 'm2', 'recruit', 'eq-key-0', ?)").run(NOW);
+      database.prepare("INSERT INTO bounty_run_members (run_id, member_id, role, need_key, joined_at) VALUES ('run_00000000', 'm1', 'tank', 'eq-key-0', ?)").run(NOW);
+
+      const parsed12 = decodeGuildBountiesOutput(JSON.parse(yield* bountyTool.run("{}", { id: "c-eq-12" }).pipe(Effect.provide(ops))));
+      assert.strictEqual(parsed12.truncated, true);
+      assert.deepStrictEqual(
+        parsed12.runs.map(run => run.text),
+        Array.from({ length: 10 }, (_, idx) => `Equal Time Run ${idx}`),
+      );
+      assert.deepStrictEqual(parsed12.runs[0], {
+        text: "Equal Time Run 0",
+        recruits: 1,
+        missing_roles: ["healer"],
+        my_role: "tank",
+      });
+
+      const storeRuns = yield* Effect.flatMap(BountyStore, store => store.listOpenRuns());
+      assert.deepStrictEqual(
+        parsed12.runs.map(run => run.text),
+        storeRuns.slice(0, 10).map(run => run.label),
+      );
     }));
 
   suite.effect("guest and non-eligible rank members are refused by all 5 tools while eligible member rank succeeds on the 4 member tools", () =>
@@ -777,7 +897,7 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
       assert.match(plan, /SEARCH c USING INDEX idx_characters_member/u, `characters query must use idx_characters_member: ${plan}`);
     }));
 
-  suite.effect("all 5 tools execute only indexed SQL plans with zero growing-table SCANs and zero TEMP B-TREE sorts after ANALYZE", () =>
+  suite.effect("all 5 tools execute only indexed SQL plans with zero growing-table SCANs and only the two bounded index-backed sorts after ANALYZE", () =>
     Effect.gen(function* () {
       const { database, d1 } = yield* TestDatabase;
       const future = "2026-12-27T18:00:00.000Z";
@@ -917,6 +1037,8 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
       const allowedSingletonOrBoundedCteScan = /^SCAN (?:p|s)$/u;
 
       let totalChecked = 0;
+      let crafterClaimSortCount = 0;
+      let bountyTieBreakSortCount = 0;
 
       for (const [label, runTool] of runs) {
         recorder.clear();
@@ -937,11 +1059,29 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
           const details = decodeQueryPlan(database.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.values)).map(r => r.detail);
           const joined = details.join(" | ");
 
-          assert.strictEqual(
-            details.some(detail => /USE TEMP B-TREE/u.test(detail)),
-            false,
-            `${label} must not use TEMP B-TREE (${joined}) for SQL: ${query.sql}`,
-          );
+          const tempBtrees = details.filter(detail => /USE TEMP B-TREE/u.test(detail));
+
+          if (tempBtrees.length > 0) {
+            const isBoundedCrafterClaimSort = label === "guild_work_orders"
+              && tempBtrees.length === 1
+              && tempBtrees[0] === "USE TEMP B-TREE FOR ORDER BY"
+              && details.some(detail => /SEARCH o USING INDEX idx_guild_work_orders_crafter \(crafter_id=\?\)/u.test(detail));
+
+            const isBoundedBountyTieBreakSort = label === "guild_bounties"
+              && tempBtrees.length === 1
+              && tempBtrees[0] === "USE TEMP B-TREE FOR LAST TERM OF ORDER BY"
+              && details.some(detail => /SEARCH bounty_runs USING (?:COVERING )?INDEX idx_bounty_runs_open \(state=\?\)/u.test(detail));
+
+            assert.strictEqual(
+              isBoundedCrafterClaimSort || isBoundedBountyTieBreakSort,
+              true,
+              `${label} used disallowed TEMP B-TREE (${joined}) for SQL: ${query.sql}`,
+            );
+
+            if (isBoundedCrafterClaimSort) crafterClaimSortCount += 1;
+
+            if (isBoundedBountyTieBreakSort) bountyTieBreakSortCount += 1;
+          }
 
           const forbiddenScans = details.filter(detail => /\bSCAN\b/u.test(detail) && !allowedSingletonOrBoundedCteScan.test(detail.trim()));
           assert.deepStrictEqual(
@@ -959,6 +1099,8 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
       }
 
       assert.strictEqual(totalChecked, 28, "every statement across all 7 tool invocations (4 each) must be plan-checked");
+      assert.strictEqual(crafterClaimSortCount, 1, "only single-crafter claimedByMe uses bounded TEMP B-TREE FOR ORDER BY");
+      assert.strictEqual(bountyTieBreakSortCount, 2, "only open bounty runs and participants use bounded TEMP B-TREE FOR LAST TERM OF ORDER BY");
     }));
 
   suite.effect("readAgentOfficerUploadStatus distinguishes check-ins from uploads and isolates revoked devices and other officers", () =>

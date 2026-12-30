@@ -237,10 +237,10 @@ export type BountyAgentBoardResult =
       readonly goals: readonly BountyAgentGoal[];
     };
 
-const AGENT_OPEN_RUNS_SQL = "SELECT id, label FROM bounty_runs WHERE state = 'open' ORDER BY created_at, rowid LIMIT ?";
+const AGENT_OPEN_RUNS_SQL = "SELECT id, label FROM bounty_runs WHERE state = 'open' ORDER BY created_at, id LIMIT ?";
 
 const AGENT_OPEN_PARTICIPANTS_SQL = `WITH picked AS (
-    SELECT id FROM bounty_runs WHERE state = 'open' ORDER BY created_at, rowid LIMIT ?
+    SELECT id FROM bounty_runs WHERE state = 'open' ORDER BY created_at, id LIMIT ?
   )
   SELECT r.run_id, r.member_id, r.role
   FROM picked p

@@ -688,7 +688,7 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
               FROM guild_work_orders o
               WHERE o.crafter_id = ? AND o.state IN (${WORK_ORDER_CRAFTER_ACTIVE_SQL})
                 AND (NOT (${sqlSourcesMatch("o.state", "expire")}) OR o.expires_at > ?)
-              ORDER BY o.created_at, o.id
+              ORDER BY o.claimed_at, o.id
               LIMIT ?`).bind(memberId, now, fetchLimit),
             db.prepare(`SELECT o.id,
               CASE WHEN ${sqlSourcesMatch("o.state", "expire")} AND o.expires_at <= ? THEN ${sqlTarget("expire")} ELSE o.state END AS state,
