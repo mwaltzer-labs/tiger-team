@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 import { CHARACTER_CLASSES } from "@tiger/core/character-classes";
 import { bounties, guildBank } from "./addon-actions.ts";
 import type { AddonCall } from "./addon-api.ts";
-import { memberCalendar } from "./addon-calendar.ts";
+import { calendarMembership, memberCalendar } from "./addon-calendar.ts";
 import { coaching } from "./addon-coach.ts";
 import { etagMatches, PRIVATE_NO_STORE_HEADERS, refusal } from "./addon-http.ts";
 import { buildLedgerReply } from "./addon-ledger.ts";
@@ -42,15 +42,32 @@ function safeOrder(order: WorkOrderView) {
   return Object.fromEntries(Object.entries(order).map(([key, value]) => [key, Predicate.isString(value) ? escapeWowText(value) : value]));
 }
 
-const decodeState = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+const CALENDAR_READ_MS = 5 * 60_000;
+
+const BundleState = Schema.Struct({
   seq: Schema.Int, domains: Schema.Record(Schema.String, Schema.Struct({ seq: Schema.Int, etag: Schema.String })),
-})));
+  calendar_at: Schema.optional(Schema.String),
+});
+
+const decodeState = Schema.decodeUnknownOption(Schema.fromJsonString(BundleState));
+
+type State = typeof BundleState.Type;
 
 type Slice = readonly [string, object | null];
 
-function revisions(member: string, now: string, prior: string | null, slices: readonly Slice[], since: number, request: Request) {
+type HeldCalendar = Pick<State, "domains" | "calendar_at">;
+
+function heldCalendar(previous: State | null, since: number, now: string): HeldCalendar | null {
+  const calendar = previous?.domains["calendar"];
+
+  if (previous?.calendar_at === undefined || calendar === undefined || since < calendar.seq || since > previous.seq) return null;
+  const age = Date.parse(now) - Date.parse(previous.calendar_at);
+
+  return age >= 0 && age < CALENDAR_READ_MS ? { domains: { calendar }, calendar_at: previous.calendar_at } : null;
+}
+
+function revisions(member: string, now: string, prior: string | null, previous: State | null, held: HeldCalendar, slices: readonly Slice[], since: number, request: Request) {
   return Effect.gen(function* () {
-    const previous = Option.getOrNull(decodeState(prior));
     const unavailable: string[] = [];
     const available: (readonly [string, object])[] = [];
 
@@ -63,7 +80,7 @@ function revisions(member: string, now: string, prior: string | null, slices: re
       available.map(([, data]) => sha256Hex(JSON.stringify("revision" in data ? data.revision : data))),
     ));
 
-    const domains: Record<string, { seq: number; etag: string }> = {};
+    const versions = new Map(Object.entries(held.domains));
     const changed: Slice[] = [];
     const last = previous?.seq ?? 0;
     let seq = last;
@@ -77,18 +94,19 @@ function revisions(member: string, now: string, prior: string | null, slices: re
       const old = previous?.domains[name];
       const version = old?.etag === etag ? old.seq : last + 1;
 
-      domains[name] = { seq: version, etag };
+      versions.set(name, { seq: version, etag });
       seq = Math.max(seq, version);
 
       if (version > since || since > last) changed.push([name, data]);
     }
 
-    const state = JSON.stringify({ seq, domains });
+    const domains = Object.fromEntries(versions);
+    const state = JSON.stringify({ seq, domains, calendar_at: held.calendar_at });
     const store = yield* SettingsStore;
     const current = state === prior ? (yield* store.read(`qm:bundle:${member}`)) === prior : yield* store.advanceBundle(member, prior, state, now);
 
     if (!current) return refusal("retryable", 503);
-    const tag = yield* tryD1("addon.bundle.tag", () => sha256Hex(JSON.stringify([member, state, since, unavailable, changed.map(([key]) => key)])));
+    const tag = yield* tryD1("addon.bundle.tag", () => sha256Hex(JSON.stringify([member, JSON.stringify({ seq, domains }), since, unavailable, changed.map(([key]) => key)])));
     const headers = { ETag: `"${tag}"`, ...PRIVATE_NO_STORE_HEADERS };
 
     if (etagMatches(request.headers.get("If-None-Match"), headers.ETag)) return new Response(null, { status: 304, headers });
@@ -108,8 +126,13 @@ export function syncBundle({ env, request, discord, now }: AddonCall, member: st
       Effect.flatMap(MemberKeyStore, store => store.confirmedCharacters()),
     ], { concurrency: "unbounded" });
 
+    const previous = Option.getOrNull(decodeState(prior));
+    const held = heldCalendar(previous, since, now);
+
     const { calendar, ...slices } = yield* Effect.all({
-      calendar: recoverCauseWith("addon_bundle", "calendar", () => null, memberCalendar(env, discord, member, now)),
+      calendar: held === null
+        ? recoverCauseWith("addon_bundle", "calendar", () => null, memberCalendar(env, discord, member, now))
+        : recoverCauseWith("addon_bundle", "calendar_membership", () => null, calendarMembership(env, discord, member)),
       orders: Effect.map(
         Effect.flatMap(WorkOrderStore, orders => orders.expireAndLists(member, now, 25)),
         lists => ({ available: lists.available.map(safeOrder), mine: lists.claimedByMe.map(safeOrder), requested: lists.requestedByMe.map(safeOrder) }),
@@ -125,8 +148,10 @@ export function syncBundle({ env, request, discord, now }: AddonCall, member: st
     }, { concurrency: "unbounded" });
 
     if (calendar instanceof Response && calendar.status < 500) return calendar;
-    const data = calendar instanceof Response ? null : calendar?.body ?? null;
 
-    return yield* revisions(member, now, prior, Object.entries({ calendar: data, ...slices }), since, request);
+    if (held !== null && calendar === true) return yield* revisions(member, now, prior, previous, held, Object.entries(slices), since, request);
+    const data = calendar === null || calendar === true || calendar instanceof Response ? null : calendar.body;
+
+    return yield* revisions(member, now, prior, previous, { domains: {}, calendar_at: data === null ? undefined : now }, Object.entries({ calendar: data, ...slices }), since, request);
   });
 }

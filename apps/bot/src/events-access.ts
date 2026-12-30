@@ -201,11 +201,29 @@ export const externalRunner = <R>(record: (failure: EventActionFailure) => void,
       }),
     );
 
-export function loadEventActor<R>(env: EventMemberEnv, transport: DiscordFetch<R>, memberId: string): Effect.Effect<EventActor | Response, never, EventAccessStore | R> {
-  return Effect.gen(function* () {
+const refuseUncheckedMember = <A, R>(program: Effect.Effect<A, D1Failed, R>): Effect.Effect<A | Response, never, R> =>
+  program.pipe(Effect.catch(failure => {
+    const lease = findLeaseLost(failure);
+
+    if (lease !== null) return Effect.die(lease);
+    const error = failure.cause;
+
+    return Effect.succeed(eventResponse({ error: error instanceof AdminHttpError && error.status === 404 ? "This app is for current Tiger Team members." : "Guild membership could not be checked. Try again." }, error instanceof AdminHttpError && error.status === 404 ? 403 : 503));
+  }));
+
+export function loadEventMember<R>(env: EventMemberEnv, transport: DiscordFetch<R>, memberId: string): Effect.Effect<typeof memberSchema.Type | Response, never, R> {
+  return refuseUncheckedMember(Effect.gen(function* () {
     const member = yield* adminRead(env, transport, `/guilds/${env.DISCORD_GUILD_ID}/members/${memberId}`, decodeMember).pipe(discordFailed("events-access.member"));
 
-    if (member.user.id !== memberId || member.pending === true) return eventResponse({ error: "This app is for current Tiger Team members." }, 403);
+    return member.user.id !== memberId || member.pending === true ? eventResponse({ error: "This app is for current Tiger Team members." }, 403) : member;
+  }));
+}
+
+export function loadEventActor<R>(env: EventMemberEnv, transport: DiscordFetch<R>, memberId: string): Effect.Effect<EventActor | Response, never, EventAccessStore | R> {
+  return refuseUncheckedMember(Effect.gen(function* () {
+    const member = yield* loadEventMember(env, transport, memberId);
+
+    if (member instanceof Response) return member;
     const guild = yield* adminRead(env, transport, `/guilds/${env.DISCORD_GUILD_ID}`, decodeGuildOwner).pipe(discordFailed("events-access.guild"));
     const isOwner = guild.owner_id === memberId;
     const rank = yield* Effect.flatMap(EventAccessStore, store => store.readActiveMemberRank(memberId));
@@ -223,16 +241,7 @@ export function loadEventActor<R>(env: EventMemberEnv, transport: DiscordFetch<R
     const actor: EventActor = { memberId, displayName: member.nick ?? member.user.global_name ?? member.user.username ?? "Guild member", roles: member.roles, canManage: canManage || isOwner, canManageRosters, isOwner };
 
     return actor;
-  }).pipe(
-    Effect.catch(failure => {
-      const lease = findLeaseLost(failure);
-
-      if (lease !== null) return Effect.die(lease);
-      const error = failure.cause;
-
-      return Effect.succeed(eventResponse({ error: error instanceof AdminHttpError && error.status === 404 ? "This app is for current Tiger Team members." : "Guild membership could not be checked. Try again." }, error instanceof AdminHttpError && error.status === 404 ? 403 : 503));
-    }),
-  );
+  }));
 }
 
 export interface EventChannel {

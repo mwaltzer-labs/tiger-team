@@ -196,7 +196,7 @@ interface Options {
 
 async function fixture(options: Options = {}) {
   const f = await openFixture();
-  const state = { discordFails: options.discordFails === true, gone: new Set<string>(), nicks: new Map<string, string>() };
+  const state = { discordFails: options.discordFails === true, gone: new Set<string>(), nicks: new Map<string, string>(), reads: new Array<string>() };
 
   for (const [id, rank] of [[ORGANIZER, "raider"], [OTHER, "raider"], [OFFICER, "officer"], [PLAIN, "member"]] as const) {
     f.database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at) VALUES (?, ?, ?, '[]', '2026-01-01T00:00:00Z')").run(id, `Name ${id.slice(-2)}`, rank);
@@ -229,6 +229,8 @@ async function fixture(options: Options = {}) {
   const discord: typeof fetch = async input => {
     const path = new URL(input instanceof Request ? input.url : String(input)).pathname.replace("/api/v10", "");
     const member = new RegExp(`^/guilds/${GUILD}/members/(\\d+)$`, "u").exec(path)?.[1];
+
+    state.reads.push(path);
 
     if (state.discordFails) return new Response("{}", { status: 500 });
 
@@ -2577,3 +2579,84 @@ test("a Discord outage omits the calendar while other bundle data stays availabl
   state.discordFails = false;
   assert.match(await (await call(OTHER, "/api/addon/sync-bundle?seq=1"))?.text() ?? "", /"calendar":\{/u);
 });
+
+const minutesLater = (minutes: number): string => new Date(Date.parse(NOW) + minutes * 60_000).toISOString();
+
+test("one-minute bundle polls check membership each time but read the calendar channels once in five minutes", async t => {
+  const { f, call, state } = await fixture({ seed: [dungeon()] });
+
+  t.after(() => f.database.close());
+  const first = await call(OTHER, "/api/addon/sync-bundle");
+
+  assert.match(await first?.text() ?? "", /"calendar":\{/u);
+  const etag = (await call(OTHER, "/api/addon/sync-bundle?seq=1", undefined, { now: minutesLater(1) }))?.headers.get("etag") ?? "";
+  const count = (path: string) => state.reads.filter(read => read === path).length;
+
+  state.reads.length = 0;
+
+  for (const minute of [2, 3, 4]) assert.equal((await call(OTHER, "/api/addon/sync-bundle?seq=1", undefined, { etag, now: minutesLater(minute) }))?.status, 304);
+
+  assert.deepEqual(state.reads, Array.from({ length: 3 }, () => `/guilds/${GUILD}/members/${OTHER}`));
+  assert.equal((await call(OTHER, "/api/addon/sync-bundle?seq=1", undefined, { etag, now: minutesLater(5) }))?.status, 304);
+  assert.deepEqual([count(`/guilds/${GUILD}/channels`), count(`/guilds/${GUILD}/roles`)], [1, 1]);
+  assert.equal((await call(OTHER, "/api/addon/sync-bundle?seq=1", undefined, { etag, now: minutesLater(6) }))?.status, 304);
+  assert.equal(count(`/guilds/${GUILD}/channels`), 1);
+});
+
+test("a bundle between calendar reads still refuses a departed member and sends the calendar to a PC without it", async t => {
+  const { f, call, events, state } = await fixture({ seed: [dungeon()] });
+
+  t.after(() => f.database.close());
+  await call(OTHER, "/api/addon/sync-bundle");
+  events.events.set("abcdef0123456789", dungeon("abcdef0123456789", { title: "Stratholme", version: 4 }));
+  assert.doesNotMatch(await (await call(OTHER, "/api/addon/sync-bundle?seq=1", undefined, { now: minutesLater(2) }))?.text() ?? "", /calendar/u);
+  assert.match(await (await call(OTHER, "/api/addon/sync-bundle", undefined, { now: minutesLater(3) }))?.text() ?? "", /Stratholme/u);
+  assert.match(await (await call(OTHER, "/api/addon/sync-bundle?seq=1", undefined, { now: minutesLater(4) }))?.text() ?? "", /Stratholme/u);
+  state.gone.add(OTHER);
+  assert.equal((await call(OTHER, "/api/addon/sync-bundle?seq=2", undefined, { now: minutesLater(5) }))?.status, 401);
+});
+
+test("a Discord outage between calendar reads lists the calendar as unavailable and the next poll sends it again", async t => {
+  const { f, call, state } = await fixture({ seed: [dungeon()] });
+
+  t.after(() => f.database.close());
+  await call(OTHER, "/api/addon/sync-bundle");
+  state.discordFails = true;
+  const down = await call(OTHER, "/api/addon/sync-bundle?seq=1", undefined, { now: minutesLater(1) });
+
+  assert.equal(down?.status, 200);
+  assert.match(await down?.text() ?? "", /"unavailable":\["calendar"\]/u);
+  state.discordFails = false;
+  assert.match(await (await call(OTHER, "/api/addon/sync-bundle?seq=1", undefined, { now: minutesLater(2) }))?.text() ?? "", /"calendar":\{/u);
+});
+
+test("changed news between calendar reads is sent alone and does not delay the next calendar read", async t => {
+  const { f, call, state } = await fixture({ seed: [dungeon()] });
+
+  t.after(() => f.database.close());
+  await call(OTHER, "/api/addon/sync-bundle");
+  f.database.prepare("INSERT INTO patchbot_items (id, title, summary, content, url, published_at, state, created_at) VALUES ('held-1', 'Held note', 'Held note', '', '', ?, 'posted', ?)").run(NOW, NOW);
+  const changed = await (await call(OTHER, "/api/addon/sync-bundle?seq=1", undefined, { now: minutesLater(4) }))?.text() ?? "";
+
+  assert.match(changed, /"seq":2/u);
+  assert.doesNotMatch(changed, /calendar/u);
+  state.reads.length = 0;
+  await call(OTHER, "/api/addon/sync-bundle?seq=2", undefined, { now: minutesLater(5) });
+  assert.ok(state.reads.includes(`/guilds/${GUILD}/channels`));
+});
+
+for (const [name, at] of [["no", undefined], ["an invalid", "not a time"], ["a future", minutesLater(60)]] as const) {
+  test(`a saved bundle with ${name} calendar time reads the calendar`, async t => {
+    const { f, call, state } = await fixture({ seed: [dungeon()] });
+
+    t.after(() => f.database.close());
+    await call(OTHER, "/api/addon/sync-bundle");
+    const key = `qm:bundle:${OTHER}`;
+    const saved = String(f.database.prepare("SELECT value FROM settings WHERE key = ?").get(key)?.["value"]);
+
+    f.database.prepare("UPDATE settings SET value = ? WHERE key = ?").run(JSON.stringify({ ...JSON.parse(saved), calendar_at: at }), key);
+    state.reads.length = 0;
+    await call(OTHER, "/api/addon/sync-bundle?seq=1", undefined, { now: minutesLater(1) });
+    assert.ok(state.reads.includes(`/guilds/${GUILD}/channels`));
+  });
+}

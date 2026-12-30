@@ -24,7 +24,7 @@ import { AwayRemoveInput } from "./capabilities/away-remove.ts";
 import { runAwayRemove } from "./away-remove-action.ts";
 import { rosterDetails, type RosterDetail } from "./events-card-icons.ts";
 import { resolveRaidChannelName, selectRunChannel } from "./capabilities/event-create.ts";
-import { eventChannels, loadEventActor, type EventActor, type EventMemberEnv } from "./events-access.ts";
+import { eventChannels, loadEventActor, loadEventMember, type EventActor, type EventMemberEnv } from "./events-access.ts";
 import { eventHeld, eventSignupAllowed, type GuildEvent } from "./events-domain.ts";
 import { isMemberRun } from "./capabilities/event-management.ts";
 import type { EventNamespace } from "./events-object.ts";
@@ -308,6 +308,18 @@ export function buildCalendarReply(env: CalendarAccessEnv, transport: DiscordFet
     } as const;
 
     return { ...content, revision: `k1-${yield* tryCalendar("sha256Hex", () => sha256Hex(JSON.stringify(content)))}` };
+  });
+}
+
+export function calendarMembership(env: CalendarEnv, transport: DiscordFetch, memberId: string): Effect.Effect<Response | true | null> {
+  const access = memberEnv(env);
+
+  if (access === null) return Effect.succeed(null);
+
+  return Effect.map(loadEventMember(access, transport, memberId), member => {
+    if (!(member instanceof Response)) return true;
+
+    return member.status === 403 ? refusal("unauthorized", 401) : refusal("retryable", 503);
   });
 }
 

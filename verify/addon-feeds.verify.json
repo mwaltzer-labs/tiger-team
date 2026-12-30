@@ -20,12 +20,13 @@
     "The ledger, bounties, guild bank and lockouts in one bundle use one confirmed roster.",
     "The ledger counts boss_kills only for settled official raids in the open season. Held raids stay out of counts.",
     "The sync-bundle ETag covers the requested seq. A calendar outage leaves other slices available and preserves the last calendar.",
+    "Each bundle poll checks guild membership. The bundle reads the calendar when the client does not have it, and otherwise at most once in five minutes, so the polls do not use up the Discord limits that bot runs share.",
     "The market reuses the same snapshot across hour changes. Bounties use confirmed game names and recover after a failed write.",
     "A sync returns changed domains and a sequence for one member. A stale writer cannot move the sequence back.",
     "Bot read tools guild_bank_stock, raid_lockouts, and my_addon_uploads reuse the confirmed guild roster, feed schemas, and single checked D1 batches with indexed SQL plans. guild_bank_stock sums only designated banks of confirmed serving officers, raid_lockouts hides expired and unconfirmed lockouts, and my_addon_uploads bounds active device summaries, reports totalActiveDevices and truncation, skips raid settlements, and isolates the calling officer's devices, uploads, and held events."
   ],
   "checks": [
-    ["node", "--test", "--test-concurrency=1", "apps/bot/test/addon-feeds.test.ts", "apps/bot/test/warcraftlogs-night-goals.test.ts", "apps/bot/test/agent-guild-feeds.test.ts"],
+    ["node", "--test", "--test-concurrency=1", "apps/bot/test/addon-feeds.test.ts", "apps/bot/test/addon-calendar-route.test.ts", "apps/bot/test/warcraftlogs-night-goals.test.ts", "apps/bot/test/agent-guild-feeds.test.ts"],
     ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "tools/vitest.effect.config.ts", "apps/bot/test/effect/addon-feeds.effect.test.ts", "apps/bot/test/effect/agent-guild-feeds.effect.test.ts", "apps/bot/test/effect/addon-sync-store.effect.test.ts"]
   ]
 }

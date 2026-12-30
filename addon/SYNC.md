@@ -3904,6 +3904,9 @@ in `slices`. The keys are `calendar`, `orders`, `strategies`, `ledger`,
 `bounties`, `market`, `coach`, `news`, `guild_bank` and `lockouts`.
 An unavailable calendar is absent from the slices and listed in
 `unavailable`. Keep the last calendar until it is available again.
+A client that has the current calendar gets a new one at most every five
+minutes. Each request still checks that the member is in the guild. Use
+`GET /api/addon/calendar` for an immediate read after a calendar action.
 The ETag applies to the member and the requested sequence.
 
 ## Guild calendar in the member installer
