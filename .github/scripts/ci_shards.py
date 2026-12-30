@@ -147,6 +147,7 @@ def grade_shard_reports(
     expected_items,
     expected_shards=None,
     allow_covered_skips=False,
+    one_to_one=None,
 ):
     """Validate shard reports against an exact commit SHA and expected item set.
 
@@ -154,7 +155,9 @@ def grade_shard_reports(
     wrong commit_sha, duplicate shard or item reports, and failed, timed-out,
     or truncated reports. Skipped families are refused unless allow_covered_skips
     is True, in which case completed_families union skipped_families must form
-    an exact disjoint partition of expected_families.
+    an exact disjoint partition of expected_families. When one_to_one is True
+    (or when expected_shards equals expected_items and one_to_one is None),
+    each report must list [shard] for both expected_families and completed_families.
     """
     errors = []
 
@@ -177,6 +180,13 @@ def grade_shard_reports(
             errors.append("expected_shards contains duplicate entries")
         else:
             expected_shard_set = set(expected_shard_list)
+
+    if one_to_one is None:
+        enforce_one_to_one = expected_shard_set is not None and expected_shard_set == expected_set
+    else:
+        enforce_one_to_one = bool(one_to_one)
+        if enforce_one_to_one and expected_shard_set is not None and expected_shard_set != expected_set:
+            errors.append("one_to_one grading requires expected_shards to match expected_items")
 
     report_list = list(reports)
     if not report_list:
@@ -275,6 +285,12 @@ def grade_shard_reports(
         if extra_in_shard:
             errors.append(f"{label}: unexpected completed families not in expected_families: {', '.join(extra_in_shard)}")
 
+        if enforce_one_to_one and isinstance(shard, str) and shard.strip():
+            if expected_families != [shard]:
+                errors.append(f"{label}: expected_families {expected_families!r} must equal {[shard]!r}")
+            if completed_families != [shard]:
+                errors.append(f"{label}: completed_families {completed_families!r} must equal {[shard]!r}")
+
         for item in reported_items:
             if item in seen_items:
                 errors.append(f"{label}: duplicate item report for {item!r} (already reported by {seen_items[item]})")
@@ -346,6 +362,11 @@ def _main(argv):
         action="store_true",
         help="Allow skipped_families when completed_families union skipped_families equals expected_families with zero overlap.",
     )
+    grade.add_argument(
+        "--one-to-one",
+        action="store_true",
+        help="Require each shard report's expected_families and completed_families to equal [shard].",
+    )
     grade.add_argument("reports", nargs="+", help="Paths to shard report JSON files.")
 
     parsed = parser.parse_args(argv)
@@ -389,6 +410,7 @@ def _main(argv):
         parsed.expected_items,
         expected_shards=parsed.expected_shards,
         allow_covered_skips=parsed.allow_covered_skips,
+        one_to_one=True if parsed.one_to_one else None,
     )
     if not result.ok:
         for err in result.errors:

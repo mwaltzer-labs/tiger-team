@@ -257,6 +257,29 @@ class ScopeTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn("adoption", classify([path])["e2e_shards"])
 
+    def test_helpers_imported_by_loot_sim_always_select_addon(self):
+        root = SCRIPT.resolve().parents[2]
+        import_re = re.compile(r"""(?:from|import)\s+["'](\.[^"']+)["']""")
+        checked = set()
+        for source in sorted((root / "apps/bot/test/core/sim").rglob("*.ts")):
+            text = source.read_text(encoding="utf-8")
+            for match in import_re.finditer(text):
+                target = (source.parent / match.group(1)).resolve()
+                if not target.exists() and target.with_suffix(".ts").exists():
+                    target = target.with_suffix(".ts")
+                self.assertTrue(target.is_file(), f"broken relative import {match.group(1)!r} in {source}")
+                rel = target.relative_to(root).as_posix()
+                if not rel.startswith("apps/bot/test/core/sim/"):
+                    checked.add(rel)
+        self.assertIn("apps/bot/test/run-effect.ts", checked)
+        for path in sorted(checked):
+            with self.subTest(path=path):
+                self.assertTrue(classify([path])["addon"], f"{path} is imported by loot sim but has addon=False")
+        self.assertEqual(
+            classify(["apps/bot/test/run-effect.ts"]),
+            result(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS),
+        )
+
     def test_shared_core_and_dependencies_run_addon_uploader_and_all_e2e_shards(self):
         for path in ("packages/core/src/api.ts", "packages/core/src/pi-bot.ts", "package.json", "package-lock.json"):
             with self.subTest(path=path):

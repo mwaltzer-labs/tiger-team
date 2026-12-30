@@ -796,6 +796,86 @@ class VerifyRunnerReportAndTimeoutTests(unittest.TestCase):
         self.assertFalse(res_sha.ok)
         self.assertTrue(any("commit_sha" in err for err in res_sha.errors), res_sha.errors)
 
+    def test_e2e_shard_report_grading_rejects_swapped_shard_names(self):
+        sha = "a" * 40
+        expected = ["apply", "guild"]
+        swapped = [
+            make_report(commit_sha=sha, shard="apply", expected_families=["guild"], completed_families=["guild"]),
+            make_report(commit_sha=sha, shard="guild", expected_families=["apply"], completed_families=["apply"]),
+        ]
+        res_swapped = ci_shards.grade_shard_reports(swapped, sha, expected, expected_shards=expected)
+        self.assertFalse(res_swapped.ok, "swapped apply/guild shard reports must be rejected")
+
+        skewed = [
+            make_report(commit_sha=sha, shard="apply", expected_families=["apply", "guild"], completed_families=["apply", "guild"]),
+            make_report(commit_sha=sha, shard="guild", expected_families=[], completed_families=[]),
+        ]
+        res_skewed = ci_shards.grade_shard_reports(skewed, sha, expected, expected_shards=expected)
+        self.assertFalse(res_skewed.ok, "shard claiming another shard's E2E item must be rejected")
+
+        with tempfile.TemporaryDirectory(prefix="ci-shards-e2e-swapped-") as tmp:
+            p1 = Path(tmp) / "e2e-shard-apply.json"
+            p2 = Path(tmp) / "e2e-shard-guild.json"
+            p1.write_text(json.dumps(swapped[0]), encoding="utf-8")
+            p2.write_text(json.dumps(swapped[1]), encoding="utf-8")
+
+            for extra_flags in ((), ("--one-to-one",)):
+                with self.subTest(flags=extra_flags):
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            "-I",
+                            str(SCRIPTS / "ci_shards.py"),
+                            "grade",
+                            *extra_flags,
+                            "--expected-sha",
+                            sha,
+                            "--expected-shards",
+                            "apply",
+                            "guild",
+                            "--expected-items",
+                            "apply",
+                            "guild",
+                            "--",
+                            str(p1),
+                            str(p2),
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(proc.returncode, 0, f"swapped reports exited 0 with flags={extra_flags}")
+
+            # Verify valid 1:1 E2E reports pass both with and without --one-to-one.
+            valid_1 = Path(tmp) / "valid-apply.json"
+            valid_2 = Path(tmp) / "valid-guild.json"
+            valid_1.write_text(json.dumps(make_report(commit_sha=sha, shard="apply", expected_families=["apply"], completed_families=["apply"])), encoding="utf-8")
+            valid_2.write_text(json.dumps(make_report(commit_sha=sha, shard="guild", expected_families=["guild"], completed_families=["guild"])), encoding="utf-8")
+            for extra_flags in ((), ("--one-to-one",)):
+                with self.subTest(valid_flags=extra_flags):
+                    proc = subprocess.run(
+                        [
+                            sys.executable,
+                            "-I",
+                            str(SCRIPTS / "ci_shards.py"),
+                            "grade",
+                            *extra_flags,
+                            "--expected-sha",
+                            sha,
+                            "--expected-shards",
+                            "apply",
+                            "guild",
+                            "--expected-items",
+                            "apply",
+                            "guild",
+                            "--",
+                            str(valid_1),
+                            str(valid_2),
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

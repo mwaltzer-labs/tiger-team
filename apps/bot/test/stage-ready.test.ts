@@ -137,7 +137,143 @@ test("FakeDiscord readiness fails once the bounded startup window expires", asyn
     /not ready within 1000 ms \(last failure: HTTP 404\)/u,
   );
 
-  assert.equal(attempts, 4);
+  assert.equal(attempts, 3);
   assert.deepEqual(sleeps, [300, 600, 100]);
   assert.equal(clock, 1_000);
+});
+
+test("FakeDiscord readiness rejects responses arriving after the deadline on a simulated clock", async () => {
+  let clock = 0;
+
+  await assert.rejects(
+    waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+      timeoutMs: 10,
+      initialDelayMs: 5,
+      maxDelayMs: 10,
+      now: () => clock,
+      fetchImpl: async () => {
+        clock += 60_010;
+
+        return jsonResponse("[]");
+      },
+    }),
+    /not ready within 10 ms/u,
+  );
+
+  let jsonClock = 0;
+
+  await assert.rejects(
+    waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+      timeoutMs: 10,
+      initialDelayMs: 5,
+      maxDelayMs: 10,
+      now: () => jsonClock,
+      fetchImpl: async () => {
+        jsonClock += 5;
+
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            jsonClock += 60_005;
+            controller.enqueue(new TextEncoder().encode("[]"));
+            controller.close();
+          },
+        });
+
+        return new Response(stream, { status: 200, headers: { "content-type": "application/json" } });
+      },
+    }),
+    /not ready within 10 ms/u,
+  );
+
+  let zeroAttempts = 0;
+
+  await assert.rejects(
+    waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+      timeoutMs: 0,
+      initialDelayMs: 5,
+      maxDelayMs: 10,
+      now: () => 0,
+      fetchImpl: async () => {
+        zeroAttempts += 1;
+
+        return jsonResponse("[]");
+      },
+    }),
+    /not ready within 0 ms/u,
+  );
+
+  assert.equal(zeroAttempts, 0);
+});
+
+test("FakeDiscord readiness aborts a stalled fetch at the deadline", async () => {
+  let capturedSignal: AbortSignal | undefined;
+  const startedAt = Date.now();
+
+  await assert.rejects(
+    waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+      timeoutMs: 30,
+      initialDelayMs: 10,
+      maxDelayMs: 20,
+      fetchImpl: async (_input, init) => {
+        capturedSignal = init?.signal ?? undefined;
+
+        return new Promise<Response>((resolve, reject) => {
+          const fallback = setTimeout(() => {
+            resolve(jsonResponse("[]"));
+          }, 1_500);
+
+          fallback.unref();
+
+          capturedSignal?.addEventListener("abort", () => {
+            clearTimeout(fallback);
+            reject(capturedSignal?.reason ?? new DOMException("Aborted", "AbortError"));
+          }, { once: true });
+        });
+      },
+    }),
+    /not ready within 30 ms/u,
+  );
+
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(capturedSignal?.aborted, true, "stalled fetch must receive an AbortSignal that aborts at the deadline");
+  assert.ok(elapsedMs < 1_000, `stalled fetch waited ${elapsedMs} ms past the 30 ms deadline`);
+});
+
+test("FakeDiscord readiness aborts a stalled response.json() at the deadline", async () => {
+  let capturedSignal: AbortSignal | undefined;
+  const startedAt = Date.now();
+
+  await assert.rejects(
+    waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+      timeoutMs: 30,
+      initialDelayMs: 10,
+      maxDelayMs: 20,
+      fetchImpl: async (_input, init) => {
+        capturedSignal = init?.signal ?? undefined;
+        let fallback: ReturnType<typeof setTimeout> | undefined;
+
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            fallback = setTimeout(() => {
+              controller.enqueue(new TextEncoder().encode("[]"));
+              controller.close();
+            }, 1_500);
+            fallback.unref();
+          },
+          cancel() {
+            if (fallback !== undefined) clearTimeout(fallback);
+          },
+        });
+
+        return new Response(stream, { status: 200, headers: { "content-type": "application/json" } });
+      },
+    }),
+    /not ready within 30 ms/u,
+  );
+
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(capturedSignal?.aborted, true, "stalled response.json() must abort the request signal at the deadline");
+  assert.ok(elapsedMs < 1_000, `stalled response.json() waited ${elapsedMs} ms past the 30 ms deadline`);
 });

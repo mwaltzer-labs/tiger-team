@@ -23,6 +23,14 @@ export interface FakeDiscordReadinessOptions {
   readonly maxDelayMs?: number;
 }
 
+const ignoreRejection = (): undefined => undefined;
+
+function raceWithDeadline<T>(work: Promise<T>, deadlineRejection: Promise<never>): Promise<T> {
+  work.catch(ignoreRejection);
+
+  return Promise.race([work, deadlineRejection]);
+}
+
 export async function waitForFakeDiscordReady(fakeUrl: string, options: FakeDiscordReadinessOptions = {}): Promise<void> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const sleep = options.sleep ?? (ms => delay(ms));
@@ -31,7 +39,14 @@ export async function waitForFakeDiscordReady(fakeUrl: string, options: FakeDisc
   const initialDelayMs = options.initialDelayMs ?? 250;
   const maxDelayMs = options.maxDelayMs ?? 2_000;
 
-  if (timeoutMs < 0 || initialDelayMs <= 0 || maxDelayMs < initialDelayMs) {
+  if (
+    !Number.isFinite(timeoutMs) ||
+    !Number.isFinite(initialDelayMs) ||
+    !Number.isFinite(maxDelayMs) ||
+    timeoutMs < 0 ||
+    initialDelayMs <= 0 ||
+    maxDelayMs < initialDelayMs
+  ) {
     throw new RangeError("Invalid FakeDiscord readiness timing bounds.");
   }
 
@@ -41,40 +56,108 @@ export async function waitForFakeDiscordReady(fakeUrl: string, options: FakeDisc
   let lastFailure = "no response";
 
   for (;;) {
-    let response: Response | null = null;
+    const attemptRemaining = deadline - now();
 
-    try {
-      response = await fetchImpl(target, { redirect: "error" });
-    } catch (error) {
-      if (!(error instanceof TypeError)) throw error;
-      lastFailure = error.message || "network error";
+    if (attemptRemaining <= 0) {
+      throw new Error(`FakeDiscord /__calls was not ready within ${timeoutMs} ms (last failure: ${lastFailure}).`);
     }
 
-    if (response !== null) {
-      if (response.status === 200) {
-        const contentType = response.headers.get("content-type") ?? "";
+    const controller = new AbortController();
+    let timedOut = false;
+    let rejectOnTimeout: ((error: Error) => void) | undefined;
 
-        if (!/^application\/json\b/iu.test(contentType)) {
-          await response.body?.cancel().catch(() => undefined);
-          throw new Error(`FakeDiscord /__calls returned unexpected content-type: ${contentType || "(missing)"}`);
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      rejectOnTimeout = reject;
+    });
+
+    timeoutPromise.catch(ignoreRejection);
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const timeoutError = new Error(`FakeDiscord /__calls request timed out after ${attemptRemaining} ms.`);
+
+      controller.abort(timeoutError);
+      rejectOnTimeout?.(timeoutError);
+    }, attemptRemaining);
+
+    try {
+      let response: Response | null = null;
+
+      try {
+        response = await raceWithDeadline(
+          fetchImpl(target, { redirect: "error", signal: controller.signal }),
+          timeoutPromise,
+        );
+      } catch (error) {
+        if (timedOut || controller.signal.aborted) {
+          throw new Error(
+            `FakeDiscord /__calls was not ready within ${timeoutMs} ms (last failure: request timed out).`,
+            { cause: error },
+          );
         }
 
-        const parsed = decodeCallArray(await response.json());
+        if (!(error instanceof TypeError)) throw error;
+        lastFailure = error.message || "network error";
+      }
 
-        if (Option.isNone(parsed)) {
-          throw new Error("FakeDiscord /__calls returned a non-array JSON payload.");
+      if (response !== null) {
+        if (response.status === 200) {
+          if (deadline - now() <= 0) {
+            await response.body?.cancel().catch(ignoreRejection);
+            throw new Error(
+              `FakeDiscord /__calls was not ready within ${timeoutMs} ms (last failure: response exceeded deadline).`,
+            );
+          }
+
+          const contentType = response.headers.get("content-type") ?? "";
+
+          if (!/^application\/json\b/iu.test(contentType)) {
+            await response.body?.cancel().catch(ignoreRejection);
+            throw new Error(`FakeDiscord /__calls returned unexpected content-type: ${contentType || "(missing)"}`);
+          }
+
+          let payload: unknown;
+
+          try {
+            payload = await raceWithDeadline(response.json(), timeoutPromise);
+          } catch (error) {
+            await response.body?.cancel().catch(ignoreRejection);
+
+            if (timedOut || controller.signal.aborted) {
+              throw new Error(
+                `FakeDiscord /__calls was not ready within ${timeoutMs} ms (last failure: response body timed out).`,
+                { cause: error },
+              );
+            }
+
+            throw error;
+          }
+
+          if (deadline - now() <= 0) {
+            throw new Error(
+              `FakeDiscord /__calls was not ready within ${timeoutMs} ms (last failure: response exceeded deadline).`,
+            );
+          }
+
+          const parsed = decodeCallArray(payload);
+
+          if (Option.isNone(parsed)) {
+            throw new Error("FakeDiscord /__calls returned a non-array JSON payload.");
+          }
+
+          return;
         }
 
-        return;
+        await response.body?.cancel().catch(ignoreRejection);
+
+        if (!FAKE_DISCORD_STARTUP_TRANSIENT_STATUSES.has(response.status)) {
+          throw new Error(`FakeDiscord /__calls failed with non-retryable HTTP ${response.status}.`);
+        }
+
+        lastFailure = `HTTP ${response.status}`;
       }
-
-      await response.body?.cancel().catch(() => undefined);
-
-      if (!FAKE_DISCORD_STARTUP_TRANSIENT_STATUSES.has(response.status)) {
-        throw new Error(`FakeDiscord /__calls failed with non-retryable HTTP ${response.status}.`);
-      }
-
-      lastFailure = `HTTP ${response.status}`;
+    } finally {
+      clearTimeout(timer);
     }
 
     const remaining = deadline - now();

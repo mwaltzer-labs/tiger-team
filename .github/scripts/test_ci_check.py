@@ -144,6 +144,40 @@ class CheckTableTests(unittest.TestCase):
         self.assertTrue(scope_contract_errors(pr_verify_skip, event_name="pull_request"))
         self.assertEqual(scope_contract_errors(pr_verify_skip, event_name="push"), [])
 
+    def test_e2e_scope_contract_rejects_incomplete_e2e_metadata(self):
+        for e2e_flag in ("false", "true"):
+            shard_switches = {f"e2e_{shard}": e2e_flag for shard in E2E_SHARDS}
+            for bad_shards in ("", "null", "{}", "123", '"apply"'):
+                with self.subTest(e2e=e2e_flag, e2e_shards=bad_shards):
+                    done = needs(e2e=e2e_flag, e2e_shards=bad_shards, **shard_switches)
+                    self.assertTrue(
+                        scope_contract_errors(done),
+                        f"expected error for e2e={e2e_flag} e2e_shards={bad_shards!r}",
+                    )
+            with self.subTest(e2e=e2e_flag, e2e_shards="missing"):
+                done = needs(e2e=e2e_flag)
+                done["design"]["outputs"].pop("e2e_shards")
+                self.assertTrue(
+                    scope_contract_errors(done),
+                    f"expected error for e2e={e2e_flag} missing e2e_shards",
+                )
+            for shard in E2E_SHARDS:
+                key = f"e2e_{shard}"
+                with self.subTest(e2e=e2e_flag, missing_switch=key):
+                    done = needs(e2e=e2e_flag)
+                    done["design"]["outputs"].pop(key)
+                    self.assertTrue(
+                        scope_contract_errors(done),
+                        f"expected error when {key} is missing with e2e={e2e_flag}",
+                    )
+                for bad_value in ("", "yes"):
+                    with self.subTest(e2e=e2e_flag, switch=key, value=bad_value):
+                        done = needs(e2e=e2e_flag, **{key: bad_value})
+                        self.assertTrue(
+                            scope_contract_errors(done),
+                            f"expected error when {key}={bad_value!r} with e2e={e2e_flag}",
+                        )
+
 
 class CommandLineTests(unittest.TestCase):
     def run_check(self, done):
@@ -164,6 +198,17 @@ class CommandLineTests(unittest.TestCase):
         empty_e2e = self.run_check(needs(e2e="true", e2e_shards="[]", e2e_mentions="false", e2e_guild="false", e2e_apply="false", e2e_adoption="false"))
         self.assertEqual(empty_e2e.returncode, 1)
         self.assertIn("e2e_shards is empty", empty_e2e.stderr)
+
+        all_false_shards = {f"e2e_{shard}": "false" for shard in E2E_SHARDS}
+        for label, done in (
+            ("empty e2e_shards", needs(e2e="false", e2e_shards="", **all_false_shards)),
+            ("null e2e_shards", needs(e2e="false", e2e_shards="null", **all_false_shards)),
+            ("missing e2e_apply", (lambda d: (d["design"]["outputs"].pop("e2e_apply"), d)[1])(needs(e2e="false"))),
+            ("missing e2e_guild when enabled", (lambda d: (d["design"]["outputs"].pop("e2e_guild"), d)[1])(needs(e2e="true"))),
+        ):
+            with self.subTest(case=label):
+                proc = self.run_check(done)
+                self.assertEqual(proc.returncode, 1, f"{label} unexpectedly passed: {proc.stdout}")
 
 
 def job_text(name):
@@ -371,6 +416,66 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('scope_script="../.trusted-judge/.github/scripts/ci_scope.py"', design)
         self.assertIn("\n      deploy: ${{ needs.design.outputs.deploy }}\n", check)
         self.assertIn("\n      deploy: ${{ steps.scope.outputs.check }}\n", design, "a reused check must not stop the deploy")
+
+    def test_workflow_guards_build_uploader_result_even_against_legacy_base_judge(self):
+        check = job_text("check")
+        marker = "      - name: Require build-uploader to match uploader_build scope\n"
+        self.assertIn(marker, check)
+        step = check.split(marker, 1)[1].split("\n      - name: ", 1)[0]
+        self.assertNotIn("\n        if:", step)
+        self.assertNotIn("continue-on-error:", step)
+        self.assertIn("UPLOADER_BUILD: ${{ needs.design.outputs.uploader_build }}", step)
+        self.assertIn("UPLOADER_RESULT: ${{ needs.build-uploader.result }}", step)
+        self.assertIn("\n        run: |\n", step)
+        script = textwrap.dedent(step.split("\n        run: |\n", 1)[1])
+
+        # Prove the legacy base judge (whose JOBS lacks build-uploader) passes on bad build-uploader results.
+        legacy_jobs = {k: v for k, v in JOBS.items() if k != "build-uploader"}
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_judge = Path(tmp) / "ci_check.py"
+            legacy_judge.write_text(
+                "import json, os, sys\n"
+                f"JOBS = {legacy_jobs!r}\n"
+                "needs = json.loads(os.environ['NEEDS'])\n"
+                "scope = needs.get('design', {}).get('outputs', {})\n"
+                "bad = [j for j, s in JOBS.items() if (needs.get(j, {}).get('result') or 'missing') != ('skipped' if s and scope.get(s) == 'false' else 'success')]\n"
+                "if bad: sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            for bad_result in ("failure", "skipped", "cancelled", ""):
+                done = needs({"build-uploader": bad_result}, uploader_build="true")
+                if bad_result == "":
+                    done.pop("build-uploader")
+                legacy_run = subprocess.run(
+                    [sys.executable, "-I", str(legacy_judge)],
+                    env={**os.environ, "NEEDS": json.dumps(done)},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(legacy_run.returncode, 0, "legacy base judge unexpectedly caught build-uploader")
+
+        # Execute the real workflow guard script across every valid and invalid state.
+        def run_guard(uploader_build, uploader_result):
+            env = {**os.environ, "UPLOADER_BUILD": uploader_build, "UPLOADER_RESULT": uploader_result}
+            return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+
+        self.assertEqual(run_guard("true", "success").returncode, 0)
+        for bad_result in ("failure", "skipped", "cancelled", ""):
+            with self.subTest(uploader_build="true", uploader_result=bad_result):
+                proc = run_guard("true", bad_result)
+                self.assertNotEqual(proc.returncode, 0, f"expected failure for uploader_build=true result={bad_result!r}")
+
+        self.assertEqual(run_guard("false", "skipped").returncode, 0)
+        for bad_result in ("success", "failure", "cancelled", ""):
+            with self.subTest(uploader_build="false", uploader_result=bad_result):
+                proc = run_guard("false", bad_result)
+                self.assertNotEqual(proc.returncode, 0, f"expected failure for uploader_build=false result={bad_result!r}")
+
+        for bad_scope in ("", "invalid"):
+            for res in ("success", "skipped"):
+                with self.subTest(uploader_build=bad_scope, uploader_result=res):
+                    proc = run_guard(bad_scope, res)
+                    self.assertNotEqual(proc.returncode, 0, f"expected fail-closed error for uploader_build={bad_scope!r}")
 
     def test_deploy_needs_only_the_check(self):
         deploy = job_text("deploy")

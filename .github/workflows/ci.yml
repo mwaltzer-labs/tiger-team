@@ -1103,6 +1103,26 @@ jobs:
           else
             python3 -I .github/scripts/ci_check.py
           fi
+      - name: Require build-uploader to match uploader_build scope
+        env:
+          UPLOADER_BUILD: ${{ needs.design.outputs.uploader_build }}
+          UPLOADER_RESULT: ${{ needs.build-uploader.result }}
+        run: |
+          set -euo pipefail
+          case "$UPLOADER_BUILD" in
+            true) want=success ;;
+            false) want=skipped ;;
+            *)
+              echo "::error::Invalid or missing uploader_build scope: '${UPLOADER_BUILD:-missing}'"
+              exit 1
+              ;;
+          esac
+          got="${UPLOADER_RESULT:-missing}"
+          echo "build-uploader=$got (expected $want)"
+          if [ "$got" != "$want" ]; then
+            echo "::error::build-uploader=$got (expected $want)"
+            exit 1
+          fi
       - name: Download verify shard reports
         if: needs.design.outputs.verify == 'true' && needs.verify.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1199,9 +1219,15 @@ jobs:
           grader=".github/scripts/ci_shards.py"
           trusted="../.trusted-judge/.github/scripts/ci_shards.py"
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -f "$trusted" ]; then
-            grader="$trusted"
+            help_out=$(python3 -I "$trusted" grade --help 2>/dev/null || true)
+            case "$help_out" in
+              *--one-to-one*)
+                grader="$trusted"
+                ;;
+            esac
           fi
           python3 -I "$grader" grade \
+            --one-to-one \
             --expected-sha "$HEAD_SHA" \
             --expected-shards "${expected_shards[@]}" \
             --expected-items "${expected_shards[@]}" \

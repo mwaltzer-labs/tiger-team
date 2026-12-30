@@ -77,17 +77,19 @@ def scope_contract_errors(needs, event_name="pull_request"):
         errors.append("verify cannot be skipped when check is enabled on pull_request")
 
     e2e_flag = scope.get("e2e")
-    raw_shards = scope.get("e2e_shards")
-    per_shard = {shard: scope.get(f"e2e_{shard}") for shard in E2E_SHARDS if f"e2e_{shard}" in scope}
+    if e2e_flag not in ("true", "false"):
+        errors.append(f"e2e must be 'true' or 'false' (got {e2e_flag!r})")
 
+    raw_shards = scope.get("e2e_shards")
     parsed_shards = None
-    if raw_shards is not None and raw_shards != "":
+    if not isinstance(raw_shards, str) or not raw_shards.strip():
+        errors.append("e2e_shards must be a JSON array of shard names")
+    else:
         try:
             decoded = json.loads(raw_shards)
         except json.JSONDecodeError:
             errors.append(f"invalid e2e_shards JSON: {raw_shards!r}")
-            decoded = None
-        if decoded is not None:
+        else:
             if not isinstance(decoded, list) or not all(isinstance(item, str) for item in decoded):
                 errors.append("e2e_shards must be a JSON array of shard names")
             else:
@@ -98,17 +100,26 @@ def scope_contract_errors(needs, event_name="pull_request"):
                     errors.append("e2e_shards contains duplicate entries")
                 parsed_shards = decoded
 
+    per_shard = {}
+    for shard in E2E_SHARDS:
+        key = f"e2e_{shard}"
+        value = scope.get(key)
+        if value not in ("true", "false"):
+            errors.append(f"{key} must be 'true' or 'false' (got {value!r})")
+        else:
+            per_shard[shard] = value
+
     if parsed_shards is not None:
         if e2e_flag == "false" and parsed_shards:
             errors.append(f"e2e is false but e2e_shards is non-empty: {', '.join(parsed_shards)}")
-        elif e2e_flag != "false" and not parsed_shards:
+        elif e2e_flag == "true" and not parsed_shards:
             errors.append("e2e is enabled but e2e_shards is empty")
         selected = set(parsed_shards)
         for shard, value in per_shard.items():
             expected = "true" if shard in selected else "false"
             if value != expected:
-                errors.append(f"e2e_{shard}={value or 'missing'} disagrees with e2e_shards (expected {expected})")
-    elif per_shard:
+                errors.append(f"e2e_{shard}={value} disagrees with e2e_shards (expected {expected})")
+    elif len(per_shard) == len(E2E_SHARDS):
         if e2e_flag == "false" and any(value == "true" for value in per_shard.values()):
             errors.append("e2e is false but a per-shard e2e switch is true")
         elif e2e_flag == "true" and not any(value == "true" for value in per_shard.values()):

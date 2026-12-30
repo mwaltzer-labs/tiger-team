@@ -82,6 +82,8 @@ def switches(check=False, addon=False, uploader_build=False, e2e=False, nix=Fals
 EXACT = {
     # The addon checks compare the generated guide with its source.
     "apps/bot/src/loot-guide-data.ts": switches(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS),
+    # Imported directly by apps/bot/test/core/sim/ (loot simulation in addon/check.sh).
+    "apps/bot/test/run-effect.ts": switches(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS),
     "docs/discord-loot-guide-pin.md": switches(check=True, addon=True),
     "scripts/build-loot-guide.ts": switches(check=True, addon=True),
     "docs/agent-tool-access.md": switches(check=True),
