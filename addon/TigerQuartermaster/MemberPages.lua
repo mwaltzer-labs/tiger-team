@@ -26,6 +26,16 @@ local function compact_money(copper, whole_gold_at)
     return money(copper)
 end
 
+local function format_trend(trend)
+    if not trend then return "?" end
+    local abs_t = math.abs(trend)
+    local rounded = abs_t >= 9.95 and math.floor(abs_t + 0.5) or (math.floor(abs_t * 10 + 0.5) / 10)
+    if rounded == 0 then return "0%" end
+    local sign = trend > 0 and "+" or "-"
+    if abs_t >= 999.5 then return sign .. "999%" end
+    return sign .. tostring(rounded) .. "%"
+end
+
 local function slot_label(slot)
     local ui = ns.UI
     if ui and ui.slot_name then return ui.slot_name(slot) end
@@ -82,35 +92,66 @@ function Pages.Market(s, add)
     for _, p in ipairs(feed.items or {}) do
         if p.item_id ~= nil then prices[p.item_id] = p end
     end
+    local banks = (s.api.TigerQuartermasterGuildBankData or {}).banks or {}
+    local has_bank = #banks > 0
+    local bank_counts = {}
+    for _, bank in ipairs(banks) do
+        for _, r in ipairs(bank.reagents or {}) do
+            local cnt = tonumber(r.count)
+            if r.item_id ~= nil and cnt and cnt > 0 then
+                bank_counts[r.item_id] = (bank_counts[r.item_id] or 0) + cnt
+            end
+        end
+    end
     local mode = s.market_mode or "all"
     local pick = s.app.strategy_pick
-    local boss_rows, other_rows = {}, {}
+    local boss_rows, boss_by_key, other_rows = {}, {}, {}
     local in_bags_n, boss_total = 0, 0
-    local boss_title
+    local picked_boss
     for _, boss in ipairs(ns.Strategy.list(pick and pick.night)) do
         if not pick or boss.boss_key == pick.boss_key then
-            boss_title = boss_title or boss.boss
+            if pick then picked_boss = picked_boss or boss.boss end
             local check = boss.pull_check or {}
             local ids = {}
             for _, ref in ipairs(check.consumable_ids or {}) do ids[ref.name] = ref.item_id end
             for _, name in ipairs(check.consumables or {}) do
                 local id = ids[name] or Client.item_id(s.api, name)
-                local have = Client.item_count(s.api, id or name) or 0
-                boss_total = boss_total + 1
-                if have > 0 then in_bags_n = in_bags_n + 1 end
-                local quality
-                if id then
-                    local _, q = item_info(s.api, id)
-                    quality = q
+                local key = id or name
+                local existing = key ~= nil and boss_by_key[key] or nil
+                if not existing and id ~= nil and boss_by_key[name] then
+                    existing = boss_by_key[name]
+                    existing.item_id = existing.item_id or id
+                    boss_by_key[id] = existing
                 end
-                boss_rows[#boss_rows + 1] = {
-                    item_id = id,
-                    name = name,
-                    boss = boss.boss,
-                    have = have,
-                    quality = quality,
-                    p = prices[id] or {},
-                }
+                if existing then
+                    if boss.boss and not existing._boss_set[boss.boss] then
+                        existing._boss_set[boss.boss] = true
+                        existing.bosses[#existing.bosses + 1] = boss.boss
+                        existing.boss = table.concat(existing.bosses, ", ")
+                    end
+                else
+                    local have = Client.item_count(s.api, id or name) or 0
+                    boss_total = boss_total + 1
+                    if have > 0 then in_bags_n = in_bags_n + 1 end
+                    local quality
+                    if id then
+                        local _, q = item_info(s.api, id)
+                        quality = q
+                    end
+                    local row = {
+                        item_id = id,
+                        name = name,
+                        boss = boss.boss,
+                        bosses = boss.boss and {boss.boss} or {},
+                        _boss_set = boss.boss and {[boss.boss] = true} or {},
+                        have = have,
+                        quality = quality,
+                        p = prices[id] or {},
+                    }
+                    boss_rows[#boss_rows + 1] = row
+                    if id ~= nil then boss_by_key[id] = row end
+                    if name ~= nil then boss_by_key[name] = row end
+                end
                 if id then seen[id] = true end
             end
         end
@@ -134,14 +175,20 @@ function Pages.Market(s, add)
     if #boss_rows == 0 and #other_rows == 0 and #de_rows == 0 then return end
 
     local hero_fig = boss_total > 0 and (in_bags_n .. " of " .. boss_total) or tostring(#other_rows)
-    local hero_lbl = boss_total > 0 and ("in your bags" .. (boss_title and (" for " .. boss_title) or "")) or "tracked items"
+    local hero_lbl
+    if boss_total > 0 then
+        hero_lbl = picked_boss and ("in your bags for " .. picked_boss) or "raid consumables in your bags"
+    else
+        hero_lbl = "tracked items"
+    end
+    local boss_filter_lbl = pick ~= nil and "For this boss" or "Raid list"
     add(hero_fig .. " " .. hero_lbl, "", nil, nil, false, nil, {
         kind = "hero",
         figure = hero_fig,
         label = hero_lbl,
         toggles = {
             {label = "All", active = mode == "all", action = function() s.market_mode = "all"; return true end},
-            {label = "For this boss", active = mode == "boss", action = function() s.market_mode = "boss"; return true end},
+            {label = boss_filter_lbl, active = mode == "boss", action = function() s.market_mode = "boss"; return true end},
             {label = "Disenchant", active = mode == "de", action = function() s.market_mode = "de"; return true end},
         },
     })
@@ -158,10 +205,10 @@ function Pages.Market(s, add)
         end
         local craft_better = type(save_n) == "number" and save_n > 0
         local trend = p and tonumber(p.trend_pct) or nil
-        local trend_txt = trend and ((trend > 0 and "+" or "") .. trend .. "%") or "?"
+        local trend_txt = format_trend(trend)
         local verdict
         if craft_better then
-            verdict = "Craft · Save " .. compact_money(save_n, 100000000)
+            verdict = "Craft · Save " .. compact_money(save_n, 1000000)
         elseif has_buy then
             verdict = "Buy"
         elseif has_craft then
@@ -169,7 +216,9 @@ function Pages.Market(s, add)
         else
             verdict = "-"
         end
-        local plain = "Buy " .. buy_txt .. "   Craft " .. craft_txt .. "   7d " .. trend_txt .. "   " .. verdict
+        local bank_n = has_bank and (bank_counts[entry.item_id] or 0) or nil
+        local bank_txt = bank_n == nil and "-" or tostring(bank_n)
+        local plain = "Bags " .. tostring(entry.have or 0) .. "   Bank " .. bank_txt .. "   Buy " .. buy_txt .. "   Craft " .. craft_txt .. "   7d " .. trend_txt .. "   " .. verdict
         local title = entry.boss and (entry.boss .. " · " .. entry.name) or entry.name
         add(title, plain, nil, nil, false, nil, {
             kind = "table_row",
@@ -178,6 +227,7 @@ function Pages.Market(s, add)
             price = true,
             p_name = entry.name,
             p_have = entry.have or 0,
+            p_bank = bank_n,
             p_buy = buy_txt,
             p_craft = craft_txt,
             p_has_buy = has_buy,
@@ -196,15 +246,16 @@ function Pages.Market(s, add)
             for _, r in ipairs(other_rows) do shown[#shown + 1] = r end
         end
         if #shown > 0 then
-            add("Item", "Bags   Buy   Craft   7 days   Best price", nil, nil, false, nil, {
+            add("Item", "Bags   Bank   Buy   Craft   7 days   Best price", nil, nil, false, nil, {
                 kind = "section",
                 cols = {
-                    {text = "Item", x = 26, w = 180, align = "LEFT"},
-                    {text = "Bags", x = 209, w = 25, align = "RIGHT"},
-                    {text = "Buy", x = 237, w = 67, align = "RIGHT"},
-                    {text = "Craft", x = 307, w = 67, align = "RIGHT"},
-                    {text = "7 days", x = 377, w = 52, align = "RIGHT"},
-                    {text = "Best price", x = 432, w = 127, align = "RIGHT"},
+                    {text = "Item", x = 26, w = 178, align = "LEFT"},
+                    {text = "Bags", x = 207, w = 25, align = "RIGHT"},
+                    {text = "Bank", x = 235, w = 26, align = "RIGHT"},
+                    {text = "Buy", x = 264, w = 67, align = "RIGHT"},
+                    {text = "Craft", x = 334, w = 67, align = "RIGHT"},
+                    {text = "7 days", x = 404, w = 41, align = "RIGHT"},
+                    {text = "Best price", x = 448, w = 112, align = "RIGHT"},
                 },
             })
             for _, entry in ipairs(shown) do emit_price(entry) end

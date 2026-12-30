@@ -2,8 +2,8 @@ local _, ns = ...
 local Ops, Client, UI = ns.GuildOps, ns.ClientAdapter, ns.UI
 local K, call = UI.kit, Client.method
 local C, T = K.tokens.color, K.tokens
-local PRICE_X = {26, 209, 237, 307, 377, 432}
-local PRICE_W = {180, 25, 67, 67, 52, 127}
+local PRICE_X = {26, 207, 235, 264, 334, 404, 448}
+local PRICE_W = {178, 25, 26, 67, 67, 41, 112}
 
 local ICONS = {
     Closeout = "checks", Bench = "groups", Summons = "timer", Duties = "strategy", Autopsy = "recap", Survival = "recap",
@@ -28,6 +28,25 @@ local EMPTY_SPEC = {
     Lockouts = {title = "Nobody has shared a lockout", body = "Share yours, and the guild can plan a run around it.", cta = "Share my lockouts"},
     Directory = {title = "No directory yet", body = "Mains and alts arrive after the next guild data update."},
     News = {title = "Nothing new", body = "Class changes and guild news show here."},
+}
+
+local SUBTITLE = {
+    Passport = "Your confirmed main's raid spec, 6-raid prized priority, enchants, and resistance gear.",
+    Coach = "Your personal 28-day boss goals from Discord and recent raid trends.",
+    Catalog = "Prized raid drops, class BiS rankings, season drop counts, and current guild owners.",
+    Closeout = "End-of-raid officer checklist to finish loot delivery, stop bench timers, and upload records.",
+    Simulator = "Preview how a credit change shifts your rank across Ordinary, Prized, and Offspec.",
+    Duties = "Your personal boss assignments and raid macros from Discord #raid-strategies.",
+    Summons = "Online guild raiders outside your current zone who still need a summon.",
+    Bench = "Officer standby timers for 60-minute attendance credit, raid swaps, and 30-day bench rotation.",
+    Autopsy = "Key turning points and ending healer mana from each analyzed boss pull.",
+    Survival = "Your personal last five seconds before death, avoidable ticks, and unused defensives.",
+    Market = "Auction House buyouts vs. reagent craft costs and disenchant values for raid prep.",
+    Bank = "Shared guild bank stock plus your own characters' local bags and banks.",
+    Lockouts = "Shared raid saves and open roles across guild characters this reset.",
+    Bounties = "Dungeon and item goals matched with guildmates into five-player group runs.",
+    Directory = "Confirmed mains, linked alts, raid crews, and guild profession gaps from Discord.",
+    News = "WoW Forever class changes, server updates, and guild announcements.",
 }
 
 local function tone_color(name)
@@ -449,7 +468,7 @@ local function create_slot(api, parent, width, run_action)
     Client.apply_font(slot.hero, T.type.figure)
     Client.apply_font(slot.status_word, T.type.figure)
     call(slot.bar.frame, "SetFrameLevel", base_level + 1)
-    for i = 1, 6 do
+    for i = 1, 7 do
         slot.cols[i] = fs("GameFontHighlight", "LEFT")
         slot.cols[i]._d_used = true
         slot.sub_cols[i] = fs("GameFontHighlightSmall", "LEFT")
@@ -822,7 +841,7 @@ local function paint_slot(api, slot, row, width, desk_render)
         elseif widget == slot.tag then slot._d_tag = true
         elseif widget == slot.step_fs then slot._d_step = true
         else
-            for ci = 1, 6 do
+            for ci = 1, #slot.cols do
                 if widget == slot.cols[ci] then slot._d_cols = true; break
                 elseif widget == slot.sub_cols[ci] then slot._d_sub_cols = true; break end
             end
@@ -1062,39 +1081,49 @@ local function paint_slot(api, slot, row, width, desk_render)
                 call(fs2, "SetText", tostring(have))
                 Client.safe_text_color(fs2, unpack(have > 0 and C.ok or C.mut))
             end
+            local bank = m.p_bank
             local fs3 = slot.cols[3]
-            local buy_win = (m.p_has_buy ~= false) and not better
-            local craft_win = better or (m.p_has_craft == true and m.p_has_buy == false)
             if fs3 then
                 place(fs3, PRICE_X[3], 10, PRICE_W[3])
                 call(fs3, "SetJustifyH", "RIGHT")
-                Client.apply_font(fs3, T.type.body, buy_win, true)
-                call(fs3, "SetText", m.p_buy or "")
-                Client.safe_text_color(fs3, unpack(buy_win and C.ink or C.dim))
+                local bank_pos = type(bank) == "number" and bank > 0
+                Client.apply_font(fs3, T.type.body, bank_pos, true)
+                call(fs3, "SetText", bank == nil and "-" or tostring(bank))
+                Client.safe_text_color(fs3, unpack(bank == nil and C.dim or (bank_pos and C.ok or C.mut)))
             end
             local fs4 = slot.cols[4]
+            local buy_win = (m.p_has_buy ~= false) and not better
+            local craft_win = better or (m.p_has_craft == true and m.p_has_buy == false)
             if fs4 then
                 place(fs4, PRICE_X[4], 10, PRICE_W[4])
                 call(fs4, "SetJustifyH", "RIGHT")
-                Client.apply_font(fs4, T.type.body, craft_win, true)
-                call(fs4, "SetText", m.p_craft or "")
-                Client.safe_text_color(fs4, unpack(craft_win and C.ink or C.dim))
+                Client.apply_font(fs4, T.type.body, buy_win, true)
+                call(fs4, "SetText", m.p_buy or "")
+                Client.safe_text_color(fs4, unpack(buy_win and C.ink or C.dim))
             end
             local fs5 = slot.cols[5]
             if fs5 then
                 place(fs5, PRICE_X[5], 10, PRICE_W[5])
                 call(fs5, "SetJustifyH", "RIGHT")
-                Client.apply_font(fs5, T.type.body, false, true)
-                call(fs5, "SetText", m.p_trend or "")
-                Client.safe_text_color(fs5, unpack(m.p_warn and C.warn or C.dim))
+                Client.apply_font(fs5, T.type.body, craft_win, true)
+                call(fs5, "SetText", m.p_craft or "")
+                Client.safe_text_color(fs5, unpack(craft_win and C.ink or C.dim))
             end
             local fs6 = slot.cols[6]
             if fs6 then
                 place(fs6, PRICE_X[6], 10, PRICE_W[6])
                 call(fs6, "SetJustifyH", "RIGHT")
-                Client.apply_font(fs6, T.type.body, better, true)
-                call(fs6, "SetText", m.p_verdict or "")
-                Client.safe_text_color(fs6, unpack(better and C.ok or C.dim))
+                Client.apply_font(fs6, T.type.body, false, true)
+                call(fs6, "SetText", m.p_trend or "")
+                Client.safe_text_color(fs6, unpack(m.p_warn and C.warn or C.dim))
+            end
+            local fs7 = slot.cols[7]
+            if fs7 then
+                place(fs7, PRICE_X[7], 10, PRICE_W[7])
+                call(fs7, "SetJustifyH", "RIGHT")
+                Client.apply_font(fs7, T.type.body, better, true)
+                call(fs7, "SetText", m.p_verdict or "")
+                Client.safe_text_color(fs7, unpack(better and C.ok or C.dim))
             end
         elseif m.cols then
             for i = 1, #m.cols do
@@ -1873,12 +1902,24 @@ local function mount(s, hub, hub_view)
         end
     end)
 
-    -- Content container below header rule (y = -UI.PAGE.HEAD_UP).
-    local BODY_TOP = UI.PAGE.HEAD_UP
+    local SUBTITLE_Y = 30
+    local BODY_TOP_PLAIN = UI.PAGE.HEAD_UP
+    local BODY_TOP_SUB = 46
     local foot_y = UI.PAGE.H - UI.PAGE.ACTION_H
-    local BODY_H = foot_y - 6 - BODY_TOP
+
+    local subtitle = K.make_font(api, frame, "GameFontHighlightSmall", "LEFT")
+    Client.apply_font(subtitle, T.type.small)
+    call(subtitle, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -SUBTITLE_Y)
+    call(subtitle, "SetWidth", width)
+    call(subtitle, "SetWordWrap", false)
+    Client.safe_text_color(subtitle, unpack(C.mut))
+    call(subtitle, "Hide")
+    desk.subtitle = subtitle
+
+    local BODY_H = foot_y - 6 - BODY_TOP_PLAIN
+    desk.body_h = BODY_H
     local body = Client.create_frame(api, "Frame", nil, frame)
-    call(body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -BODY_TOP)
+    call(body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -BODY_TOP_PLAIN)
     call(body, "SetSize", width, BODY_H)
 
     -- Row viewport + centered empty/sync card.
@@ -1965,7 +2006,7 @@ local function mount(s, hub, hub_view)
         local cur = desk.offset or 0
         if cur <= 0 then return 0 end
         local data = desk.data_rows or {}
-        local avail = desk.data_avail_h or BODY_H
+        local avail = desk.data_avail_h or desk.body_h or BODY_H
         local used, count = 0, 0
         for idx = cur, 1, -1 do
             local r = data[idx]
@@ -2024,6 +2065,22 @@ local function mount(s, hub, hub_view)
             return
         end
         desk.page = active
+        local sub_text = SUBTITLE[active] or ""
+        local has_sub = sub_text ~= ""
+        local body_top = has_sub and BODY_TOP_SUB or BODY_TOP_PLAIN
+        local body_h = foot_y - 6 - body_top
+        desk.body_h = body_h
+        if desk._sub_text ~= sub_text then
+            desk._sub_text = sub_text
+            call(subtitle, "SetText", sub_text)
+            call(subtitle, has_sub and "Show" or "Hide")
+        end
+        if desk._body_top ~= body_top then
+            desk._body_top = body_top
+            call(body, "ClearAllPoints")
+            call(body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -body_top)
+            call(body, "SetSize", width, body_h)
+        end
         local roster_ok = s:roster()
         call(list_area, "Show")
 
@@ -2038,7 +2095,7 @@ local function mount(s, hub, hub_view)
         end
 
         local input_open = call(input_bar, "IsShown") == true
-        local avail_h = BODY_H - (input_open and 72 or 0)
+        local avail_h = body_h - (input_open and 72 or 0)
         if not roster_ok then
             for _, slot in ipairs(desk.slots) do reset_slot(slot); call(slot.frame, "Hide") end
             empty_card:set({
