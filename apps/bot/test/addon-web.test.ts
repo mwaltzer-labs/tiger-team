@@ -1527,4 +1527,5 @@ test("Astra review: /addon mobile and desktop pages emit zero inline script tags
 
   assert.match(desktopHtml, /\.m \.body \.addon-card p,[^}]*margin:0/u, "member addon card resets p margin above .m .body p + p specificity");
   assert.match(officerHtml, /\.m \.body \.addon-card p,[^}]*margin:0/u, "officer addon card resets p margin above .m .body p + p specificity");
+  assert.match(mobileHtml, /\.addon-card \.addon-actions\{margin-top:0\}/u, "mobile addon card action row keeps uniform 16px card gap");
 });

@@ -282,12 +282,13 @@ const { surface = "website" } = Astro.props;
 
   /* Dialog shell & Detail signup (Proposals 3 & 12) */
   .events-dialog {
+    --dialog-pad: var(--space-6);
     width: min(100% - var(--space-8), 54rem);
     max-height: calc(var(--events-viewport-height, 100dvh) - var(--space-8));
     background: var(--bg);
     color: var(--text);
     border: 1px solid var(--stone-edge);
-    padding: var(--space-6);
+    padding: var(--dialog-pad);
     overscroll-behavior: contain;
     opacity: 0;
     transform: translateY(8px);
@@ -297,15 +298,18 @@ const { surface = "website" } = Astro.props;
   .events-dialog[open]::backdrop { opacity: 0.75; }
   .events-dialog [tabindex="-1"]:focus { outline: none; }
   .events-dialog [tabindex="-1"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: var(--space-1); }
-  .events-dialog-head { flex: none; position: sticky; top: 0; z-index: 1; background: var(--bg); display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-3); }
-  .events-dialog-head::before { content: ""; position: absolute; inset: calc(-1 * var(--space-6)) 0 0; z-index: -1; background: var(--bg); }
+  .events-dialog-head { flex: none; position: sticky; top: 0; z-index: 1; background: var(--bg); display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-inline: calc(-1 * var(--dialog-pad)); padding-inline: var(--dialog-pad); padding-block: 4px; margin-block: -4px calc(var(--space-3) - 4px); overflow: hidden; scrollbar-gutter: stable; }
+  .events-dialog-head::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--bg); }
   .events-dialog-head button { border-color: transparent; padding: var(--space-1) var(--space-2); color: var(--stone-dim); min-width: 2.75rem; min-height: 2.75rem; }
   .events-dialog-head p { margin: 0; color: var(--stone-dim); font-size: var(--text-small); }
   .events-dialog h2 { font: 700 var(--text-h2)/1.15 var(--font-display); margin: 0; overflow-wrap: anywhere; }
   .events-detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-bottom: var(--space-2); }
-  .events-detail-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-inline: calc(-1 * var(--space-6)); padding-inline: var(--space-6); }
+  .events-detail-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin-inline: calc(-1 * var(--dialog-pad)); padding-inline: var(--dialog-pad); scrollbar-gutter: stable; }
   .events-dialog[data-short-viewport][open] { display: block; overflow-y: auto; }
-  .events-dialog[data-short-viewport] .events-detail-body { overflow: visible; }
+  .events-dialog[data-short-viewport] .events-detail-body { overflow: visible; scrollbar-gutter: auto; }
+  .events-dialog[data-short-viewport] .events-dialog-head,
+  .events-dialog[data-short-viewport] .events-detail-footer,
+  .events-dialog[data-short-viewport] .events-form-footer { scrollbar-gutter: auto; }
   .events-time { color: var(--text); font-size: var(--text-body); font-variant-numeric: tabular-nums; margin: var(--space-2) 0; }
   .events-description:empty { display: none; }
   .events-description { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--space-2) 0 var(--space-3); max-width: var(--measure); color: var(--stone-dim); font-size: var(--text-small); }
@@ -348,7 +352,8 @@ const { surface = "website" } = Astro.props;
   .events-attendance [data-attendees], .events-attendance [data-waiting] { margin-top: var(--space-2); }
 
   /* Detail footer & management (Proposal 12: four-sided frames) */
-  .events-detail-footer { flex: none; border-top: 1px solid var(--stone-bevel); padding-top: var(--space-3); background: var(--bg); }
+  .events-detail-footer { flex: none; margin-inline: calc(-1 * var(--dialog-pad)); padding: var(--space-3) var(--dialog-pad) 4px; margin-bottom: -4px; overflow: hidden; scrollbar-gutter: stable; background: var(--bg); }
+  .events-detail-footer::before { content: ""; display: block; height: 1px; background: var(--stone-bevel); margin: calc(-1 * var(--space-3)) 0 var(--space-3); }
   .events-detail-footer [data-event-settings] { max-width: var(--measure); font-size: var(--text-note); }
   .events-detail-footer [data-event-settings]:empty { display: none; }
   .events-manage {
@@ -384,7 +389,7 @@ const { surface = "website" } = Astro.props;
   .events-editor { width: min(100% - var(--space-8), 38rem); }
   .events-editor .events-dialog-head { flex-shrink: 0; }
   .events-editor form { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-  .events-form-fields { flex: 1; display: flex; flex-direction: column; gap: var(--space-4); overflow-y: auto; min-height: 0; margin-inline: calc(-1 * var(--space-6)); padding: var(--space-1) var(--space-6); scroll-padding-bottom: var(--space-4); }
+  .events-form-fields { flex: 1; display: flex; flex-direction: column; gap: var(--space-4); overflow-y: auto; min-height: 0; margin-inline: calc(-1 * var(--dialog-pad)); padding: var(--space-1) var(--dialog-pad); scrollbar-gutter: stable; scroll-padding-bottom: var(--space-4); }
   .events-form-column { min-width: 0; display: flex; flex-direction: column; gap: var(--space-4); }
   .events-kind-field { display: grid; gap: var(--space-2); }
   .events-field-label { font-size: var(--text-small); font-weight: 600; color: var(--text); }
@@ -472,7 +477,8 @@ const { surface = "website" } = Astro.props;
   .events-raid [data-repeat-until] { margin-left: var(--space-8); }
   .events-editor label.events-checkbox { flex-direction: row; align-items: center; gap: var(--space-2); min-height: 2.75rem; }
   .events-editor .events-checkbox input { width: 1.25rem; min-height: 1.25rem; height: 1.25rem; padding: 0; margin: 0; flex-shrink: 0; accent-color: var(--accent); }
-  .events-form-footer { flex-shrink: 0; background: var(--stone-rail); border-top: 1px solid var(--stone-bevel); padding: var(--space-3) 0 0; margin-top: var(--space-3); display: grid; gap: var(--space-3); }
+  .events-form-footer { flex-shrink: 0; background: var(--stone-rail); margin-inline: calc(-1 * var(--dialog-pad)); padding: var(--space-3) var(--dialog-pad) 4px; margin-top: var(--space-3); margin-bottom: -4px; overflow: hidden; scrollbar-gutter: stable; display: grid; gap: var(--space-3); }
+  .events-form-footer::before { content: ""; display: block; height: 1px; background: var(--stone-bevel); margin: calc(-1 * var(--space-3)) 0 0; }
   .events-form-footer .events-actions { justify-content: flex-end; align-items: stretch; }
   .events-form-footer [data-save] { flex: none; }
   .events-discard-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3); width: 100%; }
@@ -834,6 +840,7 @@ const { surface = "website" } = Astro.props;
     .events-app [data-rosters] { --seat: 2.85rem; }
     .events-app .roster-seat:not(.roster-away *) { grid-template-columns: minmax(0, 1fr) 2.75rem 2.75rem; }
     .events-app .events-dialog {
+      --dialog-pad: var(--space-4);
       position: fixed;
       inset: auto var(--events-safe-right) calc(100dvh - var(--events-viewport-top, 0px) - var(--events-viewport-height, 100dvh) + var(--events-safe-bottom)) var(--events-safe-left);
       top: auto;
@@ -841,7 +848,7 @@ const { surface = "website" } = Astro.props;
       width: auto;
       max-width: none;
       max-height: calc(var(--events-viewport-height, 100dvh) - var(--events-safe-top) - var(--events-safe-bottom));
-      padding: var(--space-4);
+      padding: var(--dialog-pad);
       border-width: 1px 0 0;
     }
     .events-app .events-dialog-head button { font-size: 0; }
@@ -854,8 +861,7 @@ const { surface = "website" } = Astro.props;
     .events-calendar-sync button,
     .events-settings select { width: 100%; }
     .events-editor input, .events-editor textarea, .events-editor select, .events-settings select, .events-calendar-sync select { font-size: var(--text-body); scroll-margin-block: var(--space-4); }
-    .events-detail-body { margin-inline: calc(-1 * var(--space-4)); padding-inline: var(--space-4); }
-    .events-form-fields { margin-inline: calc(-1 * var(--space-4)); padding-inline: var(--space-4); overscroll-behavior-y: contain; scroll-padding-block: var(--space-4); }
+    .events-form-fields { overscroll-behavior-y: contain; scroll-padding-block: var(--space-4); }
     .events-app .events-date-picker { padding: var(--space-2); }
     .events-date-grid { gap: 0; }
     .events-app .events-date-grid button { min-width: 0; padding-inline: 0; }

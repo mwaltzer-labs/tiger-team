@@ -638,6 +638,59 @@ async function verifyRegressions(browser) {
   }
 }
 
+async function verifyVisibleScrollbarDialogs() {
+  const visibleBrowser = await chromium.launch({
+    executablePath,
+    ignoreDefaultArgs: ["--hide-scrollbars"],
+    args: ["--disable-gpu", "--disable-skia-runtime-opts", "--disable-lcd-text", "--font-render-hinting=none", "--force-color-profile=srgb", "--disable-partial-raster"],
+  });
+
+  try {
+    const page = await visibleBrowser.newPage({
+      viewport: { width: 1280, height: 720 }, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce",
+    });
+
+    page.setDefaultTimeout(5000);
+    await page.clock.setFixedTime(new Date("2030-06-10T12:00:00Z"));
+    await fixtures(page);
+    await page.goto(origin + "/events?state=officer");
+    await page.locator('[data-agenda] [data-open-event="20"]').click();
+    await page.locator("[data-detail][open]").waitFor();
+
+    const detail = await page.evaluate(() => {
+      const head = document.querySelector("[data-detail] .events-dialog-head")?.getBoundingClientRect();
+      const banner = document.querySelector("[data-detail] .events-signup-status")?.getBoundingClientRect();
+      const manage = document.querySelector("[data-detail] .events-manage")?.getBoundingClientRect();
+      const closeBtn = document.querySelector("[data-detail] [data-close-detail]")?.getBoundingClientRect();
+
+      return { headRight: head?.right ?? 0, bannerRight: banner?.right ?? 0, manageRight: manage?.right ?? 0, closeRight: closeBtn?.right ?? 0 };
+    });
+
+    assert.ok(Math.abs(detail.bannerRight - detail.manageRight) <= 1, `detail banner and manage edges align with visible scrollbars (${detail.bannerRight} vs ${detail.manageRight})`);
+    assert.ok(Math.abs(detail.closeRight - detail.manageRight) <= 1, `detail close button and manage edges align with visible scrollbars (${detail.closeRight} vs ${detail.manageRight})`);
+    await page.locator("[data-close-detail]").click();
+
+    await page.locator("[data-create]").click();
+    await page.locator("[data-editor][open]").waitFor();
+    await page.locator('.events-kind-group button[value="raid"]').click();
+
+    const editor = await page.evaluate(() => {
+      const fields = document.querySelector("[data-editor] .events-form-fields");
+      const fieldRight = fields ? Math.max(...Array.from(fields.children, child => child.getBoundingClientRect().right)) : 0;
+      const footerActions = document.querySelector("[data-editor] .events-form-footer .events-actions")?.getBoundingClientRect();
+      const closeBtn = document.querySelector("[data-editor] [data-close-editor]")?.getBoundingClientRect();
+
+      return { fieldRight, footerRight: footerActions?.right ?? 0, closeRight: closeBtn?.right ?? 0 };
+    });
+
+    assert.ok(Math.abs(editor.fieldRight - editor.footerRight) <= 1, `editor fields and footer align with visible scrollbars (${editor.fieldRight} vs ${editor.footerRight})`);
+    assert.ok(Math.abs(editor.closeRight - editor.fieldRight) <= 1, `editor close button and fields align with visible scrollbars (${editor.closeRight} vs ${editor.fieldRight})`);
+    await page.close();
+  } finally {
+    await visibleBrowser.close();
+  }
+}
+
 const browser = await chromium.launch({
   executablePath,
   args: ["--disable-gpu", "--disable-skia-runtime-opts", "--disable-lcd-text", "--font-render-hinting=none", "--force-color-profile=srgb", "--disable-partial-raster"],
@@ -646,6 +699,7 @@ const browser = await chromium.launch({
 try {
   for (const width of [390, 1440]) await exercise(browser, width);
   await verifyRegressions(browser);
+  await verifyVisibleScrollbarDialogs();
 
   assert.deepEqual(failures, []);
 } finally {

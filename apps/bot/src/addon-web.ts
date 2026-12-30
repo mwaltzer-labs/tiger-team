@@ -284,6 +284,7 @@ const ADDON_PORTAL_STYLES = `
 .addon-state-card h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.1;color:var(--text)}
 .m .body .addon-state-card p,.addon-state-card p{color:var(--stone-dim);max-width:var(--measure-narrow);margin:0}
 .addon-actions{display:flex;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-1)}
+.addon-card .addon-actions{margin-top:0}
 @media(max-width:860px){.addon-hero-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){
   #p-raider-addon .head,#p-addon .head,#p-addon-install .head,#p-addon-link .head,#p-addon-denied .head{padding:var(--space-4) 0 var(--space-4)}
