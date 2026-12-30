@@ -8,7 +8,9 @@ import { siteLinks } from '../lib/site-nav.ts';
 const copy = await loadCopy();
 ---
 <Document title="Guild events · Tiger Team" description="Organize dungeon and battleground runs with Tiger Team." mainId="events-main">
-  <div class="astra-events-nav"><Fragment set:html={sectionHeaderHtml(text(copy, 'hero.headword'), text(copy, 'ui.back'), 'section', siteLinks(copy, Astro.url.pathname))} /></div>
-  <EventsApp />
+  <div class="events-shell">
+    <div class="astra-events-nav"><Fragment set:html={sectionHeaderHtml(text(copy, 'hero.headword'), text(copy, 'ui.back'), 'section', siteLinks(copy, Astro.url.pathname))} /></div>
+    <EventsApp />
+  </div>
   <script src="../scripts/events-site.ts"></script>
 </Document>

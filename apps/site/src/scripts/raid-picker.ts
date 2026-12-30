@@ -1,3 +1,4 @@
+import { classIconPath } from "../lib/live-roster.ts";
 import { eventAction as action, type Tags } from "./events-model.ts";
 import type { Board, Roster } from "./roster-model.ts";
 
@@ -10,7 +11,7 @@ export function rosterName(h: Tags, name: string, initial = false) {
 
   return h.span
     .class("roster-name")
-    .children(h.span(first), last && " ", last && h.span(initial ? Array.from(last)[0] + "." : last));
+    .children(last ? `${first} ${initial ? Array.from(last)[0] + "." : last}` : first);
 }
 
 export function roleIcon(h: Tags, role: string, announce = false) {
@@ -33,6 +34,8 @@ function tile(h: Tags, player: Player, selected: number | null) {
     .filter(Boolean)
     .join(" · ");
 
+  const icon = classIconPath(player.class);
+
   const button = h.button
     .key(String(player.id))
     .class("roster-picker-tile")
@@ -48,8 +51,10 @@ function tile(h: Tags, player: Player, selected: number | null) {
     .on("click", action.Player({ id: player.id }));
 
   return (player.blocked ? button.attr("draggable", "false") : button.draggable({ "text/plain": String(player.id) })).children(
+    icon && h.img.class("roster-class-icon").attrs({ src: icon, alt: "", draggable: "false" }),
+    rosterName(h, player.name),
+    player.spec && h.span.class("roster-picker-spec").children(player.spec),
     roleIcon(h, player.role),
-    rosterName(h, player.name, true),
   );
 }
 
@@ -85,9 +90,9 @@ export function raidPicker(h: Tags, players: readonly Player[], { selected, filt
   const visible = matches.filter((p) => (showBlocked || !p.blocked) && (!className || p.class.toLowerCase() === className));
 
   return h.section.class("roster-picker").children(
-    h.h2(`Players (${players.length})`),
+    h.h2(`Not placed (${players.length})`),
     h.input
-      .attrs({ type: "search", placeholder: "Search players", "aria-label": "Search players", "data-picker-search": "true" })
+      .attrs({ type: "search", placeholder: "Search by name, class or spec", "aria-label": "Search players", "data-picker-search": "true" })
       .value(query)
       .on("input", ({ value }) => change({ query: value })),
     h.div.class("roster-picker-filters").children(
@@ -117,7 +122,13 @@ export function raidPicker(h: Tags, players: readonly Player[], { selected, filt
         const title = `${name}: ${count}`;
 
         return h.button
-          .attrs({ type: "button", title, "aria-label": title, "aria-pressed": className === key ? "true" : "false" })
+          .attrs({
+            type: "button",
+            title,
+            "aria-label": title,
+            "aria-pressed": className === key ? "true" : "false",
+            "data-empty": count === 0 ? "true" : undefined,
+          })
           .on("click", change({ className: className === key ? "" : key }))
           .children(h.img.attrs({ src: `/images/classes/${key}.webp`, alt: "" }), h.span(String(count)));
       }),

@@ -281,7 +281,7 @@ test("your runs lists upcoming published runs that the member organizes or joine
   const ended = decodeGuildEvent({ ...baseEvent, id: "ended", creatorId: "me", startsAt: "2026-10-01T02:00:00Z", endsAt: "2026-10-01T04:00:00Z" });
 
   assert.deepEqual(memberEvents([organized, joined, waiting, other, cancelled, draft, ended], "me", now).map(item => [item.event.id, item.membership]),
-    [["joined", "Signed up"], ["waiting", "Waiting"], ["organized", "Organizer"]]);
+    [["joined", "You're in"], ["waiting", "Waiting"], ["organized", "You lead"]]);
 });
 
 test("start days near now read as today or tomorrow in the viewer's time zone", () => {

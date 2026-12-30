@@ -134,7 +134,7 @@ export function eventCanManage(event: GuildEvent, viewer: Pick<typeof eventSessi
   return viewer !== null && (viewer.canManage || (event.kind === "dungeon" || event.kind === "battleground" || event.kind === "raid" && event.unofficial) && event.creatorId === viewer.memberId);
 }
 
-export type EventMembership = "Organizer" | "Signed up" | "Waiting";
+export type EventMembership = "You lead" | "You're in" | "Waiting";
 
 export function memberEvents(events: readonly GuildEvent[], memberId: string, now: string): { readonly event: GuildEvent; readonly membership: EventMembership }[] {
   return scheduleEvents(events, "upcoming", now).flatMap(event => {
@@ -142,11 +142,11 @@ export function memberEvents(events: readonly GuildEvent[], memberId: string, no
     const own = event.attendees.find(attendee => attendee.memberId === memberId);
 
     const membershipOf = () => {
-      if (event.creatorId === memberId) return "Organizer";
+      if (event.creatorId === memberId) return "You lead";
 
       if (own === undefined) return null;
 
-      return own.status === "waiting" ? "Waiting" : "Signed up";
+      return own.status === "waiting" ? "Waiting" : "You're in";
     };
 
     const membership = membershipOf();

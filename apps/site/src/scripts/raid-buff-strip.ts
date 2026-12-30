@@ -7,6 +7,15 @@ function capitalize(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
+function providerName(rule: (typeof PARTY_BUFF_RULES)[number]): string {
+  const requirement = rule.requirement;
+
+  if (requirement.kind === "pet") return "Warlock with Imp";
+  const spec = requirement.kind === "spec" ? capitalize(requirement.specSubstring.replace("marksman", "marksmanship")) + " " : "";
+
+  return spec + capitalize(requirement.className);
+}
+
 export function buffHint(rule: (typeof PARTY_BUFF_RULES)[number], ready: boolean, hasWarlock: boolean) {
   const requirement = rule.requirement;
 
@@ -15,44 +24,91 @@ export function buffHint(rule: (typeof PARTY_BUFF_RULES)[number], ready: boolean
       ? "Blood Pact needs an Imp. Check which pet your Warlock has out."
       : "Blood Pact is missing. Add a Warlock with an Imp.";
 
-  const spec = requirement.kind === "spec" ? capitalize(requirement.specSubstring.replace("marksman", "marksmanship")) + " " : "";
-  const provider = spec + capitalize(requirement.className);
+  const provider = providerName(rule);
 
   return ready ? `A ${provider} can provide ${rule.name}.` : `${rule.name} is missing. Add a ${provider}.`;
 }
 
-export function buffStrip(h: Tags, board: Pick<Board, "hint" | "narrow">, scope: string, provided: readonly string[], group?: number, hasWarlock = false) {
+export function buffStrip(
+  h: Tags,
+  board: Pick<Board, "hint" | "narrow" | "expandedBuffs">,
+  scope: string,
+  provided: readonly string[],
+  group?: number,
+  hasWarlock = false,
+) {
   const rules = group ? PARTY_BUFF_RULES : RAID_BUFF_RULES;
   const hint = board.hint?.scope === scope ? board.hint : null;
   const hide = action.Hint({ scope, hint: "", index: -1 });
+  const expanded = board.expandedBuffs.includes(scope);
 
   const escape = scope.startsWith("report-") && !board.narrow ? action.Board({ name: "close-assistant" }) : hide;
+
+  const present = rules.filter((rule) => provided.includes(rule.name));
+  const missing = rules.filter((rule) => !provided.includes(rule.name));
+
+  const toggleLabel = expanded
+    ? "Hide missing"
+    : group
+      ? `${missing.length} more possible`
+      : `${missing.length} missing`;
 
   return h.section
     .ref(panelRef.at(scope))
     .class("buff-panel")
     .attrs({ "aria-label": (group ? "Group " + group : "Raid") + " buffs", "data-buffs": scope })
     .children(
-      h.strong(`${group ? "Buffs" : "Raid buffs"} ${provided.length}/${rules.length}`),
+      !group &&
+        h.strong(
+          missing.length === 0
+            ? `All ${rules.length} raid buffs covered`
+            : `Raid buffs ${present.length}/${rules.length}`,
+        ),
       h.div
         .class("buff-strip")
         .on("pointerleave", hide)
         .on("keydown", ({ key }) => (key === "Escape" ? escape : undefined))
         .children(
-          rules.map((rule, index) => {
-            const ready = provided.includes(rule.name);
-            const uncertain = rule.requirement.kind === "pet" && hasWarlock;
-            const label = buffHint(rule, ready, hasWarlock);
-            const show = action.Hint({ scope, hint: label, index });
+          present.length > 0
+            ? present.map((rule, index) => {
+                const label = buffHint(rule, true, hasWarlock);
+                const show = action.Hint({ scope, hint: label, index });
 
-            return h.button
-              .ref(iconRef.at(scope + "-" + index))
-              .attrs({ type: "button", "aria-label": label, "data-state": ready ? "ready" : uncertain ? "check" : "missing" })
-              .on("focus", show)
-              .on("blur", hide)
-              .on("click", show)
-              .on("pointerenter", show)
-              .children(h.img.attrs({ src: `/images/buffs/${rule.icon}.jpg`, alt: "", draggable: "false" }));
+                return h.button
+                  .key(rule.icon)
+                  .ref(iconRef.at(scope + "-" + index))
+                  .attrs({ type: "button", title: rule.name, "aria-label": label, "data-state": "ready" })
+                  .on("focus", show)
+                  .on("blur", hide)
+                  .on("click", show)
+                  .on("pointerenter", show)
+                  .children(h.img.attrs({ src: `/images/buffs/${rule.icon}.jpg`, alt: "", draggable: "false" }));
+              })
+            : h.span.class("buff-none").children(group ? "No group buffs yet" : "No raid buffs yet"),
+          missing.length > 0 &&
+            h.button
+              .class("buff-more-toggle")
+              .attrs({
+                type: "button",
+                "data-buff-toggle": scope,
+                "aria-expanded": expanded ? "true" : "false",
+              })
+              .on("click", action.ToggleBuffs({ scope }))
+              .children(toggleLabel),
+        ),
+      expanded &&
+        missing.length > 0 &&
+        h.ul.class("buff-missing-list").children(
+          missing.map((rule) => {
+            const uncertain = rule.requirement.kind === "pet" && hasWarlock;
+
+            return h.li
+              .key(rule.icon)
+              .children(
+                h.strong(rule.name),
+                " ",
+                h.span(uncertain ? "(check Imp)" : `(${providerName(rule)})`),
+              );
           }),
         ),
       h.div

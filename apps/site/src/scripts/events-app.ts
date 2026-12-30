@@ -25,8 +25,14 @@ import {
   type GuildEvent,
 } from "../lib/events.ts";
 import { mountEvents, upcomingRuns, type EventLazyViews } from "./events-ui.ts";
-import { initialModel, blank, eventAction, type Model, type EventAction, type Notice, type Click } from "./events-model.ts";
-import type { changeField as ChangeField, editorView as EditorView, newFields as NewFields } from "./events-editor.ts";
+import { initialModel, blank, eventAction, type Fields, type Model, type EventAction, type Notice, type Click } from "./events-model.ts";
+import type {
+  changeField as ChangeField,
+  editorDirty as EditorDirty,
+  editorView as EditorView,
+  newFields as NewFields,
+  validateEditor as ValidateEditor,
+} from "./events-editor.ts";
 import type { raidRosters as RaidRosters } from "./raid-rosters.ts";
 import type { readRosterStream as ReadRosterStream } from "../lib/roster-stream.ts";
 import { eventOperations, type EventOperation, type EventRequestOptions, type RunEndpoint } from "./event-operations.ts";
@@ -37,6 +43,8 @@ interface EditorModule {
   readonly newFields: typeof NewFields;
   readonly changeField: typeof ChangeField;
   readonly editorView: typeof EditorView;
+  readonly editorDirty: typeof EditorDirty;
+  readonly validateEditor: typeof ValidateEditor;
 }
 
 interface RosterStreamModule {
@@ -102,6 +110,7 @@ export function startEvents(
   let editorModule: EditorModule | null = null;
   let editorPromise: Promise<EditorModule> | null = null;
   let editorRequest = 0;
+  let editorBaseline: Fields | null = null;
   let rosterStreamModule: RosterStreamModule | null = null;
   let rosterStreamPromise: Promise<RosterStreamModule> | null = null;
   let privateRevision = 0;
@@ -146,6 +155,7 @@ export function startEvents(
   function clearPrivateData(reason: "session" | "pagehide" = "session") {
     rosterRequest++;
     editorRequest++;
+    editorBaseline = null;
     rosters?.clear();
     stopDetailRefresh();
     privateRevision++;
@@ -329,24 +339,25 @@ export function startEvents(
       ) {
         clearPrivateData();
 
-        if (rosterRequest) {
-          const recovery = rosterAccessRecovery(response.status, transport.surface);
-          say("notice", recovery.message, true);
-          patch({ login: recovery.login, retry: recovery.retry });
-        } else patch({ login: !initial.activity && response.status === 401 });
+        if (rosterRequest) say("notice", rosterAccessRecovery(response.status, transport.surface).message, true);
+        let nextAccess: Model["access"] = "failed";
+
+        if (response.status === 401) nextAccess = "expired";
+        else if (response.status === 403) nextAccess = "denied";
+        patch({ access: nextAccess });
       }
 
       const failure = decodeFailureBody(await response.json().catch(() => null));
 
       const fallback =
         Match.value(response.status).pipe(
-          Match.when(401, () => "Sign in with Discord to continue."),
-          Match.when(403, () => "You do not have access. Current Tiger Team membership is required."),
+          Match.when(401, () => "Your Discord session ended."),
+          Match.when(403, () => "Your Discord account is not in Tiger Team right now. If that is wrong, ask an officer."),
           Match.when(503, () => recovery === "google"
             ? "Google Calendar is unavailable. Try again shortly."
-            : "The run could not be updated. Try again shortly."),
+            : "The guild server did not answer. Your signups are safe."),
           Match.when(409, () => "This event changed. Close the form and open it again before you save."),
-          Match.orElse(() => "The request failed. Try again."),
+          Match.orElse(() => "The guild server did not answer. Your signups are safe."),
         );
 
       const message = Option.isSome(failure) ? (failure.value.message ?? failure.value.error ?? fallback) : fallback;
@@ -374,9 +385,9 @@ export function startEvents(
   }
 
   function errorText(error: Error): string {
-    if (error.name === "TimeoutError") return "The request took too long. Try again.";
+    if (error.name === "TimeoutError") return "The guild server took too long to answer. Your signups are safe.";
 
-    return error instanceof TypeError ? "Connection failed. Try again." : error.message;
+    return error instanceof TypeError ? "Could not reach the guild server. Your signups are safe." : error.message;
   }
 
   async function act(run: () => Promise<void | (() => void)>, target: Notice = "notice") {
@@ -394,10 +405,16 @@ export function startEvents(
     try {
       afterUnlock = await run();
     } catch (cause) {
-      const { session, editor, selected } = get();
+      const { session, editor, selected, access } = get();
       const visible = target === "editorNotice" && !editor ? (selected ? "detailNotice" : "notice") : target;
-      say(!session ? "notice" : visible, cause instanceof Error ? errorText(cause) : "The request failed. Try again.", true);
-      patch({ retry: !session });
+      say(
+        !session ? "notice" : visible,
+        cause instanceof Error ? errorText(cause) : "The guild server did not answer. Your signups are safe.",
+        true,
+      );
+
+      if (!session && access !== "expired" && access !== "denied") patch({ access: "failed" });
+
       afterUnlock = undefined;
     } finally {
       window.clearTimeout(progress);
@@ -555,7 +572,8 @@ export function startEvents(
       const visibleTarget = !get().session ? "notice" : target === "detailNotice" && !get().selected ? "pageNotice" : target;
 
       say(visibleTarget, cause instanceof Error ? errorText(cause) : "Updates could not load. Try again.", true);
-      patch({ retry: !get().session });
+
+      if (!get().session && get().access !== "expired" && get().access !== "denied") patch({ access: "failed" });
     } finally {
       if (detailRefresh === controller) {
         detailRefresh = null;
@@ -622,7 +640,8 @@ export function startEvents(
         const current = await request(eventOperations.read(editing.id), { signal });
 
         if (!eventCanManage(current, get().session) || current.status === "cancelled") {
-          patch({ editor: null, editing: null });
+          editorBaseline = null;
+          patch({ editor: null, editing: null, editorDiscard: false, editorInvalid: [], editorTouched: "" });
         } else if (current.version !== editing.version)
           say("editorNotice", "This run changed. Your entries are kept. Close and reopen the form before you save.", true);
       }
@@ -685,9 +704,13 @@ export function startEvents(
     if (!session || (event && (!eventCanManage(event, session) || event.status === "cancelled"))) return;
     stopDetailRefresh();
     const editor = loaded.newFields(event, kind);
+    editorBaseline = { ...editor };
     patch({
       editing: event,
       editor,
+      editorDiscard: false,
+      editorInvalid: [],
+      editorTouched: "",
       selected: null,
       picker: false,
       dateMonth: editor.startDate.slice(0, 7),
@@ -844,7 +867,8 @@ export function startEvents(
       });
     }
 
-    patch({ editor: null, editing: null });
+    editorBaseline = null;
+    patch({ editor: null, editing: null, editorDiscard: false, editorInvalid: [], editorTouched: "" });
 
     if (get().board.open) rosters?.back();
     updateEvent(result);
@@ -1021,21 +1045,64 @@ export function startEvents(
     }
   }
 
+  function closeEditorImmediate() {
+    editorRequest++;
+    editorBaseline = null;
+    patch({ editor: null, editing: null, picker: false, editorDiscard: false, editorInvalid: [], editorTouched: "" });
+  }
+
+  function requestCloseEditor() {
+    const { editor } = get();
+
+    if (!editor) return;
+
+    if (editorModule?.editorDirty(editor, editorBaseline)) {
+      patch({ editorDiscard: true, picker: false });
+      focus("discard-no");
+
+      return;
+    }
+
+    closeEditorImmediate();
+  }
+
+  function submitEditor() {
+    const { editor, editing, editorTouched } = get();
+
+    if (!editor) return;
+    const problem = editorModule?.validateEditor(editor, editing, viewerTimeZone, editorTouched) ?? null;
+
+    if (problem !== null) {
+      patch({ editorInvalid: [...problem.invalid], editorDiscard: false });
+      say("editorNotice", problem.message, true);
+      focus(problem.focus);
+
+      return;
+    }
+
+    patch({ editorInvalid: [], editorDiscard: false });
+    void act(saveEvent, "editorNotice");
+  }
+
   function handleClick(name: Click) {
     const { session, selected, editor, picker, dateMonth } = get();
 
-    if (name === "retry-access") void act(loadSession);
-    else if (name === "website-link")
+    if (name === "retry-access") {
+      patch({ access: "loading", notice: { message: "Loading runs.", failed: false } });
+      void act(loadSession);
+    } else if (name === "website-link")
       void transport
         .openWebsite()
         .catch(() => say("notice", "Discord could not open the website. Open tigerteam.gg/events in your browser.", true));
     else if (name === "create") openEditor(null);
     else if (name === "edit") openEditor(selected);
     else if (name === "close-detail") closeDetail();
-    else if (name === "close-editor") {
-      editorRequest++;
-      patch({ editor: null, editing: null, picker: false });
-    } else if (name === "save") void act(saveEvent, "editorNotice");
+    else if (name === "close-editor") requestCloseEditor();
+    else if (name === "discard-yes") closeEditorImmediate();
+    else if (name === "discard-no") {
+      patch({ editorDiscard: false });
+      focus("close-editor");
+    } else if (name === "save") submitEditor();
     else if (name === "date-toggle" && editor) {
       const date = calendarDates(dateMonth).some((day) => day.date === editor.startDate) ? editor.startDate : dateMonth + "-01";
       patch({ picker: !picker, dateFocus: date });
@@ -1065,7 +1132,7 @@ export function startEvents(
       void act(async () => {
         await transport.logout(session.csrfToken);
         clearPrivateData();
-        patch({ retry: true });
+        patch({ access: "expired" });
         say("notice", "You are signed out.");
       });
     else if (name.startsWith("google-"))
@@ -1104,15 +1171,30 @@ export function startEvents(
           void refreshDetail(current);
         },
         ShowAll: () => {
-          const target = upcomingRuns(m)[window.matchMedia("(max-width: 650px)").matches ? 2 : 4];
+          const target = upcomingRuns(m)[window.matchMedia("(max-width: 73.999rem)").matches ? 1 : 4];
           patch({ showAll: true });
 
           if (target) focus("my-runs-list-" + target.event.id);
         },
         Month: ({ step }) =>
           patch({ month: step === 0 ? currentMonth() : moveEventMonth(m.month, step), calendarDay: "" }),
-        Field: (field) =>
-          m.editor ? patch({ editor: editorModule ? editorModule.changeField(m.editor, field.name, field.value) : m.editor }) : rosters?.handle(field),
+        Field: (field) => {
+          if (!m.editor) {
+            rosters?.handle(field);
+
+            return;
+          }
+
+          const nextEditor = editorModule ? editorModule.changeField(m.editor, field.name, field.value) : m.editor;
+          const resetInvalid = field.name === "kind" || field.name === "raidSize";
+          patch({
+            editor: nextEditor,
+            editorDiscard: false,
+            editorTouched: field.name,
+            editorInvalid: resetInvalid ? [] : m.editorInvalid.filter((item) => item !== field.name),
+            editorNotice: resetInvalid ? blank : m.editorNotice,
+          });
+        },
         DateMonth: (move) =>
           m.editor
             ? patch({ dateMonth: moveEventMonth(m.dateMonth, move.step), dateFocus: m.editor.startDate })
@@ -1124,7 +1206,12 @@ export function startEvents(
             return;
           }
 
-          patch({ editor: { ...m.editor, startDate: pick.date }, picker: false });
+          patch({
+            editor: { ...m.editor, startDate: pick.date },
+            picker: false,
+            editorDiscard: false,
+            editorInvalid: m.editorInvalid.filter((item) => item !== "startDate"),
+          });
           focus("startHour");
         },
         MoveDate: ({ date, days }) => {
@@ -1134,7 +1221,12 @@ export function startEvents(
         },
       },
       (forwarded) => {
-        if (!Predicate.isTagged(forwarded, "Hint") && !Predicate.isTagged(forwarded, "PositionHint")) editorRequest++;
+        if (
+          !Predicate.isTagged(forwarded, "Hint") &&
+          !Predicate.isTagged(forwarded, "PositionHint") &&
+          !Predicate.isTagged(forwarded, "ToggleBuffs")
+        )
+          editorRequest++;
         rosters?.handle(forwarded);
       },
     );
@@ -1174,7 +1266,7 @@ export function startEvents(
     }
 
     const { session, google } = bootstrap;
-    patch({ session, google, retry: false, login: false, calendars: google?.connected ? get().calendars : [] });
+    patch({ session, google, access: "ready", calendars: google?.connected ? get().calendars : [] });
     cancellationAttempt.checkMember(session.memberId);
     publicationAttempt.checkMember(session.memberId);
 
@@ -1237,12 +1329,13 @@ export function startEvents(
     clearPrivateData();
 
     if (transport.surface === "activity") {
-      patch({ retry: true });
-      say("notice", "Your Discord session ended. Connect again to continue.", true);
+      patch({ access: "expired" });
+      say("notice", "Your Discord session ended.", true);
 
       return;
     }
 
+    patch({ access: "loading", notice: { message: "Loading runs.", failed: false } });
     void act(loadSession);
   }, { signal: lifecycleSignal });
   window.addEventListener("focus", () => {
@@ -1256,8 +1349,8 @@ export function startEvents(
   }, { signal: lifecycleSignal });
   transport.onDisconnect(() => {
     clearPrivateData();
-    patch({ retry: true });
-    say("notice", "Your Discord session ended. Connect again to continue.", true);
+    patch({ access: "expired" });
+    say("notice", "Your Discord session ended.", true);
   });
 
   let previousLayout: string | undefined;

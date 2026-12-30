@@ -1,27 +1,34 @@
 .roster-picker { min-width: 0; color: var(--text); }
 .roster-picker h2 { margin: 0 0 var(--space-3); }
-.events-app .roster-picker input[type="search"] { width: 100%; min-width: 0; }
+.events-app .roster-picker input[type="search"] { width: 100%; min-width: 0; border-color: var(--line-link); background: var(--stone-control); }
+.events-app .roster-picker input[type="search"]::placeholder { color: var(--stone-dim); opacity: 1; }
 .roster-picker-filters { display: flex; gap: var(--space-1); margin: var(--space-2) 0; }
-.events-app .roster-picker-filters select { flex: 1; min-width: 0; width: 0; padding: var(--space-1) var(--space-1); font-size: var(--text-note); }
+.events-app [data-rosters] .roster-picker-filters select { flex: 1; min-width: 0; width: 0; padding: var(--space-1) 0.25rem; font-size: var(--text-note); border-color: var(--line-link); background: var(--stone-control); }
+.events-app [data-rosters] .roster-picker-filters select:last-child { flex: 1.3; }
 .roster-picker-classes { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: var(--space-1); }
-.events-app .roster-picker-classes button { position: relative; min-width: 0; min-height: 0; padding: 0; border: 1px solid transparent; background: var(--raise); line-height: 0; }
-.roster-picker-classes img { width: 100%; aspect-ratio: 1; object-fit: cover; }
-.roster-picker-classes span { position: absolute; right: 0; bottom: 0; padding: 0; background: var(--bg); color: var(--text); font-size: var(--text-note); line-height: 1; }
-.events-app .roster-picker-classes button[aria-pressed="true"], .events-app .roster-picker-tile[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 25%, var(--raise)); box-shadow: inset 0 0 0 2px var(--accent); border-color: var(--accent); }
-.roster-picker-toggle { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-2) 0; color: var(--dim); font-size: var(--text-note); }
+.events-app .roster-picker-classes button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; min-height: 0; padding: var(--space-1) 1px; border: 1px solid var(--stone-bevel); background: var(--stone-panel); line-height: 1; }
+.roster-picker-classes img { display: block; width: 1.4rem; height: 1.4rem; object-fit: cover; border-radius: 2px; }
+.roster-picker-classes button[data-empty="true"] img { opacity: .45; }
+.roster-picker-classes span { position: static; background: transparent; color: var(--stone-dim); font-size: var(--text-note); line-height: 1.1; font-variant-numeric: tabular-nums; }
+.events-app .roster-picker-classes button[aria-pressed="true"], .events-app .roster-picker-tile[aria-pressed="true"] { background: var(--stone-sel); box-shadow: inset 0 0 0 1px var(--accent); border-color: var(--accent); }
+.events-app .roster-picker-classes button[aria-pressed="true"] span { color: var(--text); }
+.roster-picker-toggle { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-2) 0; color: var(--stone-dim); font-size: var(--text-note); min-height: 2.25rem; }
 .roster-picker-list { container-type: inline-size; overflow-y: auto; scrollbar-width: thin; }
-.roster-picker-list h3 { margin: var(--space-3) 0 var(--space-1); color: var(--dim); font-size: var(--text-note); }
-.roster-picker-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1); }
-@container (width < 25rem) { .roster-picker-grid { grid-template-columns: minmax(0, 1fr); } }
-.events-app .roster-picker-tile { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-1); min-width: 0; min-height: 2.5rem; padding: var(--space-1); background: var(--raise); border: 1px solid var(--line); text-align: left; font-size: var(--text-note); }
-.roster-name { flex: 1; min-width: 0; line-height: 1.2; font-family: var(--font-display); }
-.roster-name > span { display: block; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.roster-picker-tile .roster-name { display: flex; gap: var(--space-1); align-items: center; font-family: inherit; }
-.roster-picker-tile .roster-name > span + span { flex: none; font-weight: inherit; }
-.roster-name > span + span { font-weight: 400; }
+.roster-picker-list h3 { margin: var(--space-3) 0 var(--space-1); color: var(--stone-dim); font-size: var(--text-note); }
+.roster-picker-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
+.events-app .roster-picker-tile { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2); width: 100%; min-width: 0; min-height: 2.6rem; padding: var(--space-1) var(--space-2); background: var(--stone-panel); border: 1px solid var(--stone-bevel); text-align: left; font-size: var(--text-small); }
+.events-app .roster-picker-tile:hover { border-color: var(--line-link); }
+.roster-class-icon { width: 1.4rem; height: 1.4rem; flex: none; border-radius: 3px; }
+.roster-picker-spec { margin-left: auto; color: var(--stone-dim); font-size: var(--text-note); white-space: nowrap; }
+.roster-name { flex: 1; min-width: 0; line-height: 1.25; font-weight: 600; overflow-wrap: anywhere; }
+.roster-picker-tile .roster-name { font-family: inherit; }
 .roster-icon { display: block; width: 1.15rem; height: 1.15rem; flex: none; fill: currentColor; pointer-events: none; }
 .roster-icon-tank { color: var(--class-mage); }
 .roster-icon-healer { color: var(--class-hunter); }
 .roster-icon-dps { color: var(--role-damage); }
 .roster-picker-tile[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
-.events-app .roster-picker button:focus-visible, .events-app .roster-picker select:focus-visible, .events-app .roster-picker input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.events-app .roster-picker button:focus-visible, .events-app .roster-picker select:focus-visible, .events-app .roster-picker input:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (max-width: 48.999rem), (pointer: coarse) {
+  .roster-picker-classes { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .events-app .roster-picker-classes button { min-height: 2.75rem; padding: var(--space-1); }
+}

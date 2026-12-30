@@ -105,6 +105,10 @@ async function fixtures(page) {
 
         if (state === "loading") return;
 
+        if (state === "expired") return route.fulfill({ status: 401, json: { error: "Your Discord session ended." } });
+
+        if (state === "denied") return route.fulfill({ status: 403, json: { error: "Member required." } });
+
         if (state === "error") return route.fulfill({ status: 500, json: {} });
 
         if (state === "officer") return route.fulfill({ json: { session: officer, events: upcoming, google: linked } });
@@ -166,8 +170,16 @@ async function exercise(browser, width) {
   page.on("console", message => {
     if (message.type() !== "error") return;
 
-    if (page.url() === origin + "/events?state=error" && message.location().url === origin + "/events/api/bootstrap"
-      && message.text() === "Failed to load resource: the server responded with a status of 500 (Internal Server Error)") return;
+    const url = page.url();
+    const fromBootstrap = message.location().url === origin + "/events/api/bootstrap";
+
+    if (
+      fromBootstrap &&
+      ((url === origin + "/events?state=error" && message.text().includes("status of 500")) ||
+        (url === origin + "/events?state=expired" && message.text().includes("status of 401")) ||
+        (url === origin + "/events?state=denied" && message.text().includes("status of 403")))
+    )
+      return;
 
     failures.push(message.text());
   });
@@ -199,13 +211,39 @@ async function exercise(browser, width) {
     if (changed > 0) failures.push(file.pathname);
   }
 
-  for (const state of ["loading", "error", "empty", "list"]) {
+  async function assertNoOverflow(label) {
+    const overflow = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollWidth,
+      inner: window.innerWidth,
+    }));
+
+    assert.ok(overflow.scroll <= overflow.inner, `${label} overflows horizontally at ${width}px (${overflow.scroll} > ${overflow.inner})`);
+  }
+
+  for (const state of ["loading", "expired", "denied", "error", "empty", "list"]) {
     await page.goto(origin + "/events?state=" + state);
 
-    if (state === "loading") await page.getByText("Working…").waitFor();
-    else if (state === "error") await page.locator("[data-retry-access]").waitFor();
-    else if (state === "empty") await page.locator(".events-empty").waitFor();
-    else await page.locator(".events-row").first().waitFor();
+    if (state === "loading") {
+      await page.getByText("Working…").waitFor();
+      await page.locator(".events-skeleton").first().waitFor();
+    } else if (state === "expired") {
+      await page.getByText("Sign in again").waitFor();
+      assert.equal(await page.locator("[data-login]").count(), 1);
+      assert.equal(await page.locator("[data-retry-access]").count(), 0);
+    } else if (state === "denied") {
+      await page.getByText("This page is for the guild").waitFor();
+      await page.locator('.events-state-card a[href="/apply"]').waitFor();
+      await page.locator("[data-retry-access]").waitFor();
+    } else if (state === "error") {
+      await page.getByText("Your signups are safe.").waitFor();
+      await page.locator("[data-retry-access]").waitFor();
+    } else if (state === "empty") {
+      await page.locator(".events-empty").waitFor();
+      await page.getByText("See past runs").waitFor();
+    } else {
+      await page.locator(".events-row").first().waitFor();
+      await assertNoOverflow("events list");
+    }
   }
 
   const open = page.locator('[data-agenda] [data-open-event="11"]');
@@ -216,7 +254,10 @@ async function exercise(browser, width) {
 
   await tank.press("Enter");
   await page.locator("[data-withdraw]").waitFor();
+  await page.getByText("You're in as a tank").waitFor();
+  await page.getByRole("button", { name: "Switch to Healer" }).waitFor();
   assert.ok(await tank.evaluate(button => button === document.activeElement));
+  await assertNoOverflow("signup dialog");
   await capture("signup");
   await page.locator("[data-withdraw]").press("Enter");
   await page.getByText("Signup withdrawn.").waitFor();
@@ -257,6 +298,10 @@ async function exercise(browser, width) {
   await page.locator("[data-events-app]").evaluate(app => app.setAttribute("data-layout", "pip"));
   await page.evaluate(() => new Promise(requestAnimationFrame));
   assert.ok(await browse.evaluate(details => details.open), "Repeating the compact layout keeps Browse open");
+  await assertNoOverflow("activity pip");
+  await page.locator("[data-events-app]").evaluate(app => app.setAttribute("data-layout", "grid"));
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await assertNoOverflow("activity grid");
   await page.goto(origin + "/events?state=officer");
   await page.locator("[data-google-section] summary").click();
   const choice = page.locator("[data-google-calendar]");
@@ -268,9 +313,8 @@ async function exercise(browser, width) {
   assert.equal(await choice.inputValue(), "one");
   await page.locator("[data-google-section] summary").click();
 
-  if (width === 390) await page.locator("[data-mine-toggle]").click();
   await page.locator(".events-mine-more").click();
-  assert.equal(await page.locator(".events-mine-run:focus").getAttribute("data-open-event"), width === 390 ? "22" : "24");
+  assert.equal(await page.locator(".events-mine-run:focus").getAttribute("data-open-event"), width === 390 ? "21" : "24");
   await page.locator('[data-agenda] [data-open-event="20"]').click();
   await page.locator("[data-event-google-calendar]").selectOption("one");
   const option = page.locator('[data-signup-option="tank"]');
@@ -297,16 +341,31 @@ async function exercise(browser, width) {
     assert.equal(await time.inputValue(), "2", "Clicking the active time field selects its value");
   }
 
+  await page.keyboard.press("Escape");
+  await page.locator("[data-discard-confirm]").waitFor();
+  await page.getByText("Discard changes?").waitFor();
+  await page.locator("[data-discard-no]").click();
+  await page.locator("[data-discard-confirm]").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("[data-start-date]").inputValue(), "2030-06-14");
   await page.locator("[data-discard]").click();
+  await page.locator("[data-discard-yes]").click();
+  await page.locator("[data-editor]").waitFor({ state: "hidden" });
   await page.locator("[data-create]").click();
   assert.equal(await page.locator('[name="durationMinutes"] option[value="81"]').count(), 0);
-  await page.locator("[data-discard]").click();
+  await page.keyboard.press("Escape");
+  await page.locator("[data-editor]").waitFor({ state: "hidden" });
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
   await page.locator("[data-open-event]").first().waitFor({ state: "detached" });
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
   await page.locator("[data-close-detail]").click();
   await page.locator("[data-rosters-open]").click();
   await page.locator('[data-group="1"] [data-player="1"]').waitFor();
+  await assertNoOverflow("roster board");
+  assert.equal(await page.locator('[data-roster-body] > .buff-panel button[data-state="missing"]').count(), 0);
+  await page.locator("[data-roster-body] > .buff-panel [data-buff-toggle]").click();
+  await page.locator("[data-roster-body] > .buff-panel .buff-missing-list").waitFor();
+  await page.locator("[data-roster-body] > .buff-panel [data-buff-toggle]").click();
+  await page.locator("[data-roster-body] > .buff-panel .buff-missing-list").waitFor({ state: "hidden" });
   await capture("roster", false);
   await page.locator("[data-roster-raid]").click();
   await page.locator("[data-close-raids]").click();
@@ -402,12 +461,21 @@ async function exercise(browser, width) {
   await page.locator("[data-date]:focus").waitFor();
   await page.keyboard.press("Escape");
   await page.locator("[data-date-toggle]:focus").waitFor();
-  await page.locator('[name="kind"]').selectOption("raid");
+  await page.locator('button[name="kind"][value="raid"]').click();
+  await page.locator("[data-name-input]").fill("Hyjal Summit");
+  await page.locator("[data-raid-size]").selectOption("20");
+  await page.locator('[name="raidHealer"]').fill("9");
+  await page.locator('[name="raidHealer"][aria-invalid="true"]').waitFor();
+  await page.locator(".events-inline-error").filter({ hasText: "24 places for a 20-player raid. Take away 4." }).waitFor();
+  await page.locator("[data-save]").click();
+  await page.locator('[name="raidHealer"]:focus').waitFor();
   await page.locator("[data-raid-size]").selectOption("10");
   await page.getByText("10 of 10 places are assigned.").waitFor();
   await page.locator("[data-repeat-weekly]").check();
   await page.locator('[name="repeatUntil"]').waitFor();
   await page.locator("[data-discard]").click();
+  await page.locator("[data-discard-yes]").click();
+  await page.locator("[data-editor]").waitFor({ state: "hidden" });
   await page.evaluate(() => {
     const replace = history.replaceState;
 

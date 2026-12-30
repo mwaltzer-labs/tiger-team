@@ -163,6 +163,7 @@ function renderRosterBody(
   jump: number | null,
   filters: Board["filters"],
   hint: Board["hint"],
+  expandedBuffs: Board["expandedBuffs"],
   changed: Board["chat"]["changed"],
   narrow: boolean,
   loading: boolean,
@@ -178,9 +179,14 @@ function renderRosterBody(
 
   const playerById = new Map(roster.players.map((player) => [player.id, player]));
   const changedIds = new Set(changed);
+  const seated = seats.filter((seat) => seat.group !== null);
+  const tanks = seated.filter((seat) => seat.role === "tank").length;
+  const healers = seated.filter((seat) => seat.role === "healer").length;
+  const damage = seated.length - tanks - healers;
+  const openCount = Math.max(0, raid.size - seated.length);
 
   const buffs = raidBuffs(
-    seats.flatMap((seat) => {
+    seated.flatMap((seat) => {
       const player = playerById.get(seat.id);
 
       return player && seat.group !== null
@@ -190,6 +196,9 @@ function renderRosterBody(
   );
 
   const absences = rosterAbsences(roster.players, raid.optional);
+  const absent = new Set([...absences.away, ...absences.withdrawn].map((player) => player.id));
+  const seatedIds = new Set(seats.map((seat) => seat.id));
+  const unplacedCount = roster.players.filter((player) => !absent.has(player.id) && !seatedIds.has(player.id)).length;
 
   const groups = Array.from({ length: Math.ceil(raid.size / 5) }, (_, index) => {
     const number = index + 1;
@@ -214,7 +223,7 @@ function renderRosterBody(
   const away = (heading: string, players: typeof absences.away) =>
     players.length > 0 &&
     h.section.class("roster-away").children(
-      h.h3(`${heading} (${players.length})`),
+      h.h3(heading, h.span(String(players.length))),
       players.map((player) =>
         h.div
           .class("roster-seat")
@@ -225,9 +234,16 @@ function renderRosterBody(
       ),
     );
 
-  const hintContext = { hint, narrow };
+  const hintContext = { hint, narrow, expandedBuffs };
 
   return container.children(
+    h.div.class("roster-summary").children(
+      h.span(h.strong(`${seated.length} of ${raid.size}`), " placed"),
+      h.span(roleIcon(h, "tank"), `${tanks} ${tanks === 1 ? "tank" : "tanks"}`),
+      h.span(roleIcon(h, "healer"), `${healers} ${healers === 1 ? "healer" : "healers"}`),
+      h.span(roleIcon(h, "dps"), `${damage} damage`),
+      openCount > 0 && h.span.class("roster-summary-open").children(`${openCount} open`),
+    ),
     buffStrip(h, hintContext, "raid", buffs.raid.provided).key("raid-buffs"),
     h.div.class("roster-layout", many && "roster-many").children(
       h.details
@@ -235,11 +251,11 @@ function renderRosterBody(
         .open(picker)
         .on("toggle", ({ open }) => action.Picker({ open }))
         .children(
-          h.summary.ref(Html.ref("picker", "summary")).children("Choose a player"),
+          h.summary.ref(Html.ref("picker", "summary")).children(`Add a player (${unplacedCount})`),
           h.lazy(lazyPicker, raid, roster, seats, selected, filters),
         ),
       h.section.class("group-board").children(
-        h.h2(`Groups · ${seats.length - reserves.length}/${raid.size}`),
+        h.h2(`Groups · ${seated.length}/${raid.size}`),
         many &&
           h.nav
             .class("roster-shortcuts")
@@ -268,7 +284,7 @@ function renderRosterBody(
               zone(h, drag, number)
                 .attrs({ "data-group": String(number), "data-full": String(filled === capacity) })
                 .children(
-                  h.h3("Group " + number, h.span(`${filled}/${capacity}`)),
+                  h.h3("Group " + number, h.span(filled < capacity ? `${capacity - filled} open` : "Full")),
                   members.map((seat) => seatRow(h, playerById, changedIds, selected, seat)),
                   Array.from({ length: Math.max(0, capacity - filled) }, (_, index) => empty(number, index)),
                   buffStrip(h, hintContext, "group-" + number, buffs.groups[number]?.provided ?? [], number, warlock),
@@ -277,7 +293,7 @@ function renderRosterBody(
           ),
         h.div.class("roster-bench").children(
           zone(h, drag, null).children(
-            h.h3(`Reserves (${reserves.length})`),
+            h.h3("Reserves", h.span(String(reserves.length))),
             reserves.map((seat) => seatRow(h, playerById, changedIds, selected, seat)),
             empty(null, 0),
           ),
@@ -303,6 +319,7 @@ function boardView(h: Tags, m: Board) {
     m.jump,
     m.filters,
     boardHint,
+    m.expandedBuffs,
     m.chat.changed,
     m.narrow,
     m.loading,
@@ -317,6 +334,13 @@ export function rosterView(h: Tags, m: Board, renderAssistant: AssistantRenderer
 
   const button = (name: Data.TaggedEnum.Value<EventAction, "Board">["name"]) =>
     h.button.attr("type", "button").on("click", boardAction(name));
+
+  const saveButton = () =>
+    button("save")
+      .class("events-primary")
+      .disabled(disabled)
+      .attrs({ "data-roster-save": "", title: "Send to #chief-of-staff for officer confirmation" })
+      .children(icon("M21 3 3 10l7 3 3 8 8-18Zm0 0L10 13"), "Save proposal");
 
   return h.section
     .ref(Html.ref("rosters", "section"))
@@ -349,16 +373,13 @@ export function rosterView(h: Tags, m: Board, renderAssistant: AssistantRenderer
         h.div
           .class("roster-actions")
           .children(
+            h.span.class("roster-save-note").children("Send to #chief-of-staff to confirm"),
             h.button
-              .class("events-quiet")
+              .class(m.compact ? "events-quiet" : "events-secondary")
               .attrs({ type: "button", "data-roster-create": "", "aria-label": "Organize a run", title: "Organize a run" })
               .on("click", click("roster-create"))
               .children(icon("M12 4v16M4 12h16"), h.span("Organize a run")),
-            button("save")
-              .class("events-primary")
-              .disabled(disabled)
-              .attrs({ "data-roster-save": "", title: "Send to #chief-of-staff for officer confirmation" })
-              .children(icon("M21 3 3 10l7 3 3 8 8-18Zm0 0L10 13"), "Save proposal"),
+            !m.compact && saveButton(),
           ),
       ),
       h.dialog
@@ -394,6 +415,23 @@ export function rosterView(h: Tags, m: Board, renderAssistant: AssistantRenderer
         .children(
           boardView(h, m),
           renderAssistant(h, m),
+        ),
+      m.compact &&
+        h.div.class("roster-mobile-dock").attrs({ hidden: hidden(m.chat.open), inert: hidden(m.saving) }).children(
+          m.roster &&
+            h.button
+              .ref(ref("assistant-toggle"))
+              .class("roster-mobile-claw events-secondary")
+              .attrs({
+                type: "button",
+                "data-assistant-toggle": "",
+                "aria-label": "Open raid assistant",
+                title: "Open raid assistant",
+                "aria-controls": "roster-assistant",
+                "aria-haspopup": "dialog",
+              })
+              .on("click", boardAction("open-assistant")),
+          saveButton(),
         ),
       m.prompt &&
         h.dialog
@@ -722,6 +760,7 @@ export function raidRosters(
       message: "",
       jump: null,
       hint: null,
+      expandedBuffs: [],
       filters: emptyFilters,
       picker: !get().compact,
       chat: emptyChat,
@@ -890,6 +929,12 @@ export function raidRosters(
             patch({ hint: { scope, hint, left: 0, bottom: 0 } });
             views.send(action.MeasureHint({ scope, index }));
           } else if (m.hint?.scope === scope) patch({ hint: null });
+        },
+        ToggleBuffs: ({ scope }) => {
+          const open = m.expandedBuffs.includes(scope);
+          patch({
+            expandedBuffs: open ? m.expandedBuffs.filter((item) => item !== scope) : [...m.expandedBuffs, scope],
+          });
         },
         PositionHint: (position) => {
           if (m.hint?.scope !== position.scope) return handleAssistant(position);

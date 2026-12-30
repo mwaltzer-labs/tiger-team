@@ -366,4 +366,15 @@ test("data-report script renders all canvas sections and handles Copy draft", as
   assert.ok(detailsSection);
   assert.equal(detailsSection.querySelectorAll("summary")[0]?.textContent, "Extra note");
   assert.equal(detailsSection.querySelectorAll(".canvas-prose")[0]?.textContent, "Local note only.");
+
+  t.mock.method(globalThis, "fetch", async () => new Response("Not found", { status: 404 }));
+  sequence += 1;
+  await import(`../scripts/data-report.ts?test=${sequence}`);
+  await new Promise(resolve => setImmediate(resolve));
+  const privateCard = main.querySelectorAll(".error")[0];
+  assert.ok(privateCard);
+  assert.equal(privateCard.querySelectorAll("h1")[0]?.textContent, "This report is private");
+  const backLink = privateCard.querySelectorAll("a")[0];
+  assert.ok(backLink);
+  assert.equal(backLink.textContent, "Back to events");
 });

@@ -7,17 +7,18 @@ export function messageForm(h: Tags, { input, busy, height, open }: Chat) {
     .attr("data-assistant-form", "")
     .on("submit", boardAction("send"))
     .children(
-      h.button
-        .ref(ref("assistant-toggle"))
-        .attrs({
-          type: "button",
-          "data-assistant-toggle": "",
-          "aria-label": "Open raid assistant",
-          title: "Open raid assistant",
-          "aria-controls": "roster-assistant",
-          "aria-haspopup": "dialog",
-        })
-        .on("click", boardAction("open-assistant")),
+      !open &&
+        h.button
+          .ref(ref("assistant-toggle"))
+          .attrs({
+            type: "button",
+            "data-assistant-toggle": "",
+            "aria-label": "Open raid assistant",
+            title: "Open raid assistant",
+            "aria-controls": "roster-assistant",
+            "aria-haspopup": "dialog",
+          })
+          .on("click", boardAction("open-assistant")),
       h.textarea
         .id("assistant-message")
         .ref(messageInput)
@@ -68,6 +69,6 @@ export function messageForm(h: Tags, { input, busy, height, open }: Chat) {
 
 export function assistantDock(h: Tags, m: Board) {
   return h.div
-    .attrs({ "data-assistant-dock": "", hidden: hidden(!m.roster), inert: hidden(m.saving) })
-    .children(!m.chat.open && messageForm(h, m.chat));
+    .attrs({ "data-assistant-dock": "", hidden: hidden(!m.roster || m.compact), inert: hidden(m.saving) })
+    .children(!m.compact && !m.chat.open && messageForm(h, m.chat));
 }

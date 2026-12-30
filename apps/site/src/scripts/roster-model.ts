@@ -155,6 +155,7 @@ export const rosterModel = Schema.Struct({
   chat,
   prompt: Schema.NullOr(Schema.Struct({ question: text, action: text })),
   hint: Schema.NullOr(Schema.Struct({ scope: text, hint: text, left: id, bottom: id })),
+  expandedBuffs: Schema.Array(text),
 });
 
 export type Board = typeof rosterModel.Type;
@@ -187,6 +188,7 @@ export function initialRoster(): Board {
     chat: emptyChat,
     prompt: null,
     hint: null,
+    expandedBuffs: [],
   };
 }
 
@@ -220,6 +222,7 @@ export const rosterActions = {
   Filter: { filters },
   Picker: { open: flag },
   Hint: { scope: text, hint: text, index: id },
+  ToggleBuffs: { scope: text },
   MeasureHint: { scope: text, index: id },
   PositionHint: { scope: text, left: id, bottom: id },
   MeasureChat: { target: chatMeasure },

@@ -55,15 +55,15 @@ body:has(.assistant-open) { --assistant-width: clamp(18rem, 21vw, 25rem); }
   [data-thinking]::before { animation: thinking 850ms ease-in-out alternate infinite; }
   @keyframes thinking { to { opacity: .25; } }
 }
-.assistant-change { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; border-top: 2px solid var(--accent); padding: var(--space-3); margin-top: var(--space-4); background: var(--bg); font-size: var(--text-small); }
+.assistant-change { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; border: 1px solid var(--accent); padding: var(--space-3); margin-top: var(--space-4); background: var(--bg); font-size: var(--text-small); }
 .assistant-change summary { cursor: pointer; font-weight: 600; padding-block: var(--space-2); }
 .assistant-change summary::marker { color: var(--accent); }
 .events-app .assistant-change button { padding: var(--space-1) var(--space-2); }
 .assistant-change p { padding-top: var(--space-2); }
 .assistant-change p strong { display: block; }
-.assistant-moved { background: var(--stone-sel); box-shadow: inset 0 2px var(--accent); }
+.assistant-moved { background: var(--stone-sel); box-shadow: inset 0 0 0 1px var(--accent); }
 .assistant-moved button:first-child::after { content: "•"; color: var(--accent); }
-[data-assistant-form] { flex: none; margin-top: var(--space-3); display: flex; padding: var(--space-2); background: var(--bg); border: 1px solid var(--line-strong); align-items: flex-end; gap: var(--space-2); border-radius: .6rem; }
+[data-assistant-form] { flex: none; margin-top: var(--space-3); display: flex; padding: var(--space-2); background: var(--stone-control); border: 1px solid var(--line-link); align-items: flex-end; gap: var(--space-2); border-radius: 0; }
 [data-assistant-dock]:not(:empty) {
   --dock-gap: max(var(--space-3), var(--events-safe-right), var(--events-safe-left));
   position: fixed;
@@ -75,31 +75,41 @@ body:has(.assistant-open) { --assistant-width: clamp(18rem, 21vw, 25rem); }
 }
 [data-assistant-dock] form {
   margin: 0;
-  padding: var(--space-1);
-  gap: var(--space-1);
-  border-radius: 1.85rem;
-  background: color-mix(in srgb, var(--raise) 91%, var(--text));
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
+  gap: var(--space-2);
+  border-radius: 0;
+  background: var(--stone-control);
+  border: 1px solid var(--stone-edge);
   box-shadow: 0 .25rem 1rem color-mix(in srgb, var(--bg) 75%, transparent);
   font-size: var(--text-body);
 }
 .events-app [data-assistant-dock] [data-assistant-toggle] {
+  display: grid;
+  place-items: center;
   width: 2.5rem;
   min-height: 2.5rem;
   border: 0;
   padding: 0;
-  border-radius: 50%;
-  background: url("/images/hero-strike-440.webp") center / 1.35rem auto no-repeat;
-  mix-blend-mode: screen;
+  border-radius: 0;
+  background: transparent;
+}
+.events-app [data-assistant-dock] [data-assistant-toggle]::before {
+  content: "";
+  width: 1.5rem;
+  height: 1.5rem;
+  background: var(--accent);
+  -webkit-mask: var(--crest-mark) no-repeat center / contain;
+  mask: var(--crest-mark) no-repeat center / contain;
 }
 [data-assistant] [data-assistant-toggle] { display: none; }
 .events-app [data-assistant-dock] textarea { padding: var(--space-2) 0; line-height: 1.5; }
 .events-app [data-roster-body] :focus { scroll-margin-bottom: 5rem; }
-[data-assistant-dock] textarea::placeholder { color: var(--dim); }
+[data-assistant-dock] textarea::placeholder { color: var(--stone-dim); opacity: 1; }
 .events-app [data-rosters]:has([data-assistant-dock]:not([hidden]):not(:empty)) [data-roster-notice]:not(:empty) { bottom: calc(5rem + var(--events-safe-bottom)); }
-[data-assistant-form]:focus-within { border-color: var(--accent); }
+[data-assistant-form]:focus-within { border-color: var(--focus-ring); }
 .events-app [data-assistant-form] textarea { flex: 1; min-width: 0; min-height: 2.5rem; max-height: 8em; resize: none; color: var(--text); font: inherit; background: transparent; border: 0; outline: none; padding: var(--space-1); }
-.events-app [data-assistant-form] :is([data-assistant-send],[data-assistant-stop]) { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; padding: 0; border-radius: 50%; }
-.events-app [data-assistant-form] [data-assistant-send]:disabled { background: var(--raise); border-color: var(--line); color: var(--dim); }
+.events-app [data-assistant-form] :is([data-assistant-send],[data-assistant-stop]) { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; padding: 0; border-radius: 0; }
+.events-app [data-assistant-form] [data-assistant-send]:disabled { background: var(--stone-panel); border-color: var(--stone-bevel); color: var(--stone-dim); }
 :is([data-assistant-send],[data-assistant-stop]) svg { width: 1.35rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 [data-assistant] > small { font-size: var(--text-note); line-height: 1.35; color: var(--dim); margin-top: var(--space-3); }
 .events-app:is([data-layout="pip"], [data-layout="grid"]) :is([data-assistant-dock], [data-assistant]) { display: none; }
@@ -125,7 +135,7 @@ body:has(.assistant-open) { --assistant-width: clamp(18rem, 21vw, 25rem); }
 }
 .chat-stream { white-space: pre-wrap; }
 .chat-stream::after { content: ""; display: inline-block; width: .4em; height: .9em; background: var(--accent); margin-left: var(--space-1); vertical-align: middle; }
-.raid-report { margin-top: var(--space-3); padding: var(--space-3); border-top: 2px solid var(--accent); background: var(--bg); font-size: var(--text-note); }
+.raid-report { margin-top: var(--space-3); padding: var(--space-3); border: 1px solid var(--stone-edge); background: var(--bg); font-size: var(--text-note); }
 .raid-report > strong { display: block; font: 700 var(--text-lead)/1.25 var(--font-display); margin-bottom: var(--space-2); }
 .raid-totals { display: grid; grid-template-columns: repeat(4,1fr); padding-block: var(--space-2); text-align: center; color: var(--dim); }
 .raid-totals strong { display: block; font: 700 var(--text-lead)/1.2 var(--font-display); color: var(--text); }
@@ -135,10 +145,9 @@ body:has(.assistant-open) { --assistant-width: clamp(18rem, 21vw, 25rem); }
 .raid-report [data-gain] { display: flex; gap: var(--space-2); align-items: center; }
 .raid-report [data-gain="false"] { color: var(--focus-ring); }
 .raid-report img { width: 1.25rem; height: 1.25rem; }
-.events-app .raid-report .buff-strip { display: grid; grid-template-columns: repeat(7, minmax(0,1fr)); gap: var(--space-1); }
-.events-app .raid-report > .buff-panel .buff-strip { grid-template-columns: repeat(6, minmax(0,1fr)); }
+.events-app .raid-report .buff-strip { display: flex; flex-wrap: wrap; gap: var(--space-1); align-items: center; }
 .raid-report > span { display: block; margin-block: var(--space-2); }
-.events-app .raid-report .buff-strip button { width: 100%; height: auto; min-width: 0; aspect-ratio: 1; }
+.events-app .raid-report .buff-strip button[data-state="ready"] { width: 24px; height: 24px; min-width: 24px; min-height: 24px; }
 .events-app .raid-report > button { width: 100%; margin-top: var(--space-2); }
 [data-report="Metrics"].raid-totals { grid-template-columns: repeat(auto-fit, minmax(min(3.4rem, 100%), 1fr)); }
 .report-rows[data-report="Options"] > div { display: grid; gap: var(--space-1); }

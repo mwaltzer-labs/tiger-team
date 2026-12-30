@@ -84,7 +84,15 @@ function changeCard(h: Tags, entry: Entry, index: number) {
   ];
 }
 
-function renderChatReply(h: Tags, entry: Entry, answer: string, index: number, narrow: boolean, hint: Board["hint"]) {
+function renderChatReply(
+  h: Tags,
+  entry: Entry,
+  answer: string,
+  index: number,
+  narrow: boolean,
+  hint: Board["hint"],
+  expandedBuffs: Board["expandedBuffs"],
+) {
   return h.article
     .class("chat-reply")
     .attr("aria-label", "Raid assistant")
@@ -93,7 +101,7 @@ function renderChatReply(h: Tags, entry: Entry, answer: string, index: number, n
       customReport(h, entry.sections),
       entry.card === "RaidReadiness" &&
         entry.snapshot &&
-        readinessCard(h, { narrow, hint }, index, {
+        readinessCard(h, { narrow, hint, expandedBuffs }, index, {
           ...entry.snapshot,
           players: [...entry.snapshot.players],
           seats: [...entry.snapshot.seats],
@@ -169,6 +177,7 @@ export function assistantView(h: Tags, m: Board) {
                   index,
                   narrow,
                   m.hint && (m.hint.scope === `report-${index}` || m.hint.scope.startsWith(`report-${index}-`)) ? m.hint : null,
+                  m.expandedBuffs,
                 ),
             ]),
             partial &&

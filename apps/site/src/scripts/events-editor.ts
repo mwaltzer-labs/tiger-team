@@ -10,6 +10,7 @@ import {
   eventCurrentDate,
   eventEditorStart,
   calendarDates,
+  eventInstant,
   eventTimeParts,
   eventTimeValue,
   eventGuildTime,
@@ -79,6 +80,149 @@ export function changeField(fields: Fields, name: string, value: string): Fields
   return next;
 }
 
+const FIELD_KEYS: readonly (keyof Fields)[] = [
+  "kind",
+  "title",
+  "description",
+  "startDate",
+  "startHour",
+  "startMinute",
+  "startPeriod",
+  "durationMinutes",
+  "savedDuration",
+  "capacity",
+  "raidSize",
+  "raidSizeNumber",
+  "raidTank",
+  "raidHealer",
+  "raidDps",
+  "repeatUntil",
+  "repeatWeekly",
+  "optional",
+  "reminder",
+];
+
+export function editorDirty(current: Fields, baseline: Fields | null): boolean {
+  if (baseline === null) return false;
+
+  return FIELD_KEYS.some((key) => current[key] !== baseline[key]);
+}
+
+export interface EditorValidation {
+  readonly message: string;
+  readonly invalid: readonly string[];
+  readonly focus: string;
+}
+
+const RAID_ROLE_FIELDS = ["raidTank", "raidHealer", "raidDps"] as const;
+
+function validRoleCount(raw: string): boolean {
+  if (raw.trim() === "") return false;
+  const value = Number(raw);
+
+  return Number.isInteger(value) && value >= 1 && value <= 40;
+}
+
+export function validateEditor(
+  fields: Fields,
+  editing: GuildEvent | null,
+  viewerTimeZone: string,
+  touchedField = "",
+): EditorValidation | null {
+  const value = (name: keyof Fields) => String(fields[name]).trim();
+  const timeZone = editing?.timeZone ?? viewerTimeZone;
+  const runKind = editing?.kind ?? fields.kind;
+
+  if (value("title") === "") {
+    return { message: "Enter a name for this run.", invalid: ["title"], focus: "title" };
+  }
+
+  if (value("startDate") === "") {
+    return { message: "Choose a start date.", invalid: ["startDate"], focus: "date-toggle" };
+  }
+
+  const startTime = eventTimeValue(value("startHour"), value("startMinute"), value("startPeriod"));
+
+  if (startTime === null) {
+    const hourNum = Number(value("startHour"));
+    const minuteNum = Number(value("startMinute"));
+    const badHour = !/^\d{1,2}$/u.test(value("startHour")) || hourNum < 1 || hourNum > 12;
+    const badMinute = !/^\d{1,2}$/u.test(value("startMinute")) || minuteNum < 0 || minuteNum > 59;
+    const invalid = [...(badHour ? ["startHour"] : []), ...(badMinute ? ["startMinute"] : [])];
+    const target = invalid[0] ?? "startHour";
+
+    return {
+      message: "Enter an hour from 1 to 12, a minute from 00 to 59, and AM or PM.",
+      invalid: invalid.length > 0 ? invalid : ["startHour", "startMinute"],
+      focus: target,
+    };
+  }
+
+  try {
+    eventInstant(`${value("startDate")}T${startTime}`, timeZone);
+  } catch {
+    return {
+      message: "Check the start date and time. A clock change can make a local time missing or repeated.",
+      invalid: ["startHour", "startMinute"],
+      focus: "startHour",
+    };
+  }
+
+  const minutes = Number(value("durationMinutes"));
+
+  if (!Number.isFinite(minutes) || minutes <= 0) {
+    return { message: "Choose a duration.", invalid: ["durationMinutes"], focus: "durationMinutes" };
+  }
+
+  const capacityText = runKind === "battleground" ? value("capacity") : "";
+  const capacity = capacityText === "" ? null : Number(capacityText);
+
+  if (runKind === "battleground" && capacity !== null && (!Number.isInteger(capacity) || capacity < 1 || capacity > 40)) {
+    return {
+      message: "Choose 1 to 40 player places, or leave the limit empty.",
+      invalid: ["capacity"],
+      focus: "capacity",
+    };
+  }
+
+  const memberGroup = editing?.unofficial === true;
+
+  if (runKind === "raid") {
+    const size = Number(memberGroup ? fields.raidSizeNumber : fields.raidSize);
+
+    if (memberGroup && !(Number.isInteger(size) && size >= 10 && size <= 40)) {
+      return {
+        message: "Choose a group size from 10 to 40 players.",
+        invalid: ["raidSizeNumber"],
+        focus: "raidSizeNumber",
+      };
+    }
+
+    if (!memberGroup) {
+      const badRoles = RAID_ROLE_FIELDS.filter((field) => !validRoleCount(fields[field]));
+      const total = Number(fields.raidTank) + Number(fields.raidHealer) + Number(fields.raidDps);
+
+      if (badRoles.length > 0 || total !== size) {
+        const offending =
+          badRoles.length > 0
+            ? badRoles
+            : RAID_ROLE_FIELDS.some((field) => field === touchedField)
+              ? [touchedField]
+              : [...RAID_ROLE_FIELDS];
+
+        const summary =
+          badRoles.length === 0 && Number.isFinite(total)
+            ? `${total} places for a ${size}-player raid. ${total > size ? `Take away ${total - size}.` : `Add ${size - total}.`}`
+            : `The tank, healer and damage places must add up to ${size}.`;
+
+        return { message: summary, invalid: offending, focus: offending[0] ?? "raidTank" };
+      }
+    }
+  }
+
+  return null;
+}
+
 function guildTime(f: Fields, timeZone: string) {
   const time = eventTimeValue(f.startHour, f.startMinute, f.startPeriod);
 
@@ -93,18 +237,18 @@ function guildTime(f: Fields, timeZone: string) {
 
 type TextField = { [K in keyof Fields]: Fields[K] extends string ? K : never }[keyof Fields];
 
-function input(h: Tags, f: Fields, name: TextField) {
+function input(h: Tags, f: Fields, name: TextField, invalid = false) {
   return h.input
     .ref(Html.ref(name, "input"))
-    .attr("name", name)
+    .attrs({ name, "aria-invalid": invalid ? "true" : undefined })
     .value(f[name])
     .on("input", ({ value }) => eventAction.Field({ name, value }));
 }
 
-function select(h: Tags, f: Fields, name: TextField) {
+function select(h: Tags, f: Fields, name: TextField, invalid = false) {
   return h.select
     .ref(Html.ref(name, "select"))
-    .attr("name", name)
+    .attrs({ name, "aria-invalid": invalid ? "true" : undefined })
     .value(f[name])
     .on("change", ({ value }) => eventAction.Field({ name, value }));
 }
@@ -177,7 +321,7 @@ function clock(h: Tags, f: Fields, m: Model) {
     );
 
   const time = (name: "startHour" | "startMinute") =>
-    input(h, f, name)
+    input(h, f, name, m.editorInvalid.includes(name))
       .attrs({ type: "number", step: "1", inputmode: "numeric", required: "" })
       .on("focus", eventAction.SelectTime({ name }))
       .on("click", eventAction.SelectTime({ name }));
@@ -261,14 +405,31 @@ function raidFields(h: Tags, m: Model, f: Fields) {
   const size = Number(memberGroup ? f.raidSizeNumber : f.raidSize);
   const total = Number(f.raidTank) + Number(f.raidHealer) + Number(f.raidDps);
   const raid = f.kind === "raid";
+  const allRolesValid = RAID_ROLE_FIELDS.every((name) => validRoleCount(f[name]));
+  const totalMismatch = !memberGroup && (!allRolesValid || total !== size);
+  const touchedRole = RAID_ROLE_FIELDS.some((name) => name === m.editorTouched);
 
-  const role = (label: string, name: TextField) =>
+  const roleInvalid = (name: (typeof RAID_ROLE_FIELDS)[number]) =>
+    m.editorInvalid.includes(name) ||
+    (totalMismatch && (!validRoleCount(f[name]) || (touchedRole ? m.editorTouched === name : true)));
+
+  const role = (label: string, name: (typeof RAID_ROLE_FIELDS)[number]) =>
     h.label(
       label,
-      input(h, f, name)
+      input(h, f, name, roleInvalid(name))
         .disabled(memberGroup)
         .attrs({ type: "number", min: "1", max: "40", step: "1", inputmode: "numeric", required: "" }),
     );
+
+  const totalMessage = () => {
+    if (!totalMismatch) return `${total} of ${size} places are assigned.`;
+
+    if (allRolesValid && Number.isFinite(total)) {
+      return `${total} places for a ${size}-player raid. ${total > size ? `Take away ${total - size}.` : `Add ${size - total}.`}`;
+    }
+
+    return `The tank, healer and damage places must add up to ${size}.`;
+  };
 
   return h.fieldset
     .class("events-raid")
@@ -287,22 +448,24 @@ function raidFields(h: Tags, m: Model, f: Fields) {
         .attrs({ "data-member-size-field": "", hidden: hidden(!memberGroup) })
         .children(
           "Group size (10 to 40 players)",
-          input(h, f, "raidSizeNumber")
+          input(h, f, "raidSizeNumber", m.editorInvalid.includes("raidSizeNumber"))
             .disabled(!memberGroup)
             .attrs({ "data-raid-size-number": "", type: "number", min: "10", max: "40", step: "1", inputmode: "numeric" }),
         ),
       !memberGroup &&
         h.div
           .class("events-raid-roles")
-          .children(role("Tanks", "raidTank"), role("Healers", "raidHealer"), role("DPS", "raidDps")),
+          .children(role("Tanks", "raidTank"), role("Healers", "raidHealer"), role("Damage", "raidDps")),
       h.p
-        .class("events-help")
-        .attrs({ "data-raid-total": "", role: "status", "aria-live": "polite", hidden: hidden(memberGroup) })
-        .children(
-          total === size
-            ? `${total} of ${size} places are assigned.`
-            : `The places must add up to ${size}. Now they add up to ${Number.isFinite(total) ? total : "an unknown number"}.`,
-        ),
+        .class(totalMismatch ? "events-inline-error" : "events-help")
+        .attrs({
+          "data-raid-total": "",
+          "data-error": totalMismatch ? "true" : undefined,
+          role: "status",
+          "aria-live": "polite",
+          hidden: hidden(memberGroup),
+        })
+        .children(totalMessage()),
       h.label
         .class("events-checkbox")
         .attrs({ "data-optional-field": "", hidden: hidden(memberGroup) })
@@ -359,14 +522,30 @@ export function editorView(h: Tags, m: Model, f: Fields) {
 
   const save = saveLabel();
 
+  const escapeAction = m.picker ? click("date-toggle") : m.editorDiscard ? click("discard-no") : click("close-editor");
+
+  const kindOption = (value: string, text: string, hide = false, extra?: Record<string, string | undefined>) =>
+    h.button
+      .disabled(working || !!editing || (value === "raid" && !session?.canManage))
+      .attrs({
+        type: "button",
+        name: "kind",
+        value,
+        "aria-pressed": f.kind === value ? "true" : "false",
+        hidden: hidden(hide),
+        ...extra,
+      })
+      .on("click", eventAction.Field({ name: "kind", value }))
+      .children(text);
+
   return h.dialog
     .key("editor")
     .class("events-dialog events-editor")
     .attrs({ "data-editor": "", "aria-labelledby": "editor-title" })
     .modal(true)
-    .on("cancel", click(m.picker ? "date-toggle" : "close-editor"))
+    .on("cancel", escapeAction)
     .on("close", click("close-editor"))
-    .on("keydown", ({ key }) => (key === "Escape" && m.picker ? click("date-toggle") : undefined), { preventDefault: true })
+    .on("keydown", ({ key }) => (key === "Escape" ? escapeAction : undefined), { preventDefault: true })
     .children(
       h.div
         .class("events-dialog-head")
@@ -375,29 +554,32 @@ export function editorView(h: Tags, m: Model, f: Fields) {
           control(h, "close-editor", working).attr("aria-label", "Close form").children("Close"),
         ),
       h.form
-        .attr("data-event-form", "")
+        .attrs({ "data-event-form": "", novalidate: "" })
         .on("submit", click("save"))
         .children(
           h.div.class("events-form-fields").children(
             h.div.class("events-form-column").children(
-              h.label.attr("data-kind-field", "").children(
-                "Event type",
-                select(h, f, "kind")
-                  .disabled(!!editing)
+              h.div.class("events-kind-field").attr("data-kind-field", "").children(
+                h.span.id("editor-kind-label").class("events-field-label").children("What is it?"),
+                h.div
+                  .class("events-kind-group")
+                  .attrs({ role: "group", "aria-labelledby": "editor-kind-label" })
                   .children(
-                    h.option.attr("value", "dungeon").children("Dungeon"),
-                    h.option.attr("value", "battleground").children("Battleground"),
-                    h.option
-                      .disabled(!session?.canManage)
-                      .attrs({ value: "raid", "data-raid-kind": "", hidden: hidden(!session?.canManage) })
-                      .children(memberGroup ? "Member raid group" : "Raid"),
-                    h.option.attrs({ value: "general", hidden: "" }).children("Guild event"),
+                    legacy
+                      ? kindOption("general", "Guild event")
+                      : [
+                          kindOption("dungeon", "Dungeon"),
+                          kindOption("battleground", "Battleground"),
+                          kindOption("raid", memberGroup ? "Member raid group" : "Raid", !session?.canManage, {
+                            "data-raid-kind": "",
+                          }),
+                        ],
                   ),
               ),
               h.p.class("events-help").attr("data-run-summary", "").children(summary),
               h.label(
                 h.span.attr("data-name-label", "").children(legacy ? "Event name" : memberGroup ? "Raid group" : label),
-                input(h, f, "title").attrs({
+                input(h, f, "title", m.editorInvalid.includes("title")).attrs({
                   "data-name-input": "",
                   required: "",
                   maxlength: "120",
@@ -408,7 +590,7 @@ export function editorView(h: Tags, m: Model, f: Fields) {
               clock(h, f, m),
               h.label(
                 "Duration",
-                select(h, f, "durationMinutes").children(
+                select(h, f, "durationMinutes", m.editorInvalid.includes("durationMinutes")).children(
                   DUNGEON_DURATIONS.map((choice) => h.option.attr("value", String(choice.minutes)).children(choice.label)),
                   f.savedDuration &&
                     h.option
@@ -420,7 +602,7 @@ export function editorView(h: Tags, m: Model, f: Fields) {
             h.div.class("events-form-column").children(
               h.label.attrs({ "data-capacity-field": "", hidden: hidden(f.kind !== "battleground") }).children(
                 h.span("Player places ", h.span.class("events-optional").children("(optional)")),
-                input(h, f, "capacity")
+                input(h, f, "capacity", m.editorInvalid.includes("capacity"))
                   .disabled(f.kind !== "battleground")
                   .attrs({ "data-capacity": "", type: "number", min: "1", max: "40", step: "1", placeholder: "No limit" }),
               ),
@@ -444,22 +626,36 @@ export function editorView(h: Tags, m: Model, f: Fields) {
                 .children(check(h, f, "reminder"), `Remind the group ${DUNGEON_REMINDER_MINUTES} minutes before the start`),
             ),
           ),
-          h.footer
-            .class("events-form-footer")
-            .children(
-              status(h, m, "editorNotice"),
-              h.div
-                .class("events-actions")
-                .children(
-                  h.button
-                    .class("events-quiet")
-                    .disabled(working)
-                    .attrs({ type: "button", "data-discard": "" })
-                    .on("click", click("close-editor"))
-                    .children("Discard"),
-                  h.button.class("events-primary").disabled(working).attrs({ type: "submit", "data-save": "" }).children(save),
-                ),
-            ),
+          h.footer.class("events-form-footer").children(
+            m.editorDiscard
+              ? h.div.class("events-discard-confirm").attrs({ "data-discard-confirm": "", role: "alert" }).children(
+                  h.p.class("events-inline-error").children("Discard changes? Your entries will not be saved."),
+                  h.div
+                    .class("events-actions")
+                    .children(
+                      control(h, "discard-yes", working).class("events-secondary").children("Discard changes"),
+                      control(h, "discard-no", working).class("events-primary").children("Keep editing"),
+                    ),
+                )
+              : [
+                  status(h, m, "editorNotice"),
+                  h.div
+                    .class("events-actions")
+                    .children(
+                      h.button
+                        .class("events-quiet")
+                        .disabled(working)
+                        .attrs({ type: "button", "data-discard": "" })
+                        .on("click", click("close-editor"))
+                        .children("Discard"),
+                      h.button
+                        .class("events-primary")
+                        .disabled(working)
+                        .attrs({ type: "submit", "data-save": "" })
+                        .children(save),
+                    ),
+                ],
+          ),
         ),
     );
 }

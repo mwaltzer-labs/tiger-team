@@ -196,10 +196,11 @@ function createRosterRequest(askedMessages: string[]): Request {
   };
 }
 
-function startEventsHarness(t: test.TestContext, loaders: EventLoaders) {
+function startEventsHarness(t: test.TestContext, loaders: EventLoaders = {}) {
   installFakeBrowser(t);
   let model: Model | undefined;
   let emit: ((message: EventAction) => void) | undefined;
+  const focused: string[] = [];
 
   const fakeMount: typeof mountEvents = (_container, initial, onEmit) => {
     model = initial;
@@ -208,7 +209,7 @@ function startEventsHarness(t: test.TestContext, loaders: EventLoaders) {
     return {
       get: () => model ?? initial,
       patch: (changes: Partial<Model>) => { model = { ...(model ?? initial), ...changes }; },
-      focus() {},
+      focus(name: string) { focused.push(name); },
       scroll() {},
       send() {},
       dispose() {},
@@ -267,6 +268,7 @@ function startEventsHarness(t: test.TestContext, loaders: EventLoaders) {
       assert.ok(emit !== undefined);
       emit(message);
     },
+    focused,
   };
 }
 
@@ -484,4 +486,59 @@ test("stale lazy editor from board does not open after opening the assistant", a
 
   assert.equal(harness.getModel().editor, null);
   assert.equal(harness.getModel().board.chat.open, true);
+});
+
+test("closing a dirty event form asks to discard changes while a clean form closes immediately", async t => {
+  const editorMod = await import("../scripts/events-editor.ts");
+  const harness = startEventsHarness(t, { editor: async () => editorMod });
+  await flush();
+
+  harness.emit(click("create"));
+  await flush();
+  assert.notEqual(harness.getModel().editor, null);
+
+  harness.emit(click("close-editor"));
+  assert.equal(harness.getModel().editor, null, "clean form closes immediately");
+
+  harness.emit(click("create"));
+  await flush();
+  harness.emit(eventAction.Field({ name: "title", value: "Hyjal Summit, first four" }));
+  harness.emit(click("close-editor"));
+
+  assert.equal(
+    harness.getModel().editor?.title,
+    "Hyjal Summit, first four",
+    "dirty form stays open and keeps typed entries instead of silently deleting them",
+  );
+  assert.equal(harness.getModel().editorDiscard, true, "dirty form asks Discard changes?");
+  assert.equal(harness.focused.at(-1), "discard-no", "focus moves to Keep editing");
+
+  harness.emit(click("discard-no"));
+  assert.equal(harness.getModel().editorDiscard, false);
+  assert.equal(harness.getModel().editor?.title, "Hyjal Summit, first four");
+
+  harness.emit(click("close-editor"));
+  assert.equal(harness.getModel().editorDiscard, true);
+  harness.emit(click("discard-yes"));
+  assert.equal(harness.getModel().editor, null, "confirming discard closes the form");
+});
+
+test("invalid raid place totals mark offending fields invalid and focus the first invalid field on save", async t => {
+  const editorMod = await import("../scripts/events-editor.ts");
+  const harness = startEventsHarness(t, { editor: async () => editorMod });
+  await flush();
+
+  harness.emit(click("create"));
+  await flush();
+  harness.emit(eventAction.Field({ name: "kind", value: "raid" }));
+  harness.emit(eventAction.Field({ name: "title", value: "Hyjal Summit" }));
+  harness.emit(eventAction.Field({ name: "raidHealer", value: "9" }));
+  harness.emit(click("save"));
+
+  const model = harness.getModel();
+  assert.notEqual(model.editor, null, "invalid form stays open");
+  assert.deepEqual(model.editorInvalid, ["raidHealer"]);
+  assert.equal(model.editorNotice.failed, true);
+  assert.equal(model.editorNotice.message, "24 places for a 20-player raid. Take away 4.");
+  assert.equal(harness.focused.at(-1), "raidHealer", "focus moves to the first invalid field");
 });

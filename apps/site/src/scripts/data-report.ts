@@ -16,17 +16,28 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, c
   return node;
 }
 
-function showError(message: string, retry = false) {
+function showError(heading: string, message: string, options: { readonly retry?: boolean; readonly back?: boolean } = {}) {
   if (!main) return;
+  const { retry = false, back = true } = options;
   const section = element("section", undefined, "error");
-  section.append(element("h1", "Report unavailable"), element("p", message));
+  section.setAttribute("role", "status");
+  section.append(element("h1", heading), element("p", message));
+  const actions = element("div", undefined, "error-actions");
 
   if (retry) {
-    const button = element("button", "Try again", "retry");
+    const button = element("button", "Try again", "retry primary");
+    button.type = "button";
     button.addEventListener("click", () => { void load(); });
-    section.append(button);
+    actions.append(button);
   }
 
+  if (back) {
+    const link = element("a", "Back to events", retry ? "secondary" : "primary");
+    link.href = "/events";
+    actions.append(link);
+  }
+
+  if (actions.children.length > 0) section.append(actions);
   main.replaceChildren(section);
 }
 
@@ -34,7 +45,7 @@ async function load() {
   if (!main) return;
   const id = new URLSearchParams(location.search).get("id");
 
-  if (!id || !/^\d{16,20}$/.test(id)) return showError("This report link is invalid.");
+  if (!id || !/^\d{16,20}$/.test(id)) return showError("Report unavailable", "This report link is invalid.");
   main.replaceChildren(element("p", "Loading report…"));
 
   try {
@@ -47,17 +58,26 @@ async function load() {
       return;
     }
 
-    if (response.status === 403) return showError("You do not have access to this report.");
+    if (response.status === 403 || response.status === 404) {
+      return showError(
+        "This report is private",
+        "Only the person who asked can open it. Ask the bot in Discord for your own copy.",
+      );
+    }
 
-    if (response.status === 404) return showError("Only the person who asked can open a saved report. Ask for a new one in Discord.");
+    if (!response.ok) {
+      return showError("Report didn't load", "The guild server did not answer. Try again.", { retry: true });
+    }
 
-    if (!response.ok) return showError("The report could not load. Try again.", true);
     const parsed = decodeReportResponse(await response.json());
 
-    if (parsed === null) return showError("The report data is invalid. Try again.", true);
+    if (parsed === null) {
+      return showError("Report didn't load", "The report data could not be read. Try again.", { retry: true });
+    }
+
     render(parsed);
   } catch {
-    showError("The report could not load. Check your connection and try again.", true);
+    showError("Report didn't load", "Could not reach the guild server. Check your connection and try again.", { retry: true });
   }
 }
 

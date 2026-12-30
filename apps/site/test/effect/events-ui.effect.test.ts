@@ -95,3 +95,102 @@ it.effect("opening the roster board skips hidden schedule rows while keeping the
     assert.doesNotMatch(rosterOpen, /class="events-row"/u);
   }),
 );
+
+it.effect("renders proposal 5 discard confirmation, segmented kind buttons, and inline raid place errors", () =>
+  Effect.gen(function* () {
+    const raidFields = { ...newFields(null, "raid"), raidHealer: "9" };
+
+    const invalidForm = yield* render({
+      editor: raidFields,
+      editorTouched: "raidHealer",
+      editorInvalid: ["raidHealer"],
+      editorDiscard: true,
+    });
+
+    assert.match(invalidForm, /name="kind"[^>]*value="raid"[^>]*aria-pressed="true"/u);
+    assert.match(invalidForm, /name="raidHealer"[^>]*aria-invalid="true"/u);
+    assert.match(invalidForm, /class="events-inline-error"[^>]*data-raid-total[^>]*data-error="true"[^>]*>24 places for a 20-player raid\. Take away 4\.</u);
+    assert.match(invalidForm, /Discard changes\?/u);
+    assert.match(invalidForm, /data-discard-yes/u);
+    assert.match(invalidForm, /data-discard-no/u);
+  }),
+);
+
+it.effect("renders proposal 2 day headings with distinct tags, proposal 3 switch buttons and empty waitlist, and proposal 6 recovery states", () =>
+  Effect.gen(function* () {
+    const dungeonEvent = Schema.decodeUnknownSync(guildEventSchema)({
+      id: "11",
+      creatorId: "2",
+      title: "Shadow Labyrinth",
+      description: "Bring consumes",
+      kind: "dungeon",
+      startsAt: "2030-06-10T20:00:00Z",
+      endsAt: "2030-06-10T22:00:00Z",
+      timeZone: "UTC",
+      channelId: "3",
+      version: 1,
+      status: "published",
+      capacity: 5,
+      options: [
+        { id: "tank", label: "Tank", capacity: 1 },
+        { id: "healer", label: "Healer", capacity: 1 },
+        { id: "dps", label: "Damage", capacity: 3 },
+      ],
+      attendees: [
+        { memberId: "1", displayName: "Brakka", optionId: "tank", status: "confirmed", joinedAt: "2030-06-10T10:00:00Z", sequence: 1 },
+      ],
+      repeat: null,
+      reminderMinutes: [15],
+    });
+
+    const bgEvent = Schema.decodeUnknownSync(guildEventSchema)({
+      ...dungeonEvent,
+      id: "13",
+      kind: "battleground",
+      title: "Alterac Valley",
+      capacity: 10,
+      options: [{ id: "group", label: "Group", capacity: 10 }],
+      attendees: [],
+    });
+
+    const listHtml = yield* render({
+      events: [dungeonEvent],
+      activeIds: ["11"],
+      upcomingIds: ["11"],
+      loaded: true,
+      now: "2030-06-10T12:00:00Z",
+    });
+
+    assert.match(listHtml, /class="events-day-heading"/u);
+    assert.match(listHtml, /<b>Today<\/b>/u);
+    assert.match(listHtml, /data-tone="in">You're in<\/span>/u);
+
+    const detailHtml = yield* render({ selected: dungeonEvent, detailTime: "2030-06-10T12:00:00Z" });
+    assert.match(detailHtml, /You're in as a tank/u);
+    assert.match(detailHtml, /Switch to Healer/u);
+    assert.match(detailHtml, /Switch to Damage/u);
+
+    const bgHtml = yield* render({ selected: bgEvent, detailTime: "2030-06-10T12:00:00Z" });
+    assert.match(bgHtml, /class="events-primary"[^>]*data-signup-option="group"[^>]*>Join group<\/button>/u);
+    assert.match(bgHtml, /<p class="events-help" data-waiting>None yet<\/p>/u);
+
+    const expiredHtml = yield* render({ session: null, access: "expired", notice: { message: "Your Discord session ended.", failed: true } });
+    assert.match(expiredHtml, /Sign in again/u);
+    assert.match(expiredHtml, /Sign in with Discord/u);
+    assert.doesNotMatch(expiredHtml, /data-retry-access/u);
+
+    const deniedHtml = yield* render({ session: null, access: "denied" });
+    assert.match(deniedHtml, /Apply to Tiger Team/u);
+    assert.match(deniedHtml, /Try again/u);
+
+    const failedHtml = yield* render({ session: null, access: "failed" });
+    assert.match(failedHtml, /Your signups are safe\./u);
+
+    const emptyHtml = yield* render({ events: [], activeIds: [], upcomingIds: [], loaded: true });
+    assert.match(emptyHtml, /Nothing is planned yet/u);
+    assert.match(emptyHtml, /See past runs/u);
+
+    const loadingHtml = yield* render({ session: null, access: "loading" });
+    assert.match(loadingHtml, /class="events-skeleton"/u);
+  }),
+);
