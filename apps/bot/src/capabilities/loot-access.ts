@@ -34,6 +34,7 @@ export const LOOT_GEAR_OFFICER_ACCESS = {
   manage_legendary_chain: { ...officerRecordWrite, who: "loot_officer" },
   start_loot_season: { ...confirmsOfficer, handler: "Only the Loot & Gear Officer or the GM opens a season, and only the GM opens the first one." },
   manage_loot_addon: officerRecordWrite,
+  my_addon_uploads: { ...officerRead, handler: "Reads only the calling officer's active devices, uploads and held events." },
   manage_loot_incident: officerRecordWrite,
   loot_incidents: officerRead,
 } as const satisfies Record<string, ToolAccess>;

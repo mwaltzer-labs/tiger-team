@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { batchRequiredError, d1BatchRows, d1Num, d1OptNum, d1OptText, d1Text, requireD1Batch, runCheckedD1BatchWith, runD1Batch, storeFail, tryD1, tryD1Sync, type D1Failed } from "./d1.ts";
 import { RAID_RANK_SQL } from "./raid-ranks.ts";
+import { prefixUpperBound, type SettingEntry } from "./settings-store.ts";
 
 export interface MemberUpdateKey {
   readonly memberId: string;
@@ -241,9 +242,48 @@ export interface ConfirmedCharacter {
   readonly officer: number;
 }
 
+export interface ConfirmedIdentity {
+  readonly id: number;
+  readonly member_id: string;
+  readonly name: string;
+  readonly officer: number;
+}
+
+export type ConfirmedSettingsQuery =
+  | { readonly kind: "bank"; readonly memberId: string }
+  | { readonly kind: "my_lockouts"; readonly memberId: string }
+  | { readonly kind: "guild_lockouts"; readonly memberId: string };
+
+export interface ConfirmedSettingsLimits {
+  readonly maxIdentities?: number | undefined;
+  readonly maxSettings?: number | undefined;
+}
+
+export type ConfirmedSettingsRead =
+  | { readonly status: "not_member" }
+  | {
+      readonly status: "ok";
+      readonly confirmed: readonly ConfirmedIdentity[];
+      readonly settings: readonly SettingEntry[];
+      readonly settingsTruncated: boolean;
+    };
+
+export const CONFIRMED_IDENTITY_SAFETY_LIMIT = 2_000;
+
+export const CONFIRMED_SETTINGS_SOURCE_LIMIT = 200;
+
+function confirmedSettingsPrefix(query: ConfirmedSettingsQuery): string {
+  if (query.kind === "bank") return "qm:bank:";
+
+  if (query.kind === "my_lockouts") return `qm:lockouts:${query.memberId}:`;
+
+  return "qm:lockouts:";
+}
+
 export class MemberKeyStore extends Context.Service<MemberKeyStore, {
   readonly characterIdsByName: (member: string, name: string) => Effect.Effect<readonly number[], D1Failed>;
   readonly confirmedCharacters: (uploadAt?: string) => Effect.Effect<readonly ConfirmedCharacter[], D1Failed>;
+  readonly readConfirmedSettings: (query: ConfirmedSettingsQuery, limits?: ConfirmedSettingsLimits) => Effect.Effect<ConfirmedSettingsRead, D1Failed>;
   readonly isLive: (key: MemberUpdateKey) => Effect.Effect<boolean, D1Failed>;
   readonly listPendingGuildRosters: (now: string, limit: number) => Effect.Effect<readonly PendingGuildRoster[], D1Failed>;
   readonly recordGuildRosterOutcome: (eventId: string, outcome: GuildRosterOutcome, now: string) => Effect.Effect<void, D1Failed>;
@@ -332,6 +372,88 @@ export class MemberKeyStore extends Context.Service<MemberKeyStore, {
 
           return matchConfirmed(scan, charRows);
         });
+      }),
+      readConfirmedSettings: (query, limits) => Effect.gen(function* () {
+        const operation = "member-key.readConfirmedSettings";
+        const maxIdentities = Math.max(1, limits?.maxIdentities ?? CONFIRMED_IDENTITY_SAFETY_LIMIT);
+        const maxSettings = Math.max(1, limits?.maxSettings ?? CONFIRMED_SETTINGS_SOURCE_LIMIT);
+        const prefix = confirmedSettingsPrefix(query);
+        const upper = prefixUpperBound(prefix);
+
+        const [memberRes, scanRes, charsRes, settingsRes] = yield* runCheckedD1BatchWith(db, operation, () => [
+          db.prepare(`SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL AND rank IN (${RAID_RANK_SQL}, 'member')`).bind(query.memberId),
+          db.prepare(`SELECT e.payload, s.scan_at ${TRUSTED_GUILD_SCAN}`),
+          db.prepare(`SELECT c.id, c.member_id, c.first_name, c.last_name,
+            trim(c.first_name || ' ' || c.last_name) AS name,
+            m.rank IN ('gm', 'officer') AS officer,
+            m.rank IN (${RAID_RANK_SQL}, 'member') AS eligible
+            FROM characters c JOIN members m ON m.id = c.member_id
+            WHERE c.archived_at IS NULL AND m.left_at IS NULL
+            ORDER BY c.id
+            LIMIT ?`).bind(maxIdentities + 1),
+          upper === null
+            ? db.prepare("SELECT key, value FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key LIMIT ?").bind([...prefix].length, prefix, maxSettings + 1)
+            : db.prepare("SELECT key, value FROM settings WHERE key >= ? AND key < ? ORDER BY key LIMIT ?").bind(prefix, upper, maxSettings + 1),
+        ]);
+
+        const decoded = yield* tryD1Sync(operation, () => {
+          if (d1BatchRows(memberRes).length === 0) return { kind: "not_member" as const };
+
+          const charRows = d1BatchRows(charsRes).map(row => ({
+            id: d1Num(row, "id"),
+            member_id: d1Text(row, "member_id"),
+            first_name: d1Text(row, "first_name"),
+            last_name: d1Text(row, "last_name"),
+            name: d1Text(row, "name"),
+            officer: d1Num(row, "officer"),
+            eligible: d1Num(row, "eligible"),
+          }));
+
+          if (charRows.length > maxIdentities) return { kind: "identity_limit" as const };
+
+          const rawSettings = d1BatchRows(settingsRes).map(row => ({
+            key: d1Text(row, "key"),
+            value: d1Text(row, "value"),
+          }));
+
+          const settingsTruncated = rawSettings.length > maxSettings;
+          const settings = rawSettings.slice(0, maxSettings);
+          const firstScan = d1BatchRows(scanRes)[0];
+          const emptyConfirmed: readonly ConfirmedIdentity[] = [];
+
+          if (firstScan === undefined) {
+            return { kind: "ok" as const, confirmed: emptyConfirmed, settings, settingsTruncated };
+          }
+
+          const roster = decodeGuildRoster(JSON.parse(d1Text(firstScan, "payload")));
+
+          if (Option.isNone(roster) || roster.value.guild !== GUILD_NAME) {
+            return { kind: "ok" as const, confirmed: emptyConfirmed, settings, settingsTruncated };
+          }
+
+          const names = new Set(roster.value.names.map(foldName));
+
+          const confirmed: readonly ConfirmedIdentity[] = rosterMatches(charRows, names).flatMap(({ row }) =>
+            row.eligible === 1
+              ? [{ id: row.id, member_id: row.member_id, name: row.name, officer: row.officer }]
+              : [],
+          );
+
+          return { kind: "ok" as const, confirmed, settings, settingsTruncated };
+        });
+
+        if (decoded.kind === "identity_limit") {
+          return yield* failStore(operation, "Active character identity limit exceeded");
+        }
+
+        if (decoded.kind === "not_member") return { status: "not_member" };
+
+        return {
+          status: "ok",
+          confirmed: decoded.confirmed,
+          settings: decoded.settings,
+          settingsTruncated: decoded.settingsTruncated,
+        };
       }),
       isLive: key => tryD1("member-key.isLive", () =>
         db.prepare(`SELECT ${liveMemberKey} AS live`).bind(key.keyHash, key.memberId)

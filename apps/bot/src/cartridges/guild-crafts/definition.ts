@@ -1,12 +1,17 @@
 import { GUILD_CRAFTS_ACCESS, guildCraftsContract } from "../../capabilities/crafts.ts";
 import { RECIPE_MATERIALS_ACCESS, recipeMaterialsContract } from "../../capabilities/game-lookup.ts";
-import { CREATE_WORK_ORDER_ACCESS, createWorkOrderContract } from "../../capabilities/work-orders.ts";
+import {
+  CREATE_WORK_ORDER_ACCESS,
+  GUILD_WORK_ORDERS_ACCESS,
+  createWorkOrderContract,
+  guildWorkOrdersContract,
+} from "../../capabilities/work-orders.ts";
 import { defineCartridgeDefinition, namedProgress } from "../types.ts";
 
 const GUILD_CRAFTS_SKILL = `---
 name: guild-crafts
-description: Guild crafts<!-- if-tool:create_work_order --> and work orders<!-- /if-tool -->: <!-- if-tool:guild_crafts -->find who can craft an item or knows a recipe, profession ranks<!-- /if-tool --><!-- if-tool:recipe_materials --><!-- if-tool:guild_crafts -->, <!-- /if-tool -->how many herbs, bars or other mats or materials a recipe needs<!-- /if-tool --><!-- if-tool:create_work_order --><!-- if-tool:guild_crafts -->, <!-- else --><!-- if-tool:recipe_materials -->, <!-- /if-tool --><!-- /if-tool -->start a work order for a crafter to make an item<!-- /if-tool -->
-tools: guild_crafts, recipe_materials, create_work_order
+description: Guild crafts<!-- if-tool:create_work_order --> and work orders<!-- else --><!-- if-tool:guild_work_orders --> and work orders<!-- /if-tool --><!-- /if-tool -->: <!-- if-tool:guild_crafts -->find who can craft an item or knows a recipe, profession ranks<!-- /if-tool --><!-- if-tool:recipe_materials --><!-- if-tool:guild_crafts -->, <!-- /if-tool -->how many herbs, bars or mats a recipe needs<!-- /if-tool --><!-- if-tool:guild_work_orders --><!-- if-tool:guild_crafts -->, <!-- else --><!-- if-tool:recipe_materials -->, <!-- /if-tool --><!-- /if-tool -->list open or active work orders<!-- /if-tool --><!-- if-tool:create_work_order --><!-- if-tool:guild_work_orders -->, <!-- else --><!-- if-tool:guild_crafts -->, <!-- else --><!-- if-tool:recipe_materials -->, <!-- /if-tool --><!-- /if-tool --><!-- /if-tool -->start a work order<!-- /if-tool -->
+tools: guild_crafts, recipe_materials, create_work_order, guild_work_orders
 ---
 
 # Guild crafts
@@ -14,7 +19,7 @@ tools: guild_crafts, recipe_materials, create_work_order
 ## When to use
 <!-- if-tool:guild_crafts -->- "Who can craft a Runecloth Bag?"<!-- else --><!-- if-tool:create_work_order -->- "can you start a work order for 2 Runecloth Bags"<!-- else -->- "how many mats do I need for 5 Flask of the Titans?"<!-- /if-tool --><!-- /if-tool --><!-- if-tool:create_work_order -->
 
-Other likely phrasings: "can you start a work order for 2 Runecloth Bags", "I have the materials, ask a crafter to make it", "aim the order at one crafter".<!-- /if-tool -->
+Other likely phrasings: "can you start a work order for 2 Runecloth Bags", "I have the materials, ask a crafter to make it", "aim the order at one crafter"<!-- if-tool:guild_work_orders -->, "what work orders are open?", "show my claimed and requested work orders"<!-- /if-tool -->.<!-- /if-tool -->
 
 ## How<!-- if-tool:guild_crafts -->
 Use \`guild_crafts({ query, profession?, character?, limit? })\`. Search by recipe name, output item, profession, or character name. Use \`item:<id>\` for an item ID or \`recipe:<id>\` for a recipe ID. Use a profession code or a character name to narrow the results. The default limit is 10 and the maximum is 25.
@@ -57,7 +62,14 @@ return { scan, order };<!-- else -->return JSON.parse(await tools.create_work_or
 
 Read the result. \`outcome: "created"\` means the order is open. \`outcome: "duplicate"\` means the same call already started it and nothing changed. \`outcome: "clarify"\` means more than one shared recipe matches: nothing was started, so show the \`candidates\` and ask which one the member means, then call the tool again with that exact \`reference\`. \`outcome: "refused"\` means nothing was started; give the \`error\` in your own words.
 
-Trade and mail stay in the game. The order only records the request and lets a crafter claim it.<!-- /if-tool -->
+Trade and mail stay in the game. The order only records the request and lets a crafter claim it.<!-- /if-tool --><!-- if-tool:guild_work_orders -->
+
+## Listing work orders
+To check orders without starting a new one, call \`guild_work_orders({})\`. It returns \`available\` (open orders you can claim, excluding your own, expired, and orders aimed at someone else), \`claimedByMe\` (your active claimed and ready orders), and \`requestedByMe\` (your requests, newest first). Each bucket holds up to 5 orders and a \`truncated\` flag. Claiming, marking ready, completing and cancelling stay in the addon and slash commands.
+
+\`\`\`js
+return JSON.parse(await tools.guild_work_orders({}));
+\`\`\`<!-- /if-tool -->
 
 ## When not
 <!-- if-tool:craft_cost -->For what a craft costs at the auction house, or whether to craft or buy: \`craft_cost\` (skill \`auction-house\`).
@@ -96,12 +108,14 @@ export const workOrdersCartridge = defineCartridgeDefinition({
   id: "work-orders",
   audience: "member",
   placement: { beforeGroup: "specs", beforeTool: "set_my_character_spec" },
-  contracts: [createWorkOrderContract] as const,
+  contracts: [createWorkOrderContract, guildWorkOrdersContract] as const,
   access: {
     create_work_order: CREATE_WORK_ORDER_ACCESS,
+    guild_work_orders: GUILD_WORK_ORDERS_ACCESS,
   } as const,
   progress: {
     create_work_order: "Posting your work order.",
+    guild_work_orders: "Checking the guild work orders.",
   } as const,
   skills: [
     {

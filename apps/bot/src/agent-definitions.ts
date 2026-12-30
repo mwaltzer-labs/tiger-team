@@ -31,6 +31,7 @@ import { postEventsLauncherAction, postFunnelReportAction, professionReminderAct
 import { foreverNewsContract } from "./capabilities/forever-news.ts";
 import { gameLookupContract } from "./capabilities/game-lookup.ts";
 import { guildFactsContract } from "./capabilities/guild-facts.ts";
+import { guildBankStockContract, guildBountiesContract, raidLockoutsContract } from "./capabilities/guild-feeds.ts";
 import { conversationContract, earlierAnswersContract } from "./capabilities/history.ts";
 import { earlierImagesAction, lookAtImageAction, readSourceAction } from "./capabilities/look.ts";
 import { checkMacroContract } from "./capabilities/macros.ts";
@@ -131,6 +132,9 @@ const CONTRACT_DEFINITIONS = buildContractDefinitions([
   readSkillAction.contract,
   discoverCapabilitiesContract,
   guildProfessionsContract,
+  guildBountiesContract,
+  guildBankStockContract,
+  raidLockoutsContract,
   guildTimeOffContract,
   applicationStatsContract,
   ...discordReadActions.map(action => action.contract),

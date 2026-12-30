@@ -1,7 +1,7 @@
 ---
 name: guild-professions
-description: Guild profession totals and named gaps: count each profession, compare mains and alts, find coverage shortages, list missing or undecided plans
-tools: guild_professions
+description: Guild profession totals, gaps and bank reagents: count professions, compare mains and alts, find shortages, list missing or undecided plans, check reported guild bank reagent counts
+tools: guild_professions, guild_bank_stock
 ---
 
 # Guild profession totals
@@ -12,11 +12,13 @@ Use this skill for a member's questions such as:
 - "List how many of each profession we have in the guild thus far"
 - "who has no plan yet?"
 
-Other likely phrasings ask how many enchanters the guild has, which professions need more mains, or who is still undecided.
+Other likely phrasings ask how many enchanters the guild has, which professions need more mains, who is still undecided, or how many reagents the guild bank reported.
 
 Any current guild member (including social members) can use this read in a DM or a guild channel. Non-members and departed members are refused. The reply goes where the member asked, also in a public channel.
 
 ## How
+
+Order: call `guild_professions({})` for saved profession plans and `guild_bank_stock({ item_id? })` for reported guild bank reagent counts. Run them independently or together when both are asked.
 
 Call `guild_professions({})`.
 
@@ -39,6 +41,14 @@ For undecided names, list `undecidedPlans`. Its entries have the same fields and
 Use `shortages` and `coverageMinimumMains` for coverage questions. Do not invent a target or add names outside the returned plan-gap lists. If no plans exist, say that no plans have been recorded. Zero responses do not prove that the guild has no trained crafters.
 
 If access is refused or the read fails, give that result in one short sentence. Do not infer counts or names from your own plan or earlier chat. Never send these names to a web search.
+
+For reported guild bank reagent stock, call `guild_bank_stock({ item_id? })`. Pass a positive integer `item_id` to check one reagent, or `{}` to list up to 20 reported reagent IDs and totals from designated banks of confirmed serving officers.
+
+```js
+return JSON.parse(await tools.guild_bank_stock({ item_id: 13468 }));
+```
+
+Report the returned counts as reported guild bank stock from designated officer banks. If `truncated` is true, say that more than 20 reagent IDs matched. If `incomplete` is true, say that totals may be incomplete because the bank source limit was reached. An empty list does not prove zero stock.
 
 ## When not
 

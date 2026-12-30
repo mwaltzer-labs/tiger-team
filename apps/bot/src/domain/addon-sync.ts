@@ -1727,6 +1727,16 @@ function classifyLatestRaidStatus(row: LatestRaidSettlementRow | null, now: stri
   };
 }
 
+export type AgentOfficerUploadStatus =
+  | { readonly status: "not_officer" }
+  | {
+      readonly status: "ok";
+      readonly kind: OfficerPersonalUploadSummary["kind"];
+      readonly lastUploadAt: string | null;
+      readonly staleDays: number | null;
+      readonly heldCount: number;
+    };
+
 export const readOfficerUploadStatus = (
   memberId: string,
   now: string,
@@ -1746,6 +1756,45 @@ export const readOfficerUploadStatus = (
         personal: summarizePersonalUploads(devices),
         devices,
         latestRaid: classifyLatestRaidStatus(rows.latestRaid, now),
+        heldCount: rows.heldCount,
+      };
+    }),
+  );
+
+export const readAgentOfficerUploadStatus = (
+  memberId: string,
+  now: string,
+): Effect.Effect<AgentOfficerUploadStatus, D1Failed, AddonSyncStore> =>
+  withSyncStore(store => store.readOfficerUploadStatus(memberId, now)).pipe(
+    Effect.map((rows): AgentOfficerUploadStatus => {
+      if (!rows.isOfficer) return { status: "not_officer" };
+
+      const devices = rows.devices.map(row => ({
+        id: row.id,
+        installName: row.install_name,
+        linkedAt: row.created_at,
+        lastSeenAt: row.last_seen_at,
+        lastUploadAt: row.last_upload_at,
+        state: classifyDeviceUploadState(row, now),
+      }));
+
+      const personal = summarizePersonalUploads(devices);
+
+      if (personal.kind === "uploaded") {
+        return {
+          status: "ok",
+          kind: "uploaded",
+          lastUploadAt: personal.lastUploadAt,
+          staleDays: personal.staleDays,
+          heldCount: rows.heldCount,
+        };
+      }
+
+      return {
+        status: "ok",
+        kind: personal.kind,
+        lastUploadAt: null,
+        staleDays: null,
         heldCount: rows.heldCount,
       };
     }),

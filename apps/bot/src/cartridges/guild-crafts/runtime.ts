@@ -6,6 +6,7 @@ import * as Match from "effect/Match";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import { chatTool } from "../../capabilities/chat-tool.ts";
 import { InvalidInput, RequestTime, runEffect } from "../../capabilities/contract.ts";
 import {
   GUILD_CRAFTS_ACCESS_UNAVAILABLE_MESSAGE,
@@ -28,7 +29,9 @@ import {
   CreateWorkOrderAccess,
   CreateWorkOrderCommitUnknown,
   CreateWorkOrderEvidenceUnavailable,
+  GuildWorkOrderReads,
   createWorkOrder,
+  guildWorkOrdersAction,
   projectCreateWorkOrderClarify,
   projectCreateWorkOrderRefusal,
   projectCreateWorkOrderTool,
@@ -246,22 +249,27 @@ export function runCreateWorkOrder(
 
 export const workOrderTools = (
   context: { readonly requester: string; readonly requestId: string; readonly now: string },
-): ReadOnlyTextTool<Error, WorkOrderStore>[] => [projectCreateWorkOrderTool((input, call) => Effect.flatMap(runCreateWorkOrder({
-  memberId: context.requester,
-  requestId: context.requestId,
-  now: context.now,
-  callId: call?.id,
-}, input), result =>
-  Match.value(result).pipe(
-    Match.discriminatorsExhaustive("kind")({
-      applied: current => Effect.succeed(current.decision),
-      clarify: current => Effect.succeed(projectCreateWorkOrderClarify(current.decision)),
-      refused: current => Effect.succeed(projectCreateWorkOrderRefusal(current.decision)),
-      invalid: () => Effect.succeed({ outcome: "refused" as const, error: CREATE_WORK_ORDER_INVALID_MESSAGE }),
-      unavailable_evidence: current => Effect.fail(new CreateWorkOrderEvidenceUnavailable({ reason: current.decision.reason, message: current.decision.message })),
-      unknown_commit: current => Effect.fail(toError(current.cause?.cause ?? new Error(current.decision.message))),
-    }),
-  )))];
+): ReadOnlyTextTool<Error | D1Failed, BotOperation>[] => [
+  projectCreateWorkOrderTool((input, call) => Effect.flatMap(runCreateWorkOrder({
+    memberId: context.requester,
+    requestId: context.requestId,
+    now: context.now,
+    callId: call?.id,
+  }, input), result =>
+    Match.value(result).pipe(
+      Match.discriminatorsExhaustive("kind")({
+        applied: current => Effect.succeed(current.decision),
+        clarify: current => Effect.succeed(projectCreateWorkOrderClarify(current.decision)),
+        refused: current => Effect.succeed(projectCreateWorkOrderRefusal(current.decision)),
+        invalid: () => Effect.succeed({ outcome: "refused" as const, error: CREATE_WORK_ORDER_INVALID_MESSAGE }),
+        unavailable_evidence: current => Effect.fail(new CreateWorkOrderEvidenceUnavailable({ reason: current.decision.reason, message: current.decision.message })),
+        unknown_commit: current => Effect.fail(toError(current.cause?.cause ?? new Error(current.decision.message))),
+      }),
+    ))),
+  chatTool(guildWorkOrdersAction, Context.make(GuildWorkOrderReads, {
+    lists: () => Effect.flatMap(WorkOrderStore, store => store.readAgentLists(context.requester, context.now)),
+  })),
+];
 
 export const guildCraftsRuntime = defineCartridgeRuntime({
   id: guildCraftsCartridge.id,

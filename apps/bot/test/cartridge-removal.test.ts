@@ -137,7 +137,7 @@ const WARCRAFT_LOGS_REMOVAL: CartridgeRemovalSpec = {
 const GUILD_CRAFTS_REMOVAL: CartridgeRemovalSpec = {
   id: "guild-crafts",
   ids: ["guild-crafts", "work-orders", "recipe-materials"],
-  tools: ["guild_crafts", "create_work_order", "recipe_materials"],
+  tools: ["guild_crafts", "create_work_order", "guild_work_orders", "recipe_materials"],
   skill: "guild-crafts",
   cartridgeDir: "apps/bot/src/cartridges/guild-crafts",
   registrations: [
@@ -151,7 +151,7 @@ const GUILD_CRAFTS_REMOVAL: CartridgeRemovalSpec = {
     { file: "apps/bot/src/cartridges-runtime.ts", find: "  recipeMaterialsRuntime,\n" },
   ],
   residue: /cartridges\/guild-crafts|guildCraftsCartridge|workOrdersCartridge|recipeMaterialsCartridge|guildCraftsRuntime|workOrdersRuntime|recipeMaterialsRuntime|agent-crafts|agent-work-orders/u,
-  promptResidue: /guild_crafts|create_work_order|recipe_materials|guild-crafts|shared craft/u,
+  promptResidue: /guild_crafts|create_work_order|guild_work_orders|recipe_materials|guild-crafts|shared craft/u,
 };
 
 const LOOT_GEAR_TOOLS = [
@@ -173,6 +173,7 @@ const LOOT_GEAR_TOOLS = [
   "manage_legendary_chain",
   "start_loot_season",
   "manage_loot_addon",
+  "my_addon_uploads",
   "manage_loot_incident",
   "loot_incidents",
 ] as const;
@@ -190,8 +191,8 @@ const LOOT_GEAR_REMOVAL: CartridgeRemovalSpec = {
     { file: "apps/bot/src/cartridges-runtime.ts", find: "  lootGearRuntime,\n  lootGearOfficerRuntime,\n" },
   ],
   residue: /cartridges\/loot-gear|lootGearCartridge|lootGearOfficerCartridge|lootGearRuntime|lootGearOfficerRuntime/u,
-  promptResidue: /member-loot-gear|loot-guide|officer-loot-awards|legendary_chains|my_legendary|my_loot|loot_item|loot_standings|loot_history|prized_loot_list|loot_guide|loot_addon_downloads|bis_list|my_attendance|my_loot_incidents|record_loot_award|list_loot_items|review_loot_items|manage_legendary_chain|start_loot_season|manage_loot_addon|manage_loot_incident|loot_incidents/u,
-  skillBodyResidue: /(?<![a-z0-9_-])(?:member-loot-gear|loot-guide|officer-loot-awards|legendary_chains|my_legendary|my_loot|loot_item|loot_standings|loot_history|prized_loot_list|loot_guide|loot_addon_downloads|bis_list|my_attendance|my_loot_incidents|record_loot_award|list_loot_items|review_loot_items|manage_legendary_chain|start_loot_season|manage_loot_addon|manage_loot_incident|loot_incidents)(?![a-z0-9_-])/u,
+  promptResidue: /member-loot-gear|loot-guide|officer-loot-awards|legendary_chains|my_legendary|my_loot|loot_item|loot_standings|loot_history|prized_loot_list|loot_guide|loot_addon_downloads|bis_list|my_attendance|my_loot_incidents|record_loot_award|list_loot_items|review_loot_items|manage_legendary_chain|start_loot_season|manage_loot_addon|my_addon_uploads|manage_loot_incident|loot_incidents/u,
+  skillBodyResidue: /(?<![a-z0-9_-])(?:member-loot-gear|loot-guide|officer-loot-awards|legendary_chains|my_legendary|my_loot|loot_item|loot_standings|loot_history|prized_loot_list|loot_guide|loot_addon_downloads|bis_list|my_attendance|my_loot_incidents|record_loot_award|list_loot_items|review_loot_items|manage_legendary_chain|start_loot_season|manage_loot_addon|my_addon_uploads|manage_loot_incident|loot_incidents)(?![a-z0-9_-])/u,
 };
 
 const MEMBER_GEAR_REMOVAL: CartridgeRemovalSpec = {
@@ -615,7 +616,7 @@ test("removing the guild crafts cartridge directory and its registrations keeps 
   ];
 
   const spineResidue = spineFiles.filter(file =>
-    /guild_crafts|create_work_order|recipe_materials|guild-crafts|work-orders|recipe-materials|guildCrafts|workOrder|recipeMaterials|agent-crafts|agent-work-orders/u.test(readFileSync(join(tree, file), "utf8")),
+    /guild_crafts|create_work_order|guild_work_orders|recipe_materials|guild-crafts|work-orders|recipe-materials|guildCrafts|workOrder|recipeMaterials|agent-crafts|agent-work-orders/u.test(readFileSync(join(tree, file), "utf8")),
   );
 
   assert.deepEqual(spineResidue, []);
@@ -683,7 +684,7 @@ test("removing the loot-gear cartridge directory and its registrations keeps the
   ];
 
   const spineResidue = spineFiles.filter(file =>
-    /loot-gear|lootGear|record_loot_award|list_loot_items|review_loot_items|manage_legendary_chain|start_loot_season|manage_loot_addon|manage_loot_incident|loot_incidents|legendary_chains|my_legendary|my_loot|loot_item|loot_standings|loot_history|prized_loot_list|loot_guide|loot_addon_downloads|bis_list|my_attendance|my_loot_incidents/u.test(readFileSync(join(tree, file), "utf8")),
+    /loot-gear|lootGear|record_loot_award|list_loot_items|review_loot_items|manage_legendary_chain|start_loot_season|manage_loot_addon|my_addon_uploads|manage_loot_incident|loot_incidents|legendary_chains|my_legendary|my_loot|loot_item|loot_standings|loot_history|prized_loot_list|loot_guide|loot_addon_downloads|bis_list|my_attendance|my_loot_incidents/u.test(readFileSync(join(tree, file), "utf8")),
   );
 
   assert.deepEqual(spineResidue, []);

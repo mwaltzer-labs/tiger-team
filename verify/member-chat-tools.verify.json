@@ -41,7 +41,8 @@
     "my_loot and /loot me use the same decision. One query reads the open season, credited raids and ledger positions with a membership check. A concurrent membership check can also refuse the read. Both paths preserve fractional credit and turn order. Overlapping bench and attendance minutes count once. A lost lease stops the deferred Discord update.",
     "my_loot_incidents and /loot incidents use the same decision. The query checks current membership and returns at most 25 incidents involving the caller, newest first. An empty stored timestamp preserves the full list. Departure blocks the read. An unavailable record stays distinct from an empty list.",
     "guild_crafts is a protected read for current guild members. Chat and the tool API run the same action once per request. The member and officer catalogs use the same craft filters as chat. Membership is checked before invalid filters are reported. A caller who leaves before the search receives a refusal. A failed search cannot report zero matches. The tool uses shared in-game scans with active characters, literal text and ID lookup, combined filters, scan ages and a bounded result. The separate guild_professions tool reports saved plans for current guild members (including social members) in DMs and guild channels; public-channel replies are delivered by DM with a short channel note without names.",
-    "member_gear is a protected read for current guild members. It resolves exact folded full names first and exact folded first names second. Surname-only and substring matches are suggestions that require confirmation without reading equipment, even when only one candidate matches, capped at eight candidates. It reads the gear scan that the addon saved and gives the worn items, the slots that the addon flagged as missing an enchant, and the time since the gear last changed. A character with no scan needs the addon and the Tiger app, and the tool never says that nothing is missing. A scan older than seven days is marked stale. The web search check treats every character name of a result as a person. The gear route keeps only a complete scan from the member's own character, never lets an older scan replace a newer one, stores no time later than the server clock, and writes no character, spec or loot data. guild_crafts then finds the enchanters of the missing slots."
+    "member_gear is a protected read for current guild members. It resolves exact folded full names first and exact folded first names second. Surname-only and substring matches are suggestions that require confirmation without reading equipment, even when only one candidate matches, capped at eight candidates. It reads the gear scan that the addon saved and gives the worn items, the slots that the addon flagged as missing an enchant, and the time since the gear last changed. A character with no scan needs the addon and the Tiger app, and the tool never says that nothing is missing. A scan older than seven days is marked stale. The web search check treats every character name of a result as a person. The gear route keeps only a complete scan from the member's own character, never lets an older scan replace a newer one, stores no time later than the server clock, and writes no character, spec or loot data. guild_crafts then finds the enchanters of the missing slots.",
+    "guild_bounties, guild_bank_stock, raid_lockouts, and guild_work_orders are protected member reads in the read family. Each tool verifies active guild membership inside one checked D1 batch, returns bounded results without database writes, rejects unknown arguments, and records member privacy so private bounty text and lockout character names stay out of public web searches."
   ],
   "checks": [
     [
@@ -96,6 +97,9 @@
       "apps/bot/src/agent-time-off.ts",
       "apps/bot/src/agent-tools-api.ts",
       "apps/bot/src/agent-tools.ts",
+      "apps/bot/src/agent-guild-feeds.ts",
+      "apps/bot/src/capabilities/guild-feeds.ts",
+      "apps/bot/src/domain/addon-feed-schemas.ts",
       "apps/bot/src/capabilities/public-search.ts",
       "apps/bot/src/capabilities/history.ts",
       "apps/bot/src/capabilities/macros.ts",
@@ -162,7 +166,9 @@
       "apps/bot/test/effect/message-capabilities.effect.test.ts",
       "apps/bot/test/addon-api.test.ts",
       "apps/bot/test/core/addon-sync.test.ts",
-      "apps/bot/test/core/addon-settlement.test.ts"
+      "apps/bot/test/core/addon-settlement.test.ts",
+      "apps/bot/test/agent-guild-feeds.test.ts",
+      "apps/bot/test/effect/agent-guild-feeds.effect.test.ts"
     ],
     ["npm", "run", "typecheck"],
     ["npm", "run", "typecheck", "--workspace", "@tiger/agent"],
@@ -203,7 +209,8 @@
       "apps/bot/test/history-capabilities.test.ts",
       "apps/bot/test/earlier-answers-channel.test.ts",
       "apps/bot/test/guild-loot-history.test.ts",
-      "apps/bot/test/loot-capabilities.test.ts"
+      "apps/bot/test/loot-capabilities.test.ts",
+      "apps/bot/test/agent-guild-feeds.test.ts"
     ],
     [
       "node",
@@ -217,7 +224,8 @@
       "apps/bot/test/effect/legendary-capabilities.effect.test.ts",
       "apps/bot/test/effect/game-lookup.effect.test.ts",
       "apps/bot/test/effect/history-capabilities.effect.test.ts",
-      "apps/bot/test/effect/earlier-answers-channel.effect.test.ts"
+      "apps/bot/test/effect/earlier-answers-channel.effect.test.ts",
+      "apps/bot/test/effect/agent-guild-feeds.effect.test.ts"
     ]
   ]
 }

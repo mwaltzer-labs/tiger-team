@@ -11,6 +11,7 @@ import { CraftStore } from "./stores/craft-store.ts";
 import { refusal, reply } from "./addon-http.ts";
 import { escapeWowText } from "./addon-strategies.ts";
 import { changeBountyGoal, claimBounty, finishBounty, type BountyEnv } from "./bounty-board.ts";
+import { parseBankStock, parseStoredBankStock } from "./domain/addon-feed-schemas.ts";
 import { isServingOfficer } from "./domain/members.ts";
 import { commandId, runAddonCommand } from "./addon-command.ts";
 import type { AddonClaim } from "./stores/addon-calendar-store.ts";
@@ -39,16 +40,6 @@ const bountyCommand = Schema.Union([
 ]);
 
 const parseBounty = Schema.decodeUnknownOption(bountyCommand, strictFields);
-
-const stock = Schema.Struct({
-  character: label, designated: Schema.Literal(true),
-  reagents: Schema.Array(Schema.Struct({ item_id: positiveInt, count: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100000 })) }))
-    .check(Schema.isMaxLength(300), Schema.makeFilter(rows => rows.length === new Set(rows.map(row => row.item_id)).size)),
-});
-
-const parseStock = Schema.decodeUnknownOption(stock, strictFields);
-
-const storedStock = Schema.decodeUnknownOption(Schema.fromJsonString(stock), strictFields);
 
 export function changeSpec(member: string, body: AddonJson, now: string) {
   return Effect.gen(function* () {
@@ -107,7 +98,7 @@ export function guildBank(snapshot?: readonly ConfirmedCharacter[]) {
       const owner = officersBySlot.get(slot.key);
 
       if (owner === undefined) continue;
-      const saved = storedStock(slot.value);
+      const saved = parseStoredBankStock(slot.value);
 
       if (Option.isSome(saved) && owner.name === saved.value.character) {
         banks.push({ character: escapeWowText(owner.name), reagents: saved.value.reagents });
@@ -121,7 +112,7 @@ export function guildBank(snapshot?: readonly ConfirmedCharacter[]) {
 export function deposit(member: string, body: AddonJson, now: string) {
   return Effect.gen(function* () {
     if (!(yield* isServingOfficer(member))) return refusal("not_allowed", 403);
-    const parsed = parseStock(body);
+    const parsed = parseBankStock(body);
 
     if (Option.isNone(parsed)) return refusal("bad_request", 400);
     const roster = yield* (yield* MemberKeyStore).confirmedCharacters(now);

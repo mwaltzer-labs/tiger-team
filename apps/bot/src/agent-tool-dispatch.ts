@@ -61,6 +61,7 @@ type LegacyGroupName =
   | "skills"
   | "discovery"
   | "guild-professions"
+  | "guild-feeds"
   | "guild-time-off"
   | "application-stats"
   | "discord-reads"
@@ -121,6 +122,9 @@ const LEGACY_TOOL_GROUPS = {
   read_skill: "skills",
   discover_capabilities: "discovery",
   guild_professions: "guild-professions",
+  guild_bounties: "guild-feeds",
+  guild_bank_stock: "guild-feeds",
+  raid_lockouts: "guild-feeds",
   guild_time_off: "guild-time-off",
   application_stats: "application-stats",
   list_channels: "discord-reads",
@@ -370,6 +374,11 @@ const LEGACY_GROUP_LOADERS: Readonly<Record<Exclude<LegacyGroupName, "discovery"
     const { guildProfessionTool } = await import("./agent-professions.ts");
 
     return { name: "guild-professions", audience: "member", tools: ({ requester }) => [guildProfessionTool(requester)] };
+  },
+  "guild-feeds": async () => {
+    const { guildFeedTools } = await import("./agent-guild-feeds.ts");
+
+    return { name: "guild-feeds", audience: "member", tools: ({ requester, now }) => guildFeedTools(requester, now) };
   },
   "guild-time-off": async () => {
     const { guildTimeOffTool } = await import("./agent-time-off.ts");

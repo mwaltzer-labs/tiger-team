@@ -216,6 +216,42 @@ export interface BountyBoardSnapshot {
   readonly participants: readonly BountyOpenParticipantRow[];
 }
 
+export interface BountyAgentRun {
+  readonly text: string;
+  readonly recruits: number;
+  readonly missing_roles: readonly ("tank" | "healer")[];
+  readonly my_role: BountyRole | null;
+}
+
+export interface BountyAgentGoal {
+  readonly text: string;
+}
+
+export type BountyAgentBoardResult =
+  | { readonly status: "not_member" }
+  | {
+      readonly status: "ok";
+      readonly runs: readonly BountyAgentRun[];
+      readonly truncated: boolean;
+      readonly goals: readonly BountyAgentGoal[];
+    };
+
+const AGENT_OPEN_RUNS_SQL = "SELECT id, label FROM bounty_runs WHERE state = 'open' ORDER BY created_at, id LIMIT ?";
+
+const AGENT_OPEN_PARTICIPANTS_SQL = `WITH picked AS (
+    SELECT id FROM bounty_runs WHERE state = 'open' ORDER BY created_at, id LIMIT ?
+  )
+  SELECT r.run_id, r.member_id, r.role
+  FROM bounty_run_members r
+  JOIN picked p ON p.id = r.run_id
+  JOIN members m ON m.id = r.member_id AND m.left_at IS NULL
+  WHERE r.ended_at IS NULL
+  ORDER BY r.run_id, r.id`;
+
+const AGENT_MEMBER_NEEDS_SQL = "SELECT label FROM bounty_needs WHERE member_id = ? ORDER BY slot LIMIT 2";
+
+const AGENT_BOUNTY_RUN_LIMIT = 10;
+
 const OPEN_RUNS_SQL = "SELECT id, need_key, label, (SELECT COUNT(*) FROM bounty_run_members r WHERE r.run_id = u.id AND r.role = 'recruit' AND r.ended_at IS NULL) AS recruits FROM bounty_runs u WHERE state = 'open' ORDER BY created_at, id";
 
 const MEMBER_NEEDS_SQL = "SELECT need_key, label FROM bounty_needs WHERE member_id = ? ORDER BY slot";
@@ -269,6 +305,7 @@ export class BountyStore extends Context.Service<BountyStore, {
   readonly readRunSummary: (id: string) => Effect.Effect<BountyRunSummaryRow | null, D1Failed>;
   readonly openParticipants: () => Effect.Effect<readonly BountyOpenParticipantRow[], D1Failed>;
   readonly readBoard: (memberId: string) => Effect.Effect<BountyBoardSnapshot, D1Failed>;
+  readonly readAgentBoard: (memberId: string, limit?: number) => Effect.Effect<BountyAgentBoardResult, D1Failed>;
   readonly listRunPeople: (id: string, closed: boolean) => Effect.Effect<readonly BountyRunMemberRow[], D1Failed>;
   readonly hasActiveRoleCharacter: (memberId: string, role: "tank" | "healer") => Effect.Effect<boolean, D1Failed>;
   readonly claimSeat: (input: ClaimBountySeatInput) => Effect.Effect<BountyWrite, D1Failed>;
@@ -459,6 +496,81 @@ export class BountyStore extends Context.Service<BountyStore, {
 
           return { runs: runs.results, waiting: waiting.results, mine: mine.results, participants: participants.results };
         }),
+
+      readAgentBoard: (memberId, limit = AGENT_BOUNTY_RUN_LIMIT) => {
+        const capped = Math.max(1, Math.min(20, limit));
+        const fetchLimit = capped + 1;
+
+        return Effect.flatMap(
+          runCheckedD1BatchWith(db, "bounty.readAgentBoard", () => [
+            db.prepare("SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL").bind(memberId),
+            db.prepare(AGENT_OPEN_RUNS_SQL).bind(fetchLimit),
+            db.prepare(AGENT_OPEN_PARTICIPANTS_SQL).bind(fetchLimit),
+            db.prepare(AGENT_MEMBER_NEEDS_SQL).bind(memberId),
+          ]),
+          ([memberRes, runsRes, participantsRes, needsRes]) => tryD1Sync("bounty.readAgentBoard", (): BountyAgentBoardResult => {
+            if (d1BatchRows(memberRes).length === 0) return { status: "not_member" };
+
+            const allRuns = d1BatchRows(runsRes).map(row => ({
+              id: d1Text(row, "id"),
+              label: d1Text(row, "label"),
+            }));
+
+            const truncated = allRuns.length > capped;
+            const visibleRuns = allRuns.slice(0, capped);
+            const visibleIds = new Set(visibleRuns.map(run => run.id));
+
+            const peopleByRun = new Map<string, { readonly member_id: string; readonly role: BountyRole }[]>();
+
+            for (const row of d1BatchRows(participantsRes)) {
+              const runId = d1Text(row, "run_id");
+
+              if (!visibleIds.has(runId)) continue;
+              const entry = { member_id: d1Text(row, "member_id"), role: readBountyRole(row) };
+              const list = peopleByRun.get(runId);
+
+              if (list === undefined) peopleByRun.set(runId, [entry]);
+              else list.push(entry);
+            }
+
+            const runs: BountyAgentRun[] = visibleRuns.map(run => {
+              const people = peopleByRun.get(run.id) ?? [];
+              let recruits = 0;
+              let hasTank = false;
+              let hasHealer = false;
+              let myRole: BountyRole | null = null;
+
+              for (const person of people) {
+                if (person.role === "recruit") recruits += 1;
+                else if (person.role === "tank") hasTank = true;
+                else hasHealer = true;
+
+                if (person.member_id === memberId) myRole = person.role;
+              }
+
+              const missingRoles: ("tank" | "healer")[] = [];
+
+              if (!hasTank) missingRoles.push("tank");
+
+              if (!hasHealer) missingRoles.push("healer");
+
+              return {
+                text: run.label,
+                recruits,
+                missing_roles: missingRoles,
+                my_role: myRole,
+              };
+            });
+
+            const goals: BountyAgentGoal[] = d1BatchRows(needsRes).map(row => ({
+              text: d1Text(row, "label"),
+            }));
+
+            return { status: "ok", runs, truncated, goals };
+          }),
+        );
+      },
+
       listRunPeople: (id, closed) => tryD1("bounty.listRunPeople", async () =>
         (await db.prepare(closed ? RUN_PEOPLE_CLOSED_SQL : RUN_PEOPLE_OPEN_SQL).bind(id).all<BountyRunMemberRow>()).results),
 

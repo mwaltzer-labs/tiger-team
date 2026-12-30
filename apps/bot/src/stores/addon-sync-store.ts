@@ -6,8 +6,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { RAID_BEFORE_SECONDS, RAID_OVERTIME_SECONDS } from "./addon-wire.ts";
-import type { D1Database, D1PreparedStatement } from "@tiger/core/d1-types";
-import { buildAndRunD1Batch, D1Failed, d1Failure, runD1Batch, tryD1, tryD1Sync } from "./d1.ts";
+import type { D1Database, D1PreparedStatement, D1Row } from "@tiger/core/d1-types";
+import { buildAndRunD1Batch, D1Failed, d1BatchRows, d1Failure, d1Num, d1OptText, d1Text, runCheckedD1BatchWith, runD1Batch, tryD1, tryD1Sync } from "./d1.ts";
 import { duplicateHolderStatements } from "./legendary-holders.ts";
 import { prepareLegendaryIngestStatements, type LegendaryIngestPlan } from "./legendary-reconciliation-store.ts";
 
@@ -296,9 +296,18 @@ export interface LatestRaidSettlementRow {
 }
 
 export interface OfficerUploadStatusRows {
+  readonly isOfficer: boolean;
   readonly devices: readonly OfficerDeviceUploadRow[];
   readonly latestRaid: LatestRaidSettlementRow | null;
   readonly heldCount: number;
+}
+
+function readSettlementState(row: D1Row): "collecting" | "settled" | null {
+  const state = d1OptText(row, "state");
+
+  if (state === null || state === "collecting" || state === "settled") return state;
+
+  throw new Error(`Unexpected settlement state: ${state}`);
 }
 
 export interface HeldTargetEventRow {
@@ -726,18 +735,33 @@ export class AddonSyncStore extends Context.Service<AddonSyncStore, {
         WHERE e.ambiguous = 1 AND ${HELD_OWNER_SQL} AND (? IS NULL OR ${raidWindowSql("e")})
         GROUP BY e.install_id, m.display_name ORDER BY MIN(e.at), e.install_id`)
           .bind(memberId, memberId, raidId, raidId, raidId).all<HeldInstallRow>()).results),
-      readOfficerUploadStatus: (memberId, now) => tryD1("addon-sync.readOfficerUploadStatus", async () => {
-        const [devicesResult, latestRaid, heldRow] = await Promise.all([
-          db.prepare(`SELECT d.id, d.install_name, d.created_at, d.last_seen_at, MAX(e.received_at) AS last_upload_at
-            FROM addon_devices d
-            LEFT JOIN addon_events e ON e.device_id = d.id
-            WHERE d.member_id = ? AND d.revoked_at IS NULL
-            GROUP BY d.id, d.install_name, d.created_at, d.last_seen_at
-            ORDER BY CASE WHEN MAX(e.received_at) IS NOT NULL THEN 0 WHEN d.last_seen_at IS NOT NULL THEN 1 ELSE 2 END ASC,
-              COALESCE(MAX(e.received_at), d.last_seen_at, d.created_at) DESC,
-              d.created_at DESC,
-              d.id ASC`)
-            .bind(memberId).all<OfficerDeviceUploadRow>(),
+      readOfficerUploadStatus: (memberId, now) => Effect.flatMap(
+        runCheckedD1BatchWith(db, "addon-sync.readOfficerUploadStatus", () => [
+          db.prepare("SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL AND rank IN ('gm', 'officer')").bind(memberId),
+          db.prepare(`WITH active_devices AS (
+              SELECT
+                d.id,
+                d.install_name,
+                d.created_at,
+                d.last_seen_at,
+                (
+                  SELECT e.received_at
+                  FROM addon_events e
+                  WHERE e.device_id = d.id
+                  ORDER BY e.received_at DESC, e.seq DESC
+                  LIMIT 1
+                ) AS last_upload_at
+              FROM addon_devices d
+              WHERE d.member_id = ? AND d.revoked_at IS NULL
+            )
+            SELECT id, install_name, created_at, last_seen_at, last_upload_at
+            FROM active_devices
+            ORDER BY
+              CASE WHEN last_upload_at IS NOT NULL THEN 0 WHEN last_seen_at IS NOT NULL THEN 1 ELSE 2 END ASC,
+              COALESCE(last_upload_at, last_seen_at, created_at) DESC,
+              created_at DESC,
+              id ASC`)
+            .bind(memberId),
           db.prepare(`SELECT r.id, CASE WHEN r.title <> '' THEN r.title ELSE r.instance END AS title,
               r.starts_at, r.ends_at, s.state, s.settled_at
             FROM raids r
@@ -745,20 +769,43 @@ export class AddonSyncStore extends Context.Service<AddonSyncStore, {
             WHERE r.is_optional = 0 AND r.status <> 'cancelled' AND unixepoch(r.starts_at) <= unixepoch(?)
             ORDER BY unixepoch(r.starts_at) DESC, r.id DESC
             LIMIT 1`)
-            .bind(now).first<LatestRaidSettlementRow>(),
+            .bind(now),
           db.prepare(`SELECT COUNT(*) AS count
             FROM addon_events e
             JOIN addon_devices d ON d.id = e.device_id AND d.revoked_at IS NULL
             WHERE e.ambiguous = 1 AND d.member_id = ?`)
-            .bind(memberId).first<{ readonly count: number }>(),
-        ]);
+            .bind(memberId),
+        ]),
+        ([officerRes, devicesRes, latestRaidRes, heldRes]) => tryD1Sync("addon-sync.readOfficerUploadStatus", (): OfficerUploadStatusRows => {
+          const isOfficer = d1BatchRows(officerRes).length > 0;
 
-        return {
-          devices: devicesResult.results,
-          latestRaid,
-          heldCount: heldRow?.count ?? 0,
-        };
-      }),
+          const devices: OfficerDeviceUploadRow[] = d1BatchRows(devicesRes).map(row => ({
+            id: d1Text(row, "id"),
+            install_name: d1Text(row, "install_name"),
+            created_at: d1Text(row, "created_at"),
+            last_seen_at: d1OptText(row, "last_seen_at"),
+            last_upload_at: d1OptText(row, "last_upload_at"),
+          }));
+
+          const latestRaidRow = d1BatchRows(latestRaidRes)[0];
+
+          const latestRaid: LatestRaidSettlementRow | null = latestRaidRow === undefined
+            ? null
+            : {
+                id: d1Num(latestRaidRow, "id"),
+                title: d1Text(latestRaidRow, "title"),
+                starts_at: d1Text(latestRaidRow, "starts_at"),
+                ends_at: d1Text(latestRaidRow, "ends_at"),
+                state: readSettlementState(latestRaidRow),
+                settled_at: d1OptText(latestRaidRow, "settled_at"),
+              };
+
+          const heldRow = d1BatchRows(heldRes)[0];
+          const heldCount = heldRow === undefined ? 0 : d1Num(heldRow, "count");
+
+          return { isOfficer, devices, latestRaid, heldCount };
+        }),
+      ),
       isActiveOfficer: actorId => tryD1("addon-sync.isActiveOfficer", async () =>
         await db.prepare("SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL AND rank IN ('gm', 'officer')").bind(actorId).first() !== null),
       isOfficialActiveRaid: raidId => tryD1("addon-sync.isOfficialActiveRaid", async () =>

@@ -32,6 +32,8 @@ import { guildCraftsAction } from "../src/capabilities/crafts.ts";
 import { applicationStats } from "../src/capabilities/application-stats.ts";
 import { chatTool } from "../src/capabilities/chat-tool.ts";
 import { guildFacts, GuildFactsRecords } from "../src/capabilities/guild-facts.ts";
+import { guildBankStockAction, guildBountiesAction, raidLockoutsAction } from "../src/capabilities/guild-feeds.ts";
+import { myAddonUploadsAction } from "../src/capabilities/officer-loot-addon.ts";
 import { pollTools } from "../src/agent-poll.ts";
 import { createPollAction } from "../src/capabilities/poll.ts";
 import { guildProfessions, myProfessions, updateMyProfessions, UpdateMyProfessionsRequest, UpdateMyProfessionsAccess, projectUpdateMyProfessionsRefusal } from "../src/capabilities/professions.ts";
@@ -58,7 +60,7 @@ import { setMyCharacterSpec } from "../src/capabilities/specs.ts";
 import { discoverCapabilities } from "../src/capabilities/discovery.ts";
 import { foreverNews } from "../src/capabilities/forever-news.ts";
 import { cancelReminder, myReminders, remindMe } from "../src/capabilities/reminders.ts";
-import { createWorkOrder } from "../src/capabilities/work-orders.ts";
+import { createWorkOrder, guildWorkOrdersAction } from "../src/capabilities/work-orders.ts";
 import { confirmedStrategy } from "../src/capabilities/strategy-read.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 import { boundRun, boundTool, effectTools } from "./bound-tools.ts";
@@ -71,6 +73,11 @@ const ACTIONS = [
   discoverCapabilities,
   foreverNews,
   createWorkOrder,
+  guildWorkOrdersAction,
+  guildBountiesAction,
+  guildBankStockAction,
+  raidLockoutsAction,
+  myAddonUploadsAction,
   remindMe,
   myReminders,
   cancelReminder,
@@ -91,7 +98,7 @@ const ACTIONS = [
   updateMyProfessions,
 ] as const;
 
-const OFFICER_ONLY = new Set(["application_stats", "guild_time_off"]);
+const OFFICER_ONLY = new Set(["application_stats", "guild_time_off", "my_addon_uploads"]);
 
 const rootParameterSchema = Schema.Struct({
   $schema: Schema.optional(Schema.Literal("https://json-schema.org/draft/2020-12/schema")),
@@ -170,7 +177,7 @@ test("member and officer actions emit strict root object schemas that match offl
 
   assert.equal(member.has("set_my_signup"), false);
   assert.equal(officer.has("set_my_signup"), false);
-  assert.equal(wireTools.length, 22);
+  assert.equal(wireTools.length, 27);
   decodeBotRunRequest({ requestId: "req-parity", actorId: "actor-parity", system: "test", prompt: "test", tools: wireTools });
 });
 

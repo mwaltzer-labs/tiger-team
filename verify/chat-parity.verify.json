@@ -65,7 +65,8 @@
     "Member lookup ranks exact full character names and exact Discord aliases before partial matches and before the 20-result cap, keeps alias and character in separate fields, preserves exact spelling and ambiguous candidates on folded-name collisions, excludes departed members and archived characters, and refuses partial names on named roster writes.",
     "Raid signups across slash commands, DM reminder Confirm buttons, and join_run propagate actual confirmed or waiting placement (grouping confirmed and waiting raids separately on multi-raid signups) while keeping the signed outcome for compatibility.",
     "Prized item evaluation loads matching item ID, name and quality and evaluates each variant against the published prized list without combining facts across variants. Quality 5 and 6 items are prized without list entries, while quality 4 items require a list entry.",
-    "Loot standings, winners and claimants use linked character names and keep Discord aliases separate. Identified members without a linked main use no character linked, unallocated drops keep an empty winner, the standings board distinguishes multiple unlinked members and memberIdByName never matches no character linked as a character name."
+    "Loot standings, winners and claimants use linked character names and keep Discord aliases separate. Identified members without a linked main use no character linked, unallocated drops keep an empty winner, the standings board distinguishes multiple unlinked members and memberIdByName never matches no character linked as a character name.",
+    "my_addon_uploads is an officer read tool restricted to serving officers in an officers channel or DM. It reads only the calling officer's active devices, latest upload timestamp, stale day count, and held event count in one checked D1 batch without exposing device IDs, install names, or another officer's upload activity."
   ],
   "checks": [
     [
@@ -113,6 +114,8 @@
       "apps/bot/src/capabilities/history.ts",
       "apps/bot/src/agent-tool-registry.ts",
       "apps/bot/src/agent-guild-facts.ts",
+      "apps/bot/src/agent-guild-feeds.ts",
+      "apps/bot/src/capabilities/guild-feeds.ts",
       "apps/bot/src/agent-attendance-history.ts",
       "packages/core/src/game-name.ts",
       "apps/bot/src/raid-jobs.ts",
@@ -144,6 +147,8 @@
       "apps/bot/test/planner-tools.test.ts",
       "apps/bot/test/agent-guild-facts.test.ts",
       "apps/bot/test/effect/agent-guild-facts.effect.test.ts",
+      "apps/bot/test/agent-guild-feeds.test.ts",
+      "apps/bot/test/effect/agent-guild-feeds.effect.test.ts",
       "apps/bot/test/agent-live/extra-cases.ts",
       "apps/bot/src/agent-events.ts",
       "apps/bot/src/agent-raid-cancel.ts",
@@ -219,6 +224,7 @@
       "apps/bot/test/raid-hold.test.ts",
       "apps/bot/test/planner-tools.test.ts",
       "apps/bot/test/agent-guild-facts.test.ts",
+      "apps/bot/test/agent-guild-feeds.test.ts",
       "apps/bot/test/agent-request.test.ts",
       "apps/bot/test/agent-skills.test.ts",
       "apps/bot/test/agent-tools-api.test.ts",
@@ -250,6 +256,8 @@
       "tools/vitest.effect.config.ts",
       "apps/bot/test/effect/legendary-capabilities.effect.test.ts",
       "apps/bot/test/effect/agent-guild-facts.effect.test.ts",
+      "apps/bot/test/effect/agent-guild-feeds.effect.test.ts",
+      "apps/bot/test/effect/addon-sync-store.effect.test.ts",
       "apps/bot/test/effect/agent-discovery.effect.test.ts",
       "apps/bot/test/effect/raid-capabilities.effect.test.ts",
       "apps/bot/test/effect/officer-capabilities.effect.test.ts",

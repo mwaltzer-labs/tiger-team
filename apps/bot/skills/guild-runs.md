@@ -1,7 +1,7 @@
 ---
 name: guild-runs
-description: Runs and events from /events: what is coming up, join or leave one, post a run, guild event or weekly raid, move, edit, cancel or delete one, change raid size, stop a weekly raid
-tools: guild_runs, join_run, reschedule_run, edit_run, cancel_run, delete_run, cancel_raid_series, create_run
+description: Runs, events and bounties: what is coming up, open bounty runs, join or leave a run, post a run, guild event or weekly raid, move, edit, cancel or delete one, change raid size, stop a weekly raid
+tools: guild_runs, guild_bounties, join_run, reschedule_run, edit_run, cancel_run, delete_run, cancel_raid_series, create_run
 ---
 
 # Runs and events
@@ -12,7 +12,7 @@ Real requests:
 - "can you set up a Deadmines run for tomorrow at 7pm?"
 - "cancel the Stockades run tonight"
 
-Other likely phrasings: "sign me up as a healer for the Deadmines run", "take me off the Stockades run", "delete the cancelled Stockades run", "put me down as DPS for tonight's run", "switch me to tank on the Deadmines run", "am I on the BG run?", "push the BG run back an hour", "when is the Stockades run?", "what runs are going on this week?", "rename my run to Deadmines speed run", "make the BG run max 20 players", "make the LBRS run a 10 man with 2 tanks, 2 healers and 6 dps", "turn the dungeon run into a raid group".
+Other likely phrasings: "sign me up as a healer for the Deadmines run", "take me off the Stockades run", "delete the cancelled Stockades run", "put me down as DPS for tonight's run", "switch me to tank on the Deadmines run", "am I on the BG run?", "push the BG run back an hour", "when is the Stockades run?", "what runs are going on this week?", "what open bounty runs need a tank or healer?", "what are my bounty goals?", "rename my run to Deadmines speed run", "make the BG run max 20 players", "make the LBRS run a 10 man with 2 tanks, 2 healers and 6 dps", "turn the dungeon run into a raid group".
 
 These are the player runs and events that members post with `/events create` or on tigerteam.gg/events. Raid rosters, attendance and loot use the raid record id from `raid_schedule` (skill `raid-and-roster`).
 
@@ -23,6 +23,7 @@ Raid events are here too. An officer prepares each roster in #chief-of-staff. On
 ## How
 For an event ID, read `guild_runs` first, then `join_run`, `reschedule_run`, `edit_run`, `cancel_run` or `delete_run` with the `eventId` (and `version`) from that read. `create_run` needs no read first, but read `guild_runs` to check that the member does not have the same run already.
 - `guild_runs({ period? })`: the upcoming runs and events the caller can see. `period` is `upcoming` (the default), `past`, `drafts` or `scheduled`; officers read the last two. A raid or guild event that waits for its post time is held until its card is posted: only officers see it, with `held: true`, in `upcoming` and in `scheduled`. Each has `eventId`, `version`, `kind`, `title`, `status`, `organizer` ("you" or a mention), `canReschedule`, `canCancel`, `canDelete`, `canPublish`, `signupsOpen`, `yourSignup` (the caller's role and `confirmed` or `waiting`, or null), `timeZone`, `organizerTime` (the start on the organizer's clock, such as "Sun, Nov 8, 7:30 PM CST"), `discordStart` and `discordEnd`, `postsAt` (null, or the post time of the card with `posted` false until then), and the `confirmed` and `waiting` counts.
+- `guild_bounties({})`: read-only summary of the guild Bounty Board: open recruit runs (`text`, `recruits`, `missing_roles`, `my_role`), `truncated` (when more than 10 runs are open), and the caller's saved `goals`. Bounty runs are separate from scheduled `/events` runs in `guild_runs`. Claims, completion and goal edits stay in the existing Discord buttons and addon commands.
 - `join_run({ eventId, option?, withdraw? })`: sign the caller up for a run or event, change their role, or take them off it. This works for every kind: dungeon, battleground, raid and guild event. `option` is the role or option label: `Tank`, `Healer` or `DPS` for a dungeon run or a raid, `Player` for a battleground run, or the label of a guild event option. Leave `option` out when the run has one option only. `withdraw: true` takes the caller off (do not give `option` with it). The caller can change only their own signup. A full role puts the caller on the waiting list. Signups close at the start. Do not call it when `signupsOpen` is false. Use the event ID when the member names a role.
 - For a character signup, read `raid_schedule` first. Use `join_run({ raid, state: "in", characterId? })` with the raid ID. Omit `characterId` for the main. For an alt, use the ID from `my_characters`. To leave, use `join_run({ raid, state: "out" })`. Keep these fields separate from the event ID form. See `raid-and-roster` for the signup rules.
 - `reschedule_run({ eventId, version, date, time, timeZone?, durationMinutes? })`: move one run. Pass `eventId` and `version` from `guild_runs` in this run. `date` is `YYYY-MM-DD`, `time` is 24-hour `HH:MM` (7:30pm is `19:30`). The length stays the same unless the member asks for a new one.
@@ -39,6 +40,10 @@ For an event ID, read `guild_runs` first, then `join_run`, `reschedule_run`, `ed
 - Find the run the member means by its title. If two upcoming runs fit, ask which one. Never guess an `eventId`.
 - If `canReschedule` is false, do not call `reschedule_run`: say that only the run organizer (name them) or an officer can move it, or that it is cancelled or already started.
 - Use the current time you are given for "today", "tomorrow" and "next Friday".
+
+```js
+return JSON.parse(await tools.guild_bounties({}));
+```
 
 ```js
 const runs = JSON.parse(await tools.guild_runs({})).runs ?? [];

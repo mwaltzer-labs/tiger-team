@@ -507,15 +507,15 @@ test("the merged skills keep their tools, their role and their search triggers",
   const names = SKILLS.map(skill => skill.name);
 
   const merged: ReadonlyArray<readonly [string, readonly string[], boolean]> = [
-    ["raid-and-roster", ["my_signups"], false],
-    ["guild-runs", ["join_run"], false],
+    ["raid-and-roster", ["my_signups", "raid_lockouts"], false],
+    ["guild-runs", ["join_run", "guild_bounties"], false],
     ["member-characters", ["set_my_settings"], false],
-    ["guild-professions", ["guild_professions"], false],
-    ["guild-crafts", ["guild_crafts", "recipe_materials", "create_work_order"], false],
+    ["guild-professions", ["guild_professions", "guild_bank_stock"], false],
+    ["guild-crafts", ["guild_crafts", "recipe_materials", "create_work_order", "guild_work_orders"], false],
     ["channel-posts", ["post_to_channel", "send_dm_to_members"], true],
     ["polls", ["create_poll"], false],
     ["discord-channels", ["channel_create", "channel_delete", "pin_message", "channel_update"], true],
-    ["officer-loot-awards", ["record_loot_award", "manage_loot_incident", "manage_loot_addon"], true],
+    ["officer-loot-awards", ["record_loot_award", "manage_loot_incident", "manage_loot_addon", "my_addon_uploads"], true],
   ];
 
   for (const [name, tools, officer] of merged) {
@@ -1115,13 +1115,13 @@ test("filtering coupled multi-ID cartridges keeps tool ownership consistent and 
   assert.doesNotMatch(guildCraftsNoWo.description, /work order/iu);
   assert.doesNotMatch(guildCraftsNoWo.description, directivePattern);
   assert.doesNotMatch(skillIndex(false, withoutWorkOrders), /guild-crafts:.*work order/iu);
-  assert.doesNotMatch(guildCraftsNoWo.body, /(?<![a-z0-9_-])create_work_order(?![a-z0-9_-])/u);
+  assert.doesNotMatch(guildCraftsNoWo.body, /(?<![a-z0-9_-])(?:create_work_order|guild_work_orders)(?![a-z0-9_-])/u);
   assert.doesNotMatch(guildCraftsNoWo.body, directivePattern);
 
   const withoutRecipeMaterials = skillsWithCartridges(BOT_CARTRIDGES.filter(cartridge => cartridge.id !== "recipe-materials"));
   const guildCraftsNoRm = withoutRecipeMaterials.find(skill => skill.name === "guild-crafts");
   assert.ok(guildCraftsNoRm !== undefined);
-  assert.deepEqual(guildCraftsNoRm.tools, ["guild_crafts", "create_work_order"]);
+  assert.deepEqual(guildCraftsNoRm.tools, ["guild_crafts", "create_work_order", "guild_work_orders"]);
   assert.doesNotMatch(guildCraftsNoRm.description, /herbs|bars|mats|materials/iu);
   assert.doesNotMatch(guildCraftsNoRm.description, directivePattern);
   assert.doesNotMatch(guildCraftsNoRm.body, /(?<![a-z0-9_-])recipe_materials(?![a-z0-9_-])/u);
@@ -1129,8 +1129,10 @@ test("filtering coupled multi-ID cartridges keeps tool ownership consistent and 
 
   const withoutGuildCrafts = skillsWithCartridges(BOT_CARTRIDGES.filter(cartridge => cartridge.id !== "guild-crafts"));
   const workOrderOwner = skillOf("create_work_order", false, withoutGuildCrafts);
+  const workOrderReadOwner = skillOf("guild_work_orders", false, withoutGuildCrafts);
   const recipeMaterialsOwner = skillOf("recipe_materials", false, withoutGuildCrafts);
   assert.ok(workOrderOwner !== undefined, "create_work_order must not be orphaned when guild-crafts is filtered out");
+  assert.equal(workOrderReadOwner, workOrderOwner, "guild_work_orders must stay owned by guild-crafts when guild-crafts cartridge is filtered out");
   assert.ok(recipeMaterialsOwner !== undefined, "recipe_materials must not be orphaned when guild-crafts is filtered out");
   assert.equal(workOrderOwner.tools.includes("guild_crafts"), false);
   assert.doesNotMatch(workOrderOwner.description, /who can craft|profession ranks/iu);

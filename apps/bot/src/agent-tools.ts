@@ -28,6 +28,7 @@ import { createForeverLookupCache, foreverLookup, macroTool, macrosIn, type Fore
 import { adminTools } from "./agent-admin.ts";
 import { containsText } from "./domain/guild-record-filters.ts";
 import { guildFactsTool } from "./agent-guild-facts.ts";
+import { guildFeedTools } from "./agent-guild-feeds.ts";
 import { discordReadTools } from "./agent-discord.ts";
 import { guildProfessionTool, professionTools } from "./agent-professions.ts";
 import { specTools } from "./agent-specs.ts";
@@ -159,6 +160,7 @@ const LEGACY_AGENT_TOOL_GROUPS: readonly ToolGroup<ToolRequest, BotOperation>[] 
   { name: "skills", audience: "member", tools: ({ parts }) => [readSkillTool(parts.holds.has("officer"))] },
   { name: "discovery", audience: "member", tools: ({ parts }, listed) => [capabilityDiscoveryTool(parts, listed)] },
   { name: "guild-professions", audience: "member", tools: ({ requester }) => [guildProfessionTool(requester)] },
+  { name: "guild-feeds", audience: "member", tools: ({ requester, now }) => guildFeedTools(requester, now) },
   { name: "guild-time-off", audience: "officer", tools: ({ requester, now }) => [guildTimeOffTool(requester, now)] },
   { name: "application-stats", audience: "officer", tools: ({ requester, now }) => [applicationStatsTool(requester, now)] },
   { name: "discord-reads", audience: "officer", tools: ({ env, transport, requester, channel, parts }) => discordReadTools(env, transport, requester, { dm: parts.dm, audience: parts.audience, channelId: channel, onPrivacy: parts.onPrivacy }) },

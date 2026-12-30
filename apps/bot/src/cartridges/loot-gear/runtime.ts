@@ -44,7 +44,7 @@ import {
   type LootIncidents,
   type LootServices,
 } from "../../capabilities/loot.ts";
-import { LootAddon, manageLootAddonAction, type LootAddonJobs } from "../../capabilities/officer-loot-addon.ts";
+import { LootAddon, OfficerUploadStatusReads, manageLootAddonAction, myAddonUploadsAction, type LootAddonJobs } from "../../capabilities/officer-loot-addon.ts";
 import {
   lootIncidentsAction,
   manageLootIncidentAction,
@@ -66,7 +66,7 @@ import {
 } from "../../capabilities/officer-loot.ts";
 import type { Call } from "../../capabilities/tool-call.ts";
 import type { CartridgeRuntimeRequest } from "../../cartridges-runtime.ts";
-import { heldEvents, issueLinkCode, mayInstallMember, maySyncMember, recordLinkDelivery, revokeDevices } from "../../domain/addon-sync.ts";
+import { heldEvents, issueLinkCode, mayInstallMember, maySyncMember, readAgentOfficerUploadStatus, recordLinkDelivery, revokeDevices } from "../../domain/addon-sync.ts";
 import { containsText, since } from "../../domain/guild-record-filters.ts";
 import { readLegendaryState, runLegendaryMemberAction } from "../../domain/legendary-actions.ts";
 import { isServingOfficer } from "../../domain/members.ts";
@@ -380,6 +380,11 @@ export function lootGearOfficerTools(
   const { requester, requestId, now } = context;
   const loot = officerLootAccess(env, transport, context);
   const addon = officerLootAddonAccess(env, transport, context);
+
+  const uploadStatus = Context.make(OfficerUploadStatusReads, {
+    read: () => readAgentOfficerUploadStatus(requester, now),
+  });
+
   const records = officerLootIncidentsAccess({ requester, requestId, now });
 
   const legendaryEnv = env.JOBS === undefined || env.FORM_SECRET === undefined || env.DISCORD_BOT_TOKEN === undefined
@@ -402,6 +407,7 @@ export function lootGearOfficerTools(
     chatTool(manageLegendaryChainAction, call => legendaryOfficer(call)),
     chatTool(startLootSeasonAction, loot.season),
     chatTool(manageLootAddonAction, call => addon(call)),
+    chatTool(myAddonUploadsAction, uploadStatus),
     chatTool(manageLootIncidentAction, call => records.manageIncident(call)),
     chatTool(lootIncidentsAction, records.incidents),
   ];

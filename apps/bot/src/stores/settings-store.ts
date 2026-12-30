@@ -58,7 +58,7 @@ const LIST_BY_PREFIX_RANGE_SQL = "SELECT key, value FROM settings WHERE key >= ?
 
 const LIST_BY_PREFIX_SQL = "SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?";
 
-function prefixUpperBound(prefix: string): string | null {
+export function prefixUpperBound(prefix: string): string | null {
   if (prefix.length === 0) return null;
   const last = prefix.charCodeAt(prefix.length - 1);
 

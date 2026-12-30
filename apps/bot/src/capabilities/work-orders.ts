@@ -4,7 +4,8 @@ import type * as JsonSchema from "effect/JsonSchema";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import type { CatalogRecipe, CreateRefusal, CreateWorkOrderResult, WorkOrderView } from "../stores/work-order-store.ts";
+import { WorkOrderState as WorkOrderStateSchema } from "@tiger/core/lifecycle/work-order";
+import type { AgentWorkOrderListsResult, CatalogRecipe, CreateRefusal, CreateWorkOrderResult, WorkOrderView } from "../stores/work-order-store.ts";
 import {
   WORK_ORDER_MATERIALS,
   WORK_ORDER_NOTE_MAX,
@@ -15,14 +16,21 @@ import {
   workOrderRecipeRef,
 } from "../stores/work-order-policy.ts";
 import type { ToolAccess } from "../agent-tool-registry.ts";
+import type { Chat } from "./chat-tool.ts";
 import { wireTool } from "./projection.ts";
-import { RequestTime, defineContract, implement, lazyValue, strictFields } from "./contract.ts";
+import { INTERNAL_READ_ANNOTATIONS, Refusal, RequestTime, defineContract, implement, lazyValue, refuse, strictFields, type Operation } from "./contract.ts";
 import { Snowflake } from "./discord-id.ts";
-import { jsonInputWithMessage, orderParameters, strictParameters, trimmedResult } from "./effect-parameters.ts";
+import { emptyParameters, jsonInputWithMessage, orderParameters, strictParameters, trimmedResult } from "./effect-parameters.ts";
 import { parseArguments, type Call } from "./tool-call.ts";
 import type { ReadOnlyTextTool } from "@tiger/core/text-model";
 
 export const CREATE_WORK_ORDER_ACCESS = { access: "write", who: "member", where: "anywhere", private: true } as const satisfies ToolAccess;
+
+export const GUILD_WORK_ORDERS_ACCESS = { access: "read", who: "member", where: "anywhere", private: true, handler: "Requires active membership. Lists only orders the caller can claim, took or requested." } as const satisfies ToolAccess;
+
+export const GUILD_WORK_ORDERS_INVALID_MESSAGE = "guild_work_orders takes no arguments.";
+
+export const GUILD_WORK_ORDERS_NOT_MEMBER_MESSAGE = "Only active guild members can list work orders.";
 
 export const CREATE_WORK_ORDER_CALL_ID_MAX = 256;
 
@@ -385,3 +393,63 @@ export function projectCreateWorkOrderTool<R>(
 ): ReadOnlyTextTool<Error, R> {
   return wireTool(createWorkOrderContract, { output: CreateWorkOrderOutput, failure: CreateWorkOrderWireFailure }, (raw, call) => create(parseArguments(raw, "plain"), call));
 }
+
+const GuildWorkOrdersFields = Schema.Record(Schema.String, Schema.Never);
+
+const GuildWorkOrdersInput = jsonInputWithMessage(GuildWorkOrdersFields, GUILD_WORK_ORDERS_INVALID_MESSAGE);
+
+const AgentWorkOrderSummary = Schema.Struct({
+  id: Schema.String,
+  state: WorkOrderStateSchema,
+  profession: Schema.String,
+  recipe: Schema.String,
+  item: Schema.NullOr(Schema.String),
+  quantity: Schema.Int,
+  materials: Schema.Literals(WORK_ORDER_MATERIALS),
+  targeted: Schema.Boolean,
+  created_at: Schema.String,
+  expires_at: Schema.String,
+});
+
+const AgentWorkOrderBucketSchema = Schema.Struct({
+  orders: Schema.Array(AgentWorkOrderSummary),
+  truncated: Schema.Boolean,
+});
+
+export const GuildWorkOrdersOutput = Schema.Struct({
+  available: AgentWorkOrderBucketSchema,
+  claimedByMe: AgentWorkOrderBucketSchema,
+  requestedByMe: AgentWorkOrderBucketSchema,
+});
+
+export type GuildWorkOrdersOutput = typeof GuildWorkOrdersOutput.Type;
+
+export class GuildWorkOrderReads extends Context.Service<GuildWorkOrderReads, {
+  readonly lists: () => Operation<AgentWorkOrderListsResult>;
+}>()("tiger/capabilities/GuildWorkOrderReads") {}
+
+export const guildWorkOrdersContract = defineContract({
+  name: "guild_work_orders",
+  description: "List orders I can claim, took or requested.",
+  access: GUILD_WORK_ORDERS_ACCESS,
+  parameters: emptyParameters(),
+  chat: { arguments: "required", json: "plain", invalid: GUILD_WORK_ORDERS_INVALID_MESSAGE } as const satisfies Chat,
+  input: GuildWorkOrdersInput,
+  decodeOptions: strictFields,
+  output: GuildWorkOrdersOutput,
+  failure: Refusal,
+  annotations: INTERNAL_READ_ANNOTATIONS,
+});
+
+export const guildWorkOrdersAction = implement(guildWorkOrdersContract, () =>
+  Effect.flatMap(GuildWorkOrderReads, reads => reads.lists()).pipe(
+    Effect.flatMap(result =>
+      result.status === "not_member"
+        ? refuse(GUILD_WORK_ORDERS_NOT_MEMBER_MESSAGE)
+        : Effect.succeed({
+            available: result.available,
+            claimedByMe: result.claimedByMe,
+            requestedByMe: result.requestedByMe,
+          }),
+    ),
+  ));

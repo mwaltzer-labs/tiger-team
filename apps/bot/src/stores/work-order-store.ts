@@ -1,6 +1,6 @@
 import { sha256Hex } from "@tiger/core/crypto";
 import { Snowflake } from "@tiger/core/discord-id";
-import type { D1Database, D1Result } from "@tiger/core/d1-types";
+import type { D1Database, D1Result, D1Row } from "@tiger/core/d1-types";
 import { sourcesOf, sqlStateList, targetSql } from "@tiger/core/lifecycle/table";
 import {
   WORK_ORDER_CRAFTER_ACTIVE_STATES,
@@ -19,7 +19,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { CRAFT_SCAN_LIFETIME_SECONDS, craftProfessionCode } from "./craft-format.ts";
 import type { AddonJson } from "./addon-wire.ts";
-import { D1Failed, d1BatchRows, likeLiteral, runCheckedD1Batch, runCheckedD1BatchWith, tryD1, tryD1Sync } from "./d1.ts";
+import { D1Failed, d1BatchRows, d1Num, d1OptText, d1Text, likeLiteral, runCheckedD1Batch, runCheckedD1BatchWith, tryD1, tryD1Sync } from "./d1.ts";
 import {
   WORK_ORDER_QUANTITY_MAX,
   WORK_ORDER_RECIPE_MAX,
@@ -99,6 +99,61 @@ export interface WorkOrderLists {
   readonly available: readonly WorkOrderView[];
   readonly claimedByMe: readonly WorkOrderView[];
   readonly requestedByMe: readonly WorkOrderView[];
+}
+
+export interface AgentWorkOrderRow {
+  readonly id: string;
+  readonly state: typeof WorkOrderStateSchema.Type;
+  readonly profession: string;
+  readonly recipe: string;
+  readonly item: string | null;
+  readonly quantity: number;
+  readonly materials: WorkOrderMaterials;
+  readonly targeted: boolean;
+  readonly created_at: string;
+  readonly expires_at: string;
+}
+
+export interface AgentWorkOrderBucket {
+  readonly orders: readonly AgentWorkOrderRow[];
+  readonly truncated: boolean;
+}
+
+export type AgentWorkOrderListsResult =
+  | { readonly status: "not_member" }
+  | {
+      readonly status: "ok";
+      readonly available: AgentWorkOrderBucket;
+      readonly claimedByMe: AgentWorkOrderBucket;
+      readonly requestedByMe: AgentWorkOrderBucket;
+    };
+
+const AGENT_WORK_ORDER_LIST_LIMIT = 5;
+
+const decodeWorkOrderMaterials = Schema.decodeUnknownSync(Schema.Literals(WORK_ORDER_MATERIALS));
+
+function readAgentWorkOrderRow(row: D1Row): AgentWorkOrderRow {
+  return {
+    id: d1Text(row, "id"),
+    state: decodeWorkOrderState(d1Text(row, "state")),
+    profession: d1Text(row, "profession"),
+    recipe: d1Text(row, "recipe_name"),
+    item: d1OptText(row, "item_name"),
+    quantity: d1Num(row, "quantity"),
+    materials: decodeWorkOrderMaterials(d1Text(row, "materials")),
+    targeted: d1Num(row, "targeted") === 1,
+    created_at: d1Text(row, "created_at"),
+    expires_at: d1Text(row, "expires_at"),
+  };
+}
+
+function readAgentBucket(result: D1Result | undefined, limit: number): AgentWorkOrderBucket {
+  const rows = d1BatchRows(result);
+
+  return {
+    orders: rows.slice(0, limit).map(readAgentWorkOrderRow),
+    truncated: rows.length > limit,
+  };
 }
 
 const storeFailure = (operation: string, reason: string): D1Failed =>
@@ -346,6 +401,7 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
   readonly claimedByMe: (memberId: string, now: string, limit?: number) => Effect.Effect<readonly WorkOrderView[], D1Failed>;
   readonly requestedByMe: (memberId: string, now: string, limit?: number) => Effect.Effect<readonly WorkOrderView[], D1Failed>;
   readonly lists: (memberId: string, now: string, limit?: number) => Effect.Effect<WorkOrderLists, D1Failed>;
+  readonly readAgentLists: (memberId: string, now: string, limit?: number) => Effect.Effect<AgentWorkOrderListsResult, D1Failed>;
   readonly expireAndLists: (memberId: string, now: string, limit?: number) => Effect.Effect<WorkOrderLists, D1Failed>;
   readonly action: (action: WorkOrderAction, input: WorkOrderActionInput) => Effect.Effect<WorkOrderActionResult, D1Failed>;
 }>()("tiger/bot/WorkOrderStore") {
@@ -612,6 +668,48 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
         expireStale(now).pipe(Effect.flatMap(() => tryD1("work-order.requestedByMe", () => listRequestedByMe(memberId, limit)))),
 
       lists: (memberId, now, limit = 25) => readLists("work-order.lists", memberId, now, limit),
+
+      readAgentLists: (memberId, now, limit = AGENT_WORK_ORDER_LIST_LIMIT) => {
+        const capped = Math.max(1, Math.min(20, limit));
+        const fetchLimit = capped + 1;
+
+        return Effect.flatMap(
+          runCheckedD1BatchWith(db, "work-order.readAgentLists", () => [
+            db.prepare("SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL").bind(memberId),
+            db.prepare(`SELECT o.id, o.state, o.profession, o.recipe_name, o.item_name, o.quantity, o.materials,
+              (o.target_member_id IS NOT NULL) AS targeted, o.created_at, o.expires_at
+              FROM guild_work_orders o
+              WHERE ${sqlSourcesMatch("o.state", "claim")} AND o.expires_at > ? AND o.requester_id <> ? AND ${VISIBLE}
+              ORDER BY o.created_at, o.id
+              LIMIT ?`).bind(now, memberId, memberId, memberId, fetchLimit),
+            db.prepare(`SELECT o.id, o.state, o.profession, o.recipe_name, o.item_name, o.quantity, o.materials,
+              (o.target_member_id IS NOT NULL) AS targeted, o.created_at, o.expires_at
+              FROM guild_work_orders o
+              WHERE o.crafter_id = ? AND o.state IN (${WORK_ORDER_CRAFTER_ACTIVE_SQL})
+                AND (NOT (${sqlSourcesMatch("o.state", "expire")}) OR o.expires_at > ?)
+              ORDER BY o.claimed_at, o.id
+              LIMIT ?`).bind(memberId, now, fetchLimit),
+            db.prepare(`SELECT o.id,
+              CASE WHEN ${sqlSourcesMatch("o.state", "expire")} AND o.expires_at <= ? THEN ${sqlTarget("expire")} ELSE o.state END AS state,
+              o.profession, o.recipe_name, o.item_name, o.quantity, o.materials,
+              (o.target_member_id IS NOT NULL) AS targeted, o.created_at, o.expires_at
+              FROM guild_work_orders o
+              WHERE o.requester_id = ?
+              ORDER BY o.created_at DESC, o.id DESC
+              LIMIT ?`).bind(now, memberId, fetchLimit),
+          ]),
+          ([memberRes, availableRes, claimedRes, requestedRes]) => tryD1Sync("work-order.readAgentLists", (): AgentWorkOrderListsResult => {
+            if (d1BatchRows(memberRes).length === 0) return { status: "not_member" };
+
+            return {
+              status: "ok",
+              available: readAgentBucket(availableRes, capped),
+              claimedByMe: readAgentBucket(claimedRes, capped),
+              requestedByMe: readAgentBucket(requestedRes, capped),
+            };
+          }),
+        );
+      },
 
       expireAndLists: (memberId, now, limit = 25) => Effect.gen(function* () {
         if (db.batch === undefined) {

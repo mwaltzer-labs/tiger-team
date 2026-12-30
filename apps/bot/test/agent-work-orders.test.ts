@@ -144,8 +144,8 @@ function wrapDb(base: D1Database, hooks: DbHooks = {}): D1Database {
 
 async function requireTool(db: D1Database, requester = CALLER, requestId = "req-direct") {
   const tools = await boundTools(db, workOrderTools({ requester, requestId, now: UPLOAD }));
-  assert.equal(tools.length, 1);
-  const [tool] = tools;
+  assert.equal(tools.length, 2);
+  const tool = tools.find(entry => entry.definition.function.name === "create_work_order");
   assert.ok(tool !== undefined);
 
   return tool;

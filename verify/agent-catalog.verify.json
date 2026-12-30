@@ -59,7 +59,8 @@
     "A failed tool call logs agent_tool_failed with the run, the tool, a fixed failure code from failureCode and the wait of a Discord rate limit. The log line never holds the text of the error.",
     "Channel-scoped private reads (earlier_answers, my_reminders, conversation) resolve channel audience strictly: transient Discord or D1 errors fail closed with a structured recovery log and no privacy downgrade, and unverified user permission overwrites classify conservatively as officer privacy.",
     "Cartridge definitions restrict activeMemberVisibility to member cartridges, runtime registration enforces matching cartridge audiences, and officer cartridge prompt rules and skills stay excluded from member system prompts and member skill lookups even when a skill lists no tools.",
-    "runAgent reports defects through DefectTelemetry, logs classified failure codes without raw error text, and does not mask a run failure behind an earlier reaction."
+    "runAgent reports defects through DefectTelemetry, logs classified failure codes without raw error text, and does not mask a run failure behind an earlier reaction.",
+    "guild_bounties, guild_bank_stock, raid_lockouts, guild_work_orders, and my_addon_uploads use strict contracts, single checked D1 batches, bounded outputs, and matching privacy ledger classes. The four member reads stay in the read family for active members anywhere, and my_addon_uploads stays restricted to serving officers in an officers channel or DM."
   ],
   "checks": [
     [
@@ -162,6 +163,8 @@
       "apps/bot/src/officer-dms.ts",
       "apps/bot/src/agent-warcraftlogs.ts",
       "apps/bot/src/agent-guild-facts.ts",
+      "apps/bot/src/agent-guild-feeds.ts",
+      "apps/bot/src/domain/addon-feed-schemas.ts",
       "apps/bot/src/domain/guild-record-filters.ts",
       "apps/bot/src/agent-discovery.ts",
       "apps/bot/src/wow-macro.ts",
@@ -182,7 +185,9 @@
       "apps/bot/test/warcraftlogs-capabilities.test.ts",
       "apps/bot/test/effect/warcraftlogs-capabilities.effect.test.ts",
       "apps/bot/test/agent-guild-facts.test.ts",
-      "apps/bot/test/effect/agent-guild-facts.effect.test.ts"
+      "apps/bot/test/effect/agent-guild-facts.effect.test.ts",
+      "apps/bot/test/agent-guild-feeds.test.ts",
+      "apps/bot/test/effect/agent-guild-feeds.effect.test.ts"
     ],
     [
       "npm",
@@ -238,7 +243,8 @@
       "apps/bot/test/officer-draft-capabilities.test.ts",
       "apps/bot/test/look-capabilities.test.ts",
       "apps/bot/test/warcraftlogs-capabilities.test.ts",
-      "apps/bot/test/agent-guild-facts.test.ts"
+      "apps/bot/test/agent-guild-facts.test.ts",
+      "apps/bot/test/agent-guild-feeds.test.ts"
     ],
     [
       "node",
@@ -265,7 +271,8 @@
       "apps/bot/test/effect/officer-capabilities.effect.test.ts",
       "apps/bot/test/effect/look-capabilities.effect.test.ts",
       "apps/bot/test/effect/warcraftlogs-capabilities.effect.test.ts",
-      "apps/bot/test/effect/agent-guild-facts.effect.test.ts"
+      "apps/bot/test/effect/agent-guild-facts.effect.test.ts",
+      "apps/bot/test/effect/agent-guild-feeds.effect.test.ts"
     ]
   ]
 }

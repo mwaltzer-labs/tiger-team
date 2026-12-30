@@ -3,6 +3,7 @@ import * as Predicate from "effect/Predicate";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { positiveInt, strictFields } from "@tiger/core/schema";
+import { parseLockoutSharing, parseStoredLockoutSharing } from "./domain/addon-feed-schemas.ts";
 import { benchStampRecount } from "./domain/addon-settlement.ts";
 import { commandId, runAddonCommand } from "./addon-command.ts";
 import { refusal, reply } from "./addon-http.ts";
@@ -14,25 +15,9 @@ import { SettingsStore } from "./stores/settings-store.ts";
 
 const name = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120), Schema.isPattern(/^[^\p{Cc}]+$/u));
 
-const sharing = Schema.Struct({
-  character_name: name,
-  shared: Schema.Boolean,
-  lockouts: Schema.Array(Schema.Struct({
-    instance_name: name,
-    lockout_id: Schema.Union([positiveInt, name]),
-    reset_at: positiveInt,
-    max_players: positiveInt.check(Schema.isLessThanOrEqualTo(100)),
-    killed_bosses: Schema.Array(name).check(Schema.isMaxLength(100)),
-  })).check(Schema.isMaxLength(100)),
-});
-
-const parseSharing = Schema.decodeUnknownOption(sharing, strictFields);
-
-const savedSharing = Schema.decodeUnknownOption(Schema.fromJsonString(sharing), strictFields);
-
 export function shareLockouts(member: string, body: AddonJson, now: string) {
   return Effect.gen(function* () {
-    const parsed = parseSharing(body);
+    const parsed = parseLockoutSharing(body);
 
     if (Option.isNone(parsed)) return refusal("bad_request", 400);
     const input = parsed.value;
@@ -44,7 +29,7 @@ export function shareLockouts(member: string, body: AddonJson, now: string) {
       const keys = new Set(ids.map(id => prefix + id));
 
       for (const entry of yield* store.listByPrefix(prefix)) {
-        const saved = savedSharing(entry.value);
+        const saved = parseStoredLockoutSharing(entry.value);
 
         if (keys.has(entry.key) || (Option.isSome(saved) && saved.value.character_name === input.character_name)) yield* store.remove(entry.key);
       }
@@ -74,7 +59,7 @@ export function lockouts(now: string, snapshot?: readonly ConfirmedCharacter[]) 
 
     return {
       lockouts: roster.flatMap(row => {
-        const parsed = savedSharing(saved.get(`qm:lockouts:${row.member_id}:${row.id}`));
+        const parsed = parseStoredLockoutSharing(saved.get(`qm:lockouts:${row.member_id}:${row.id}`));
 
         if (Option.isNone(parsed) || !parsed.value.shared || parsed.value.character_name !== row.name) return [];
 

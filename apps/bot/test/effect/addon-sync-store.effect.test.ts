@@ -6,7 +6,7 @@ import { authenticateAddonUpdateKey } from "../../src/domain/addon-sync.ts";
 import { AddonSyncStore, AddonSyncStoreError, ChainRaidConflict } from "../../src/stores/addon-sync-store.ts";
 import { botStoresLayer } from "../../src/stores/layers.ts";
 import { run as runEffect } from "../run-effect.ts";
-import { ackedSeq, allowInstallForget, allowInstallPoll, allowInstallStart, allowLinkAttempt, allowLinkPoll, allowLinkStart, allowUpdateKeyUse, assignAmbiguousEvents, authenticateAddonDevice, authenticateGrant, confirmInstallRequest, confirmLinkRequest, countAddonAddress, countAddonMember, forgetUpdateKey, heldEvents, installOwner, issueLinkCode, latestInstall, mayInstallMember, maySyncMember, pollInstallRequest, pollLinkRequest, readAddonState, readInstallRequest, readLinkRequest, readOfficerUploadStatus, recordLinkDelivery, redeemLinkCode, revokeDevices, startInstallRequest, startLinkRequest, storeAddonEvents } from "../../src/domain/addon-sync.ts";
+import { ackedSeq, allowInstallForget, allowInstallPoll, allowInstallStart, allowLinkAttempt, allowLinkPoll, allowLinkStart, allowUpdateKeyUse, assignAmbiguousEvents, authenticateAddonDevice, authenticateGrant, confirmInstallRequest, confirmLinkRequest, countAddonAddress, countAddonMember, forgetUpdateKey, heldEvents, installOwner, issueLinkCode, latestInstall, mayInstallMember, maySyncMember, pollInstallRequest, pollLinkRequest, readAddonState, readAgentOfficerUploadStatus, readInstallRequest, readLinkRequest, readOfficerUploadStatus, recordLinkDelivery, redeemLinkCode, revokeDevices, startInstallRequest, startLinkRequest, storeAddonEvents } from "../../src/domain/addon-sync.ts";
 import type { D1Database, D1PreparedStatement } from "@tiger/core/d1-types";
 import { D1Failed } from "../../src/stores/d1.ts";
 import { beforeFirstBatch, INSTALL_ONE, lootSeen, NAMES, roster, UPLOAD } from "../core/addon-fixture.ts";
@@ -681,8 +681,10 @@ layer(TestStoresLayer, { buildPerTest: true })("AddonSyncStore", suite => {
       fixture.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES ('i-o:1', 'dev-other', 'i-o', 1, 'award', 200, '{}', 1, NULL, '2026-09-18T21:20:00.000Z', 1)").run();
       fixture.database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, raid_id, received_at, ambiguous) VALUES ('i-r:1', 'dev-rev', 'i-r', 1, 'award', 200, '{}', 1, NULL, '2026-09-18T21:25:00.000Z', 1)").run();
 
-      const status = yield* Effect.promise(() => runEffect(counted, readOfficerUploadStatus("officer", now)));
+      const measured = yield* measureEffect(counted, readOfficerUploadStatus("officer", now));
+      const status = measured.value;
 
+      assert.deepStrictEqual(measured.counts, { statements: 4, batches: 1 });
       assert.strictEqual(status.heldCount, 1);
       assert.deepStrictEqual(status.personal, {
         kind: "uploaded",
@@ -730,5 +732,41 @@ layer(TestStoresLayer, { buildPerTest: true })("AddonSyncStore", suite => {
         startsAt: "2026-09-18T17:00:00Z",
       });
       assert.strictEqual(JSON.stringify(status).includes("16:42"), false, "other officer upload timestamp must not appear in status");
+
+      const agentMeasured = yield* measureEffect(counted, readAgentOfficerUploadStatus("officer", now));
+      assert.deepStrictEqual(agentMeasured.counts, { statements: 4, batches: 1 });
+      assert.deepStrictEqual(agentMeasured.value, {
+        status: "ok",
+        kind: "no_uploads_yet",
+        lastUploadAt: null,
+        staleDays: null,
+        heldCount: 0,
+      });
+      assert.strictEqual(JSON.stringify(agentMeasured.value).includes("PC-A"), false, "install name omitted from agent upload status");
+      assert.strictEqual(JSON.stringify(agentMeasured.value).includes("16:42"), false, "other officer upload timestamp omitted from agent upload status");
+
+      fixture.database.prepare("UPDATE members SET rank = 'raider' WHERE id = 'officer'").run();
+      const demoted = yield* readAgentOfficerUploadStatus("officer", now);
+      assert.deepStrictEqual(demoted, { status: "not_officer" });
+    }));
+
+  suite.effect("readOfficerUploadStatus fails with D1Failed when the batch is truncated or returns success: false", () =>
+    Effect.gen(function* () {
+      const { raw } = yield* AddonTestContext;
+
+      for (const mode of ["truncated", "failed-entry"] as const) {
+        const brokenDb: D1Database = {
+          prepare: query => raw.prepare(query),
+          batch: async statements => mode === "truncated"
+            ? statements.slice(0, -1).map(() => ({ success: true, results: [], meta: { changes: 0, last_row_id: 0 } }))
+            : statements.map((_, index) => ({ success: index !== statements.length - 1, results: [], meta: { changes: 0, last_row_id: 0 } })),
+        };
+
+        const exit = yield* Effect.exit(
+          readAgentOfficerUploadStatus("officer", UPLOAD).pipe(Effect.provide(AddonSyncStore.layer(brokenDb))),
+        );
+
+        expectD1Failure(exit, "addon-sync.readOfficerUploadStatus");
+      }
     }));
 });

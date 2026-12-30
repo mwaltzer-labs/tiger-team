@@ -3,10 +3,10 @@ import * as Match from "effect/Match";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { Chat } from "./chat-tool.ts";
-import { defineContract, implement, Refusal, refuse, strictFields, type Operation } from "./contract.ts";
-import { effectParameters, orderParameters, ownAction } from "./effect-parameters.ts";
+import { INTERNAL_READ_ANNOTATIONS, defineContract, implement, Refusal, refuse, strictFields, type Operation } from "./contract.ts";
+import { effectParameters, emptyParameters, jsonInputWithMessage, orderParameters, ownAction } from "./effect-parameters.ts";
 import { LOOT_GEAR_OFFICER_ACCESS } from "./loot-access.ts";
-import { NO_RAID, type OfficerCheck, RaidId, requireOfficer } from "./raid-common.ts";
+import { NO_RAID, OFFICERS_ONLY, type OfficerCheck, RaidId, requireOfficer } from "./raid-common.ts";
 
 const WRITE = { readOnly: false } as const;
 
@@ -125,3 +125,59 @@ export const manageLootAddonAction = implement(manageLootAddonContract, args => 
     }),
   );
 }));
+
+export const MY_ADDON_UPLOADS_INVALID_MESSAGE = "my_addon_uploads takes no arguments.";
+
+const MyAddonUploadsFields = Schema.Record(Schema.String, Schema.Never);
+
+const MyAddonUploadsInput = jsonInputWithMessage(MyAddonUploadsFields, MY_ADDON_UPLOADS_INVALID_MESSAGE);
+
+export const MyAddonUploadsOutput = Schema.Struct({
+  status: Schema.Literals(["no_devices", "no_uploads_yet", "uploaded"]),
+  lastUploadAt: Schema.NullOr(Schema.String),
+  staleDays: Schema.NullOr(Schema.Int),
+  heldCount: Schema.Int,
+});
+
+export type MyAddonUploadsOutput = typeof MyAddonUploadsOutput.Type;
+
+export type OfficerUploadStatusRead =
+  | { readonly status: "not_officer" }
+  | {
+      readonly status: "ok";
+      readonly kind: "no_devices" | "no_uploads_yet" | "uploaded";
+      readonly lastUploadAt: string | null;
+      readonly staleDays: number | null;
+      readonly heldCount: number;
+    };
+
+export class OfficerUploadStatusReads extends Context.Service<OfficerUploadStatusReads, {
+  readonly read: () => Operation<OfficerUploadStatusRead>;
+}>()("tiger/capabilities/OfficerUploadStatusReads") {}
+
+export const myAddonUploadsContract = defineContract({
+  name: "my_addon_uploads",
+  description: "Check my Quartermaster uploads and held events.",
+  access: LOOT_GEAR_OFFICER_ACCESS.my_addon_uploads,
+  parameters: emptyParameters(),
+  chat: { arguments: "required", json: "plain", invalid: MY_ADDON_UPLOADS_INVALID_MESSAGE } as const satisfies Chat,
+  input: MyAddonUploadsInput,
+  decodeOptions: strictFields,
+  output: MyAddonUploadsOutput,
+  failure: Refusal,
+  annotations: INTERNAL_READ_ANNOTATIONS,
+});
+
+export const myAddonUploadsAction = implement(myAddonUploadsContract, () =>
+  Effect.flatMap(OfficerUploadStatusReads, reads => reads.read()).pipe(
+    Effect.flatMap(result =>
+      result.status === "not_officer"
+        ? Effect.fail(OFFICERS_ONLY)
+        : Effect.succeed({
+            status: result.kind,
+            lastUploadAt: result.lastUploadAt,
+            staleDays: result.staleDays,
+            heldCount: result.heldCount,
+          }),
+    ),
+  ));

@@ -78,7 +78,8 @@
     "A receipt names its command by op and by order, or for a create by request key and a hash of the request content. The addon removes a queued command only for a receipt that names it; any other receipt settles it as unconfirmed with command_changed, never as applied, and a second import of the same receipt keeps that result.",
     "Each snapshot order carries item_id and recipe_id as numbers, or nil when unknown, so the board shows the item icon and reagents. The three names and an empty target_member_id reach the snapshot unchanged.",
     "Personal orders accept an exact roster name or a unique prefix and block an ambiguous one. A damaged queued request shows as Damaged request and never stops the board from rendering. Column headings align with row fields and hide for an empty list.",
-    "The bot posts and pins one Professions and Work Orders guide in #professions after the four screenshots are ready, finds that channel by name or by an override, posts it only one time, retries a failed pin, edits it once when its revision rises, and never pings anyone."
+    "The bot posts and pins one Professions and Work Orders guide in #professions after the four screenshots are ready, finds that channel by name or by an override, posts it only one time, retries a failed pin, edits it once when its revision rises, and never pings anyone.",
+    "guild_work_orders is a member read-only tool in the read family that checks active membership and returns bounded lists of orders the caller can claim, claimed or marked ready, or requested in one zero-write checked D1 batch. It hides third-party targeted orders and notes and applies read-time expiry without modifying D1 rows."
   ],
   "checks": [
     [
@@ -117,6 +118,8 @@
       "apps/bot/test/addon-web.test.ts",
       "apps/bot/test/agent-work-orders.test.ts",
       "apps/bot/test/effect/agent-work-orders.effect.test.ts",
+      "apps/bot/test/agent-guild-feeds.test.ts",
+      "apps/bot/test/effect/agent-guild-feeds.effect.test.ts",
       "apps/bot/test/professions-guide.test.ts",
       "apps/bot/test/changelog.test.ts",
       "apps/bot/test/commands.test.ts",
@@ -139,6 +142,7 @@
       "apps/bot/test/professions-guide.test.ts",
       "apps/bot/test/changelog.test.ts",
       "apps/bot/test/agent-work-orders.test.ts",
+      "apps/bot/test/agent-guild-feeds.test.ts",
       "apps/bot/test/addon-api.test.ts",
       "apps/bot/test/addon-sync-load.test.ts",
       "apps/bot/test/addon-web.test.ts",
@@ -152,7 +156,7 @@
       "apps/bot/test/core/addon-crafts.test.ts",
       "apps/bot/test/core/addon-sync.test.ts"
     ],
-    ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "tools/vitest.effect.config.ts", "apps/bot/test/effect/agent-work-orders.effect.test.ts", "apps/bot/test/effect/agent-discovery.effect.test.ts"],
+    ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "tools/vitest.effect.config.ts", "apps/bot/test/effect/agent-work-orders.effect.test.ts", "apps/bot/test/effect/agent-discovery.effect.test.ts", "apps/bot/test/effect/agent-guild-feeds.effect.test.ts"],
     [
       "node",
       "--test",

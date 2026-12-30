@@ -15,7 +15,8 @@
     "A stale finish on a closed run leaves the run row, member rows, and recruit goals unchanged, and replies that the run is closed.",
     "A claim whose run closes before its batch adds no member row, leaves the run revision unchanged, and replies that the run is closed.",
     "A claim whose batch fails with a storage error before any write replies that the claim could not be saved and asks the member to try again. It reports the spot as taken only when committed rows show another holder.",
-    "A stale recruit drop after a run closes or a concurrent drop ends the row leaves the run revision and updated_at unchanged."
+    "A stale recruit drop after a run closes or a concurrent drop ends the row leaves the run revision and updated_at unchanged.",
+    "guild_bounties reads active membership, at most 10 open bounty runs with missing roles and caller role, and the caller's saved goals in one checked D1 batch with zero writes and no private channel or member IDs."
   ],
   "checks": [
     [
@@ -25,18 +26,32 @@
       "--",
       "apps/bot/src/bounty-board.ts",
       "apps/bot/src/bounty-messages.ts",
+      "apps/bot/src/stores/bounty-store.ts",
+      "apps/bot/src/capabilities/guild-feeds.ts",
+      "apps/bot/src/agent-guild-feeds.ts",
       "apps/bot/src/raid-commands.ts",
-      "apps/bot/test/bounty-board.test.ts"
+      "apps/bot/test/bounty-board.test.ts",
+      "apps/bot/test/agent-guild-feeds.test.ts",
+      "apps/bot/test/effect/agent-guild-feeds.effect.test.ts"
     ],
     ["npm", "run", "typecheck"],
     [
       "node",
       "--test",
       "apps/bot/test/bounty-board.test.ts",
+      "apps/bot/test/agent-guild-feeds.test.ts",
       "apps/bot/test/commands.test.ts",
       "apps/bot/test/command-menu.test.ts",
       "apps/bot/test/chat-parity-coverage.test.ts",
       "apps/bot/test/core/data.test.ts"
+    ],
+    [
+      "node",
+      "node_modules/vitest/vitest.mjs",
+      "run",
+      "--config",
+      "tools/vitest.effect.config.ts",
+      "apps/bot/test/effect/agent-guild-feeds.effect.test.ts"
     ]
   ]
 }

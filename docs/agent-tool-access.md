@@ -49,12 +49,15 @@ Generated from `AGENT_TOOLS` by `node tools/capabilities/capabilities.ts referen
 | `find_member` | read | member | anywhere | yes |  |
 | `forever_news` | read | member | anywhere | no |  |
 | `game_lookup` | read | member | anywhere | no |  |
+| `guild_bank_stock` | read | member | anywhere | yes | Requires active membership. Includes only designated banks of confirmed serving officers. |
+| `guild_bounties` | read | member | anywhere | yes | Requires active membership. Shows open bounty runs, missing roles and the caller's goals. |
 | `guild_crafts` | read | member | anywhere | yes |  |
 | `guild_facts` | read | member | anywhere | yes |  |
 | `guild_professions` | read | member | anywhere | yes |  |
 | `guild_runs` | read | member | anywhere | yes | Drafts and held events show only in an officers channel or a DM. |
 | `guild_settings` | write | officer | anywhere | no |  |
 | `guild_time_off` | read | officer | officers channel or DM | yes |  |
+| `guild_work_orders` | read | member | anywhere | yes | Requires active membership. Lists only orders the caller can claim, took or requested. |
 | `join_run` | write | member | anywhere | yes |  |
 | `legendary_chains` | read | member | anywhere | yes |  |
 | `link_raid_log` | write | officer | anywhere | yes |  |
@@ -82,6 +85,7 @@ Generated from `AGENT_TOOLS` by `node tools/capabilities/capabilities.ts referen
 | `member_nickname` | write | officer | anywhere | no |  |
 | `member_roles` | write | officer | anywhere | no | Only the GM moderates an officer or gives or takes the Officer rank. |
 | `member_timeout` | write | officer | anywhere | no | Only the GM moderates an officer or gives or takes the Officer rank. |
+| `my_addon_uploads` | read | officer | officers channel or DM | yes | Reads only the calling officer's active devices, uploads and held events. |
 | `my_attendance` | read | member | anywhere | yes |  |
 | `my_characters` | read | member | anywhere | yes |  |
 | `my_goals` | read | member | DM | yes |  |
@@ -104,6 +108,7 @@ Generated from `AGENT_TOOLS` by `node tools/capabilities/capabilities.ts referen
 | `publish_run` | write | officer | anywhere | yes |  |
 | `raid_attendance` | read | raid lead | officers channel or DM | yes |  |
 | `raid_check` | read | officer | officers channel or DM | yes |  |
+| `raid_lockouts` | read | member | anywhere | yes | Requires active membership. Includes only active shared lockouts of confirmed characters. |
 | `raid_log_compare` | read | member | anywhere | yes | A held raid shows only to an officer in an officers channel or a DM. |
 | `raid_log_fight` | read | member | anywhere | yes | A held raid shows only to an officer in an officers channel or a DM. |
 | `raid_log_player` | read | member | anywhere | yes | A held raid shows only to an officer in an officers channel or a DM. |

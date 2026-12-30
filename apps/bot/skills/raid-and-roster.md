@@ -1,7 +1,7 @@
 ---
 name: raid-and-roster
-description: Member raid times and general roster: when is the next raid, am I signed up, who signed up, who is healing, sign up or leave, own characters and specs, find a member, stop signup reminder DMs, no more DMs about raid
-tools: raid_schedule, raid_roster, my_signups, my_characters, find_member, set_my_character_spec
+description: Member raid times, general roster, lockouts: next raid, am I signed up, who signed up, who is healing, sign up or leave, raid lockouts, characters, specs, find member, stop signup reminder DMs, no more DMs about raid
+tools: raid_schedule, raid_roster, my_signups, my_characters, find_member, set_my_character_spec, raid_lockouts
 uses: set_my_settings, join_run
 ---
 
@@ -20,7 +20,7 @@ Real requests:
 - "what is my name and role and what do i need to know and bring to the next raid night?"
 - "stop dming me about raid signups please"
 
-Other requests: signing up for or leaving a raid, the stored spec of a named player, a change of the spec of the caller's own main or alt, and the signup reminder DMs: "turn off the raid reminders", "I don't need the signup nudge", "send me the signup reminders again".
+Other requests: signing up for or leaving a raid, active shared raid lockouts ("am I locked to Karazhan?", "who is locked to Hyjal this week?"), the stored spec of a named player, a change of the spec of the caller's own main or alt, and the signup reminder DMs: "turn off the raid reminders", "I don't need the signup nudge", "send me the signup reminders again".
 
 ## How
 For a substitution, filter the `raid_roster` list by role, state and absence. Exclude players who already have seats. Avoid individual checks for facts in the list.
@@ -34,6 +34,7 @@ Raids are Wednesday and Sunday, 8 to 10 pm America/Chicago. The user message giv
 - `raid_roster({ raid })`: names, characters and signup states for one raid. Pass an `id` from `raid_schedule`. Never guess an id. It returns `{ members: [{ name, character, role, state, absent }], gaps }`.
 - For a missing signup, check `signupChanges` even if the player is missing from `members`. Only officers in a private officer channel or DM can see this detail. Use the recorded seat and times. Distinguish an omission at Confirm from a later withdrawal. A chat draft changes nothing. The bot updates thread membership to match the signup list. A thread notice cannot identify who changed the signup or why. If the record has no source, say that. Keep private details out of public replies.
 - `my_signups({ limit })`: the caller's upcoming signups (array with `raid`, `title`, `starts_at`, `state`, `character`). `my_characters({})`: the caller's characters (array with `id`, `readToken`, names, class, spec, role, `is_main`).
+- `raid_lockouts({ scope? })`: active shared raid lockouts of confirmed characters (`scope` is `mine` default or `guild`). Returns up to 10 active lockouts with `character`, `instance`, `reset_at`, `max_players`, `bosses_killed`, and `truncated`. Sharing is opt-in and lockouts expire at reset; missing shares cannot prove that a character is unlocked or available.
 - `find_member({ name })`: a guild member by Discord name or character. Public rank, `raiding` (`false` for non-raiding social `member` rank), duties and characters with class, spec and role. These are the stored roster values, not the talents in the game client. Never suggest a `raiding: false` (`member`-rank) player as a raid tank, healer, DPS, backup or fill unless they are explicitly signed up for that raid or the caller specifically asks about them or social members.
 - For "am I signed up", run `raid_schedule` and `my_signups` together. For "who is healing", run `raid_schedule` first, then `raid_roster` with its id.
 
@@ -50,6 +51,12 @@ Characters and a person by name:
 ```js
 const [characters, person] = await Promise.all([tools.my_characters({}), tools.find_member({ name: "Garrick" })]);
 return { characters: JSON.parse(characters), person: JSON.parse(person) };
+```
+
+Shared raid lockouts:
+
+```js
+return JSON.parse(await tools.raid_lockouts({ scope: "mine" }));
 ```
 
 For an officer’s named list, use the roster drafting skill to draft those exact characters. By default the official roster draft includes available raiders, trials, raiding officers and the GM in the raid crew. Reserves stay on standby. Optional raids require a signup. An officer confirms the seats in #chief-of-staff. The roster posts in #official-raids 48 hours before the start or immediately on late confirmation. Say **Away for this raid** for one raid. Use state out even before a signup. For a date range use /away.
