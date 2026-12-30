@@ -65,6 +65,7 @@ async function waitingFixture(t: TestContext) {
 
   return {
     ...f,
+    clock,
     limitFirstWrite(method: "PUT" | "DELETE", path: string, change: () => void) {
       const observed = { attempts: 0, changed: false };
 
@@ -132,7 +133,7 @@ test("a long limit during a write is a rateLimited result", async t => {
   assert.equal(f.stack.sim.messages.find(entry => entry.id === message)?.pinned, false);
 });
 
-for (const seconds of [1, 90]) {
+for (const seconds of [1, 48, 90]) {
   test(`a ${seconds}-second limit after one overwrite resumes without a second completed write`, async t => {
     const f = await waitingFixture(t);
     t.after(() => f.stack.close());
@@ -152,7 +153,7 @@ for (const seconds of [1, 90]) {
           return Response.json({ retry_after: seconds }, { status: 429 });
         }
 
-        if (seconds === 1) assert.ok(Date.now() - limitedAt >= 1_000, "wait for Retry-After before the next send");
+        if (seconds !== 90) assert.ok(Date.now() - limitedAt >= seconds * 1_000, "wait for Retry-After before the next send");
       }
 
       return f.stack.transport(input, init);
@@ -175,6 +176,133 @@ for (const seconds of [1, 90]) {
     assert.equal(f.stack.sim.guildWrites().filter(write => write.path === `/channels/${music}/permissions/${GUILD_ID}`).length, 1);
   });
 }
+
+for (const { limits, applied } of [{ limits: [25, 30], applied: true }, { limits: [48, 48], applied: false }]) {
+  test(`limits of ${limits.join(" and ")} seconds in one change ${applied ? "are waited out" : "go back to the model after the time of the action"}`, async t => {
+    const f = await waitingFixture(t);
+    t.after(() => f.stack.close());
+    const pending = [...limits];
+
+    const transport: typeof fetch = async (input, init) => {
+      const seconds = init?.method === "PUT" && String(input).includes(`/channels/${GENERAL}/permissions/`) ? pending.shift() : undefined;
+
+      return seconds === undefined ? f.stack.transport(input, init) : Response.json({ retry_after: seconds }, { status: 429 });
+    };
+
+    const started = Date.now();
+    const result = await f.call("channel_access", { channelIds: [GENERAL], roleIds: [GUILD_ID], level: "see" }, transport);
+
+    assert.equal(applied ? result.ok : result.rateLimited, true, JSON.stringify(result));
+    assert.ok(Date.now() - started < 120_000, "the action answers inside the time limit of a tool call");
+    assert.equal(f.stack.sim.guildWrites().length, applied ? 1 : 0);
+  });
+}
+
+for (const limitedAt of ["officer check", "write"] as const) test(`an undo waits out a long limit at its ${limitedAt} and restores the old values once`, async t => {
+  const f = await waitingFixture(t);
+  t.after(() => f.stack.close());
+  const overwrites = () => f.stack.sim.channels.find(channel => channel.id === GENERAL)?.permission_overwrites;
+  const before = structuredClone(overwrites());
+  assert.equal((await f.call("channel_access", { channelIds: [GENERAL], roleIds: [GUILD_ID], level: "see" })).ok, true);
+  assert.notDeepEqual(overwrites(), before);
+  const next = await fixture(f.stack);
+  const writes = f.stack.sim.guildWrites().length;
+  let limited = false;
+
+  const transport: typeof fetch = async (input, init) => {
+    const here = limitedAt === "write"
+      ? (init?.method === "PUT" || init?.method === "DELETE") && String(input).includes(`/channels/${GENERAL}/permissions/`)
+      : String(input).endsWith(`/members/${OFFICER}`);
+
+    if (!limited && here) {
+      limited = true;
+
+      return Response.json({ retry_after: 48 }, { status: 429 });
+    }
+
+    return f.stack.transport(input, init);
+  };
+
+  const result = await f.clock.run(() => next.call("undo", { changeId: f.id }, transport));
+
+  assert.equal(limited, true);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(overwrites(), before);
+  assert.equal(f.stack.sim.guildWrites().length - writes, 1);
+});
+
+test("an officer who leaves the rank while the preparation waits out a limit saves no steps", async t => {
+  const f = await waitingFixture(t);
+  t.after(() => f.stack.close());
+  const message = f.stack.sim.say(GENERAL, BOT_ID, "Pin this message.");
+  let limited = false;
+
+  const transport: typeof fetch = async (input, init) => {
+    if (!limited && String(input).endsWith(`/channels/${GENERAL}/messages/${message}`)) {
+      limited = true;
+      f.stack.database.prepare("UPDATE members SET rank = 'raider' WHERE id = ?").run(OFFICER);
+
+      return Response.json({ retry_after: 48 }, { status: 429 });
+    }
+
+    return f.stack.transport(input, init);
+  };
+
+  const result = await f.call("pin_message", { channelId: GENERAL, messageId: message }, transport);
+
+  assert.equal(limited, true);
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /current officer/u);
+  assert.equal(f.stack.database.prepare("SELECT COUNT(*) AS calls FROM agent_admin_calls WHERE request_id = ?").get(f.id)?.["calls"], 0);
+  assert.equal(f.stack.sim.guildWrites().length, 0);
+});
+
+test("an undo that waited out a limit does not start a new full wait for the lock", async t => {
+  const f = await waitingFixture(t);
+  t.after(() => f.stack.close());
+  assert.equal((await f.call("channel_access", { channelIds: [GENERAL], roleIds: [GUILD_ID], level: "see" })).ok, true);
+  const next = await fixture(f.stack);
+  const started = Date.now();
+  f.stack.database.prepare("UPDATE discord_admin_lock SET token = 'holder', lease_until = ? WHERE id = 1").run(started + 600_000);
+  let limited = false;
+
+  const transport: typeof fetch = async (input, init) => {
+    if (!limited && String(input).endsWith(`/members/${OFFICER}`)) {
+      limited = true;
+
+      return Response.json({ retry_after: 48 }, { status: 429 });
+    }
+
+    return f.stack.transport(input, init);
+  };
+
+  const result = await f.clock.run(() => next.call("undo", { changeId: f.id }, transport));
+
+  assert.equal(limited, true);
+  assert.match(result.error ?? "", /Another Discord change is running/u);
+  assert.ok(Date.now() - started < 80_000, `the undo answered after ${Date.now() - started} ms`);
+});
+
+test("a change that starts while another change waits out a long limit runs after it", async t => {
+  const f = await waitingFixture(t);
+  t.after(() => f.stack.close());
+  const music = fixtureId("channel.music");
+  let limited = false;
+
+  const transport: typeof fetch = async (input, init) => {
+    if (!limited && init?.method === "PUT" && String(input).includes(`/channels/${GENERAL}/permissions/`)) {
+      limited = true;
+
+      return Response.json({ retry_after: 48 }, { status: 429 });
+    }
+
+    return f.stack.transport(input, init);
+  };
+
+  const results = await Promise.all([GENERAL, music].map(channel => f.call("channel_access", { channelIds: [channel], roleIds: [GUILD_ID], level: "see" }, transport)));
+
+  assert.deepEqual(results.map(result => result.ok), [true, true], JSON.stringify(results));
+});
 
 test("a long verification limit recovers a completed create without a second post", async t => {
   const f = await fixture();
@@ -214,7 +342,7 @@ test("a long verification limit recovers a completed create without a second pos
   assert.equal(writes().length, 1);
 });
 
-test("a repeated short limit returns after one wait and leaves its call open", async t => {
+test("a limit that repeats for the whole time of the action returns and leaves its call open", async t => {
   const f = await waitingFixture(t);
   t.after(() => f.stack.close());
   const message = f.stack.sim.say(GENERAL, BOT_ID, "Pin this message.");
@@ -233,7 +361,7 @@ test("a repeated short limit returns after one wait and leaves its call open", a
 
   const first = await f.call("pin_message", args, transport, "repeated-limit");
   assert.equal(first.rateLimited, true);
-  assert.equal(attempts, 2, "the API must not repeat the whole tool after the step has waited");
+  assert.equal(attempts, 4, "one attempt after each wait that fits, and no repeat of the whole tool");
   assert.equal((await f.call("pin_message", args, f.stack.transport, "repeated-limit")).ok, true);
   assert.equal(f.stack.sim.writes.filter(write => write.path.includes("/messages/pins/")).length, 1);
   assert.equal(f.stack.sim.messages.find(entry => entry.id === message)?.pinned, true);
@@ -730,7 +858,7 @@ test("a shared global limit on a second tool call keeps the remaining wait and r
     if (init?.method === "PUT" && String(input).includes(`/channels/${music}/permissions/`)) {
       attempts += 1;
 
-      if (attempts === 1) return Response.json({ retry_after: 90, global: true }, { status: 429 });
+      if (attempts === 1) return Response.json({ retry_after: 100, global: true }, { status: 429 });
     }
 
     return f.stack.transport(input, init);
@@ -739,19 +867,19 @@ test("a shared global limit on a second tool call keeps the remaining wait and r
   const shared = withDiscordGlobalLimit(transport, createDiscordGlobalLimit());
   const first = await f.callScoped("channel_access", args, shared, callId);
   assert.equal(first.rateLimited, true);
-  assert.equal(first["retryAfterSeconds"], 90);
+  assert.equal(first["retryAfterSeconds"], 100);
   assert.equal(f.stack.sim.guildWrites().length, 1);
   const calls = f.stack.sim.calls.length;
-  monotonicNanos += 30_000_000_000n;
-  t.mock.timers.setTime(started + 30_000);
+  monotonicNanos += 10_000_000_000n;
+  t.mock.timers.setTime(started + 10_000);
   const second = await f.callScoped("channel_access", args, shared, callId);
   assert.equal(second.rateLimited, true, JSON.stringify(second));
-  assert.equal(second["retryAfterSeconds"], 60);
+  assert.equal(second["retryAfterSeconds"], 90);
   assert.equal(f.stack.sim.calls.length, calls, "the active global limit prevents any Discord request");
   assert.equal(f.stack.database.prepare("SELECT result FROM agent_admin_calls WHERE request_id = ? AND call_id = ?").get(f.id, callId)?.["result"], null);
   assert.equal(f.stack.database.prepare("SELECT state FROM discord_admin_requests WHERE message_id = ?").get(f.id)?.["state"], "applying");
-  monotonicNanos += 60_000_000_000n;
-  t.mock.timers.setTime(started + 90_000);
+  monotonicNanos += 90_000_000_000n;
+  t.mock.timers.setTime(started + 100_000);
   const recovered = await f.callScoped("channel_access", args, shared, callId);
   assert.equal(recovered.ok, true, JSON.stringify(recovered));
   assert.equal(attempts, 2);

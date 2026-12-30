@@ -299,6 +299,7 @@ report and posts one analysis of each boss pull in the forum post of that night.
 
 ## Risks
 
+- A Discord change waits out rate limits inside the action. Keep its total wait below the 120-second officer lock and the 120-second limit of a tool call.
 - A script that computes for a long time blocks only its own request. The interrupt budget ends it, and the model gets an error. Keep the budget below the 30-second CPU limit of a Durable Object, measured with a loop that reads the clock and not with an empty loop. Above that limit, Cloudflare resets the object and the run repeats the same script.
 - The bot has Administrator on the guild. No tool hands it out, and the simulator checks every write for the bit.
 - A failure of both models gives the fixed "brain connection" reply.

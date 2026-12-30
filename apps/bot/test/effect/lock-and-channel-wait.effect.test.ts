@@ -69,7 +69,7 @@ it.effect("an admin lock that never frees fails at the wait limit and lets a pen
     const counts = { started: 0, finished: 0 };
     const fiber = yield* Effect.forkChild(Effect.exit(withLock(() => Effect.succeed("worked")).pipe(Effect.provide(lockStore(d1, 300, counts)))));
 
-    yield* TestClock.adjust(29_999);
+    yield* TestClock.adjust(69_999);
     assert.isUndefined(fiber.pollUnsafe());
     yield* TestClock.adjust(1);
     assert.isUndefined(fiber.pollUnsafe(), "the acquisition that started at the limit is still pending");

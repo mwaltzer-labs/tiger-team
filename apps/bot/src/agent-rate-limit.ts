@@ -1,8 +1,14 @@
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
 import { AdminHttpError } from "./discord-admin-http.ts";
-import { storeFailure } from "./store-effects.ts";
+import type { D1Failed } from "./stores/d1.ts";
+import { storeFailure, toolFailure } from "./store-effects.ts";
 
 export const RATE_LIMIT_WAIT_MS = 20_000;
+
+const ACTION_WAIT_MS = 60_000;
 
 const DEFAULT_WAIT_MS = 2_000;
 
@@ -15,6 +21,34 @@ export function waitOutRateLimit<A, E, R>(run: Effect.Effect<A, E, R>, wait: (ms
     if (!isRateLimit(error) || (error.retryAfterMs ?? DEFAULT_WAIT_MS) > RATE_LIMIT_WAIT_MS) return Effect.failCause(cause);
 
     return Effect.andThen(wait(Math.max(250, error.retryAfterMs ?? DEFAULT_WAIT_MS)), run);
+  });
+}
+
+const MAX_ACTION_WAITS = 5;
+
+const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, nanos => Number(nanos / 1_000_000n));
+
+export const actionDeadline = Effect.map(monotonicMillis, now => now + ACTION_WAIT_MS);
+
+const actionWaitMs = (failure: D1Failed): number | null => {
+  const error = toolFailure(failure);
+
+  return isRateLimit(error) ? Math.max(250, error.retryAfterMs ?? DEFAULT_WAIT_MS) : null;
+};
+
+const actionWaits = Schedule.recurs(MAX_ACTION_WAITS).pipe(
+  Schedule.setInputType<D1Failed>(),
+  Schedule.modifyDelay(({ input }) => Effect.succeed(Duration.millis(actionWaitMs(input) ?? 0))),
+);
+
+export function waitOutActionLimits<A, R>(run: Effect.Effect<A, D1Failed, R>, deadline: number): Effect.Effect<A, D1Failed, R> {
+  return Effect.retry(run, {
+    schedule: actionWaits,
+    while: failure => {
+      const waitMs = actionWaitMs(failure);
+
+      return waitMs === null ? false : Effect.map(monotonicMillis, now => now + waitMs <= deadline);
+    },
   });
 }
 

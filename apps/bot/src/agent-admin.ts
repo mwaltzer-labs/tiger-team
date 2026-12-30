@@ -20,7 +20,7 @@ import { DM_NOTE, auditLine, changeStepEntry, pendingFor, postPending, summaryOf
 import { failureCode } from "./audit-codes.ts";
 import { logEffectRecovery, recoverEffectVoid } from "./background-failures.ts";
 import { requireOfficer, permissionNames } from "./agent-discord.ts";
-import { isRateLimit, waitOutRateLimit } from "./agent-rate-limit.ts";
+import { actionDeadline, isRateLimit, waitOutActionLimits } from "./agent-rate-limit.ts";
 import { writeCheckReads } from "./agent-run-reads.ts";
 import { rankRoleMap } from "./rank-role-sync.ts";
 import { given } from "./capabilities/given.ts";
@@ -62,7 +62,7 @@ export interface AdminContext<R = never> {
 
 const LOCK_MS = 120_000;
 
-const LOCK_WAIT_MS = 30_000;
+const LOCK_WAIT_MS = 70_000;
 
 const LOCK_POLL_MS = 400;
 
@@ -173,12 +173,12 @@ function guardOf(requester: string, token: string): Effect.Effect<void, D1Failed
 
 const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, nanos => Number(nanos / 1_000_000n));
 
-export function withLock<T, R>(work: (token: string) => Effect.Effect<T, D1Failed, R>): Effect.Effect<T, D1Failed, AdminStore | R> {
+export function withLock<T, R>(work: (token: string) => Effect.Effect<T, D1Failed, R>, startedAt?: number): Effect.Effect<T, D1Failed, AdminStore | R> {
   return Effect.gen(function* () {
     const store = yield* AdminStore;
     const token = crypto.randomUUID();
 
-    const until = (yield* monotonicMillis) + LOCK_WAIT_MS;
+    const until = (startedAt ?? (yield* monotonicMillis)) + LOCK_WAIT_MS;
 
     const acquired = yield* Effect.gen(function* () {
       const nowMs = yield* Clock.currentTimeMillis;
@@ -444,6 +444,8 @@ function runChange(initialCtx: AdminContext<BotOperation>, callId: string, prepa
 
     if (finished?.result) return yield* tryAdmin("decodeChange", () => decodeChangeText(finished.result, strictFields));
 
+    const deadline = yield* actionDeadline;
+
     const execute = withLock(token => Effect.gen(function* () {
       const earlier = yield* saved();
 
@@ -452,9 +454,9 @@ function runChange(initialCtx: AdminContext<BotOperation>, callId: string, prepa
       const ctx: AdminContext<BotOperation> = { ...initialCtx, transport: checks };
 
       const waitForDiscord = <T>(work: Effect.Effect<T, D1Failed, BotOperation>): Effect.Effect<T, D1Failed, BotOperation> =>
-        waitOutRateLimit(Effect.tapCause(work, () => Effect.sync(() => checks.clear())));
+        waitOutActionLimits(Effect.tapCause(work, () => Effect.sync(() => checks.clear())), deadline);
 
-      const server = yield* waitForDiscord(requireOfficer(env, freshDiscordReads(ctx.transport), ctx.requester));
+      const authorize = requireOfficer(env, freshDiscordReads(ctx.transport), ctx.requester);
       const writer: JournalWriter = { token };
       const guard = guardOf(ctx.requester, token);
       let first: number;
@@ -463,6 +465,7 @@ function runChange(initialCtx: AdminContext<BotOperation>, callId: string, prepa
 
       if (earlier === null) {
         const { prepared, plan } = yield* waitForDiscord(Effect.gen(function* () {
+          const server = yield* authorize;
           const prepared = yield* prepareWith(prepare, server, ctx);
           const view = labelled(server, prepared.created ?? []);
           const plan = yield* resolveDiscordAdmin(env, ctx.transport, prepared.ops, view.server, prepared.members, true);
@@ -471,10 +474,12 @@ function runChange(initialCtx: AdminContext<BotOperation>, callId: string, prepa
         }));
 
         yield* refuseGm(env, plan.steps.flatMap(step => step.operation.kind === "channel_permissions" || step.operation.kind === "channel_create" ? [] : step.roles));
+        yield* guard;
         first = yield* appendSteps(ctx, callId, plan.steps.map(step => ({ ...step, ...given({ expectedName: prepared.expectedName }) })));
         count = plan.steps.length;
         lost = prepared.lost;
       } else {
+        yield* waitForDiscord(authorize);
         first = earlier.first_step;
         count = earlier.steps;
       }
@@ -555,12 +560,14 @@ function runUndo<R>(ctx: AdminContext<R>, callId: string, changeId: string): Eff
     const calls = yield* AdminCallStore;
     const admin = yield* AdminStore;
     const { env } = ctx;
+    const startedAt = yield* monotonicMillis;
+    const deadline = yield* actionDeadline;
     const earlier = yield* calls.readCallResult(ctx.requestId, callId);
 
     if (earlier !== null && earlier !== "") return yield* tryAdmin("decodeUndo", () => decodeUndoText(earlier, strictFields));
 
     const execute = Effect.gen(function* () {
-      yield* requireOfficer(env, ctx.transport, ctx.requester);
+      yield* waitOutActionLimits(requireOfficer(env, freshDiscordReads(ctx.transport), ctx.requester), deadline);
       const original = yield* admin.readRequest(changeId);
 
       if (original === null || original.undo_of !== null || !["applied", "failed"].includes(original.state) || original.completed_at === null) {
@@ -596,7 +603,7 @@ function runUndo<R>(ctx: AdminContext<R>, callId: string, changeId: string): Eff
         if (done !== null && done !== "") return yield* tryAdmin("decodeUndo", () => decodeUndoText(done, strictFields));
         const rowPlan = yield* planOf(row.operation);
 
-        yield* applyUndo(env, ctx.transport, row, rowPlan, ctx.now, guardOf(ctx.requester, token), { token }, { quiet: true, authority: "officer" }).pipe(
+        yield* waitOutActionLimits(applyUndo(env, ctx.transport, row, rowPlan, ctx.now, guardOf(ctx.requester, token), { token }, { quiet: true, authority: "officer" }), deadline).pipe(
           Effect.catch(failure => {
             const error = failure.cause;
 
@@ -614,7 +621,7 @@ function runUndo<R>(ctx: AdminContext<R>, callId: string, changeId: string): Eff
         yield* finishCall(ctx, callId, yield* tryAdmin("encodeUndo", () => encodeUndoText(result)), { token });
 
         return result;
-      }));
+      }), startedAt);
     });
 
     return yield* execute.pipe(
