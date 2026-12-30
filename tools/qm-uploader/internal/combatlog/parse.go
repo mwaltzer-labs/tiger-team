@@ -780,7 +780,7 @@ func (p *Parser) cast(a *acc, f [][]byte, t int64) bool {
 	if len(a.cooldowns) < maxCooldowns {
 		kind, ok := raidCooldowns[string(nameBytes)]
 
-		if !ok && len(nameBytes) >= 9 && string(nameBytes[:9]) == "Soulstone" {
+		if !ok && bytes.HasPrefix(nameBytes, []byte("Soulstone")) {
 			kind, ok = "bres", true
 		}
 
