@@ -158,11 +158,11 @@ test("a trend chart draws one orange line, breaks it at a null and marks the end
   const paths = [...page.matchAll(/<path d="([^"]*)" fill="none" stroke="(#[0-9a-f]{6})"/gu)];
 
   assert.equal(paths.length, 2, "Sold is in another unit, so it is not drawn on this axis");
-  assert.equal(paths.at(-1)?.[2], "#c9782f", "the solid price line draws over the comparison");
+  assert.equal(paths.at(-1)?.[2], "#de8e44", "the solid price line draws over the comparison");
   assert.equal(paths[0]?.[1]?.match(/M/gu)?.length, 2, "the null opens a gap in the first line");
   assert.equal(paths[1]?.[1]?.match(/M/gu)?.length, 2, "the null in the second line opens a gap");
   assert.ok(page.includes(`<b>${formatCell(50000, "copper")}</b>`), "the key gives the latest value with its unit");
-  assert.match(page, /<circle [^>]*r="7" fill="#c9782f"/u);
+  assert.match(page, /<circle [^>]*r="7" fill="#de8e44"/u);
   assert.match(page, /Dec 3<.*Dec 7</u);
   assert.match(page, /Price <b>5g<.*Low <b>80s</u);
   assert.equal(page.match(/<polygon /gu)?.length, 1, "the fill cannot bridge the gap");

@@ -407,7 +407,7 @@ const prizedUnavailableText = text(copy, 'prized.items.unavailable');
   .qm-check-word { display: block; color: var(--text); font-size: var(--text-note); }
   /* The check that is running lights, so the reader knows which column to watch. */
   .qm-check-head .qm-check-number, .qm-check-head .qm-check-word { transition: color var(--step-fade) ease; }
-  .qm-check-head.is-current .qm-check-number, .qm-check-head.is-current .qm-check-word { color: var(--accent); }
+  .qm-check-head.is-current .qm-check-number, .qm-check-head.is-current .qm-check-word { color: var(--accent-text); }
   .qm-num-head { text-align: right !important; }
   .qm-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .qm-turn-cell { color: var(--dim); }
@@ -456,7 +456,7 @@ const prizedUnavailableText = text(copy, 'prized.items.unavailable');
   .qm-colhead span:first-child { grid-column: 2; }
   .qm-colhead span:last-child { grid-column: 5; }
   .qm-lift, .qm-nudge button { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border: 1px solid var(--dim); color: var(--text); font-size: var(--text-small); line-height: 1; transition: color 120ms ease, border-color 120ms ease; }
-  .qm-lift:not(:disabled):hover, .qm-nudge button:not(:disabled):hover { color: var(--accent); border-color: var(--accent); }
+  .qm-lift:not(:disabled):hover, .qm-nudge button:not(:disabled):hover { color: var(--accent-text); border-color: var(--accent); }
   .qm-lift[disabled], .qm-nudge button[disabled] { opacity: 0.35; cursor: default; }
   .qm-nudge { display: flex; gap: var(--space-2); }
   .qm-colhead { padding-bottom: var(--space-2); color: var(--dim); font-size: var(--text-small); }
@@ -466,7 +466,7 @@ const prizedUnavailableText = text(copy, 'prized.items.unavailable');
   .qm-claimants strong { font-weight: 500; }
   .qm-turn { color: var(--dim); font-variant-numeric: tabular-nums; }
   .qm-credit { min-width: 4rem; text-align: right; font-variant-numeric: tabular-nums; font-size: var(--text-lead); }
-  .qm-claimants li.is-winner { color: var(--accent); }
+  .qm-claimants li.is-winner { color: var(--accent-text); }
   .qm-equation { display: grid; grid-template-columns: repeat(4, 1fr); padding-top: var(--space-4); margin-top: var(--space-5); border-top: 1px solid var(--line); color: var(--dim); font-size: var(--text-note); text-align: center; }
   .qm-awards { width: 100%; border-collapse: collapse; }
   .qm-awards caption { max-width: 62ch; padding-bottom: var(--space-8); color: var(--dim); font-size: var(--text-small); text-align: left; }
@@ -484,7 +484,7 @@ const prizedUnavailableText = text(copy, 'prized.items.unavailable');
   .qm-awards thead th + th, .qm-awards tbody td { width: 24%; }
   .qm-count { display: block; font-size: var(--text-figure); font-variant-numeric: tabular-nums; transition: color var(--step-fade) ease, transform var(--step-fade) ease; }
   .qm-count[data-count='0'] { color: var(--dim); }
-  .qm-count.is-new { color: var(--accent); transform: translateY(-0.15em); }
+  .qm-count.is-new { color: var(--accent-text); transform: translateY(-0.15em); }
   .qm-ledger-turn { display: block; padding-top: var(--space-2); color: var(--dim); font-size: var(--text-small); font-variant-numeric: tabular-nums; }
   .qm-season-scroll { max-width: 100%; overflow-x: auto; }
   .qm-awards-scroll { max-width: 100%; overflow-x: auto; }

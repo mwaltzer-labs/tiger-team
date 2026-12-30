@@ -130,7 +130,7 @@ function pageEmbed(report: DataReport, page: number, expanded: boolean) {
   });
 
   return {
-    title: label(report.title, 220), color: 0xc9782f,
+    title: label(report.title, 220), color: 0xde8e44,
     description: [label(report.subtitle.replaceAll(" · ", "    "), 320), ...lines].filter(Boolean).join("\n\n"),
     fields: expanded && page !== 0 ? [] : report.stats.map(stat => ({ name: label(stat.label, 48), value: label(stat.value, 88), inline: true })),
     footer: { text: caption },

@@ -19,7 +19,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   body::before { content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none; background: var(--grain); background-size: 240px 240px; opacity: 0.025; }
   body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font-body); font-size: var(--text-body); line-height: 1.6; -webkit-font-smoothing: antialiased; }
   a { color: var(--text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; text-decoration-color: var(--dim); transition: color 150ms ease, text-decoration-color 150ms ease; }
-  .guild { color: var(--accent); }
+  .guild { color: var(--accent-text); }
   a:hover { text-decoration-color: var(--accent); }
   a:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible, .table-scroll:focus-visible, .qm-season-scroll:focus-visible, .qm-awards-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
   /* Keyboard users jump past the top bar; the link is off the page until it has focus. */
@@ -125,7 +125,6 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   @media (hover: hover) and (pointer: fine) { .top a:hover, .sitenav a:hover { color: var(--text); } .top .wm:hover { opacity: 0.85; } }
   .soon-banner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); margin-bottom: var(--space-6); color: var(--dim); }
   .soon-sign { display: inline-block; padding: var(--space-1) var(--space-3); border: 1px solid var(--line-strong); color: var(--text); font-size: var(--text-small); transform: rotate(-2deg); }
-  .table-scroll.is-soon { opacity: 0.4; }
   .sitenav a:is(:hover, :focus-visible)::after, .sitenav a[aria-current="page"]::after { right: 0; }
   /* The page image fades toward the text and the bottom edge. */
   .m { position: relative; }
@@ -169,7 +168,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .loot-night-count { color: var(--dim); font-size: var(--text-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .loot-kind { display: inline-block; padding: var(--space-1) var(--space-2); border: 1px solid var(--line-strong); color: var(--text); font-size: var(--text-note); font-weight: 500; line-height: 1.25; white-space: nowrap; }
   .loot-kind[data-kind="offspec"] { border-color: var(--line); color: var(--dim); font-weight: 400; }
-  .loot-kind[data-kind="prized"] { border-color: var(--accent); background: var(--raise-accent); color: var(--accent); font-weight: 600; }
+  .loot-kind[data-kind="prized"] { border-color: var(--accent); background: var(--raise-accent); color: var(--accent-text); font-weight: 600; }
   .loot-kind[data-kind="assigned"] { border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 600; }
   .loot-table .loot-kind-cell { white-space: nowrap; }
   .loot-table tbody th { padding: var(--space-3) var(--space-4) var(--space-3) 0; border-bottom: 1px solid var(--line); vertical-align: top; white-space: normal; }
@@ -216,12 +215,12 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .prized-row-actions form { margin: 0; }
   .prized-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: var(--space-2) var(--space-4); border: 1px solid var(--line-strong); color: var(--text); font-size: var(--text-small); font-weight: 500; line-height: 1.25; white-space: nowrap; transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease; }
   @media (hover: hover) and (pointer: fine) { .prized-btn:hover { border-color: var(--text); background: var(--raise); } }
-  .prized-btn-accent { border-color: var(--accent); color: var(--accent); background: var(--raise-accent); }
+  .prized-btn-accent { border-color: var(--accent); color: var(--accent-text); background: var(--raise-accent); }
   @media (hover: hover) and (pointer: fine) { .prized-btn-accent:hover { background: var(--accent); color: var(--bg); } }
   .prized-btn-primary { border-color: var(--text); background: var(--text); color: var(--bg); font-weight: 600; }
   @media (hover: hover) and (pointer: fine) { .prized-btn-primary:hover { border-color: var(--accent); background: var(--accent); color: var(--bg); } }
-  .prized-btn-quiet { border-color: var(--line); color: var(--dim); }
-  @media (hover: hover) and (pointer: fine) { .prized-btn-quiet:hover { border-color: var(--line-strong); color: var(--text); } }
+  .prized-btn-quiet { border-color: var(--line-strong); color: var(--dim); }
+  @media (hover: hover) and (pointer: fine) { .prized-btn-quiet:hover { border-color: var(--text); color: var(--text); } }
   .prized-season { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; margin: 0; }
   .prized-select { min-height: 44px; padding: var(--space-2) var(--space-3); border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); font: inherit; font-size: var(--text-small); line-height: 1.25; max-width: 100%; }
   .prized-select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -246,7 +245,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .m .addon-topics dd { margin: 0; color: var(--text); font-size: var(--text-small); line-height: 1.6; max-width: var(--measure); overflow-wrap: anywhere; }
   .m .addon-topics dd .addon-topic-list { margin: 0; padding-left: var(--space-5); display: flex; flex-direction: column; gap: var(--space-1); }
   .m .addon-topics dd code, .addon-note code { font-size: var(--text-note); padding: 0.08em 0.35em; background: var(--stone-panel); border: 1px solid var(--line); }
-  .addon-download-sec { background-color: var(--raise); padding: var(--space-6); border: 1px solid var(--line-strong); border-top: 0; }
+  .addon-download-sec { background-color: var(--raise); padding: var(--space-6); border: 1px solid var(--stone-bevel); border-top: 0; }
   .addon-download-primary { margin: var(--space-5) 0 var(--space-4); }
   .addon-download-primary a, .addon-download-primary button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: var(--space-3) var(--space-6); background: var(--accent); color: var(--bg); font-weight: 600; font-size: var(--text-body); text-decoration: none; transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-out); }
   @media (hover: hover) and (pointer: fine) { .addon-download-primary a:hover, .addon-download-primary button:hover { background: var(--text); color: var(--bg); } }
@@ -297,7 +296,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   details.more { margin-top: var(--space-5); border-top: 1px solid var(--line); }
   details.more summary { cursor: pointer; padding: var(--space-3) 0; color: var(--dim); list-style: none; }
   details.more summary::-webkit-details-marker { display: none; }
-  details.more summary::before { content: "+ "; color: var(--accent); }
+  details.more summary::before { content: "+ "; color: var(--accent-text); }
   details.more[open] summary::before { content: "\2212  "; }
   details.more summary:hover { color: var(--text); }
   details.more p { margin: 0 0 var(--space-4); color: var(--dim); }
@@ -307,10 +306,10 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .field { display: flex; flex-direction: column; gap: var(--space-2); margin-bottom: var(--space-6); max-width: 34rem; }
   .field label { font-weight: 500; }
   .field .help { color: var(--dim); font-size: var(--text-small); line-height: 1.5; }
-  .field input[type="text"], .field input[type="url"], .field select, .field textarea { font: inherit; color: var(--text); background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: var(--space-2) 0; width: 100%; }
+  .field input[type="text"], .field input[type="url"], .field select, .field textarea { font: inherit; color: var(--text); background: transparent; border: 0; border-bottom: 1px solid var(--line-strong); border-radius: 0; padding: var(--space-2) 0; width: 100%; }
   .field textarea { min-height: 7.5rem; resize: vertical; line-height: 1.5; }
   .field textarea[rows="2"], .field textarea[rows="3"] { min-height: 4.25rem; }
-  .field select { appearance: none; -webkit-appearance: none; padding-right: var(--space-6); background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'><path d='M1 1l5 5 5-5' fill='none' stroke='%238f8d88' stroke-width='1.2'/></svg>") right center / 12px 8px no-repeat; }
+  .field select { appearance: none; -webkit-appearance: none; padding-right: var(--space-6); background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'><path d='M1 1l5 5 5-5' fill='none' stroke='%23b8b4ab' stroke-width='1.2'/></svg>") right center / 12px 8px no-repeat; }
   .field select option { background: var(--bg); color: var(--text); }
   .field input:focus, .field select:focus, .field textarea:focus { border-bottom-color: var(--text); }
   .field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 4px; }
@@ -395,7 +394,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   /* The receipt's three steps: each number is a key figure, and the list opens under a cut rule. */
   .steps { list-style: none; margin: 0 0 var(--space-8); padding: var(--space-6) 0 0; max-width: 40rem; display: flex; flex-direction: column; gap: var(--space-5); background: var(--cut) left top / 100% 6px no-repeat; }
   .steps li { display: grid; grid-template-columns: var(--space-8) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
-  .step-n { color: var(--accent); font-size: var(--text-figure); line-height: 1; }
+  .step-n { color: var(--accent-text); font-size: var(--text-figure); line-height: 1; }
   .steps b { display: block; font-weight: 600; font-size: var(--text-h3); margin-bottom: var(--space-1); }
   .steps p { line-height: 1.55; margin: 0; }
   .screen.sent .actions { flex-wrap: wrap; gap: var(--space-4) var(--space-6); }
@@ -535,7 +534,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .raid-line-crews { display: flex; gap: var(--space-6); margin: 0 0 0 auto; padding: 0; list-style: none; }
   .raid-line-crews li { display: flex; align-items: baseline; gap: var(--space-2); }
   .raid-line-crews b { font: 700 var(--text-small)/1.4 var(--font-display); }
-  .raid-line-crews [data-band-crew="amber"] b { color: var(--accent); }
+  .raid-line-crews [data-band-crew="amber"] b { color: var(--accent-text); }
   .raid-line-crews p { color: var(--dim); }
   .raid-line-link { color: var(--text); text-underline-offset: 0.2em; min-height: 44px; display: inline-flex; align-items: center; }
   .raid-line-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
@@ -575,9 +574,9 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .crew-row h3 { position: relative; text-align: center; }
   .crew-row h3 > span:first-child { background: var(--bg); padding: 0 var(--space-3); }
   .crew-person, .crew-open { position: relative; display: grid; place-items: center; width: 4rem; height: 4rem; min-width: 0; min-height: 0; padding: 0; border: 0; color: var(--text); text-decoration: none; transition: color 160ms ease; }
-  .crew-person[data-crew="amber"] { color: var(--accent); }
+  .crew-person[data-crew="amber"] { color: var(--accent-text); }
   .crew-person.non-seat, .crew-open { color: var(--open); }
-  .crew-person:hover, .crew-person:focus-visible, .crew-open:hover, .crew-open:focus-visible { color: var(--accent); }
+  .crew-person:hover, .crew-person:focus-visible, .crew-open:hover, .crew-open:focus-visible { color: var(--accent-text); }
   .class-mark { display: block; width: 2.5rem; height: 2.5rem; flex: none; background: center / contain no-repeat; }
   /* A member is the round class badge with a thin ring in the crew colour; only an open seat keeps the carved square. */
   .crew-person .class-mark { width: 3.5rem; height: 3.5rem; border-radius: 50%; box-shadow: 0 0 0 2px currentColor; }
@@ -586,7 +585,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
   .crew-name small { display: block; color: var(--dim); font-size: var(--text-note); }
   .crew-tally { margin: 0; font: 600 var(--text-small)/1.25rem var(--font-display); font-variant-numeric: tabular-nums; color: var(--text); }
   .crew-side:first-child .crew-tally { text-align: right; }
-  .crew-side[data-crew="amber"] .crew-tally { color: var(--accent); }
+  .crew-side[data-crew="amber"] .crew-tally { color: var(--accent-text); }
   .crew-seam-names .crew-side:first-child li { justify-content: flex-end; }
   .crew-seam-names .crew-open { width: 2rem; height: 2rem; }
   .crew-seam-names .crew-side li { display: flex; align-items: center; min-height: 44px; min-width: 0; max-width: 100%; }
@@ -729,7 +728,7 @@ export const siteCss = tokensCss + String.raw`  * { box-sizing: border-box; }
     .top:has(.sitenav) { display: flex; flex-wrap: wrap; }
     .top .sitenav { display: flex; flex-wrap: wrap; overflow: visible; width: 100%; margin: 0; padding: 0; gap: 0 var(--space-5); }
     .top .sitenav a { padding: 0; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; }
-    .top .sitenav a[href="/apply"] { position: relative; inset: auto; color: var(--accent); font-weight: 600; font-size: inherit; }
+    .top .sitenav a[href="/apply"] { position: relative; inset: auto; color: var(--accent-text); font-weight: 600; font-size: inherit; }
     .raid-line p.raid-line-count { display: block; min-height: 1.4em; font-variant-numeric: tabular-nums; }
   }
   @media (min-width: 320px) and (max-width: 560px) {

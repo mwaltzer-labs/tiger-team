@@ -40,13 +40,13 @@ const policy = splitPolicy(await compiledContent(), policyNotes);
   .qm-policy-section > summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(10rem, 17rem); gap: var(--space-6); padding: var(--space-4) 0; cursor: pointer; list-style: none; }
   .qm-policy-section > summary::-webkit-details-marker { display: none; }
   .qm-policy-section > summary h2 { font-size: var(--text-body); font-weight: 600; }
-  .qm-policy-section > summary h2::before { content: '+ '; color: var(--accent); }
+  .qm-policy-section > summary h2::before { content: '+ '; color: var(--accent-text); }
   .qm-policy-section[open] > summary h2::before { content: '\2212  '; }
   .qm-policy-section > summary:hover h2 { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 0.2em; }
   .qm-policy-section > summary small { color: var(--dim); font-size: var(--text-small); font-weight: 400; }
   .qm-policy-section > :not(summary) { margin-inline: var(--space-4) 0; }
   .qm-policy-section > :last-child { margin-bottom: var(--space-10); }
-  .qm-policy-section:target > summary h2 { color: var(--accent); }
+  .qm-policy-section:target > summary h2 { color: var(--accent-text); }
 
   @media (max-width: 860px) {
     .qm-policy-tools { align-items: center; }

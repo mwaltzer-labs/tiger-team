@@ -819,7 +819,7 @@ function relativeLuminance(rgb) {
   const [r, g, b] = rgb.match(/\d+/gu).map(Number).map(channel => {
     const scaled = channel / 255;
 
-    return scaled <= 0.03928 ? scaled / 12.92 : Math.pow((scaled + 0.055) / 1.055, 2.4);
+    return scaled <= 0.04045 ? scaled / 12.92 : Math.pow((scaled + 0.055) / 1.055, 2.4);
   });
 
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -830,6 +830,68 @@ function contrastRatio(foreground, background) {
   const darker = Math.min(relativeLuminance(foreground), relativeLuminance(background));
 
   return (lighter + 0.05) / (darker + 0.05);
+}
+
+async function assertTextContrast(page, scope, label) {
+  const failures = await page.locator(scope).first().evaluate(root => {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+
+    const rgba = value => {
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = value;
+      canvas.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = canvas.getImageData(0, 0, 1, 1).data;
+
+      return [r, g, b, a / 255];
+    };
+
+    const over = (top, under) => [0, 1, 2].map(i => top[i] * top[3] + under[i] * (1 - top[3]));
+
+    const luminance = rgb => rgb
+      .map(v => v / 255)
+      .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+
+    const found = new Set();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+
+    while (walker.nextNode()) {
+      const el = walker.currentNode.parentElement;
+
+      if (!walker.currentNode.textContent.trim() || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+
+      if (el.closest(":disabled, [aria-disabled='true'], [aria-hidden='true'], option")) continue;
+
+      const chain = [];
+
+      for (let node = el; node; node = node.parentElement) chain.unshift(node);
+
+      let bg = [15, 15, 15];
+      let opacity = 1;
+
+      for (const node of chain) {
+        const style = getComputedStyle(node);
+
+        opacity *= Number(style.opacity);
+        bg = over(rgba(style.backgroundColor), bg);
+      }
+
+      const style = getComputedStyle(el);
+      const color = rgba(style.color);
+      const fg = over([color[0], color[1], color[2], color[3] * opacity], bg);
+      const [light, dark] = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
+      const ratio = (light + 0.05) / (dark + 0.05);
+      const px = Number.parseFloat(style.fontSize);
+      const isClassColor = el.closest("[data-class]") !== null;
+      const minimum = isClassColor ? 4.5 : (px >= 24 || (px >= 18.67 && Number(style.fontWeight) >= 700) ? 4.5 : 7);
+
+      if (ratio < minimum) found.add(`${ratio.toFixed(2)} < ${minimum} ${el.tagName.toLowerCase()}.${el.className} "${walker.currentNode.textContent.trim().slice(0, 32)}"`);
+    }
+
+    return [...found];
+  });
+
+  assert.deepEqual(failures, [], `${label} text meets WCAG AAA`);
 }
 
 async function verifyNormalization(browser) {
@@ -853,6 +915,8 @@ async function verifyNormalization(browser) {
     });
 
     if (width === 1280) {
+      await assertTextContrast(desktop, ".events-app", "events denied state");
+
       const stateHeights = await desktop.evaluate(() => ({
         apply: document.querySelector(".events-state-card a.events-btn-link")?.getBoundingClientRect().height ?? 0,
         retry: document.querySelector(".events-state-card [data-retry-access]")?.getBoundingClientRect().height ?? 0,
@@ -864,6 +928,8 @@ async function verifyNormalization(browser) {
 
     await desktop.goto(origin + "/events?state=officer");
     await desktop.locator(".events-row").first().waitFor();
+
+    if (width === 1280) await assertTextContrast(desktop, ".events-app", "events officer agenda");
 
     const listBox = await desktop.locator(".events-app").evaluate(el => {
       const box = el.getBoundingClientRect();
@@ -891,6 +957,7 @@ async function verifyNormalization(browser) {
 
   await desktop.locator('[data-agenda] [data-open-event="20"]').click();
   await desktop.locator("[data-detail][open]").waitFor();
+  await assertTextContrast(desktop, "[data-detail][open]", "events detail dialog");
 
   const detailChecks = await desktop.evaluate(() => ({
     editWeight: getComputedStyle(document.querySelector("[data-edit]")).fontWeight,
@@ -911,6 +978,7 @@ async function verifyNormalization(browser) {
   await desktop.locator("[data-create]").click();
   await desktop.locator("[data-editor][open]").waitFor();
   await desktop.locator("[data-date-toggle]").click();
+  await assertTextContrast(desktop, "[data-editor][open]", "events editor dialog");
 
   const editorChecks = await desktop.evaluate(() => ({
     saveH: document.querySelector("[data-save]")?.getBoundingClientRect().height ?? 0,
@@ -929,6 +997,7 @@ async function verifyNormalization(browser) {
 
   await desktop.locator("[data-rosters-open]").click();
   await desktop.locator('[data-group="1"] [data-player="1"]').waitFor();
+  await assertTextContrast(desktop, "[data-rosters]", "roster board");
   await desktop.locator(".roster-picker-tile").first().focus();
 
   const rosterChecks = await desktop.evaluate(() => ({
@@ -961,6 +1030,7 @@ async function verifyNormalization(browser) {
 
   await desktop.locator("[data-assistant-toggle]").click();
   await desktop.locator("[data-assistant][open]").waitFor();
+  await assertTextContrast(desktop, "[data-assistant][open]", "roster assistant drawer");
   await desktop.locator("[data-assistant-starters] button").first().focus();
   await desktop.keyboard.press("Shift+Tab");
   await desktop.keyboard.press("Tab");
@@ -1009,9 +1079,11 @@ async function verifyNormalization(browser) {
 
   const ratio = contrastRatio(lootChecks.clearedFg, lootChecks.bodyBg);
 
-  assert.ok(ratio >= 4.5, `cleared season credit contrast meets WCAG AA >= 4.5:1 (got ${ratio.toFixed(2)}:1)`);
+  assert.ok(ratio >= 7, `cleared season credit contrast meets WCAG AAA >= 7:1 (got ${ratio.toFixed(2)}:1)`);
+  await assertTextContrast(desktop, "main", "loot system page");
 
   await desktop.goto(origin + "/");
+  await assertTextContrast(desktop, "main", "home page");
 
   const homeChecks = await desktop.evaluate(() => ({
     aMoreBorderTop: getComputedStyle(document.querySelector("a.more")).borderTopWidth,
@@ -1021,6 +1093,7 @@ async function verifyNormalization(browser) {
 
   await desktop.goto(origin + "/report?id=9999999999999999");
   await desktop.locator(".error a.secondary").waitFor();
+  await assertTextContrast(desktop, "main", "report error page");
   assert.equal(await desktop.locator(".error a.secondary").evaluate(el => getComputedStyle(el).fontWeight), "500", "report error secondary link uses 500 weight");
   await desktop.close();
 

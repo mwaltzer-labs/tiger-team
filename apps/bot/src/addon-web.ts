@@ -218,7 +218,7 @@ const ADDON_PORTAL_STYLES = `
 .addon-page{display:flex;flex-direction:column;gap:var(--space-10)}
 .addon-portal-wrap{max-width:76rem;display:flex;flex-direction:column;gap:var(--space-6)}
 .addon-hero-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:var(--space-6);align-items:stretch}
-.addon-card{border:1px solid var(--stone-edge);background:var(--stone-panel);padding:var(--space-6);display:grid;gap:var(--space-4);align-content:start}
+.addon-card{border:1px solid var(--stone-bevel);background:var(--stone-panel);padding:var(--space-6);display:grid;gap:var(--space-4);align-content:start}
 .addon-card-rail{background:var(--stone-rail)}
 .addon-card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:var(--space-2) var(--space-4)}
 .addon-card h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.1;letter-spacing:0}
@@ -233,11 +233,11 @@ const ADDON_PORTAL_STYLES = `
 .addon-help{color:var(--stone-dim);font-size:var(--text-note);line-height:1.5;max-width:var(--measure)}
 .addon-num-steps{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-3);counter-reset:addon-step}
 .addon-num-steps li{display:grid;grid-template-columns:2rem minmax(0,1fr);gap:var(--space-3);counter-increment:addon-step;align-items:start;line-height:1.5}
-.addon-num-steps li::before{content:counter(addon-step);font-family:var(--font-display);font-weight:700;font-size:var(--text-body);line-height:1.9rem;text-align:center;border:1px solid var(--stone-edge);background:var(--stone-control);color:var(--text)}
+.addon-num-steps li::before{content:counter(addon-step);font-family:var(--font-display);font-weight:700;font-size:var(--text-body);line-height:1.9rem;text-align:center;border:1px solid var(--stone-bevel);background:var(--stone-control);color:var(--text)}
 .addon-details-stack{display:grid;gap:var(--space-2)}
 .addon-details{border:1px solid var(--stone-bevel);background:var(--stone-rail)}
 .addon-details summary{cursor:pointer;min-height:46px;padding:var(--space-3) var(--space-4);font-weight:600;font-size:var(--text-small);color:var(--text);line-height:1.4}
-.addon-details summary::marker{color:var(--accent)}
+.addon-details summary::marker{color:var(--accent-text)}
 .addon-details-body{padding:0 var(--space-4) var(--space-4);font-size:var(--text-small);color:var(--stone-dim);line-height:1.6;display:grid;gap:var(--space-2);overflow-wrap:anywhere}
 .m .body .addon-details-body p,.addon-details-body p{margin:0}.addon-details-body strong,.addon-details-body a{color:var(--text)}
 .addon-details-body .addon-topic-list{margin:0;padding-left:var(--space-5);display:grid;gap:var(--space-2)}
@@ -249,20 +249,20 @@ const ADDON_PORTAL_STYLES = `
 @media(hover:hover) and (pointer:fine){.officer-tiles a:hover{border-color:var(--accent)}}
 .officer-tiles strong{font-family:var(--font-display);font-weight:700;font-size:var(--text-lead);line-height:1.25;color:var(--text)}
 .officer-tiles span{color:var(--stone-dim);font-size:var(--text-note);line-height:1.45}
-.addon-status-box{display:flex;align-items:center;justify-content:space-between;gap:var(--space-4);padding:var(--space-3) var(--space-4);border:1px solid var(--stone-edge);background:var(--stone-rail)}
+.addon-status-box{display:flex;align-items:center;justify-content:space-between;gap:var(--space-4);padding:var(--space-3) var(--space-4);border:1px solid var(--stone-bevel);background:var(--stone-rail)}
 .addon-status-box[data-attention="true"]{border-color:var(--focus-ring)}
 .addon-status-box strong{display:block;font-family:var(--font-display);font-weight:700;font-size:var(--text-lead);line-height:1.25;color:var(--text)}
 .addon-status-box span{display:block;font-size:var(--text-note);color:var(--stone-dim);margin-top:var(--space-1)}
 .addon-upload-table{width:100%;border-collapse:collapse;font-size:var(--text-small);font-variant-numeric:tabular-nums}
 .addon-upload-table caption{text-align:left;color:var(--stone-dim);font-size:var(--text-note);padding-bottom:var(--space-2)}
-.m .addon-upload-table thead th{text-align:left;font-weight:600;color:var(--stone-dim);font-size:var(--text-note);padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--stone-edge);background:none}
+.m .addon-upload-table thead th{text-align:left;font-weight:600;color:var(--stone-dim);font-size:var(--text-note);padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--stone-bevel);background:none}
 .m .addon-upload-table td{padding:var(--space-3);border-bottom:1px solid var(--stone-bevel);color:var(--text);vertical-align:middle}
 .m .addon-upload-table td:first-child{font-weight:600;overflow-wrap:anywhere}
 .addon-tag{display:inline-block;font-size:var(--text-note);font-weight:600;line-height:1.3;padding:var(--space-1) var(--space-2);border:1px solid var(--stone-edge);color:var(--stone-dim);white-space:nowrap}
 .addon-tag-ok{background:var(--text);color:var(--bg);border-color:var(--text)}
 .addon-tag-attention{border-color:var(--focus-ring);color:var(--focus-ring)}
 .addon-confirm-wrap{max-width:46rem;display:grid;gap:var(--space-4)}
-.addon-pc-card{border:1px solid var(--stone-edge);background:var(--stone-control);padding:var(--space-4);display:flex;gap:var(--space-4);align-items:center}
+.addon-pc-card{border:1px solid var(--stone-bevel);background:var(--stone-control);padding:var(--space-4);display:flex;gap:var(--space-4);align-items:center}
 .addon-pc-card svg{width:2rem;height:2rem;flex:none;fill:none;stroke:var(--stone-dim);stroke-width:1.5}
 .addon-pc-card small{display:block;color:var(--stone-dim);font-size:var(--text-note)}
 .addon-pc-card strong{display:block;font-family:var(--font-display);font-weight:700;font-size:var(--text-figure);line-height:1.15;color:var(--text);overflow-wrap:anywhere}
@@ -276,7 +276,7 @@ const ADDON_PORTAL_STYLES = `
 .m .addon-facts dt{font-weight:600;font-size:var(--text-small);color:var(--text)}
 .m .addon-facts dd{margin:0;color:var(--stone-dim);font-size:var(--text-small);line-height:1.5}
 .addon-confirm-wrap .addon-download-primary{margin:var(--space-1) 0 0}
-.addon-state-card{border:1px solid var(--stone-edge);background:var(--stone-panel);padding:var(--space-6);display:grid;gap:var(--space-3);justify-items:start;max-width:42rem}
+.addon-state-card{border:1px solid var(--stone-bevel);background:var(--stone-panel);padding:var(--space-6);display:grid;gap:var(--space-3);justify-items:start;max-width:42rem}
 .addon-state-card h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.1;color:var(--text)}
 .m .body .addon-state-card p,.addon-state-card p{color:var(--stone-dim);max-width:var(--measure-narrow);margin:0}
 .addon-actions{display:flex;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-1)}

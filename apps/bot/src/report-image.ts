@@ -42,8 +42,8 @@ const STYLE = `
 *{box-sizing:border-box;margin:0}
 body{background:#0f0f0f;color:#e8e6e1;font:24px/32px 'IBM Plex Sans','Helvetica Neue',Arial,'DejaVu Sans',sans-serif;font-variant-numeric:tabular-nums}
 main{width:${WIDTH}px;max-height:${MAX_HEIGHT}px;overflow:hidden;padding:26px 32px 22px;background:#0f0f0f}
-.eyebrow{display:flex;align-items:center;gap:16px;color:#c9782f;font-size:24px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:12px}
-.rule{width:48px;height:3px;background:#c9782f}
+.eyebrow{display:flex;align-items:center;gap:16px;color:#f2a44e;font-size:24px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;margin-bottom:12px}
+.rule{width:48px;height:3px;background:#de8e44}
 h1,.sub,.legend{overflow-wrap:anywhere}h1{font-size:40px;line-height:46px;font-weight:700}
 .clamp{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;-webkit-line-clamp:2}
 .sub{white-space:pre-wrap;color:#aaa8a2;margin-top:6px}
@@ -75,10 +75,10 @@ td span,th span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-cla
 .bar{padding:10px 0 12px;border-bottom:1px solid #262626}
 .top{display:flex;gap:16px;justify-content:space-between}
 .top .n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.top .n b{color:#c9782f;font-weight:700;margin-right:14px}
+.top .n b{color:#f2a44e;font-weight:700;margin-right:14px}
 .top .t{white-space:nowrap;font-weight:700}
 .track{height:8px;margin-top:9px;background:#333130}
-.fill{height:8px;background:#c9782f}
+.fill{height:8px;background:#de8e44}
 .chart{padding:26px 32px 22px}
 .chart header{display:flex;align-items:baseline;gap:16px;justify-content:space-between}
 .chart strong{font-size:36px;white-space:nowrap}
@@ -93,7 +93,7 @@ footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px;colo
 .note{color:#aaa8a2;margin-top:14px}
 `.replace(/\n/gu, "");
 
-const SERIES_COLOURS = ["#c9782f", "#8f8d88", "#e8e6e1"];
+const SERIES_COLOURS = ["#de8e44", "#b8b4ab", "#e8e6e1"];
 
 type Cell = DataReport["rows"][number]["cells"][number];
 
@@ -217,7 +217,7 @@ function trend(report: DataReport) {
     return `<span><i style="border-color:${SERIES_COLOURS[series]}"></i>${esc(label)} <b>${esc(current)}</b></span>`;
   }).join("");
 
-  return `<div class="legend">${legend}</div><svg xmlns="http://www.w3.org/2000/svg" width="${CHART.width}" height="${bottom + 56}" fill="#8f8d88" font-size="26">${grid}${lines}${axis}</svg>`;
+  return `<div class="legend">${legend}</div><svg xmlns="http://www.w3.org/2000/svg" width="${CHART.width}" height="${bottom + 56}" fill="#b8b4ab" font-size="26">${grid}${lines}${axis}</svg>`;
 }
 
 function body(report: DataReport) {

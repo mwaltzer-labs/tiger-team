@@ -4,7 +4,7 @@ export const WELCOME_TITLE = "Welcome to Tiger Team";
 
 const SITE = "https://tigerteam.gg";
 
-export const ACCENT = 0xc9782f;
+export const ACCENT = 0xde8e44;
 
 const WELCOME_CHANNEL_ID = "1549162083818668176";
 
