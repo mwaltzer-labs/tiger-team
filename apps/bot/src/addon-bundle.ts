@@ -34,12 +34,24 @@ function trimOddTrailingPipe(text: string): string {
   return pipes % 2 === 1 ? text.slice(0, -1) : text;
 }
 
+function safeSlicePrefix(text: string, maxUnits: number): string {
+  let end = Math.min(text.length, maxUnits);
+
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+
+  return text.slice(0, end);
+}
+
 function formatNewsContent(raw: string): string {
   const normalized = escapeWowText(raw.replaceAll(/[\s\u200B-\u200D\u2060]+/gu, " ").trim()).replaceAll(/ {2,}/gu, " ").trim();
 
   if (normalized.length <= MAX_NEWS_CONTENT) return normalized;
   const limit = MAX_NEWS_CONTENT - NEWS_ELLIPSIS.length;
-  const window = normalized.slice(0, limit + 1);
+  const window = safeSlicePrefix(normalized, limit + 1);
   const minSentence = Math.floor(limit * 0.65);
   let cut = -1;
 
@@ -53,8 +65,8 @@ function formatNewsContent(raw: string): string {
     cut = space > 0 ? space : limit;
   }
 
-  const candidate = normalized.slice(0, cut).replace(/[\s,.;:]+$/u, "");
-  const trimmed = trimOddTrailingPipe(candidate.length > 0 ? candidate : normalized.slice(0, limit));
+  const candidate = safeSlicePrefix(normalized, cut).replace(/[\s,.;:]+$/u, "");
+  const trimmed = trimOddTrailingPipe(candidate.length > 0 ? candidate : safeSlicePrefix(normalized, limit));
 
   return `${trimmed}${NEWS_ELLIPSIS}`;
 }
@@ -62,13 +74,19 @@ function formatNewsContent(raw: string): string {
 function formatNewsUrl(raw: string): string {
   const trimmed = raw.trim();
 
-  if (trimmed.length === 0 || trimmed.length > MAX_NEWS_URL || !trimmed.startsWith("https://") || /[\s\p{Cc}]/u.test(trimmed)) return "";
+  if (trimmed.length === 0 || !trimmed.startsWith("https://") || /[\s\p{Cc}]/u.test(trimmed)) return "";
+  const rest = trimmed.slice(8);
+  const authorityEnd = rest.search(/[/?#]/u);
+  const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
+
+  if (authority.length === 0 || authority.includes("@") || authority.includes("\\")) return "";
   const parsed = URL.parse(trimmed);
 
   if (parsed === null || parsed.protocol !== "https:" || parsed.hostname.length === 0 || parsed.username.length > 0 || parsed.password.length > 0) return "";
-  const escaped = escapeWowText(trimmed);
+  const encoded = trimmed.replaceAll("|", "%7C");
+  const escaped = escapeWowText(encoded);
 
-  return escaped.length <= MAX_NEWS_URL ? escaped : "";
+  return Array.from(escaped).length <= MAX_NEWS_URL ? escaped : "";
 }
 
 export function news(now: string) {

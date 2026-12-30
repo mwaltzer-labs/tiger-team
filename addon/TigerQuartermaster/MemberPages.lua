@@ -18,12 +18,37 @@ local function money(copper)
     return copper == nil and "?" or (tostring(copper) .. "c")
 end
 
-local function compact_money(copper, whole_gold_at)
+local function compact_money(copper, whole_gold_at, compact_gold_at)
     if type(copper) == "number" and whole_gold_at and math.abs(copper) >= whole_gold_at then
         local g = math.floor(math.abs(copper) / 10000 + 0.5)
-        return (copper < 0 and "-" or "") .. g .. "g"
+        local sign = copper < 0 and "-" or ""
+        if compact_gold_at and g >= compact_gold_at then
+            if g < 999500 then
+                return sign .. tostring(math.floor(g / 1000 + 0.5)) .. "kg"
+            elseif g < 999500000 then
+                return sign .. tostring(math.floor(g / 1000000 + 0.5)) .. "mg"
+            elseif g < 999500000000 then
+                return sign .. tostring(math.floor(g / 1000000000 + 0.5)) .. "bg"
+            end
+            return sign .. "999bg+"
+        end
+        return sign .. tostring(g) .. "g"
     end
     return money(copper)
+end
+
+local function format_count(n)
+    if type(n) ~= "number" then return "-" end
+    local v = math.max(0, math.floor(n + 0.5))
+    if v < 1000 then return tostring(v) end
+    if v < 9950 then
+        local tenths = math.floor(v / 100 + 0.5)
+        if tenths % 10 == 0 then return tostring(tenths / 10) .. "k" end
+        return string.format("%.1fk", tenths / 10)
+    end
+    if v < 999500 then return tostring(math.floor(v / 1000 + 0.5)) .. "k" end
+    if v < 9500000 then return tostring(math.floor(v / 1000000 + 0.5)) .. "m" end
+    return "9m+"
 end
 
 local function format_trend(trend)
@@ -31,8 +56,9 @@ local function format_trend(trend)
     local abs_t = math.abs(trend)
     local rounded = abs_t >= 9.95 and math.floor(abs_t + 0.5) or (math.floor(abs_t * 10 + 0.5) / 10)
     if rounded == 0 then return "0%" end
+    if trend >= 999.5 then return ">999%" end
+    if trend <= -999.5 then return "-999%" end
     local sign = trend > 0 and "+" or "-"
-    if abs_t >= 999.5 then return sign .. "999%" end
     return sign .. tostring(rounded) .. "%"
 end
 
@@ -105,8 +131,8 @@ function Pages.Market(s, add)
     end
     local mode = s.market_mode or "all"
     local pick = s.app.strategy_pick
-    local boss_rows, boss_by_key, other_rows = {}, {}, {}
-    local in_bags_n, boss_total = 0, 0
+    local boss_rows, boss_by_id, boss_by_name, other_rows = {}, {}, {}, {}
+    local seen_names = {}
     local picked_boss
     for _, boss in ipairs(ns.Strategy.list(pick and pick.night)) do
         if not pick or boss.boss_key == pick.boss_key then
@@ -116,14 +142,21 @@ function Pages.Market(s, add)
             for _, ref in ipairs(check.consumable_ids or {}) do ids[ref.name] = ref.item_id end
             for _, name in ipairs(check.consumables or {}) do
                 local id = ids[name] or Client.item_id(s.api, name)
-                local key = id or name
-                local existing = key ~= nil and boss_by_key[key] or nil
-                if not existing and id ~= nil and boss_by_key[name] then
-                    existing = boss_by_key[name]
-                    existing.item_id = existing.item_id or id
-                    boss_by_key[id] = existing
-                end
+                local name_key = type(name) == "string" and name ~= "" and name:lower() or nil
+                local existing = (id ~= nil and boss_by_id[id]) or (name_key and boss_by_name[name_key]) or nil
                 if existing then
+                    if id ~= nil and existing.item_id == nil then
+                        existing.item_id = id
+                        boss_by_id[id] = existing
+                        local resolved_have = Client.item_count(s.api, id)
+                        if resolved_have ~= nil then existing.have = resolved_have end
+                        if prices[id] then existing.p = prices[id] end
+                        if existing.quality == nil then
+                            local _, q = item_info(s.api, id)
+                            existing.quality = q
+                        end
+                    end
+                    if name_key and not boss_by_name[name_key] then boss_by_name[name_key] = existing end
                     if boss.boss and not existing._boss_set[boss.boss] then
                         existing._boss_set[boss.boss] = true
                         existing.bosses[#existing.bosses + 1] = boss.boss
@@ -131,8 +164,6 @@ function Pages.Market(s, add)
                     end
                 else
                     local have = Client.item_count(s.api, id or name) or 0
-                    boss_total = boss_total + 1
-                    if have > 0 then in_bags_n = in_bags_n + 1 end
                     local quality
                     if id then
                         local _, q = item_info(s.api, id)
@@ -146,21 +177,48 @@ function Pages.Market(s, add)
                         _boss_set = boss.boss and {[boss.boss] = true} or {},
                         have = have,
                         quality = quality,
-                        p = prices[id] or {},
+                        p = (id ~= nil and prices[id]) or {},
                     }
                     boss_rows[#boss_rows + 1] = row
-                    if id ~= nil then boss_by_key[id] = row end
-                    if name ~= nil then boss_by_key[name] = row end
+                    if id ~= nil then boss_by_id[id] = row end
+                    if name_key then boss_by_name[name_key] = row end
                 end
-                if id then seen[id] = true end
+                if id ~= nil then seen[id] = true end
+                if name_key then seen_names[name_key] = true end
             end
         end
     end
     for _, p in ipairs(feed.items or {}) do
-        if not (p.item_id ~= nil and seen[p.item_id]) then
-            local name, quality
-            if p.item_id ~= nil then name, quality = item_info(s.api, p.item_id) end
-            if type(name) ~= "string" or name == "" then name = p.item_name or p.name or ("Item " .. tostring(p.item_id or "?")) end
+        local name, quality
+        if p.item_id ~= nil then
+            local b = Client.item_basics(s.api, p.item_id) or {}
+            name, quality = b.name, b.quality
+        end
+        local fallback_name = (type(p.item_name) == "string" and p.item_name ~= "" and p.item_name)
+            or (type(p.name) == "string" and p.name ~= "" and p.name) or nil
+        if type(name) ~= "string" or name == "" then
+            name = fallback_name or (p.item_id ~= nil and ("Item #" .. value(p.item_id)) or "Item ?")
+        end
+        local name_low = type(name) == "string" and name ~= "" and name:lower() or nil
+        local fallback_low = fallback_name and fallback_name:lower() or nil
+        local dup_by_id = p.item_id ~= nil and seen[p.item_id]
+        local dup_by_name = (name_low and seen_names[name_low]) or (fallback_low and seen_names[fallback_low])
+        if not dup_by_id and dup_by_name then
+            local matched = (name_low and boss_by_name[name_low]) or (fallback_low and boss_by_name[fallback_low])
+            if matched then
+                if matched.item_id == nil and p.item_id ~= nil then
+                    matched.item_id = p.item_id
+                    boss_by_id[p.item_id] = matched
+                    seen[p.item_id] = true
+                    local resolved_have = Client.item_count(s.api, p.item_id)
+                    if resolved_have ~= nil then matched.have = resolved_have end
+                    if matched.quality == nil then matched.quality = quality end
+                end
+                if matched.p == nil or (matched.p.buyout == nil and matched.p.craft_cost == nil) then
+                    matched.p = p
+                end
+            end
+        elseif not dup_by_id then
             local have = Client.item_count(s.api, p.item_id or name) or 0
             other_rows[#other_rows + 1] = {
                 item_id = p.item_id,
@@ -170,6 +228,10 @@ function Pages.Market(s, add)
                 p = p,
             }
         end
+    end
+    local boss_total, in_bags_n = #boss_rows, 0
+    for _, row in ipairs(boss_rows) do
+        if (row.have or 0) > 0 then in_bags_n = in_bags_n + 1 end
     end
     local de_rows = feed.disenchant or {}
     if #boss_rows == 0 and #other_rows == 0 and #de_rows == 0 then return end
@@ -197,8 +259,8 @@ function Pages.Market(s, add)
         local p = entry.p
         local has_buy = p and type(p.buyout) == "number"
         local has_craft = p and type(p.craft_cost) == "number"
-        local buy_txt = compact_money(p and p.buyout, 1000000000)
-        local craft_txt = compact_money(p and p.craft_cost, 1000000000)
+        local buy_txt = compact_money(p and p.buyout, 100000000, 10000000)
+        local craft_txt = compact_money(p and p.craft_cost, 100000000, 10000000)
         local save_n = p and tonumber(p.savesByCrafting) or nil
         if not save_n and has_buy and has_craft then
             save_n = p.buyout - p.craft_cost
@@ -208,7 +270,7 @@ function Pages.Market(s, add)
         local trend_txt = format_trend(trend)
         local verdict
         if craft_better then
-            verdict = "Craft · Save " .. compact_money(save_n, 1000000)
+            verdict = "Craft · Save " .. compact_money(save_n, 1000000, 100000)
         elseif has_buy then
             verdict = "Buy"
         elseif has_craft then
@@ -216,9 +278,10 @@ function Pages.Market(s, add)
         else
             verdict = "-"
         end
+        local have_n = entry.have or 0
         local bank_n = has_bank and (bank_counts[entry.item_id] or 0) or nil
         local bank_txt = bank_n == nil and "-" or tostring(bank_n)
-        local plain = "Bags " .. tostring(entry.have or 0) .. "   Bank " .. bank_txt .. "   Buy " .. buy_txt .. "   Craft " .. craft_txt .. "   7d " .. trend_txt .. "   " .. verdict
+        local plain = "Bags " .. tostring(have_n) .. "   Bank " .. bank_txt .. "   Buy " .. buy_txt .. "   Craft " .. craft_txt .. "   7d " .. trend_txt .. "   " .. verdict
         local title = entry.boss and (entry.boss .. " · " .. entry.name) or entry.name
         add(title, plain, nil, nil, false, nil, {
             kind = "table_row",
@@ -226,8 +289,10 @@ function Pages.Market(s, add)
             quality = entry.quality,
             price = true,
             p_name = entry.name,
-            p_have = entry.have or 0,
+            p_have = have_n,
+            p_have_txt = format_count(have_n),
             p_bank = bank_n,
+            p_bank_txt = format_count(bank_n),
             p_buy = buy_txt,
             p_craft = craft_txt,
             p_has_buy = has_buy,
@@ -249,11 +314,11 @@ function Pages.Market(s, add)
             add("Item", "Bags   Bank   Buy   Craft   7 days   Best price", nil, nil, false, nil, {
                 kind = "section",
                 cols = {
-                    {text = "Item", x = 26, w = 178, align = "LEFT"},
-                    {text = "Bags", x = 207, w = 25, align = "RIGHT"},
-                    {text = "Bank", x = 235, w = 26, align = "RIGHT"},
-                    {text = "Buy", x = 264, w = 67, align = "RIGHT"},
-                    {text = "Craft", x = 334, w = 67, align = "RIGHT"},
+                    {text = "Item", x = 26, w = 185, align = "LEFT"},
+                    {text = "Bags", x = 214, w = 29, align = "RIGHT"},
+                    {text = "Bank", x = 246, w = 29, align = "RIGHT"},
+                    {text = "Buy", x = 278, w = 60, align = "RIGHT"},
+                    {text = "Craft", x = 341, w = 60, align = "RIGHT"},
                     {text = "7 days", x = 404, w = 41, align = "RIGHT"},
                     {text = "Best price", x = 448, w = 112, align = "RIGHT"},
                 },
@@ -935,13 +1000,60 @@ local function news_article_id(item, index)
     return tostring(item.published_at or "") .. "|" .. tostring(item.title or "") .. "|" .. tostring(index or 0)
 end
 
+local function utf8_len(str)
+    local count = 0
+    for i = 1, #str do
+        local b = str:byte(i)
+        if b < 128 or b >= 192 then count = count + 1 end
+    end
+    return count
+end
+
+local function utf8_safe_cut(str, cut)
+    if cut >= #str then return #str end
+    while cut > 0 do
+        local next_b = str:byte(cut + 1)
+        if not next_b or next_b < 128 or next_b >= 192 then break end
+        cut = cut - 1
+    end
+    return cut
+end
+
 local function valid_news_url(url)
     if type(url) ~= "string" then return nil end
     local trimmed = url:match("^%s*(.-)%s*$")
-    if #trimmed <= 8 or #trimmed > 300 or trimmed:find("%c") or not trimmed:match("^https://%S+$") then
+    if not trimmed:match("^https://") or trimmed:find("[%s%c]") then
         return nil
     end
-    return trimmed
+    if trimmed:gsub("||", ""):find("|", 1, true) then
+        return nil
+    end
+    local normalized = trimmed:gsub("||", "%%7C")
+    if utf8_len(normalized) > 300 then
+        return nil
+    end
+    local rest = normalized:sub(9)
+    local authority = rest:match("^([^/?#]*)")
+    if not authority or authority == "" or authority:find("@", 1, true) then
+        return nil
+    end
+    local host, port = authority:match("^([^:]+):(%d+)$")
+    if not host then
+        if authority:find(":", 1, true) then return nil end
+        host = authority
+    else
+        local pnum = tonumber(port)
+        if not pnum or pnum < 1 or pnum > 65535 then return nil end
+    end
+    if not host:match("^[%w%-%.]+$") or not host:find("[%w]") or host:sub(1, 1) == "." or host:sub(-1) == "." or host:find("..", 1, true) then
+        return nil
+    end
+    for label in (host .. "."):gmatch("([^%.]*)%.") do
+        if label == "" or label:sub(1, 1) == "-" or label:sub(-1) == "-" then
+            return nil
+        end
+    end
+    return normalized
 end
 
 local function trim_odd_pipe(str)
@@ -973,7 +1085,8 @@ local function split_news_paragraphs(text)
                 local sp = window:match("^.*()%s")
                 if sp and sp >= 120 and sp <= 321 then cut = sp - 1 end
             end
-            cut = cut or 320
+            cut = utf8_safe_cut(seg, cut or 320)
+            if cut < 1 then cut = 320 end
             local raw_chunk = seg:sub(1, cut):match("^%s*(.-)%s*$")
             local chunk = trim_odd_pipe(raw_chunk)
             if chunk == "" then chunk = raw_chunk end

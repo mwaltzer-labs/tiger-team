@@ -3895,8 +3895,8 @@ adds two optional string fields:
   boundary with `...` when longer, and escaped for WoW text (`escapeWowText`).
   Empty when the post has no body text.
 - `url`: valid `https://` article URL of at most 300 characters after trimming,
-  with no whitespace or control characters, escaped for WoW text. Empty when
-  absent or invalid.
+  with no credentials, whitespace, or control characters, and any literal `|`
+  percent-encoded as `%7C`. Empty when absent or invalid.
 
 Older `NewsData.lua` files without `content` or `url` remain valid. The addon
 falls back to `summary` when `content` is missing or empty, and hides

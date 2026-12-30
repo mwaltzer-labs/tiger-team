@@ -1692,11 +1692,11 @@ check("Opus R2 #4: Market Greater Nature Protection Potion fits with clean gutte
     local hdr_row = s.desk.slots[2]
     local mkt_row = s.desk.slots[3]
     local hi_row = s.desk.slots[4]
-    assert(mkt_row.cols[1].w >= 178, "Market item column >= 178, got " .. tostring(mkt_row.cols[1].w))
-    assert(mkt_row.cols[2].w >= 25, "Market Bags column >= 25, got " .. tostring(mkt_row.cols[2].w))
-    assert(mkt_row.cols[3].w >= 26, "Market Bank column >= 26, got " .. tostring(mkt_row.cols[3].w))
-    assert(mkt_row.cols[4].w >= 67, "Market Buy column >= 67, got " .. tostring(mkt_row.cols[4].w))
-    assert(mkt_row.cols[5].w >= 67, "Market Craft column >= 67, got " .. tostring(mkt_row.cols[5].w))
+    assert(mkt_row.cols[1].w >= 185, "Market item column >= 185, got " .. tostring(mkt_row.cols[1].w))
+    assert(mkt_row.cols[2].w >= 29, "Market Bags column >= 29, got " .. tostring(mkt_row.cols[2].w))
+    assert(mkt_row.cols[3].w >= 29, "Market Bank column >= 29, got " .. tostring(mkt_row.cols[3].w))
+    assert(mkt_row.cols[4].w >= 60, "Market Buy column >= 60, got " .. tostring(mkt_row.cols[4].w))
+    assert(mkt_row.cols[5].w >= 60, "Market Craft column >= 60, got " .. tostring(mkt_row.cols[5].w))
     assert(mkt_row.cols[6].w >= 41, "Market 7 days column >= 41, got " .. tostring(mkt_row.cols[6].w))
     assert(mkt_row.cols[7].w >= 112, "Market Best price column >= 112, got " .. tostring(mkt_row.cols[7].w))
     eq(mkt_row.cols[6].text, "+100%")
@@ -4596,7 +4596,7 @@ check("Pass 2C D1-D8: 1.07x live-width fit checks across Recap, Events, Orders, 
             },
             {
                 item_id = 13445,
-                buyout = 999999900, trend_pct = 100,
+                buyout = 99999900, trend_pct = 100,
             },
             {
                 item_id = 13446,
@@ -4652,11 +4652,11 @@ check("Pass 2C D1-D8: 1.07x live-width fit checks across Recap, Events, Orders, 
     eq(mslots[1].cols[1].weight, T.type.body.weight, "D6: Market name uses regular weight 400")
     eq(mslots[2].cols[2].text, "999", "D6: wide Bags count rendered")
     eq(mslots[2].cols[3].text, "999", "D6: wide Bank count rendered")
-    eq(mslots[2].cols[4].text, "99999g 99s", "D6: wide Buy price rendered")
-    eq(mslots[2].cols[5].text, "87654g 43s", "D6: wide Craft price rendered")
+    eq(mslots[2].cols[4].text, "100000g", "D6: >= 10000g Buy price rounds to whole gold")
+    eq(mslots[2].cols[5].text, "87654g", "D6: >= 10000g Craft price rounds to whole gold")
     eq(mslots[2].cols[6].text, "+113%", "D6: wide >= 10% 7 days trend rounds to whole percent")
     eq(mslots[2].cols[7].text, "Craft · Save 12346g", "D6: computed >= 100g savings rounds to whole gold")
-    eq(mslots[3].cols[4].text, "99999g 99s", "D6: wide SemiBold Buy-win price rendered")
+    eq(mslots[3].cols[4].text, "9999g 99s", "D6: wide SemiBold Buy-win price below 10000g keeps silver")
     assert((mslots[3].cols[4].weight or 0) >= 600, "D6: Buy-win row uses SemiBold weight")
     eq(mslots[4].cols[6].text, "+9.5%", "D6: < 10% 7 days trend keeps tenth precision")
     eq(mslots[4].cols[7].text, "Craft · Save 99g 99s", "D6: exact < 100g savings keeps silver precision")
@@ -5780,5 +5780,429 @@ check("Market Bank column shows dash when unsynced and sums guild bank counts in
     rgb_near(r2.cols[3].color, C.mut, "zero Bank count uses C.mut")
     contains(page(s, "Market"), "Bank 40")
     contains(page(s, "Market"), "Bank 0")
+end)
+
+check("Review #1: Market deduplication refreshes bags, price, quality from later boss item_id and avoids duplicate All rows", function()
+    local h, api, s = boot_measured()
+    h.ns.Strategy.load({
+        schema = 1,
+        revision = "mkt-late-id",
+        nights = {{key = "wednesday", label = "Wednesday"}},
+        my_nights = {"wednesday"},
+        strategies = {
+            {
+                id = 1, night = "wednesday", boss = "Anara Chillwind", boss_key = "anara",
+                phases = {{name = "Pull", lines = {"Spread"}}},
+                pull_check = {
+                    consumables = {"Major Mana Potion"},
+                    consumable_ids = {},
+                },
+            },
+            {
+                id = 2, night = "wednesday", boss = "Sulfuron Harbinger", boss_key = "sulfuron",
+                phases = {{name = "Pull", lines = {"Interrupt"}}},
+                pull_check = {
+                    consumables = {"Major Mana Potion"},
+                    consumable_ids = {{name = "Major Mana Potion", item_id = 13444}},
+                },
+            },
+        },
+    })
+    local prev_info, prev_instant, prev_count = api.GetItemInfo, api.GetItemInfoInstant, api.GetItemCount
+    api.GetItemInfoInstant = function(ref)
+        if ref == 13444 then return 13444, "Consumable", "Potion", "", 134851, 0, 1 end
+        return nil
+    end
+    api.GetItemInfo = function(ref)
+        if ref == 13444 then return "Major Mana Potion", "|Hitem:13444|h[Major Mana Potion]|h", 2, 55, 49, "Consumable", "Potion", 5, "", 134851 end
+        return nil
+    end
+    api.GetItemCount = function(ref)
+        return ref == 13444 and 7 or 0
+    end
+    api.TigerQuartermasterMarketData = {
+        items = {{item_id = 13444, item_name = "Major Mana Potion", buyout = 50000}},
+        disenchant = {},
+    }
+    s.app.strategy_pick = nil
+    s.market_mode = "all"
+    open_folded(h, "Market")
+    local hero = s.desk.slots[1]
+    eq(hero.hero.text, "1 of 1", "late boss item_id updates hero bag count to 1 of 1")
+    local rows = {}
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.price then
+            rows[#rows + 1] = sl
+        end
+    end
+    eq(#rows, 1, "Market All mode renders exactly one Major Mana Potion row")
+    eq(rows[1].cols[2].text, "7", "late boss item_id refreshes Bags count")
+    eq(rows[1].cols[4].text, "5g", "late boss item_id refreshes Buy price")
+    eq(rows[1].row.meta.quality, 2, "late boss item_id refreshes item quality")
+
+    -- Neither boss has item_id: All mode still skips duplicate other_rows by case-insensitive item name.
+    h.ns.Strategy.load({
+        schema = 1,
+        revision = "mkt-no-id",
+        nights = {{key = "wednesday", label = "Wednesday"}},
+        my_nights = {"wednesday"},
+        strategies = {
+            {
+                id = 1, night = "wednesday", boss = "Anara Chillwind", boss_key = "anara",
+                phases = {{name = "Pull", lines = {"Spread"}}},
+                pull_check = {consumables = {"major mana potion"}, consumable_ids = {}},
+            },
+        },
+    })
+    api.TigerQuartermasterMarketData = {
+        items = {
+            {item_id = 13444, item_name = "Major Mana Potion", buyout = 50000},
+            {item_id = 20520, item_name = "Dark Rune", buyout = 80000},
+        },
+        disenchant = {},
+    }
+    s.desk.render()
+    local no_id_rows = {}
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.price then
+            no_id_rows[#no_id_rows + 1] = sl
+        end
+    end
+    eq(#no_id_rows, 2, "All mode skips duplicate feed item already present in boss_rows by name")
+
+    api.GetItemInfo, api.GetItemInfoInstant, api.GetItemCount = prev_info, prev_instant, prev_count
+    s.market_mode = nil
+end)
+
+check("Review #2: News article paragraphs and 6-card list never overflow BODY_H = 508 at 1.07x shipped TTF widths", function()
+    local h, api, s = boot_measured()
+    local T = h.ns.UI.kit.tokens
+
+    -- Upgrade every FontString in this hub to measure real 1.07x shipped TTF wrapping heights.
+    local function attach_ttf_measure(fs)
+        if not fs or fs._ttf107_patched then return end
+        fs._ttf107_patched = true
+        local function face_for(f)
+            local bold = (f.weight and f.weight >= 600) or (f.font_path and f.font_path:find("Bold"))
+            return bold and "QuartermasterSans-SemiBold.ttf" or "QuartermasterSans-Regular.ttf"
+        end
+        function fs:GetUnboundedStringWidth()
+            return measure_ttf_width(face_for(self), self.text or "", self.font_size or T.type.body.size) * 1.07
+        end
+        function fs:GetStringHeight()
+            local sz = self.font_size or T.type.body.size
+            local line_h = sz >= 16 and 20 or (sz <= 11 and 14 or 16)
+            local txt = tostring(self.text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            if txt == "" then return 0 end
+            if not self.wrap or not self.w or self.w <= 0 then return line_h end
+            local face = face_for(self)
+            local space_w = measure_ttf_width(face, " ", sz) * 1.07
+            local lines = 0
+            for seg in (txt .. "\n"):gmatch("([^\n]*)\n") do
+                if seg == "" then
+                    lines = lines + 1
+                else
+                    local used = 0
+                    lines = lines + 1
+                    for word in seg:gmatch("%S+") do
+                        local ww = measure_ttf_width(face, word, sz) * 1.07
+                        if used > 0 and used + space_w + ww > self.w then
+                            lines = lines + 1
+                            used = ww
+                        else
+                            used = used > 0 and (used + space_w + ww) or ww
+                        end
+                    end
+                end
+            end
+            if self.max_lines and self.max_lines > 0 and lines > self.max_lines then lines = self.max_lines end
+            return lines * line_h
+        end
+        local orig_max = fs.SetMaxLines
+        function fs:SetMaxLines(n)
+            self.max_lines = n
+            if orig_max then orig_max(self, n) end
+        end
+    end
+    local function patch_all_fonts()
+        for _, fr in ipairs(api.frames) do
+            for _, fs in ipairs(fr.fonts or {}) do attach_ttf_measure(fs) end
+        end
+    end
+
+    local repro_body = ("WoW "):rep(80) .. ("Welcome to the World of Warcraft! "):rep(27) .. ("WoW "):rep(80):sub(1, -2)
+    api.TigerQuartermasterNewsData = {news = {{
+        id = "repro-wow",
+        title = "Patch note",
+        summary = "Short summary.",
+        content = repro_body,
+        url = "https://example.org/repro",
+        published_at = "2026-12-29T18:30:00Z",
+        classes = {"warlock"},
+    }}}
+    open_folded(h, "News")
+    patch_all_fonts()
+    s.desk.render()
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
+    patch_all_fonts()
+    s.desk.render()
+
+    local seen_rows = {}
+    local page_count = 0
+    while true do
+        page_count = page_count + 1
+        assert(page_count <= 20, "article pagination must terminate")
+        for _, sl in ipairs(s.desk.slots) do
+            if sl.frame:IsShown() and sl.frame.point then
+                local bot = -sl.frame.point[5] + sl.frame.height
+                assert(bot <= s.desk.body_h,
+                    string.format("News article page %d slot ends at %d > %d", page_count, bot, s.desk.body_h))
+                if sl.row and sl.row.meta and sl.row.meta.kind == "news_body" then
+                    seen_rows[#seen_rows + 1] = sl.row.meta.text
+                end
+            end
+        end
+        if not (s.desk.next_btn.button:IsShown() and s.desk.next_btn.button:IsEnabled()) then break end
+        s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
+        patch_all_fonts()
+    end
+    assert(page_count >= 2, "wide WoW repro article spans at least 2 pages at 1.07x TTF")
+    local expected_bodies = 0
+    for _, r in ipairs(s.desk.data_rows) do
+        if r.meta and r.meta.kind == "news_body" then expected_bodies = expected_bodies + 1 end
+    end
+    eq(#seen_rows, expected_bodies, "article pagination preserves every paragraph without skipping or repeating")
+
+    -- Step back to page 1 cleanly.
+    while s.desk.prev_btn.button:IsShown() and s.desk.prev_btn.button:IsEnabled() do
+        s.desk.prev_btn.button.scripts.OnClick(s.desk.prev_btn.button)
+        for _, sl in ipairs(s.desk.slots) do
+            if sl.frame:IsShown() and sl.frame.point then
+                local bot = -sl.frame.point[5] + sl.frame.height
+                assert(bot <= s.desk.body_h, string.format("News article back-page slot ends at %d > %d", bot, s.desk.body_h))
+            end
+        end
+    end
+    eq(s.desk.offset, 0, "Back paging returns to offset 0")
+
+    -- 6-card News list reproduction.
+    local six_cards = {}
+    for ci = 1, 6 do
+        six_cards[ci] = {
+            id = "card-" .. ci,
+            title = "WoW Weekly Raid Update " .. ci .. " for Guild Members",
+            summary = ("WoW "):rep(34) .. "card " .. ci,
+            published_at = "2026-12-2" .. tostring(ci) .. "T12:00:00Z",
+            classes = {"warlock"},
+        }
+    end
+    api.TigerQuartermasterNewsData = {news = six_cards}
+    open_folded(h, "News")
+    patch_all_fonts()
+    s.desk.render()
+
+    local seen_cards, card_pages = {}, 0
+    while true do
+        card_pages = card_pages + 1
+        assert(card_pages <= 10, "6-card News list pagination must terminate")
+        for _, sl in ipairs(s.desk.slots) do
+            if sl.frame:IsShown() and sl.frame.point then
+                local bot = -sl.frame.point[5] + sl.frame.height
+                assert(bot <= s.desk.body_h,
+                    string.format("6-card News list page %d slot ends at %d > %d", card_pages, bot, s.desk.body_h))
+                if sl.row and sl.row.meta and sl.row.meta.kind == "news_card" then
+                    seen_cards[#seen_cards + 1] = sl.row.meta.headline
+                end
+            end
+        end
+        if not (s.desk.next_btn.button:IsShown() and s.desk.next_btn.button:IsEnabled()) then break end
+        s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
+        patch_all_fonts()
+    end
+    eq(#seen_cards, 6, "6-card News list displays all 6 cards across pages without skipping or repeating")
+    while s.desk.prev_btn.button:IsShown() and s.desk.prev_btn.button:IsEnabled() do
+        s.desk.prev_btn.button.scripts.OnClick(s.desk.prev_btn.button)
+    end
+    eq(s.desk.offset, 0, "6-card News list Back paging returns to offset 0")
+end)
+
+check("Review #3 & #6: News Copy link normalizes legacy doubled pipes, rejects invalid authorities, and counts UTF-8 codepoints", function()
+    local h, api, s = boot_measured()
+    local utf8_url = "https://example.org/" .. ("é"):rep(150)
+    local overlong_utf8_url = "https://example.org/" .. ("é"):rep(281)
+    api.TigerQuartermasterNewsData = {news = {
+        {id = "p-enc", title = "Encoded pipe", summary = "s", content = "c", url = "https://example.org/a%7Cb"},
+        {id = "p-dbl", title = "Legacy double pipe", summary = "s", content = "c", url = "https://example.org/a||b"},
+        {id = "p-lone", title = "Lone pipe", summary = "s", content = "c", url = "https://example.org/a|b"},
+        {id = "bad-q", title = "Query host", summary = "s", content = "c", url = "https://?"},
+        {id = "bad-creds", title = "User pass host", summary = "s", content = "c", url = "https://user:pass@host"},
+        {id = "bad-at", title = "Empty creds host", summary = "s", content = "c", url = "https://@host"},
+        {id = "bad-dot", title = "Dot host", summary = "s", content = "c", url = "https://.."},
+        {id = "utf8-ok", title = "UTF-8 170 codepoints", summary = "s", content = "c", url = utf8_url},
+        {id = "utf8-long", title = "UTF-8 301 codepoints", summary = "s", content = "c", url = overlong_utf8_url},
+    }}
+    open_folded(h, "News")
+
+    local function open_article(aid)
+        s.news_selected_id = aid
+        s.desk.offset = 0
+        s.desk.render()
+        return s.desk.slots[1]
+    end
+
+    local bar_enc = open_article("p-enc")
+    assert(bar_enc.btn2.button:IsShown(), "percent-encoded pipe URL shows Copy link")
+    bar_enc.btn2.button.scripts.OnClick(bar_enc.btn2.button)
+    eq(s.desk.box:GetText(), "https://example.org/a%7Cb")
+
+    local bar_dbl = open_article("p-dbl")
+    assert(bar_dbl.btn2.button:IsShown(), "legacy doubled-pipe URL shows Copy link")
+    bar_dbl.btn2.button.scripts.OnClick(bar_dbl.btn2.button)
+    eq(s.desk.box:GetText(), "https://example.org/a%7Cb", "Copy link normalizes legacy || to %7C")
+
+    for _, bad_id in ipairs({"p-lone", "bad-q", "bad-creds", "bad-at", "bad-dot", "utf8-long"}) do
+        local bar = open_article(bad_id)
+        assert(not bar.btn2.button:IsShown(), "Copy link must hide for invalid URL: " .. bad_id)
+    end
+
+    local bar_utf8 = open_article("utf8-ok")
+    assert(bar_utf8.btn2.button:IsShown(), "170-codepoint UTF-8 URL (>300 bytes) shows Copy link")
+    bar_utf8.btn2.button.scripts.OnClick(bar_utf8.btn2.button)
+    eq(s.desk.box:GetText(), utf8_url)
+end)
+
+check("Review #4: All 7 Market columns fit Greater Shadow Protection Potion, 1600/100000 Bank counts, 123457g savings, and +1000% trend at 1.07x TTF", function()
+    local h, api, s = boot_measured()
+    local T = h.ns.UI.kit.tokens
+    local prev_info, prev_count, prev_bank = api.GetItemInfo, api.GetItemCount, api.TigerQuartermasterGuildBankData
+    api.GetItemInfo = function(id)
+        if id == 13459 then return "Greater Shadow Protection Potion", "|Hitem:13459|h[Greater Shadow Protection Potion]|h", 1, 60, 60, "Consumable", "Potion", 5, "", 134804 end
+        if id == 13461 then return "Greater Arcane Protection Potion", "|Hitem:13461|h[Greater Arcane Protection Potion]|h", 1, 60, 60, "Consumable", "Potion", 5, "", 134804 end
+        if id == 13458 then return "Greater Nature Protection Potion", "|Hitem:13458|h[Greater Nature Protection Potion]|h", 1, 60, 60, "Consumable", "Potion", 5, "", 134804 end
+        return prev_info(id)
+    end
+    api.GetItemCount = function(id)
+        if id == 13459 then return 1600 end
+        if id == 13461 then return 100000 end
+        if id == 13458 then return 999 end
+        return 0
+    end
+    api.TigerQuartermasterGuildBankData = {
+        banks = {
+            {character = "BankA", reagents = {{item_id = 13459, count = 1600}, {item_id = 13461, count = 100000}, {item_id = 13458, count = 500000}}},
+            {character = "BankB", reagents = {{item_id = 13458, count = 500000}}},
+        },
+    }
+    api.TigerQuartermasterMarketData = {
+        items = {
+            {item_id = 13459, buyout = 1234580000, craft_cost = 10000, savesByCrafting = 1234570000, trend_pct = 1000},
+            {item_id = 13461, buyout = 99999900, craft_cost = 99000000, savesByCrafting = 999900, trend_pct = 999},
+            {item_id = 13458, buyout = 12345688000, craft_cost = 10000, savesByCrafting = 12345678000, trend_pct = -1000},
+        },
+        disenchant = {},
+    }
+    s.app.strategy_pick = nil
+    s.market_mode = "all"
+    open_folded(h, "Market")
+
+    local hdr, rows = nil, {}
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta then
+            if sl.row.meta.kind == "section" and sl.row.meta.cols and #sl.row.meta.cols == 7 then hdr = sl end
+            if sl.row.meta.price then rows[#rows + 1] = sl end
+        end
+    end
+    assert(hdr and #rows == 3, "Market header and 3 extreme-value rows rendered")
+    local col_names = {"Item", "Bags", "Bank", "Buy", "Craft", "7 days", "Best price"}
+    local issues = {}
+    local function check_col(fs, label)
+        local face = ((fs.weight or 400) >= 600) and "QuartermasterSans-SemiBold.ttf" or "QuartermasterSans-Regular.ttf"
+        local w107 = measure_ttf_width(face, fs.text, fs.font_size or T.type.body.size) * 1.07
+        if w107 > fs.w then
+            issues[#issues + 1] = string.format("%s ('%s'): %.2f > %.1f", label, tostring(fs.text), w107, fs.w)
+        end
+    end
+    for ci = 1, 7 do check_col(hdr.cols[ci], "hdr " .. col_names[ci]) end
+    for ri, sl in ipairs(rows) do
+        assert(sl.icon.point[4] + sl.icon.w <= sl.cols[1].point[4] - 2, "icon clearance >= 2u")
+        for ci = 1, 7 do
+            eq(hdr.cols[ci].point[4], sl.cols[ci].point[4])
+            eq(hdr.cols[ci].w, sl.cols[ci].w)
+            check_col(sl.cols[ci], "r" .. ri .. " " .. col_names[ci])
+        end
+        for ci = 1, 6 do
+            assert(sl.cols[ci + 1].point[4] - (sl.cols[ci].point[4] + sl.cols[ci].w) >= 3, "gutter " .. ci .. " >= 3u")
+        end
+        assert(sl.cols[7].point[4] + sl.cols[7].w <= h.ns.UI.PAGE.W - 4, "right margin >= 4u")
+    end
+    assert(#issues == 0, "Market 1.07x TTF overflow: " .. table.concat(issues, "; "))
+    eq(rows[1].cols[1].text, "Greater Shadow Protection Potion")
+    eq(rows[1].cols[2].text, "1.6k")
+    eq(rows[1].cols[3].text, "1.6k")
+    eq(rows[1].cols[6].text, ">999%")
+    eq(rows[1].cols[7].text, "Craft · Save 123kg")
+    eq(rows[2].cols[2].text, "100k")
+    eq(rows[2].cols[3].text, "100k")
+    eq(rows[2].cols[4].text, "9999g 99s")
+    eq(rows[2].cols[7].text, "Craft · Save 99g 99s")
+    eq(rows[3].cols[3].text, "1m")
+    eq(rows[3].cols[7].text, "Craft · Save 1mg")
+    contains(page(s, "Market"), "Bank 1600")
+    contains(page(s, "Market"), "Bank 100000")
+
+    api.GetItemInfo, api.GetItemCount, api.TigerQuartermasterGuildBankData = prev_info, prev_count, prev_bank
+    s.market_mode = nil
+end)
+
+check("Review #5: Lua News paragraph splitting and headline truncation keep every UTF-8 sequence intact", function()
+    local h, api, s = boot_measured()
+    local function is_valid_utf8(str)
+        local i, n = 1, #str
+        while i <= n do
+            local b = str:byte(i)
+            if b < 128 then
+                i = i + 1
+            elseif b >= 194 and b <= 223 then
+                local b2 = str:byte(i + 1)
+                if not b2 or b2 < 128 or b2 >= 192 then return false, i end
+                i = i + 2
+            elseif b >= 224 and b <= 239 then
+                local b2, b3 = str:byte(i + 1), str:byte(i + 2)
+                if not b2 or not b3 or b2 < 128 or b2 >= 192 or b3 < 128 or b3 >= 192 then return false, i end
+                i = i + 3
+            elseif b >= 240 and b <= 244 then
+                local b2, b3, b4 = str:byte(i + 1), str:byte(i + 2), str:byte(i + 3)
+                if not b2 or not b3 or not b4 or b2 < 128 or b2 >= 192 or b3 < 128 or b3 >= 192 or b4 < 128 or b4 >= 192 then return false, i end
+                i = i + 4
+            else
+                return false, i
+            end
+        end
+        return true
+    end
+
+    local body_2byte = ("a"):rep(319) .. "ézzz"
+    local body_4byte = ("b"):rep(318) .. "🐯zzz"
+    local long_utf8_title = ("A"):rep(110) .. ("é"):rep(40)
+    api.TigerQuartermasterNewsData = {news = {
+        {id = "u-2b", title = long_utf8_title, summary = "Short.", content = body_2byte .. "\n" .. body_4byte, published_at = "2026-12-29T12:00:00Z"},
+    }}
+    open_folded(h, "News")
+    local card_title = s.desk.slots[1].title.text
+    local ok_t, pos_t = is_valid_utf8(card_title)
+    assert(ok_t, "truncated news card headline has invalid UTF-8 at byte " .. tostring(pos_t))
+
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
+    local paras = {}
+    for _, r in ipairs(s.desk.data_rows) do
+        if r.meta and r.meta.kind == "news_body" then
+            local ok_p, pos_p = is_valid_utf8(r.meta.text)
+            assert(ok_p, "news_body paragraph has invalid UTF-8 at byte " .. tostring(pos_p))
+            paras[#paras + 1] = r.meta.text
+        end
+    end
+    local joined = table.concat(paras, "")
+    assert(joined:find("ézzz", 1, true), "2-byte UTF-8 sequence 'ézzz' preserved intact across paragraph split")
+    assert(joined:find("🐯zzz", 1, true), "4-byte UTF-8 sequence '🐯zzz' preserved intact across paragraph split")
 end)
 assert(failed == 0, failed .. " companion regressions")

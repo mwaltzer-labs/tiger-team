@@ -2,8 +2,8 @@ local _, ns = ...
 local Ops, Client, UI = ns.GuildOps, ns.ClientAdapter, ns.UI
 local K, call = UI.kit, Client.method
 local C, T = K.tokens.color, K.tokens
-local PRICE_X = {26, 207, 235, 264, 334, 404, 448}
-local PRICE_W = {178, 25, 26, 67, 67, 41, 112}
+local PRICE_X = {26, 214, 246, 278, 341, 404, 448}
+local PRICE_W = {185, 29, 29, 60, 60, 41, 112}
 
 local ICONS = {
     Closeout = "checks", Bench = "groups", Summons = "timer", Duties = "strategy", Autopsy = "recap", Survival = "recap",
@@ -231,6 +231,16 @@ local function trim_odd_pipe(str)
     return (pipes % 2 == 1) and str:sub(1, #str - 1) or str
 end
 
+local function utf8_safe_cut(str, cut)
+    if cut >= #str then return #str end
+    while cut > 0 do
+        local next_b = str:byte(cut + 1)
+        if not next_b or next_b < 128 or next_b >= 192 then break end
+        cut = cut - 1
+    end
+    return cut
+end
+
 local function truncate_for_lines(text, width_px, char_px, max_lines)
     if type(text) ~= "string" or text == "" then return "" end
     if wrap_lines(text, width_px, char_px) <= max_lines then return text end
@@ -240,8 +250,12 @@ local function truncate_for_lines(text, width_px, char_px, max_lines)
     local slice = text:sub(1, budget + 1)
     local sp = slice:match("^.*()%s")
     local cut = (sp and sp > math.floor(budget * 0.5)) and (sp - 1) or budget
+    cut = utf8_safe_cut(text, cut)
     local trimmed = trim_odd_pipe(text:sub(1, cut):gsub("[%s,.;:]+$", ""))
-    if trimmed == "" then trimmed = trim_odd_pipe(text:sub(1, budget)) end
+    if trimmed == "" then
+        local safe_budget = utf8_safe_cut(text, budget)
+        trimmed = trim_odd_pipe(text:sub(1, safe_budget > 0 and safe_budget or budget))
+    end
     return trimmed .. "..."
 end
 
@@ -1078,7 +1092,7 @@ local function paint_slot(api, slot, row, width, desk_render)
                 place(fs2, PRICE_X[2], 10, PRICE_W[2])
                 call(fs2, "SetJustifyH", "RIGHT")
                 Client.apply_font(fs2, T.type.body, have > 0, true)
-                call(fs2, "SetText", tostring(have))
+                call(fs2, "SetText", m.p_have_txt or tostring(have))
                 Client.safe_text_color(fs2, unpack(have > 0 and C.ok or C.mut))
             end
             local bank = m.p_bank
@@ -1088,7 +1102,7 @@ local function paint_slot(api, slot, row, width, desk_render)
                 call(fs3, "SetJustifyH", "RIGHT")
                 local bank_pos = type(bank) == "number" and bank > 0
                 Client.apply_font(fs3, T.type.body, bank_pos, true)
-                call(fs3, "SetText", bank == nil and "-" or tostring(bank))
+                call(fs3, "SetText", m.p_bank_txt or (bank == nil and "-" or tostring(bank)))
                 Client.safe_text_color(fs3, unpack(bank == nil and C.dim or (bank_pos and C.ok or C.mut)))
             end
             local fs4 = slot.cols[4]
@@ -2005,15 +2019,27 @@ local function mount(s, hub, hub_view)
     local function page_back_offset()
         local cur = desk.offset or 0
         if cur <= 0 then return 0 end
+        local stack = desk._page_stack
+        if stack and #stack > 0 then
+            while #stack > 0 and stack[#stack] >= cur do
+                stack[#stack] = nil
+            end
+            if #stack > 0 then
+                local prev = stack[#stack]
+                stack[#stack] = nil
+                return prev
+            end
+        end
         local data = desk.data_rows or {}
         local avail = desk.data_avail_h or desk.body_h or BODY_H
         local used, count = 0, 0
         for idx = cur, 1, -1 do
             local r = data[idx]
             if not r then break end
-            local rh = row_height(r) + row_gap(r)
-            if count > 0 and used + rh > avail then break end
-            used = used + rh
+            local h = (desk._measured_h and desk._measured_h[idx]) or row_height(r)
+            local gap = count > 0 and row_gap(r) or 0
+            if count > 0 and used + h + gap > avail then break end
+            used = used + h + gap
             count = count + 1
         end
         return math.max(0, cur - math.max(1, count))
@@ -2022,8 +2048,13 @@ local function mount(s, hub, hub_view)
         local total = #(desk.data_rows or {})
         if total == 0 then return end
         if dir > 0 then
-            local next_off = (desk.offset or 0) + math.max(1, desk.shown_data or 1)
-            if next_off < total then desk.offset = next_off end
+            local cur = desk.offset or 0
+            local next_off = cur + math.max(1, desk.shown_data or 1)
+            if next_off < total then
+                desk._page_stack = desk._page_stack or {}
+                desk._page_stack[#desk._page_stack + 1] = cur
+                desk.offset = next_off
+            end
         else
             desk.offset = page_back_offset()
         end
@@ -2168,8 +2199,19 @@ local function mount(s, hub, hub_view)
         desk.data_avail_h = math.max(20, avail_h - y)
 
         local total = #data_rows
+        local page_key = active .. ":" .. tostring(s.news_selected_id or "") .. ":" .. tostring(total)
+        if desk._page_key ~= page_key then
+            desk._page_key = page_key
+            desk._measured_h = {}
+            desk._page_stack = {}
+            desk._page_stack_avail = desk.data_avail_h
+        elseif desk._page_stack_avail ~= desk.data_avail_h then
+            desk._page_stack = {}
+            desk._page_stack_avail = desk.data_avail_h
+        end
         if total == 0 then
             desk.offset = 0
+            desk._page_stack = {}
         elseif desk.offset >= total then
             local page_start, idx = 0, 1
             while idx <= total do
@@ -2177,7 +2219,7 @@ local function mount(s, hub, hub_view)
                 local used, count = 0, 0
                 while idx <= total do
                     local r = data_rows[idx]
-                    local rh = row_height(r)
+                    local rh = (desk._measured_h and desk._measured_h[idx]) or row_height(r)
                     if count > 0 and used + rh > desk.data_avail_h then break end
                     used = used + rh + row_gap(r)
                     count = count + 1
@@ -2185,6 +2227,9 @@ local function mount(s, hub, hub_view)
                 end
             end
             desk.offset = page_start
+            desk._page_stack = {}
+        elseif desk.offset == 0 then
+            desk._page_stack = {}
         end
         local shown = 0
         local max_visible = math.max(1, math.ceil(desk.data_avail_h / 20))
@@ -2200,6 +2245,13 @@ local function mount(s, hub, hub_view)
             call(slot.frame, "SetPoint", "TOPLEFT", list_area, "TOPLEFT", 0, -y)
             paint_slot(api, slot, row, width, desk.render)
             local actual_h = call(slot.frame, "GetHeight") or rh
+            desk._measured_h[idx] = actual_h
+            if shown > 0 and y + actual_h > avail_h then
+                reset_slot(slot)
+                call(slot.frame, "Hide")
+                slot_used = slot_used - 1
+                break
+            end
             y = y + actual_h + row_gap(row)
             shown = shown + 1
         end
@@ -2227,6 +2279,7 @@ local function mount(s, hub, hub_view)
         if not s:live() or not name then return false end
         s.news_selected_id = nil
         desk.page, desk.offset, desk.note = name, 0, nil
+        desk._page_key, desk._measured_h, desk._page_stack = nil, {}, {}
         call(input_bar, "Hide")
         call(frame, "Show")
         desk.render()
