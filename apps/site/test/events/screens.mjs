@@ -685,6 +685,77 @@ async function verifyVisibleScrollbarDialogs() {
 
     assert.ok(Math.abs(editor.fieldRight - editor.footerRight) <= 1, `editor fields and footer align with visible scrollbars (${editor.fieldRight} vs ${editor.footerRight})`);
     assert.ok(Math.abs(editor.closeRight - editor.fieldRight) <= 1, `editor close button and fields align with visible scrollbars (${editor.closeRight} vs ${editor.fieldRight})`);
+
+    const ringClearance = async selector => page.evaluate(sel => {
+      const target = document.querySelector(sel);
+
+      if (!target) return null;
+      const box = target.getBoundingClientRect();
+      let minTop = Infinity;
+      let minBottom = Infinity;
+      let minLeft = Infinity;
+      let minRight = Infinity;
+
+      for (let el = target.parentElement; el; el = el.parentElement) {
+        const style = getComputedStyle(el);
+
+        if (style.overflow !== "visible" || style.overflowX !== "visible" || style.overflowY !== "visible") {
+          const clip = el.getBoundingClientRect();
+          minTop = Math.min(minTop, box.top - clip.top);
+          minBottom = Math.min(minBottom, clip.bottom - box.bottom);
+          minLeft = Math.min(minLeft, box.left - clip.left);
+          minRight = Math.min(minRight, clip.right - box.right);
+        }
+      }
+
+      return { top: minTop, bottom: minBottom, left: minLeft, right: minRight };
+    }, selector);
+
+    for (const sel of ["[data-editor] [data-close-editor]", "[data-editor] [data-save]", "[data-editor] [data-discard]"]) {
+      const clear = await ringClearance(sel);
+
+      assert.ok(clear !== null && Math.min(clear.top, clear.bottom, clear.left, clear.right) >= 5, `focus ring unclipped on ${sel} at 1280x720 (${JSON.stringify(clear)})`);
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    for (const sel of ["[data-editor] [data-close-editor]", "[data-editor] [data-save]", "[data-editor] [data-discard]"]) {
+      const clear = await ringClearance(sel);
+
+      assert.ok(clear !== null && Math.min(clear.top, clear.bottom, clear.left, clear.right) >= 5, `focus ring unclipped on ${sel} at 390x844 (${JSON.stringify(clear)})`);
+    }
+
+    await page.locator("[data-close-editor]").click();
+    await page.locator("[data-discard-yes]").click();
+    await page.locator("[data-editor]").waitFor({ state: "hidden" });
+    await page.setViewportSize({ width: 1280, height: 560 });
+    await page.locator('[data-agenda] [data-open-event="20"]').click();
+    await page.locator("[data-detail][open]").waitFor();
+
+    const shortHead = await page.evaluate(() => {
+      const head = document.querySelector("[data-detail] .events-dialog-head");
+
+      return {
+        shortViewport: document.querySelector("[data-detail]")?.hasAttribute("data-short-viewport") ?? false,
+        overflow: head ? getComputedStyle(head).overflow : "",
+        beforeTop: head ? getComputedStyle(head, "::before").top : "",
+      };
+    });
+
+    assert.equal(shortHead.shortViewport, true, "1280x560 detail dialog enables data-short-viewport");
+    assert.equal(shortHead.overflow, "visible", "short-viewport sticky head keeps overflow visible for top mask");
+    assert.notEqual(shortHead.beforeTop, "0px", `short-viewport head ::before masks dialog top padding (${shortHead.beforeTop})`);
+
+    await page.setViewportSize({ width: 844, height: 400 });
+    await page.locator("[data-events-app]").evaluate(app => app.setAttribute("data-surface", "activity"));
+
+    const shortActivity = await page.evaluate(() => {
+      const dialog = document.querySelector("[data-detail]");
+
+      return { scroll: dialog?.scrollWidth ?? 0, client: dialog?.clientWidth ?? 0 };
+    });
+
+    assert.ok(shortActivity.scroll <= shortActivity.client, `short Activity detail dialog does not scroll sideways (${shortActivity.scroll} > ${shortActivity.client})`);
     await page.close();
   } finally {
     await visibleBrowser.close();
