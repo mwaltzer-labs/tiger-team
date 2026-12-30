@@ -5,9 +5,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import type { D1Database, D1Result } from "@tiger/core/d1-types";
+import type { D1Database, D1PreparedStatement, D1Result, D1Value } from "@tiger/core/d1-types";
 import { looseStruct } from "@tiger/core/schema";
 import { guildFeedTools } from "../../src/agent-guild-feeds.ts";
+import { workOrderTools } from "../../src/cartridges/guild-crafts/runtime.ts";
 import { chatTool } from "../../src/capabilities/chat-tool.ts";
 import { InvalidInput, runEffect } from "../../src/capabilities/contract.ts";
 import {
@@ -60,6 +61,92 @@ function makeBrokenBatchDb(base: D1Database, mode: "truncated" | "failed-entry")
 }
 
 const decodeQueryPlan = Schema.decodeUnknownSync(Schema.Array(looseStruct({ detail: Schema.String })));
+
+interface RecordedQuery {
+  readonly sql: string;
+  readonly values: readonly D1Value[];
+}
+
+interface SqlRecorder {
+  readonly db: D1Database;
+  readonly queries: readonly RecordedQuery[];
+  readonly batches: () => number;
+  readonly clear: () => void;
+}
+
+function recordSqlD1(base: D1Database): SqlRecorder {
+  const queries: RecordedQuery[] = [];
+  let batchCount = 0;
+  const meta = new WeakMap<D1PreparedStatement, { readonly raw: D1PreparedStatement; readonly sql: string; readonly values: readonly D1Value[] }>();
+
+  const wrap = (raw: D1PreparedStatement, sql: string, values: readonly D1Value[]): D1PreparedStatement => {
+    const wrapped: D1PreparedStatement = {
+      bind: (...nextValues) => wrap(raw.bind(...nextValues), sql, nextValues),
+      run: () => {
+        queries.push({ sql, values });
+
+        return raw.run();
+      },
+      first: <T extends object>() => {
+        queries.push({ sql, values });
+
+        return raw.first<T>();
+      },
+      all: <T extends object>() => {
+        queries.push({ sql, values });
+
+        return raw.all<T>();
+      },
+    };
+
+    meta.set(wrapped, { raw, sql, values });
+
+    return wrapped;
+  };
+
+  const runBatch = base.batch?.bind(base);
+
+  const prepare = (sql: string): D1PreparedStatement => wrap(base.prepare(sql), sql, []);
+
+  const db: D1Database = runBatch === undefined
+    ? { prepare }
+    : {
+        prepare,
+        batch: statements => {
+          batchCount += 1;
+          const unwrapped: D1PreparedStatement[] = [];
+
+          for (const stmt of statements) {
+            const info = meta.get(stmt);
+
+            if (info !== undefined) {
+              queries.push({ sql: info.sql, values: info.values });
+              unwrapped.push(info.raw);
+            } else {
+              unwrapped.push(stmt);
+            }
+          }
+
+          return runBatch(unwrapped);
+        },
+      };
+
+  return {
+    db,
+    queries,
+    batches: () => batchCount,
+    clear: () => {
+      queries.length = 0;
+      batchCount = 0;
+    },
+  };
+}
+
+function makeMyAddonUploadsTool(requester: string, now: string) {
+  return chatTool(myAddonUploadsAction, Context.make(OfficerUploadStatusReads, {
+    read: () => readAgentOfficerUploadStatus(requester, now),
+  }));
+}
 
 it.effect("pure capability actions enforce strict input validation, defaults, refusals, and fault propagation with zero D1 or Discord", () =>
   withFakeOperation(Effect.gen(function* () {
@@ -481,45 +568,397 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
       }
     }));
 
-  suite.effect("new store SQL queries use existing indexes without full table scans on hot paths", () =>
+  suite.effect("guest and non-eligible rank members are refused by all 5 tools while eligible member rank succeeds on the 4 member tools", () =>
     Effect.gen(function* () {
-      const { database } = yield* TestDatabase;
+      const { database, counted } = yield* TestDatabase;
 
-      const plan = (sql: string, ...binds: (string | number)[]) =>
-        decodeQueryPlan(database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...binds)).map(r => r.detail).join(" | ");
+      database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at, left_at) VALUES (?, ?, ?, '[]', ?, NULL)").run("off1", "Officer One", "officer", NOW);
+      database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at, left_at) VALUES (?, ?, ?, '[]', ?, NULL)").run("mem1", "Plain Member", "member", NOW);
+      database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at, left_at) VALUES (?, ?, ?, '[]', ?, NULL)").run("guest1", "Guest Person", "guest", NOW);
+      database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at, left_at) VALUES (?, ?, ?, '[]', ?, NULL)").run("app1", "Applicant Person", "applicant", NOW);
 
-      assert.match(
-        plan("SELECT id, label FROM bounty_runs WHERE state = 'open' ORDER BY created_at, id LIMIT ?", 11),
-        /USING (?:COVERING )?INDEX idx_bounty_runs_open/u,
+      database.prepare("INSERT INTO characters (id, member_id, first_name, last_name, class, spec, role, is_main) VALUES (1, 'off1', 'Bank', 'Chief', 'warrior', 'arms', 'melee', 1)").run();
+      database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at) VALUES ('dev1', 'off1', 'h1', 'PC', ?)").run(NOW);
+      database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, received_at, ambiguous) VALUES ('ev-r', 'dev1', 'i1', 1, 'guild_roster', ?, ?, 1, ?, 0)")
+        .run(NOW_SECONDS - 60, JSON.stringify({ kind: "guild_roster", guild: "Tiger Team", count: 1, names: ["Bank Chief"] }), NOW);
+      database.prepare("INSERT INTO guild_roster_events (event_id, outcome, decided_at) VALUES ('ev-r', 'applied', ?)").run(NOW);
+      database.prepare("INSERT INTO guild_roster_scan (id, scan_at, event_id) VALUES (1, ?, 'ev-r')").run(NOW_SECONDS - 60);
+
+      database.prepare("INSERT INTO bounty_runs (id, need_key, label, state, channel_id, created_at, updated_at) VALUES ('run_00000001', 'k1', 'Open Bounty', 'open', 'ch1', ?, ?)").run(NOW, NOW);
+      database.prepare("INSERT INTO settings (key, value, updated_at, updated_by) VALUES ('qm:bank:off1:1', ?, ?, 'off1')")
+        .run(JSON.stringify({ character: "Bank Chief", designated: true, reagents: [{ item_id: 13468, count: 5 }] }), NOW);
+      database.prepare(`INSERT INTO guild_work_orders
+        (id, request_key, requester_id, target_member_id, crafter_id, profession, recipe_key, recipe_name, item_name, item_id, recipe_id,
+          quantity, materials, note, state, created_at, updated_at, expires_at)
+        VALUES ('wo_00000000000000000000000000000001', 'rk-1', 'off1', NULL, NULL, 'tailoring', 'r1', 'Open Bag', 'Bag', 14046, 18405,
+          1, 'have', NULL, 'open', ?, ?, '2026-12-27T18:00:00.000Z')`).run(NOW, NOW);
+
+      const ops = botOperationLayer({ DB: counted });
+
+      for (const nonEligible of ["guest1", "app1"] as const) {
+        const feedTools = guildFeedTools(nonEligible, NOW);
+        const bountyTool = feedTools.find(t => t.definition.function.name === "guild_bounties");
+        const bankTool = feedTools.find(t => t.definition.function.name === "guild_bank_stock");
+        const lockoutTool = feedTools.find(t => t.definition.function.name === "raid_lockouts");
+        const orderTool = workOrderTools({ requester: nonEligible, requestId: `req-${nonEligible}`, now: NOW }).find(t => t.definition.function.name === "guild_work_orders");
+        const uploadTool = makeMyAddonUploadsTool(nonEligible, NOW);
+
+        assert.ok(bountyTool !== undefined && bankTool !== undefined && lockoutTool !== undefined && orderTool !== undefined);
+
+        assert.deepStrictEqual(JSON.parse(yield* bountyTool.run("{}", { id: `b-${nonEligible}` }).pipe(Effect.provide(ops))), { error: GUILD_BOUNTIES_NOT_MEMBER_MESSAGE }, `${nonEligible} refused by guild_bounties`);
+        assert.deepStrictEqual(JSON.parse(yield* bankTool.run("{}", { id: `k-${nonEligible}` }).pipe(Effect.provide(ops))), { error: GUILD_BANK_STOCK_NOT_MEMBER_MESSAGE }, `${nonEligible} refused by guild_bank_stock`);
+        assert.deepStrictEqual(JSON.parse(yield* lockoutTool.run("{}", { id: `l-${nonEligible}` }).pipe(Effect.provide(ops))), { error: RAID_LOCKOUTS_NOT_MEMBER_MESSAGE }, `${nonEligible} refused by raid_lockouts`);
+        assert.deepStrictEqual(JSON.parse(yield* orderTool.run("{}", { id: `w-${nonEligible}` }).pipe(Effect.provide(ops))), { error: GUILD_WORK_ORDERS_NOT_MEMBER_MESSAGE }, `${nonEligible} refused by guild_work_orders`);
+        assert.deepStrictEqual(JSON.parse(yield* uploadTool.run("{}", { id: `u-${nonEligible}` }).pipe(Effect.provide(ops))), { error: OFFICERS_ONLY.error }, `${nonEligible} refused by my_addon_uploads`);
+      }
+
+      const memberFeeds = guildFeedTools("mem1", NOW);
+      const memberBounties = memberFeeds.find(t => t.definition.function.name === "guild_bounties");
+      const memberBank = memberFeeds.find(t => t.definition.function.name === "guild_bank_stock");
+      const memberLockouts = memberFeeds.find(t => t.definition.function.name === "raid_lockouts");
+      const memberOrders = workOrderTools({ requester: "mem1", requestId: "req-mem1", now: NOW }).find(t => t.definition.function.name === "guild_work_orders");
+      const memberUploads = makeMyAddonUploadsTool("mem1", NOW);
+
+      assert.ok(memberBounties !== undefined && memberBank !== undefined && memberLockouts !== undefined && memberOrders !== undefined);
+      assert.strictEqual(JSON.parse(yield* memberBounties.run("{}", { id: "bm1" }).pipe(Effect.provide(ops))).runs.length, 1);
+      assert.strictEqual(JSON.parse(yield* memberBank.run("{}", { id: "km1" }).pipe(Effect.provide(ops))).banks, 1);
+      assert.deepStrictEqual(JSON.parse(yield* memberLockouts.run("{}", { id: "lm1" }).pipe(Effect.provide(ops))).lockouts, []);
+      assert.strictEqual(JSON.parse(yield* memberOrders.run("{}", { id: "wm1" }).pipe(Effect.provide(ops))).available.orders.length, 1);
+      assert.deepStrictEqual(JSON.parse(yield* memberUploads.run("{}", { id: "um1" }).pipe(Effect.provide(ops))), { error: OFFICERS_ONLY.error });
+    }));
+
+  suite.effect("my_addon_uploads bounds 300 active devices to 10 rows with truncated, totalActiveDevices, compact payload, zero raid settlement reads, and officer isolation", () =>
+    Effect.gen(function* () {
+      const { database, d1 } = yield* TestDatabase;
+
+      database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at) VALUES ('off1', 'Officer One', 'officer', '[]', ?)").run(NOW);
+      database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at) VALUES ('off2', 'Officer Two', 'officer', '[]', ?)").run(NOW);
+      database.prepare("INSERT INTO raids (id, starts_at, ends_at, instance, title, size, is_optional, status) VALUES (1, '2026-12-19T01:00:00Z', '2026-12-19T03:00:00Z', 'Karazhan', 'Karazhan', 10, 0, 'done')").run();
+      database.prepare("INSERT INTO addon_raid_settlements (raid_id, state, last_upload_at, settled_at, updated_at) VALUES (1, 'settled', ?, ?, ?)").run(NOW, NOW, NOW);
+
+      database.exec("BEGIN");
+      const insDev = database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+
+      for (let i = 0; i < 300; i += 1) {
+        const createdAt = new Date(Date.parse("2026-11-01T00:00:00.000Z") + i * 60_000).toISOString();
+        insDev.run(`dev-off1-${String(i).padStart(3, "0")}`, "off1", `h-off1-${i}`, `SecretPC-${i}`, createdAt, i === 299 ? NOW : null, null);
+      }
+
+      for (let i = 0; i < 25; i += 1) {
+        insDev.run(`dev-rev-${i}`, "off1", `h-rev-${i}`, `RevokedPC-${i}`, NOW, NOW, NOW);
+      }
+
+      for (let i = 0; i < 20; i += 1) {
+        insDev.run(`dev-off2-${i}`, "off2", `h-off2-${i}`, `OtherOfficerPC-${i}`, NOW, NOW, null);
+      }
+
+      database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, received_at, ambiguous) VALUES ('own:1', 'dev-off1-000', 'own-i', 1, 'award', 100, '{}', 1, '2026-12-10T18:00:00.000Z', 1)").run();
+      database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, received_at, ambiguous) VALUES ('rev:1', 'dev-rev-0', 'rev-i', 1, 'award', 100, '{}', 1, '2026-12-20T17:50:00.000Z', 1)").run();
+      database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, received_at, ambiguous) VALUES ('oth:1', 'dev-off2-0', 'oth-i', 1, 'award', 100, '{}', 1, '2026-12-20T17:55:00.000Z', 1)").run();
+      database.exec("COMMIT");
+
+      const recorder = recordSqlD1(d1);
+      const ops = botOperationLayer({ DB: recorder.db });
+      const uploadTool = makeMyAddonUploadsTool("off1", NOW);
+
+      const raw = yield* uploadTool.run("{}", { id: "u-300" }).pipe(Effect.provide(ops));
+
+      assert.strictEqual(recorder.batches(), 1, "my_addon_uploads runs in 1 D1 batch");
+      assert.ok(recorder.queries.length <= 4, `expected <= 4 SELECTs, got ${recorder.queries.length}`);
+      assert.strictEqual(
+        recorder.queries.some(q => /addon_raid_settlements|\bFROM\s+raids\b/iu.test(q.sql)),
+        false,
+        "my_addon_uploads must perform zero addon_raid_settlements or raids reads",
       );
-      assert.match(
-        plan("SELECT label FROM bounty_needs WHERE member_id = ? ORDER BY slot LIMIT 2", "m1"),
-        /USING (?:COVERING )?INDEX sqlite_autoindex_bounty_needs_1|USING PRIMARY KEY/u,
+      assert.strictEqual(
+        recorder.queries.some(q => /^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/iu.test(q.sql)),
+        false,
+        "my_addon_uploads must perform zero writes",
       );
-      assert.match(
-        plan("SELECT key, value FROM settings WHERE key >= ? AND key < ? ORDER BY key LIMIT ?", "qm:bank:", "qm:bank;", 201),
-        /USING (?:COVERING )?INDEX sqlite_autoindex_settings_1|USING PRIMARY KEY/u,
+
+      const parsed = JSON.parse(raw);
+      assert.strictEqual(parsed.status, "uploaded");
+      assert.strictEqual(parsed.lastUploadAt, "2026-12-10T18:00:00.000Z");
+      assert.strictEqual(parsed.staleDays, 10);
+      assert.strictEqual(parsed.heldCount, 1);
+      assert.strictEqual(parsed.totalActiveDevices, 300);
+      assert.strictEqual(parsed.truncated, true);
+      assert.ok(Array.isArray(parsed.devices), "devices array present");
+      assert.strictEqual(parsed.devices.length, 10, "bounded to at most 10 active device rows");
+      assert.ok(Buffer.byteLength(raw, "utf8") < 4_096, `expected compact payload (< 4 KiB), got ${Buffer.byteLength(raw, "utf8")} bytes`);
+      assert.strictEqual(raw.includes("dev-off1-"), false, "no device IDs exposed");
+      assert.strictEqual(raw.includes("SecretPC-"), false, "no install names exposed");
+      assert.strictEqual(raw.includes("OtherOfficerPC-"), false, "no other officer install names exposed");
+      assert.strictEqual(raw.includes("17:55"), false, "no other officer upload timestamp exposed");
+      assert.strictEqual(raw.includes("17:50"), false, "no revoked device upload timestamp exposed");
+    }));
+
+  suite.effect("MemberKeyStore.readConfirmedSettings avoids SCAN c on 5,000 characters (4,200 archived) after ANALYZE while preserving exact duplicate character detection", () =>
+    Effect.gen(function* () {
+      const { database, d1 } = yield* TestDatabase;
+
+      database.exec("BEGIN");
+      const insMember = database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at, left_at) VALUES (?, ?, ?, '[]', ?, ?)");
+      insMember.run("off1", "Officer One", "officer", NOW, null);
+      insMember.run("m1", "Raider One", "raider", NOW, null);
+      insMember.run("m2", "Raider Two", "raider", NOW, null);
+      insMember.run("guest1", "Active Guest", "guest", NOW, null);
+      insMember.run("left1", "Departed Member", "raider", NOW, NOW);
+
+      for (let i = 0; i < 146; i += 1) {
+        insMember.run(`act-${i}`, `Active ${i}`, "raider", NOW, null);
+      }
+
+      for (let i = 0; i < 49; i += 1) {
+        insMember.run(`dep-${i}`, `Departed ${i}`, "raider", NOW, NOW);
+      }
+
+      const insChar = database.prepare("INSERT INTO characters (id, member_id, first_name, last_name, class, spec, role, is_main, archived_at) VALUES (?, ?, ?, ?, 'warrior', 'arms', 'melee', ?, ?)");
+      let cid = 1;
+      insChar.run(cid++, "off1", "Vault", "Keeper", 1, null);
+      insChar.run(cid++, "off1", "Shared", "Bank", 0, null);
+      insChar.run(cid++, "m1", "Shared", "Bank", 1, null);
+      insChar.run(cid++, "m1", "Guest", "Clash", 0, null);
+      insChar.run(cid++, "guest1", "Guest", "Clash", 1, null);
+      insChar.run(cid++, "m1", "Archived", "Twin", 0, null);
+      insChar.run(cid++, "m2", "Archived", "Twin", 0, NOW);
+      insChar.run(cid++, "m1", "Departed", "Twin", 0, null);
+      insChar.run(cid++, "left1", "Departed", "Twin", 1, null);
+
+      for (let i = 0; i < 792; i += 1) {
+        insChar.run(cid++, `act-${i % 146}`, `Filler${i}`, `Name${i}`, 0, null);
+      }
+
+      for (let i = 0; i < 4_199; i += 1) {
+        const owner = i < 2_100 ? `act-${i % 146}` : `dep-${i % 49}`;
+        insChar.run(cid++, owner, `Old${i}`, `Arch${i}`, 0, NOW);
+      }
+
+      database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at) VALUES ('dev-scan', 'off1', 'h-scan', 'PC', ?)").run(NOW);
+      database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, received_at, ambiguous) VALUES ('ev-scan', 'dev-scan', 'inst-scan', 1, 'guild_roster', ?, ?, 1, ?, 0)")
+        .run(NOW_SECONDS - 60, JSON.stringify({
+          kind: "guild_roster",
+          guild: "Tiger Team",
+          count: 5,
+          names: ["Vault Keeper", "Shared Bank", "Guest Clash", "Archived Twin", "Departed Twin"],
+        }), NOW);
+      database.prepare("INSERT INTO guild_roster_events (event_id, outcome, decided_at) VALUES ('ev-scan', 'applied', ?)").run(NOW);
+      database.prepare("INSERT INTO guild_roster_scan (id, scan_at, event_id) VALUES (1, ?, 'ev-scan')").run(NOW_SECONDS - 60);
+      database.exec("COMMIT");
+      database.exec("ANALYZE");
+
+      assert.strictEqual(database.prepare("SELECT COUNT(*) AS n FROM characters").get()?.["n"], 5_000);
+      assert.strictEqual(database.prepare("SELECT COUNT(*) AS n FROM characters WHERE archived_at IS NOT NULL").get()?.["n"], 4_200);
+
+      const recorder = recordSqlD1(d1);
+
+      const read = yield* Effect.flatMap(MemberKeyStore, store =>
+        store.readConfirmedSettings({ kind: "guild_lockouts", memberId: "m1" }),
+      ).pipe(Effect.provide(MemberKeyStore.layer(recorder.db)));
+
+      assert.strictEqual(read.status, "ok");
+
+      if (read.status !== "ok") assert.fail("Expected ok readConfirmedSettings");
+      assert.deepStrictEqual(
+        read.confirmed.map(row => [row.member_id, row.name, row.officer]),
+        [
+          ["off1", "Vault Keeper", 1],
+          ["m1", "Archived Twin", 0],
+          ["m1", "Departed Twin", 0],
+        ],
+        "duplicate active names across eligible or active guest members are excluded while archived and departed collisions stay confirmed",
       );
-      assert.match(
-        plan("SELECT e.received_at FROM addon_events e WHERE e.device_id = ? ORDER BY e.received_at DESC, e.seq DESC LIMIT 1", "dev1"),
-        /USING (?:COVERING )?INDEX idx_addon_events_device_recent/u,
-      );
-      assert.match(
-        plan("SELECT COUNT(*) AS count FROM addon_events e JOIN addon_devices d ON d.id = e.device_id AND d.revoked_at IS NULL WHERE e.ambiguous = 1 AND d.member_id = ?", "off1"),
-        /USING (?:COVERING )?INDEX idx_addon_events_ambiguous/u,
-      );
-      assert.match(
-        plan("SELECT o.id FROM guild_work_orders o WHERE o.state = 'open' AND o.expires_at > ? AND o.requester_id <> ? ORDER BY o.created_at, o.id LIMIT ?", NOW, "m1", 6),
-        /USING (?:COVERING )?INDEX idx_guild_work_orders_state/u,
-      );
-      assert.match(
-        plan("SELECT o.id FROM guild_work_orders o WHERE o.crafter_id = ? AND o.state IN ('claimed', 'ready') ORDER BY o.claimed_at, o.id LIMIT ?", "m1", 6),
-        /USING (?:COVERING )?INDEX idx_guild_work_orders_crafter/u,
-      );
-      assert.match(
-        plan("SELECT o.id FROM guild_work_orders o WHERE o.requester_id = ? ORDER BY o.created_at DESC, o.id DESC LIMIT ?", "m1", 6),
-        /USING (?:COVERING )?INDEX idx_guild_work_orders_requester/u,
-      );
+
+      const charQuery = recorder.queries.find(q => /\bcharacters\b/u.test(q.sql));
+      assert.ok(charQuery !== undefined, "captured real characters query");
+      const plan = decodeQueryPlan(database.prepare(`EXPLAIN QUERY PLAN ${charQuery.sql}`).all(...charQuery.values)).map(r => r.detail).join(" | ");
+
+      assert.strictEqual(/\bSCAN c\b/u.test(plan), false, `characters query must not SCAN c: ${plan}`);
+      assert.match(plan, /SEARCH c USING INDEX idx_characters_member/u, `characters query must use idx_characters_member: ${plan}`);
+    }));
+
+  suite.effect("all 5 tools execute only indexed SQL plans with zero growing-table SCANs and zero TEMP B-TREE sorts after ANALYZE", () =>
+    Effect.gen(function* () {
+      const { database, d1 } = yield* TestDatabase;
+      const future = "2026-12-27T18:00:00.000Z";
+
+      database.exec("BEGIN");
+      const insMember = database.prepare("INSERT INTO members (id, display_name, rank, duties, joined_at, left_at) VALUES (?, ?, ?, '[]', ?, ?)");
+
+      for (let i = 0; i < 300; i += 1) {
+        const rank = i < 10 ? "officer" : i < 290 ? "raider" : "guest";
+        insMember.run(`m${i}`, `Member ${i}`, rank, NOW, null);
+      }
+
+      for (let i = 300; i < 500; i += 1) {
+        insMember.run(`m${i}`, `Former ${i}`, "raider", NOW, NOW);
+      }
+
+      const insChar = database.prepare("INSERT INTO characters (id, member_id, first_name, last_name, class, spec, role, is_main, archived_at) VALUES (?, ?, ?, ?, 'warrior', 'arms', 'melee', ?, ?)");
+      let cid = 1;
+
+      for (let i = 0; i < 800; i += 1) {
+        insChar.run(cid++, `m${i % 300}`, `Active${i}`, `Char${i}`, i < 300 ? 1 : 0, null);
+      }
+
+      for (let i = 0; i < 4_200; i += 1) {
+        const owner = i < 1_000 ? `m${i % 300}` : `m${300 + (i % 200)}`;
+        insChar.run(cid++, owner, `Arch${i}`, `Old${i}`, 0, NOW);
+      }
+
+      const insRun = database.prepare("INSERT INTO bounty_runs (id, need_key, label, state, channel_id, created_at, updated_at) VALUES (?, ?, ?, 'open', 'ch1', ?, ?)");
+      const insNeed = database.prepare("INSERT INTO bounty_needs (member_id, slot, need_key, label, updated_at) VALUES (?, ?, ?, ?, ?)");
+      const insRunMember = database.prepare("INSERT INTO bounty_run_members (run_id, member_id, role, need_key, joined_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)");
+      const closeRun = database.prepare("UPDATE bounty_runs SET state = 'done', closed_at = ? WHERE id = ?");
+
+      for (let i = 0; i < 200; i += 1) {
+        const rid = `run_${String(i).padStart(8, "0")}`;
+        const created = new Date(Date.parse(NOW) + i * 1_000).toISOString();
+        insRun.run(rid, `key-${i}`, `Run ${i}`, created, created);
+
+        if (i < 100) {
+          insNeed.run(`m${i}`, 1, `key-${i}`, `Goal ${i}`, NOW);
+          insRunMember.run(rid, `m${i}`, "recruit", `key-${i}`, created, i < 25 ? null : NOW);
+        }
+
+        if (i >= 25) closeRun.run(NOW, rid);
+      }
+
+      const insWo = database.prepare(`INSERT INTO guild_work_orders
+        (id, request_key, requester_id, target_member_id, crafter_id, profession, recipe_key, recipe_name, item_name, item_id, recipe_id,
+          quantity, materials, note, state, created_at, updated_at, claimed_at, ready_at, closed_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, 'tailoring', ?, ?, ?, 14046, 18405, 1, 'have', 'note', ?, ?, ?, ?, ?, ?, ?)`);
+
+      for (let i = 0; i < 500; i += 1) {
+        const id = `wo_${String(i).padStart(32, "0")}`;
+        let state: "open" | "claimed" | "ready" | "completed" = "completed";
+
+        if (i < 50) state = "open";
+        else if (i < 80) state = "claimed";
+        else if (i < 100) state = "ready";
+
+        const requester = `m${i % 200}`;
+        const crafter = state === "open" ? null : `m${(i + 1) % 200}`;
+        insWo.run(id, `rk-${i}`, requester, null, crafter, `r${i}`, `Recipe ${i}`, `Item ${i}`, state, NOW, NOW, crafter ? NOW : null, state === "ready" ? NOW : null, state === "completed" ? NOW : null, future);
+      }
+
+      const insSet = database.prepare("INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, 'm0')");
+
+      for (let i = 0; i < 500; i += 1) {
+        const key = i < 50 ? `qm:bank:m${i % 10}:${i + 1}` : i < 200 ? `qm:lockouts:m${i % 100}:${i + 1}` : `other:${i}`;
+
+        const value = i < 50
+          ? JSON.stringify({ character: `Active${i} Char${i}`, designated: true, reagents: [{ item_id: 13468, count: 5 }] })
+          : i < 200
+            ? JSON.stringify({ character_name: `Active${i} Char${i}`, shared: true, lockouts: [{ instance_name: "Karazhan", lockout_id: `l-${i}`, reset_at: NOW_SECONDS + 3600, max_players: 10, killed_bosses: ["Attumen"] }] })
+            : "{}";
+
+        insSet.run(key, value, NOW);
+      }
+
+      const insDev = database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+
+      for (let i = 0; i < 300; i += 1) insDev.run(`dev-m0-${i}`, "m0", `hm0-${i}`, `PC-${i}`, NOW, NOW, null);
+
+      for (let i = 0; i < 200; i += 1) insDev.run(`dev-m0-rev-${i}`, "m0", `hm0r-${i}`, `OLD-${i}`, NOW, NOW, NOW);
+
+      for (let i = 0; i < 300; i += 1) insDev.run(`dev-m1-${i}`, `m${1 + (i % 9)}`, `hm1-${i}`, `OTH-${i}`, NOW, NOW, null);
+
+      const insRaid = database.prepare("INSERT INTO raids (id, starts_at, ends_at, instance, title, size, is_optional, status) VALUES (?, ?, ?, 'Karazhan', 'Karazhan', 10, 0, 'done')");
+      const insSettlement = database.prepare("INSERT INTO addon_raid_settlements (raid_id, state, last_upload_at, settled_at, updated_at) VALUES (?, 'settled', ?, ?, ?)");
+
+      for (let i = 1; i <= 50; i += 1) {
+        const start = new Date(Date.parse("2026-01-01T01:00:00.000Z") + i * 86_400_000).toISOString();
+        const end = new Date(Date.parse("2026-01-01T03:00:00.000Z") + i * 86_400_000).toISOString();
+        insRaid.run(i, start, end);
+        insSettlement.run(i, NOW, NOW, NOW);
+      }
+
+      const insEv = database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, received_at, ambiguous) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)");
+      const insRosterEv = database.prepare("INSERT INTO guild_roster_events (event_id, outcome, decided_at) VALUES (?, 'applied', ?)");
+
+      for (let i = 0; i < 100; i += 1) {
+        const eid = `ev-roster-${i}`;
+        insEv.run(eid, "dev-m0-0", "inst-roster", i + 1, "guild_roster", NOW_SECONDS - 6_000 + i * 60, JSON.stringify({ kind: "guild_roster", guild: "Tiger Team", count: 1, names: ["Active0 Char0"] }), NOW, 0);
+        insRosterEv.run(eid, NOW);
+      }
+
+      database.prepare("INSERT INTO guild_roster_scan (id, scan_at, event_id) VALUES (1, ?, 'ev-roster-99')").run(NOW_SECONDS - 60);
+
+      for (let i = 0; i < 2_000; i += 1) {
+        const dev = i < 1_000 ? `dev-m0-${i % 300}` : `dev-m1-${i % 300}`;
+        insEv.run(`ev-${i}`, dev, `inst-${i % 100}`, i + 1_000, "award", NOW_SECONDS - i, "{}", NOW, i % 50 === 0 ? 1 : 0);
+      }
+
+      database.exec("COMMIT");
+      database.exec("ANALYZE");
+
+      const recorder = recordSqlD1(d1);
+      const ops = botOperationLayer({ DB: recorder.db });
+      const feedTools = guildFeedTools("m10", NOW);
+      const bountyTool = feedTools.find(t => t.definition.function.name === "guild_bounties");
+      const bankTool = feedTools.find(t => t.definition.function.name === "guild_bank_stock");
+      const lockoutTool = feedTools.find(t => t.definition.function.name === "raid_lockouts");
+      const orderTool = workOrderTools({ requester: "m10", requestId: "req-plan", now: NOW }).find(t => t.definition.function.name === "guild_work_orders");
+      const uploadTool = makeMyAddonUploadsTool("m0", NOW);
+
+      assert.ok(bountyTool !== undefined && bankTool !== undefined && lockoutTool !== undefined && orderTool !== undefined);
+
+      const runs: readonly (readonly [string, () => Effect.Effect<string, Error | D1Failed, never>])[] = [
+        ["guild_bounties", () => bountyTool.run("{}", { id: "p-bounty" }).pipe(Effect.provide(ops))],
+        ["guild_bank_stock(all)", () => bankTool.run("{}", { id: "p-bank-all" }).pipe(Effect.provide(ops))],
+        ["guild_bank_stock(item)", () => bankTool.run('{"item_id":13468}', { id: "p-bank-item" }).pipe(Effect.provide(ops))],
+        ["raid_lockouts(mine)", () => lockoutTool.run("{}", { id: "p-lock-mine" }).pipe(Effect.provide(ops))],
+        ["raid_lockouts(guild)", () => lockoutTool.run('{"scope":"guild"}', { id: "p-lock-guild" }).pipe(Effect.provide(ops))],
+        ["guild_work_orders", () => orderTool.run("{}", { id: "p-orders" }).pipe(Effect.provide(ops))],
+        ["my_addon_uploads", () => uploadTool.run("{}", { id: "p-uploads" }).pipe(Effect.provide(ops))],
+      ];
+
+      const allowedSingletonOrBoundedCteScan = /^SCAN (?:p|s)$/u;
+
+      let totalChecked = 0;
+
+      for (const [label, runTool] of runs) {
+        recorder.clear();
+        const raw = yield* runTool();
+        const parsed = JSON.parse(raw);
+
+        assert.strictEqual("error" in parsed, false, `${label} must succeed: ${raw}`);
+        assert.ok(recorder.queries.length > 0 && recorder.queries.length <= 4, `${label} expected 1..4 statements, got ${recorder.queries.length}`);
+        totalChecked += recorder.queries.length;
+
+        for (const query of recorder.queries) {
+          assert.strictEqual(
+            /addon_raid_settlements|\bFROM\s+raids\b/iu.test(query.sql),
+            false,
+            `${label} must not query addon_raid_settlements or raids: ${query.sql}`,
+          );
+
+          const details = decodeQueryPlan(database.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.values)).map(r => r.detail);
+          const joined = details.join(" | ");
+
+          assert.strictEqual(
+            details.some(detail => /USE TEMP B-TREE/u.test(detail)),
+            false,
+            `${label} must not use TEMP B-TREE (${joined}) for SQL: ${query.sql}`,
+          );
+
+          const forbiddenScans = details.filter(detail => /\bSCAN\b/u.test(detail) && !allowedSingletonOrBoundedCteScan.test(detail.trim()));
+          assert.deepStrictEqual(
+            forbiddenScans,
+            [],
+            `${label} must not full-table SCAN growing tables (${joined}) for SQL: ${query.sql}`,
+          );
+
+          const correlatedCount = details.filter(detail => detail.includes("CORRELATED SCALAR SUBQUERY")).length;
+          assert.ok(
+            correlatedCount <= 1,
+            `${label} must not inline multiple correlated subqueries (got ${correlatedCount}: ${joined}) for SQL: ${query.sql}`,
+          );
+        }
+      }
+
+      assert.strictEqual(totalChecked, 28, "every statement across all 7 tool invocations (4 each) must be plan-checked");
     }));
 
   suite.effect("readAgentOfficerUploadStatus distinguishes check-ins from uploads and isolates revoked devices and other officers", () =>
@@ -531,7 +970,16 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
 
       const noDev = yield* measureEffect(counted, readAgentOfficerUploadStatus("off1", NOW));
       assert.deepStrictEqual(noDev.counts, { statements: 4, batches: 1 });
-      assert.deepStrictEqual(noDev.value, { status: "ok", kind: "no_devices", lastUploadAt: null, staleDays: null, heldCount: 0 });
+      assert.deepStrictEqual(noDev.value, {
+        status: "ok",
+        kind: "no_devices",
+        lastUploadAt: null,
+        staleDays: null,
+        heldCount: 0,
+        totalActiveDevices: 0,
+        truncated: false,
+        devices: [],
+      });
 
       database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES ('dev-checkin', 'off1', 'h1', 'SecretLaptop', '2026-12-01T00:00:00.000Z', ?, NULL)").run(NOW);
       database.prepare("INSERT INTO addon_devices (id, member_id, token_hash, install_name, created_at, last_seen_at, revoked_at) VALUES ('dev-revoked', 'off1', 'h2', 'OldPC', '2026-12-01T00:00:00.000Z', ?, ?)").run(NOW, NOW);
@@ -541,15 +989,45 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
       database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, received_at, ambiguous) VALUES ('oth:1', 'dev-other', 'oth', 1, 'roster', 100, '{}', 1, '2026-12-20T17:55:00.000Z', 1)").run();
 
       const checkInOnly = yield* readAgentOfficerUploadStatus("off1", NOW);
-      assert.deepStrictEqual(checkInOnly, { status: "ok", kind: "no_uploads_yet", lastUploadAt: null, staleDays: null, heldCount: 0 });
+      assert.deepStrictEqual(checkInOnly, {
+        status: "ok",
+        kind: "no_uploads_yet",
+        lastUploadAt: null,
+        staleDays: null,
+        heldCount: 0,
+        totalActiveDevices: 1,
+        truncated: false,
+        devices: [{
+          state: "no_uploads_yet",
+          linkedAt: "2026-12-01T00:00:00.000Z",
+          lastSeenAt: NOW,
+          lastUploadAt: null,
+          staleDays: null,
+        }],
+      });
 
       database.prepare("INSERT INTO addon_events (event_id, device_id, install_id, seq, kind, at, payload, valid, received_at, ambiguous) VALUES ('own:1', 'dev-checkin', 'own', 1, 'award', 100, '{}', 1, '2026-12-10T18:00:00.000Z', 1)").run();
       const stale = yield* readAgentOfficerUploadStatus("off1", NOW);
-      assert.deepStrictEqual(stale, { status: "ok", kind: "uploaded", lastUploadAt: "2026-12-10T18:00:00.000Z", staleDays: 10, heldCount: 1 });
+      assert.deepStrictEqual(stale, {
+        status: "ok",
+        kind: "uploaded",
+        lastUploadAt: "2026-12-10T18:00:00.000Z",
+        staleDays: 10,
+        heldCount: 1,
+        totalActiveDevices: 1,
+        truncated: false,
+        devices: [{
+          state: "stale",
+          linkedAt: "2026-12-01T00:00:00.000Z",
+          lastSeenAt: NOW,
+          lastUploadAt: "2026-12-10T18:00:00.000Z",
+          staleDays: 10,
+        }],
+      });
       assert.strictEqual(JSON.stringify(stale).includes("SecretLaptop"), false);
       assert.strictEqual(JSON.stringify(stale).includes("17:55"), false);
 
-      const provided = yield* Effect.flatMap(AddonSyncStore, store => store.readOfficerUploadStatus("off1", NOW)).pipe(
+      const provided = yield* Effect.flatMap(AddonSyncStore, store => store.readAgentOfficerUploadStatus("off1")).pipe(
         Effect.provide(botStoresLayer({ DB: counted })),
       );
 

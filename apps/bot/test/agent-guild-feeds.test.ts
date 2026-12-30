@@ -233,6 +233,15 @@ test("HTTP /agent-tools/read/my_addon_uploads enforces officer channel/DM access
     lastUploadAt: null,
     staleDays: null,
     heldCount: 0,
+    totalActiveDevices: 1,
+    truncated: false,
+    devices: [{
+      state: "no_uploads_yet",
+      linkedAt: "2026-12-01T00:00:00.000Z",
+      lastSeenAt: NOW,
+      lastUploadAt: null,
+      staleDays: null,
+    }],
   });
   assert.equal(res.text.includes("OfficerPrivatePC"), false);
   assert.equal(res.text.includes("17:42"), false);
@@ -257,7 +266,19 @@ test("HTTP /agent-tools/read refuses departed members and reports isError on fai
     assert.match(JSON.parse(refused.text).error, /active guild members/u, tool);
   }
 
-  guild.database.prepare("UPDATE members SET left_at = NULL WHERE id = ?").run(MEMBER);
+  guild.database.prepare("UPDATE members SET left_at = NULL, rank = 'guest' WHERE id = ?").run(MEMBER);
+
+  for (const tool of ["guild_bounties", "guild_bank_stock", "raid_lockouts", "guild_work_orders"] as const) {
+    const refused = await runSession.call("read", tool, {}, `guest-${tool}`);
+    assert.equal(refused.status, 200, `${tool} refuses guest rank`);
+    assert.equal(refused.isError, false, `${tool} guest refusal is a clean tool refusal`);
+    assert.match(JSON.parse(refused.text).error, /active guild members/u, tool);
+  }
+
+  const guestUploads = await runSession.call("read", "my_addon_uploads", {}, "guest-my_addon_uploads");
+  assert.equal(guestUploads.status, 403, "my_addon_uploads refuses guest rank");
+
+  guild.database.prepare("UPDATE members SET rank = 'raider' WHERE id = ?").run(MEMBER);
 
   const failingBatchDb: D1Database = {
     prepare: sql => guild.env.DB.prepare(sql),

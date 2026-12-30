@@ -8,7 +8,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { batchRequiredError, d1BatchRows, d1Num, d1OptNum, d1OptText, d1Text, requireD1Batch, runCheckedD1BatchWith, runD1Batch, storeFail, tryD1, tryD1Sync, type D1Failed } from "./d1.ts";
-import { RAID_RANK_SQL } from "./raid-ranks.ts";
+import { GUILD_MEMBER_RANK_SQL, READ_ELIGIBLE_MEMBER_SQL } from "./raid-ranks.ts";
 import { prefixUpperBound, type SettingEntry } from "./settings-store.ts";
 
 export interface MemberUpdateKey {
@@ -37,7 +37,7 @@ const decodeLiveKey = Schema.decodeUnknownSync(liveKeySchema);
 
 export function liveMemberKeySql(keyHashParam = 1, memberIdParam = 2): string {
   return `EXISTS (SELECT 1 FROM addon_update_keys k JOIN members m ON m.id = k.member_id
-  WHERE k.key_hash = ?${keyHashParam} AND k.member_id = ?${memberIdParam} AND m.left_at IS NULL AND m.rank IN (${RAID_RANK_SQL}, 'member'))`;
+  WHERE k.key_hash = ?${keyHashParam} AND k.member_id = ?${memberIdParam} AND m.left_at IS NULL AND m.rank IN (${GUILD_MEMBER_RANK_SQL}))`;
 }
 
 export const liveMemberKey = liveMemberKeySql(1, 2);
@@ -168,10 +168,10 @@ function groupNotices(rows: readonly { readonly id: number; readonly event_id: s
   return [...groups].map(([eventId, flags]) => ({ eventId, flags }));
 }
 
-export const TRUSTED_GUILD_SCAN = `FROM guild_roster_scan s JOIN addon_events e ON e.event_id = s.event_id
-    JOIN guild_roster_events d ON d.event_id = s.event_id AND d.outcome = 'applied'
-    JOIN addon_devices a ON a.id = e.device_id AND a.revoked_at IS NULL
-    JOIN members o ON o.id = a.member_id AND o.left_at IS NULL AND o.rank IN ('gm', 'officer')
+export const TRUSTED_GUILD_SCAN = `FROM guild_roster_scan s CROSS JOIN addon_events e ON e.event_id = s.event_id
+    CROSS JOIN guild_roster_events d ON d.event_id = s.event_id AND d.outcome = 'applied'
+    CROSS JOIN addon_devices a ON a.id = e.device_id AND a.revoked_at IS NULL
+    CROSS JOIN members o ON o.id = a.member_id AND o.left_at IS NULL AND o.rank IN ('gm', 'officer')
     WHERE s.id = 1 AND e.kind = 'guild_roster' AND e.valid = 1`;
 
 export interface RosterLevel {
@@ -308,7 +308,7 @@ export class MemberKeyStore extends Context.Service<MemberKeyStore, {
 
         const charsSql = `SELECT c.id, c.member_id, c.first_name, c.last_name, c.class, c.role,
           trim(c.first_name || ' ' || c.last_name) AS name, m.crew, c.is_main, g.items, g.scanned_at,
-          m.rank IN ('gm', 'officer') AS officer, m.rank IN (${RAID_RANK_SQL}, 'member') AS eligible
+          m.rank IN ('gm', 'officer') AS officer, m.rank IN (${GUILD_MEMBER_RANK_SQL}) AS eligible
           FROM characters c JOIN members m ON m.id = c.member_id
           LEFT JOIN character_gear g ON g.character_id = c.id
           WHERE c.archived_at IS NULL AND m.left_at IS NULL ORDER BY c.id`;
@@ -381,15 +381,14 @@ export class MemberKeyStore extends Context.Service<MemberKeyStore, {
         const upper = prefixUpperBound(prefix);
 
         const [memberRes, scanRes, charsRes, settingsRes] = yield* runCheckedD1BatchWith(db, operation, () => [
-          db.prepare(`SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL AND rank IN (${RAID_RANK_SQL}, 'member')`).bind(query.memberId),
+          db.prepare(READ_ELIGIBLE_MEMBER_SQL).bind(query.memberId),
           db.prepare(`SELECT e.payload, s.scan_at ${TRUSTED_GUILD_SCAN}`),
           db.prepare(`SELECT c.id, c.member_id, c.first_name, c.last_name,
             trim(c.first_name || ' ' || c.last_name) AS name,
             m.rank IN ('gm', 'officer') AS officer,
-            m.rank IN (${RAID_RANK_SQL}, 'member') AS eligible
-            FROM characters c JOIN members m ON m.id = c.member_id
-            WHERE c.archived_at IS NULL AND m.left_at IS NULL
-            ORDER BY c.id
+            m.rank IN (${GUILD_MEMBER_RANK_SQL}) AS eligible
+            FROM members m CROSS JOIN characters c
+            WHERE m.left_at IS NULL AND m.rank >= '' AND c.member_id = m.id AND c.archived_at IS NULL
             LIMIT ?`).bind(maxIdentities + 1),
           upper === null
             ? db.prepare("SELECT key, value FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key LIMIT ?").bind([...prefix].length, prefix, maxSettings + 1)
@@ -433,11 +432,13 @@ export class MemberKeyStore extends Context.Service<MemberKeyStore, {
 
           const names = new Set(roster.value.names.map(foldName));
 
-          const confirmed: readonly ConfirmedIdentity[] = rosterMatches(charRows, names).flatMap(({ row }) =>
-            row.eligible === 1
-              ? [{ id: row.id, member_id: row.member_id, name: row.name, officer: row.officer }]
-              : [],
-          );
+          const confirmed: readonly ConfirmedIdentity[] = rosterMatches(charRows, names)
+            .flatMap(({ row }) =>
+              row.eligible === 1
+                ? [{ id: row.id, member_id: row.member_id, name: row.name, officer: row.officer }]
+                : [],
+            )
+            .sort((left, right) => left.id - right.id);
 
           return { kind: "ok" as const, confirmed, settings, settingsTruncated };
         });

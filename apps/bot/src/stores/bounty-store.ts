@@ -5,6 +5,7 @@ import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { batchRequiredError, D1Failed, d1BatchRows, d1Num, d1OptText, d1Text, runCheckedD1BatchWith, runD1BatchWith, tryD1, tryD1Sync } from "./d1.ts";
+import { READ_ELIGIBLE_MEMBER_SQL } from "./raid-ranks.ts";
 
 export type BountyRole = "recruit" | "tank" | "healer";
 
@@ -236,17 +237,15 @@ export type BountyAgentBoardResult =
       readonly goals: readonly BountyAgentGoal[];
     };
 
-const AGENT_OPEN_RUNS_SQL = "SELECT id, label FROM bounty_runs WHERE state = 'open' ORDER BY created_at, id LIMIT ?";
+const AGENT_OPEN_RUNS_SQL = "SELECT id, label FROM bounty_runs WHERE state = 'open' ORDER BY created_at, rowid LIMIT ?";
 
 const AGENT_OPEN_PARTICIPANTS_SQL = `WITH picked AS (
-    SELECT id FROM bounty_runs WHERE state = 'open' ORDER BY created_at, id LIMIT ?
+    SELECT id FROM bounty_runs WHERE state = 'open' ORDER BY created_at, rowid LIMIT ?
   )
   SELECT r.run_id, r.member_id, r.role
-  FROM bounty_run_members r
-  JOIN picked p ON p.id = r.run_id
-  JOIN members m ON m.id = r.member_id AND m.left_at IS NULL
-  WHERE r.ended_at IS NULL
-  ORDER BY r.run_id, r.id`;
+  FROM picked p
+  CROSS JOIN bounty_run_members r ON r.run_id = p.id AND r.ended_at IS NULL
+  JOIN members m ON m.id = r.member_id AND m.left_at IS NULL`;
 
 const AGENT_MEMBER_NEEDS_SQL = "SELECT label FROM bounty_needs WHERE member_id = ? ORDER BY slot LIMIT 2";
 
@@ -503,7 +502,7 @@ export class BountyStore extends Context.Service<BountyStore, {
 
         return Effect.flatMap(
           runCheckedD1BatchWith(db, "bounty.readAgentBoard", () => [
-            db.prepare("SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL").bind(memberId),
+            db.prepare(READ_ELIGIBLE_MEMBER_SQL).bind(memberId),
             db.prepare(AGENT_OPEN_RUNS_SQL).bind(fetchLimit),
             db.prepare(AGENT_OPEN_PARTICIPANTS_SQL).bind(fetchLimit),
             db.prepare(AGENT_MEMBER_NEEDS_SQL).bind(memberId),

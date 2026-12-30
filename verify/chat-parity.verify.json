@@ -66,7 +66,7 @@
     "Raid signups across slash commands, DM reminder Confirm buttons, and join_run propagate actual confirmed or waiting placement (grouping confirmed and waiting raids separately on multi-raid signups) while keeping the signed outcome for compatibility.",
     "Prized item evaluation loads matching item ID, name and quality and evaluates each variant against the published prized list without combining facts across variants. Quality 5 and 6 items are prized without list entries, while quality 4 items require a list entry.",
     "Loot standings, winners and claimants use linked character names and keep Discord aliases separate. Identified members without a linked main use no character linked, unallocated drops keep an empty winner, the standings board distinguishes multiple unlinked members and memberIdByName never matches no character linked as a character name.",
-    "my_addon_uploads is an officer read tool restricted to serving officers in an officers channel or DM. It reads only the calling officer's active devices, latest upload timestamp, stale day count, and held event count in one checked D1 batch without exposing device IDs, install names, or another officer's upload activity."
+    "my_addon_uploads is an officer read tool restricted to serving officers in an officers channel or DM. It reads only the calling officer's active device count, up to 10 bounded active device summaries, latest upload timestamp, stale day count, and held event count in one checked D1 batch without querying raid settlements or exposing device IDs, install names, or another officer's upload activity."
   ],
   "checks": [
     [

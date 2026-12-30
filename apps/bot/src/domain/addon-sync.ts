@@ -11,7 +11,7 @@ import { meetsWriterVersion } from "@tiger/core/legendary-report";
 import { LEDGERS, QUALIFYING_RAIDS, ZERO, type Ledger } from "@tiger/core/quartermaster";
 import { strictFields } from "@tiger/core/schema";
 import { classifyFailure } from "@tiger/core/error";
-import { AddonSyncStore, AddonSyncStoreError, ChainRaidConflict, type HeldInstallRow, type LatestRaidSettlementRow, type OfficerDeviceUploadRow, type RaidlessHolderWrite, type RaidWindow, type SyncMemberRow } from "../stores/addon-sync-store.ts";
+import { AddonSyncStore, AddonSyncStoreError, ChainRaidConflict, type HeldInstallRow, type LatestRaidSettlementRow, type RaidlessHolderWrite, type RaidWindow, type SyncMemberRow } from "../stores/addon-sync-store.ts";
 import type { AddonJson } from "../stores/addon-wire.ts";
 import type { CraftStore } from "../stores/craft-store.ts";
 import { D1Failed, tryD1Sync as tryDecode } from "../stores/d1.ts";
@@ -1637,19 +1637,28 @@ export function importLegendaryRaid(input: {
 
 const STALE_UPLOAD_DAYS = 7;
 
-function classifyDeviceUploadState(row: OfficerDeviceUploadRow, now: string): OfficerDeviceUploadState {
-  if (row.last_upload_at === null) {
-    return row.last_seen_at === null ? { kind: "not_used_yet" } : { kind: "no_uploads_yet" };
-  }
-
+function staleUploadDays(lastUploadAt: string, now: string): number | null {
   const nowMs = Date.parse(now);
-  const uploadMs = Date.parse(row.last_upload_at);
+  const uploadMs = Date.parse(lastUploadAt);
 
   const elapsedDays = Number.isFinite(nowMs) && Number.isFinite(uploadMs)
     ? Math.max(0, Math.floor((nowMs - uploadMs) / 86_400_000))
     : 0;
 
-  return elapsedDays >= STALE_UPLOAD_DAYS ? { kind: "stale", days: elapsedDays } : { kind: "working" };
+  return elapsedDays >= STALE_UPLOAD_DAYS ? elapsedDays : null;
+}
+
+function classifyDeviceUploadState(
+  row: { readonly last_seen_at: string | null; readonly last_upload_at: string | null },
+  now: string,
+): OfficerDeviceUploadState {
+  if (row.last_upload_at === null) {
+    return row.last_seen_at === null ? { kind: "not_used_yet" } : { kind: "no_uploads_yet" };
+  }
+
+  const days = staleUploadDays(row.last_upload_at, now);
+
+  return days !== null ? { kind: "stale", days } : { kind: "working" };
 }
 
 function summarizePersonalUploads(devices: readonly OfficerDeviceUploadStatus[]): OfficerPersonalUploadSummary {
@@ -1727,6 +1736,14 @@ function classifyLatestRaidStatus(row: LatestRaidSettlementRow | null, now: stri
   };
 }
 
+export interface AgentOfficerDeviceSummary {
+  readonly state: OfficerDeviceUploadState["kind"];
+  readonly linkedAt: string;
+  readonly lastSeenAt: string | null;
+  readonly lastUploadAt: string | null;
+  readonly staleDays: number | null;
+}
+
 export type AgentOfficerUploadStatus =
   | { readonly status: "not_officer" }
   | {
@@ -1735,6 +1752,9 @@ export type AgentOfficerUploadStatus =
       readonly lastUploadAt: string | null;
       readonly staleDays: number | null;
       readonly heldCount: number;
+      readonly totalActiveDevices: number;
+      readonly truncated: boolean;
+      readonly devices: readonly AgentOfficerDeviceSummary[];
     };
 
 export const readOfficerUploadStatus = (
@@ -1765,37 +1785,72 @@ export const readAgentOfficerUploadStatus = (
   memberId: string,
   now: string,
 ): Effect.Effect<AgentOfficerUploadStatus, D1Failed, AddonSyncStore> =>
-  withSyncStore(store => store.readOfficerUploadStatus(memberId, now)).pipe(
+  withSyncStore(store => store.readAgentOfficerUploadStatus(memberId)).pipe(
     Effect.map((rows): AgentOfficerUploadStatus => {
       if (!rows.isOfficer) return { status: "not_officer" };
 
-      const devices = rows.devices.map(row => ({
-        id: row.id,
-        installName: row.install_name,
-        linkedAt: row.created_at,
-        lastSeenAt: row.last_seen_at,
-        lastUploadAt: row.last_upload_at,
-        state: classifyDeviceUploadState(row, now),
-      }));
+      const devices: AgentOfficerDeviceSummary[] = rows.devices.map(row => {
+        const state = classifyDeviceUploadState(row, now);
 
-      const personal = summarizePersonalUploads(devices);
+        return {
+          state: state.kind,
+          linkedAt: row.created_at,
+          lastSeenAt: row.last_seen_at,
+          lastUploadAt: row.last_upload_at,
+          staleDays: state.kind === "stale" ? state.days : null,
+        };
+      });
 
-      if (personal.kind === "uploaded") {
+      if (rows.totalActiveDevices === 0) {
         return {
           status: "ok",
-          kind: "uploaded",
-          lastUploadAt: personal.lastUploadAt,
-          staleDays: personal.staleDays,
+          kind: "no_devices",
+          lastUploadAt: null,
+          staleDays: null,
           heldCount: rows.heldCount,
+          totalActiveDevices: 0,
+          truncated: false,
+          devices: [],
+        };
+      }
+
+      let latestUploadAt = rows.lastUploadAt;
+      let latestMs = latestUploadAt === null ? Number.NEGATIVE_INFINITY : Date.parse(latestUploadAt);
+
+      if (!Number.isFinite(latestMs)) latestMs = Number.NEGATIVE_INFINITY;
+
+      for (const device of devices) {
+        if (device.lastUploadAt === null) continue;
+        const ms = Date.parse(device.lastUploadAt);
+
+        if (latestUploadAt === null || (Number.isFinite(ms) && ms > latestMs)) {
+          latestUploadAt = device.lastUploadAt;
+          latestMs = Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+        }
+      }
+
+      if (latestUploadAt === null) {
+        return {
+          status: "ok",
+          kind: "no_uploads_yet",
+          lastUploadAt: null,
+          staleDays: null,
+          heldCount: rows.heldCount,
+          totalActiveDevices: rows.totalActiveDevices,
+          truncated: rows.truncated,
+          devices,
         };
       }
 
       return {
         status: "ok",
-        kind: personal.kind,
-        lastUploadAt: null,
-        staleDays: null,
+        kind: "uploaded",
+        lastUploadAt: latestUploadAt,
+        staleDays: staleUploadDays(latestUploadAt, now),
         heldCount: rows.heldCount,
+        totalActiveDevices: rows.totalActiveDevices,
+        truncated: rows.truncated,
+        devices,
       };
     }),
   );

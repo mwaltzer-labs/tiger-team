@@ -20,6 +20,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { CRAFT_SCAN_LIFETIME_SECONDS, craftProfessionCode } from "./craft-format.ts";
 import type { AddonJson } from "./addon-wire.ts";
 import { D1Failed, d1BatchRows, d1Num, d1OptText, d1Text, likeLiteral, runCheckedD1Batch, runCheckedD1BatchWith, tryD1, tryD1Sync } from "./d1.ts";
+import { READ_ELIGIBLE_MEMBER_SQL } from "./raid-ranks.ts";
 import {
   WORK_ORDER_QUANTITY_MAX,
   WORK_ORDER_RECIPE_MAX,
@@ -675,7 +676,7 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
 
         return Effect.flatMap(
           runCheckedD1BatchWith(db, "work-order.readAgentLists", () => [
-            db.prepare("SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL").bind(memberId),
+            db.prepare(READ_ELIGIBLE_MEMBER_SQL).bind(memberId),
             db.prepare(`SELECT o.id, o.state, o.profession, o.recipe_name, o.item_name, o.quantity, o.materials,
               (o.target_member_id IS NOT NULL) AS targeted, o.created_at, o.expires_at
               FROM guild_work_orders o
@@ -687,7 +688,7 @@ export class WorkOrderStore extends Context.Service<WorkOrderStore, {
               FROM guild_work_orders o
               WHERE o.crafter_id = ? AND o.state IN (${WORK_ORDER_CRAFTER_ACTIVE_SQL})
                 AND (NOT (${sqlSourcesMatch("o.state", "expire")}) OR o.expires_at > ?)
-              ORDER BY o.claimed_at, o.id
+              ORDER BY o.created_at, o.id
               LIMIT ?`).bind(memberId, now, fetchLimit),
             db.prepare(`SELECT o.id,
               CASE WHEN ${sqlSourcesMatch("o.state", "expire")} AND o.expires_at <= ? THEN ${sqlTarget("expire")} ELSE o.state END AS state,

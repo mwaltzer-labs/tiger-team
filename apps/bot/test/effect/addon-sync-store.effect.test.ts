@@ -741,6 +741,15 @@ layer(TestStoresLayer, { buildPerTest: true })("AddonSyncStore", suite => {
         lastUploadAt: null,
         staleDays: null,
         heldCount: 0,
+        totalActiveDevices: 1,
+        truncated: false,
+        devices: [{
+          state: "not_used_yet",
+          linkedAt: "2026-09-01T12:00:00.000Z",
+          lastSeenAt: null,
+          lastUploadAt: null,
+          staleDays: null,
+        }],
       });
       assert.strictEqual(JSON.stringify(agentMeasured.value).includes("PC-A"), false, "install name omitted from agent upload status");
       assert.strictEqual(JSON.stringify(agentMeasured.value).includes("16:42"), false, "other officer upload timestamp omitted from agent upload status");
@@ -750,7 +759,7 @@ layer(TestStoresLayer, { buildPerTest: true })("AddonSyncStore", suite => {
       assert.deepStrictEqual(demoted, { status: "not_officer" });
     }));
 
-  suite.effect("readOfficerUploadStatus fails with D1Failed when the batch is truncated or returns success: false", () =>
+  suite.effect("readOfficerUploadStatus and readAgentOfficerUploadStatus fail with D1Failed when the batch is truncated or returns success: false", () =>
     Effect.gen(function* () {
       const { raw } = yield* AddonTestContext;
 
@@ -762,11 +771,17 @@ layer(TestStoresLayer, { buildPerTest: true })("AddonSyncStore", suite => {
             : statements.map((_, index) => ({ success: index !== statements.length - 1, results: [], meta: { changes: 0, last_row_id: 0 } })),
         };
 
-        const exit = yield* Effect.exit(
+        const webExit = yield* Effect.exit(
+          readOfficerUploadStatus("officer", UPLOAD).pipe(Effect.provide(AddonSyncStore.layer(brokenDb))),
+        );
+
+        expectD1Failure(webExit, "addon-sync.readOfficerUploadStatus");
+
+        const agentExit = yield* Effect.exit(
           readAgentOfficerUploadStatus("officer", UPLOAD).pipe(Effect.provide(AddonSyncStore.layer(brokenDb))),
         );
 
-        expectD1Failure(exit, "addon-sync.readOfficerUploadStatus");
+        expectD1Failure(agentExit, "addon-sync.readAgentOfficerUploadStatus");
       }
     }));
 });

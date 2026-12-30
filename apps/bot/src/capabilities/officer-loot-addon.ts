@@ -132,11 +132,22 @@ const MyAddonUploadsFields = Schema.Record(Schema.String, Schema.Never);
 
 const MyAddonUploadsInput = jsonInputWithMessage(MyAddonUploadsFields, MY_ADDON_UPLOADS_INVALID_MESSAGE);
 
+const AgentOfficerDeviceSummary = Schema.Struct({
+  state: Schema.Literals(["working", "stale", "no_uploads_yet", "not_used_yet"]),
+  linkedAt: Schema.String,
+  lastSeenAt: Schema.NullOr(Schema.String),
+  lastUploadAt: Schema.NullOr(Schema.String),
+  staleDays: Schema.NullOr(Schema.Int),
+});
+
 export const MyAddonUploadsOutput = Schema.Struct({
   status: Schema.Literals(["no_devices", "no_uploads_yet", "uploaded"]),
   lastUploadAt: Schema.NullOr(Schema.String),
   staleDays: Schema.NullOr(Schema.Int),
   heldCount: Schema.Int,
+  totalActiveDevices: Schema.Int,
+  truncated: Schema.Boolean,
+  devices: Schema.Array(AgentOfficerDeviceSummary),
 });
 
 export type MyAddonUploadsOutput = typeof MyAddonUploadsOutput.Type;
@@ -149,6 +160,9 @@ export type OfficerUploadStatusRead =
       readonly lastUploadAt: string | null;
       readonly staleDays: number | null;
       readonly heldCount: number;
+      readonly totalActiveDevices: number;
+      readonly truncated: boolean;
+      readonly devices: readonly (typeof AgentOfficerDeviceSummary.Type)[];
     };
 
 export class OfficerUploadStatusReads extends Context.Service<OfficerUploadStatusReads, {
@@ -178,6 +192,9 @@ export const myAddonUploadsAction = implement(myAddonUploadsContract, () =>
             lastUploadAt: result.lastUploadAt,
             staleDays: result.staleDays,
             heldCount: result.heldCount,
+            totalActiveDevices: result.totalActiveDevices,
+            truncated: result.truncated,
+            devices: result.devices,
           }),
     ),
   ));

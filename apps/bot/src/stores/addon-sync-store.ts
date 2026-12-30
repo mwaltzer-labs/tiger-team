@@ -302,6 +302,23 @@ export interface OfficerUploadStatusRows {
   readonly heldCount: number;
 }
 
+export interface AgentOfficerDeviceUploadRow {
+  readonly created_at: string;
+  readonly last_seen_at: string | null;
+  readonly last_upload_at: string | null;
+}
+
+export interface AgentOfficerUploadStatusRows {
+  readonly isOfficer: boolean;
+  readonly totalActiveDevices: number;
+  readonly lastUploadAt: string | null;
+  readonly devices: readonly AgentOfficerDeviceUploadRow[];
+  readonly truncated: boolean;
+  readonly heldCount: number;
+}
+
+const AGENT_OFFICER_DEVICE_LIMIT = 10;
+
 function readSettlementState(row: D1Row): "collecting" | "settled" | null {
   const state = d1OptText(row, "state");
 
@@ -389,6 +406,7 @@ export class AddonSyncStore extends Context.Service<AddonSyncStore, {
   readonly readBoundInstallPackages: (raidId: number, installId: string) => Effect.Effect<readonly BoundInstallPackageRow[], D1Failed>;
   readonly readHeldEvents: (memberId: string, raidId: number | null) => Effect.Effect<readonly HeldInstallRow[], D1Failed>;
   readonly readOfficerUploadStatus: (memberId: string, now: string) => Effect.Effect<OfficerUploadStatusRows, D1Failed>;
+  readonly readAgentOfficerUploadStatus: (memberId: string, limit?: number) => Effect.Effect<AgentOfficerUploadStatusRows, D1Failed>;
   readonly isActiveOfficer: (actorId: string) => Effect.Effect<boolean, D1Failed>;
   readonly isOfficialActiveRaid: (raidId: number) => Effect.Effect<boolean, D1Failed>;
   readonly readHeldTargetEvents: (installId: string, every: 0 | 1, pickedJson: string, actorId: string, raidId: number) => Effect.Effect<readonly HeldTargetEventRow[], D1Failed>;
@@ -806,6 +824,67 @@ export class AddonSyncStore extends Context.Service<AddonSyncStore, {
           return { isOfficer, devices, latestRaid, heldCount };
         }),
       ),
+      readAgentOfficerUploadStatus: (memberId, limit = AGENT_OFFICER_DEVICE_LIMIT) => {
+        const capped = Math.max(1, Math.min(20, limit));
+        const fetchLimit = capped + 1;
+
+        return Effect.flatMap(
+          runCheckedD1BatchWith(db, "addon-sync.readAgentOfficerUploadStatus", () => [
+            db.prepare("SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL AND rank IN ('gm', 'officer')").bind(memberId),
+            db.prepare(`SELECT
+                COUNT(*) AS total_active_devices,
+                MAX((
+                  SELECT e.received_at
+                  FROM addon_events e
+                  WHERE e.device_id = d.id
+                  ORDER BY e.received_at DESC, e.seq DESC
+                  LIMIT 1
+                )) AS last_upload_at
+              FROM addon_devices d
+              WHERE d.member_id = ? AND d.revoked_at IS NULL`)
+              .bind(memberId),
+            db.prepare(`SELECT
+                d.created_at,
+                d.last_seen_at,
+                (
+                  SELECT e.received_at
+                  FROM addon_events e
+                  WHERE e.device_id = d.id
+                  ORDER BY e.received_at DESC, e.seq DESC
+                  LIMIT 1
+                ) AS last_upload_at
+              FROM addon_devices d
+              WHERE d.member_id = ? AND d.revoked_at IS NULL
+              ORDER BY d.rowid DESC
+              LIMIT ?`)
+              .bind(memberId, fetchLimit),
+            db.prepare(`SELECT COUNT(*) AS count
+              FROM addon_events e
+              JOIN addon_devices d ON d.id = e.device_id AND d.revoked_at IS NULL
+              WHERE e.ambiguous = 1 AND d.member_id = ?`)
+              .bind(memberId),
+          ]),
+          ([officerRes, summaryRes, devicesRes, heldRes]) => tryD1Sync("addon-sync.readAgentOfficerUploadStatus", (): AgentOfficerUploadStatusRows => {
+            const isOfficer = d1BatchRows(officerRes).length > 0;
+            const summaryRow = d1BatchRows(summaryRes)[0];
+            const totalActiveDevices = summaryRow === undefined ? 0 : d1Num(summaryRow, "total_active_devices");
+            const lastUploadAt = summaryRow === undefined ? null : d1OptText(summaryRow, "last_upload_at");
+
+            const allDevices: AgentOfficerDeviceUploadRow[] = d1BatchRows(devicesRes).map(row => ({
+              created_at: d1Text(row, "created_at"),
+              last_seen_at: d1OptText(row, "last_seen_at"),
+              last_upload_at: d1OptText(row, "last_upload_at"),
+            }));
+
+            const truncated = allDevices.length > capped || totalActiveDevices > capped;
+            const devices = allDevices.slice(0, capped);
+            const heldRow = d1BatchRows(heldRes)[0];
+            const heldCount = heldRow === undefined ? 0 : d1Num(heldRow, "count");
+
+            return { isOfficer, totalActiveDevices, lastUploadAt, devices, truncated, heldCount };
+          }),
+        );
+      },
       isActiveOfficer: actorId => tryD1("addon-sync.isActiveOfficer", async () =>
         await db.prepare("SELECT 1 AS ok FROM members WHERE id = ? AND left_at IS NULL AND rank IN ('gm', 'officer')").bind(actorId).first() !== null),
       isOfficialActiveRaid: raidId => tryD1("addon-sync.isOfficialActiveRaid", async () =>
