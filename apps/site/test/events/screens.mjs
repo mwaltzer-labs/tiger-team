@@ -245,12 +245,12 @@ async function fixtures(page) {
             source: "custom",
             title: "Test breakdown",
             subtitle: "Recent drops",
-            stats: [{ label: "Total", value: "10" }],
+            stats: [{ label: "Total", value: "78" }],
             columns: [{ label: "Player", format: "text" }, { label: "Count", format: "number" }],
-            rows: [
-              { cells: ["Alex", 6], detail: "Won 6 items across 4 raids." },
-              { cells: ["Blair", 4], detail: "Won 4 items across 4 raids." },
-            ],
+            rows: Array.from({ length: 12 }, (_, index) => ({
+              cells: [`Player ${index + 1}`, 12 - index],
+              detail: `Won ${12 - index} items across 4 raids.`,
+            })),
           },
         });
       case "/events/api/reports/9999999999999999":
@@ -1327,6 +1327,27 @@ async function verifyNormalization(browser) {
   await desktop.locator(".error a.secondary").waitFor();
   await assertTextContrast(desktop, "main", "report error page");
   assert.equal(await desktop.locator(".error a.secondary").evaluate(el => getComputedStyle(el).fontWeight), "500", "report error secondary link uses 500 weight");
+
+  for (const width of [390, 1440]) {
+    await desktop.setViewportSize({ width, height: 900 });
+    await desktop.goto(origin + "/report?id=1234567890123456");
+    await desktop.locator('.filter input[placeholder="Filter rows"]').waitFor({ state: "visible" });
+    await assertTextContrast(desktop, "main", `report breakdown at ${width}px`);
+
+    const filterPlaceholder = await desktop.locator(".filter input").evaluate(el => ({
+      color: getComputedStyle(el, "::placeholder").color,
+      opacity: getComputedStyle(el, "::placeholder").opacity,
+      bg: getComputedStyle(el).backgroundColor,
+    }));
+
+    const filterRatio = contrastRatio(filterPlaceholder.color, filterPlaceholder.bg);
+
+    assert.equal(filterPlaceholder.color, "rgb(196, 192, 183)", `/report Filter rows placeholder computes #c4c0b7 at ${width}px`);
+    assert.equal(filterPlaceholder.opacity, "1", `/report Filter rows placeholder uses full opacity at ${width}px`);
+    assert.ok(filterRatio >= 7, `/report Filter rows placeholder meets WCAG AAA >= 7:1 at ${width}px (got ${filterRatio.toFixed(2)}:1)`);
+  }
+
+  await desktop.setViewportSize({ width: 1280, height: 720 });
 
   await desktop.goto(origin + "/officers/prized");
   await desktop.locator("#add-prized-item").waitFor();

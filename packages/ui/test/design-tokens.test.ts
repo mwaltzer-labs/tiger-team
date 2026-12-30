@@ -184,13 +184,18 @@ test("WCAG 1.4.11: interactive control outlines and accent graphics are at least
 });
 
 test("accent fills, rules, and outlines never colour text across site and portal styles", async () => {
+  const dataReportCss = await readFile(new URL("../../../apps/site/src/styles/data-report.css", import.meta.url), "utf8");
+  const raidPickerCss = await readFile(new URL("../../../apps/site/src/styles/raid-picker.css", import.meta.url), "utf8");
+  const assistantCss = await readFile(new URL("../../../apps/site/src/styles/roster-assistant.css", import.meta.url), "utf8");
+  const eventsAstro = await readFile(new URL("../../../apps/site/src/components/EventsApp.astro", import.meta.url), "utf8");
+
   const targets = [
     ["packages/ui/src/styles.ts", siteCss],
     ["apps/site/src/styles/astra.css", await readFile(new URL("../../../apps/site/src/styles/astra.css", import.meta.url), "utf8")],
-    ["apps/site/src/styles/data-report.css", await readFile(new URL("../../../apps/site/src/styles/data-report.css", import.meta.url), "utf8")],
-    ["apps/site/src/styles/raid-picker.css", await readFile(new URL("../../../apps/site/src/styles/raid-picker.css", import.meta.url), "utf8")],
-    ["apps/site/src/styles/roster-assistant.css", await readFile(new URL("../../../apps/site/src/styles/roster-assistant.css", import.meta.url), "utf8")],
-    ["apps/site/src/components/EventsApp.astro", await readFile(new URL("../../../apps/site/src/components/EventsApp.astro", import.meta.url), "utf8")],
+    ["apps/site/src/styles/data-report.css", dataReportCss],
+    ["apps/site/src/styles/raid-picker.css", raidPickerCss],
+    ["apps/site/src/styles/roster-assistant.css", assistantCss],
+    ["apps/site/src/components/EventsApp.astro", eventsAstro],
     ["apps/site/src/pages/loot-system.astro", await readFile(new URL("../../../apps/site/src/pages/loot-system.astro", import.meta.url), "utf8")],
     ["apps/site/src/components/PolicyDocument.astro", await readFile(new URL("../../../apps/site/src/components/PolicyDocument.astro", import.meta.url), "utf8")],
     ["apps/bot/src/addon-web.ts", await readFile(new URL("../../../apps/bot/src/addon-web.ts", import.meta.url), "utf8")],
@@ -208,10 +213,7 @@ test("accent fills, rules, and outlines never colour text across site and portal
 
   assert.doesNotMatch(siteCss, /%23c9782f|%238f8d88/iu, "inline SVGs in siteCss use updated AAA colors");
 
-  const assistantCss = await readFile(new URL("../../../apps/site/src/styles/roster-assistant.css", import.meta.url), "utf8");
-  const raidPickerCss = await readFile(new URL("../../../apps/site/src/styles/raid-picker.css", import.meta.url), "utf8");
-  const eventsAstro = await readFile(new URL("../../../apps/site/src/components/EventsApp.astro", import.meta.url), "utf8");
-
+  assert.match(dataReportCss, /\.filter input::placeholder\s*\{[^}]*color:\s*var\(--stone-dim\);[^}]*opacity:\s*1/u, "data report filter placeholder uses --stone-dim at full opacity");
   assert.match(assistantCss, /\[data-assistant-form\] textarea::placeholder\s*\{[^}]*color:\s*var\(--stone-dim\);[^}]*opacity:\s*1/u, "assistant form placeholder covers both dock and open drawer");
   assert.match(raidPickerCss, /\.events-app \.roster-picker-tile\s*\{[^}]*border:\s*1px solid var\(--stone-edge\)/u, "roster picker tiles meet WCAG 1.4.11 boundary contrast");
   assert.match(eventsAstro, /\.events-app button\.events-mine-run\s*\{[^}]*border:\s*1px solid var\(--stone-edge\)/u, "events-mine-run buttons meet WCAG 1.4.11 boundary contrast");
