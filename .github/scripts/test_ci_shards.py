@@ -720,6 +720,82 @@ class VerifyRunnerReportAndTimeoutTests(unittest.TestCase):
             )
             self.assertEqual(cli_ok.returncode, 0, cli_ok.stderr)
 
+    def test_select_verify_families_excludes_only_audited_addon_only_families_and_fails_closed(self):
+        all_specs = sorted(p.name.removesuffix(".verify.json") for p in (ROOT / "verify").glob("*.verify.json"))
+        self.assertEqual(ci_shards.select_verify_families(all_specs, include_addon_only=True), all_specs)
+
+        scoped = ci_shards.select_verify_families(all_specs, include_addon_only=False)
+        for excluded in ci_shards.ADDON_ONLY_VERIFY_FAMILIES:
+            self.assertIn(excluded, all_specs, f"audited addon-only family {excluded!r} must exist in verify/")
+            self.assertNotIn(excluded, scoped)
+        # Bot-side and site verify families must NEVER be excluded when addon=false.
+        for kept in ("addon-report", "events", "ci-performance", "architecture", "bot-command-discovery"):
+            self.assertIn(kept, scoped)
+
+        # Every excluded addon-only family must have zero non-addon/non-uploader checks left un-covered by lint/test.
+        plan = subprocess.run(
+            ["bash", str(RUNNER), "--dry-run", "--skip-covered", "--skip-addon-scope", "--skip-uploader-scope", *sorted(ci_shards.ADDON_ONLY_VERIFY_FAMILIES)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        kept_checks = [line for line in plan.stdout.splitlines() if line.startswith("Check:")]
+        self.assertEqual(kept_checks, [], f"excluded addon-only families had unique non-addon checks: {kept_checks}")
+
+        # Fail-closed on empty, duplicate, or all-excluded input.
+        with self.assertRaises(ValueError):
+            ci_shards.select_verify_families([], include_addon_only=True)
+        with self.assertRaises(ValueError):
+            ci_shards.select_verify_families(["alpha", "alpha"], include_addon_only=True)
+        with self.assertRaises(ValueError):
+            ci_shards.select_verify_families(sorted(ci_shards.ADDON_ONLY_VERIFY_FAMILIES), include_addon_only=False)
+
+        cli_scoped = subprocess.run(
+            [sys.executable, "-I", str(SCRIPTS / "ci_shards.py"), "select-families", "--exclude-addon-only", *all_specs],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(cli_scoped.returncode, 0, cli_scoped.stderr)
+        self.assertEqual(cli_scoped.stdout.splitlines(), scoped)
+
+        cli_empty = subprocess.run(
+            [sys.executable, "-I", str(SCRIPTS / "ci_shards.py"), "select-families", "--exclude-addon-only", "quartermaster-qa"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(cli_empty.returncode, 1)
+
+    def test_e2e_shard_report_grading_rejects_missing_skipped_or_mismatched_shards(self):
+        sha = "9" * 40
+        expected = ["mentions", "guild", "apply"]
+        complete = [
+            make_report(commit_sha=sha, shard=name, expected_families=[name], completed_families=[name])
+            for name in expected
+        ]
+        ok = ci_shards.grade_shard_reports(complete, sha, expected, expected_shards=expected)
+        self.assertTrue(ok.ok, ok.errors)
+
+        missing_one = complete[:2]
+        res_missing = ci_shards.grade_shard_reports(missing_one, sha, expected, expected_shards=expected)
+        self.assertFalse(res_missing.ok)
+        self.assertTrue(any("apply" in err for err in res_missing.errors), res_missing.errors)
+
+        skipped_one = [
+            *complete[:2],
+            make_report(commit_sha=sha, shard="apply", expected_families=["apply"], completed_families=[], status="skipped"),
+        ]
+        res_skipped = ci_shards.grade_shard_reports(skipped_one, sha, expected, expected_shards=expected)
+        self.assertFalse(res_skipped.ok)
+
+        wrong_sha = [
+            *complete[:2],
+            make_report(commit_sha="0" * 40, shard="apply", expected_families=["apply"], completed_families=["apply"]),
+        ]
+        res_sha = ci_shards.grade_shard_reports(wrong_sha, sha, expected, expected_shards=expected)
+        self.assertFalse(res_sha.ok)
+        self.assertTrue(any("commit_sha" in err for err in res_sha.errors), res_sha.errors)
+
 
 if __name__ == "__main__":
     unittest.main()

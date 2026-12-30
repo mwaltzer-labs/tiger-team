@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import * as Schema from "effect/Schema";
 import * as shards from "./stage-shards.ts";
 import { SHARDS, STEP_SPECS, parseShard, specOf, stepsOf, type Shard } from "./stage-shards.ts";
+
+const decodeShardList = Schema.decodeUnknownSync(Schema.Array(Schema.String));
 
 const PARTS = SHARDS.filter((shard) => shard !== "all");
 
@@ -57,7 +61,17 @@ test("a step name outside the list is refused, not skipped", () => {
 test("CI runs every shard", () => {
   const workflow = readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");
 
-  assert.deepEqual(/^ +shard: \[(.+), adoption\]$/mu.exec(workflow)?.[1]?.split(", "), PARTS);
+  assert.match(workflow, /^ +shard: \$\{\{ fromJSON\(needs\.design\.outputs\.e2e_shards\) \}\}$/mu);
+
+  const fullScope = execFileSync("python3", ["-I", ".github/scripts/ci_scope.py", "--full"], {
+    cwd: new URL("../../../", import.meta.url),
+    encoding: "utf8",
+  });
+
+  const line = fullScope.split("\n").find(entry => entry.startsWith("e2e_shards="));
+
+  assert.ok(line, "ci_scope.py --full emits e2e_shards");
+  assert.deepEqual(decodeShardList(JSON.parse(line.slice("e2e_shards=".length))), [...PARTS, "adoption"]);
 });
 
 test("the run registers each listed step once", () => {

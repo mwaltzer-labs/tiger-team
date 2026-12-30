@@ -126,7 +126,7 @@ test("the addon checks are left out only when the CI addon job runs", () => {
 
 test("in this repository the flag leaves the events screenshots and the lifecycle family decides the rest", () => {
   const all = verify(REPO.pathname, "--dry-run");
-  const skipped = verify(REPO.pathname, "--dry-run", "--skip-covered", "--addon-job");
+  const skipped = verify(REPO.pathname, "--dry-run", "--skip-covered", "--addon-job", "--uploader-job");
   const kept = skipped.lines.filter((line) => line.startsWith("Check:"));
   const left = skipped.lines.filter((line) => line.startsWith("Covered:"));
 
@@ -138,6 +138,58 @@ test("in this repository the flag leaves the events screenshots and the lifecycl
   assert.ok(left.includes("Covered: sh tools/coherence/check.sh"));
   assert.ok(left.includes("Covered: npm run test:tear"));
   assert.ok(kept.length < all.lines.length / 4);
+});
+
+test("in this repository --skip-addon-scope and --skip-uploader-scope exclude addon/check.sh, Lua, and Go uploader checks while keeping site and bot checks", () => {
+  const scoped = verify(REPO.pathname, "--dry-run", "--skip-covered", "--skip-addon-scope", "--skip-uploader-scope");
+
+  assert.equal(scoped.status, 0, scoped.stderr);
+  const kept = scoped.lines.filter(line => line.startsWith("Check:"));
+
+  assert.ok(kept.includes("Check: bash apps/site/test/events/run.sh"));
+  assert.ok(kept.includes("Check: node tools/architecture/check.ts"));
+  assert.ok(kept.includes("Check: node tools/infra-contract/check.ts"));
+  assert.ok(kept.includes("Check: node --test tools/conformance/test/vectors.test.ts"));
+  assert.ok(kept.some(line => line.includes("actionlint")));
+
+  for (const forbidden of ["addon/check.sh", "lua addon/test/", "luac -p addon/", "luacheck ", "go -C tools/qm-uploader", "go test -C tools/qm-uploader", "gofmt -l tools/qm-uploader"]) {
+    assert.equal(kept.some(line => line.includes(forbidden)), false, `scoped verify unexpectedly kept ${forbidden}`);
+  }
+});
+
+test("skip-addon-scope and skip-uploader-scope validate flag contracts and still fail on broken non-scoped checks", () => {
+  const checks = [
+    ["sh", "addon/check.sh"],
+    ["lua", "addon/test/client.test.lua", "addon/TigerQuartermaster", "filter", "status refreshes"],
+    ["go", "-C", "tools/qm-uploader", "test", "-run", "^TestExample$", "./..."],
+    { argv: ["timeout", "600", "go", "-C", "tools/qm-uploader", "vet", "./..."], env: { GOOS: "windows", GOARCH: "amd64" } },
+    ["node", "-e", "process.exit(4)"],
+  ];
+
+  const root = repo(...checks);
+
+  const badCombos: readonly (readonly string[])[] = [
+    ["--skip-covered", "--addon-job", "--skip-addon-scope"],
+    ["--skip-covered", "--uploader-job", "--skip-uploader-scope"],
+    ["--skip-addon-scope"],
+    ["--skip-uploader-scope"],
+  ];
+
+  for (const flags of badCombos) {
+    const invalid = verify(root, "--dry-run", ...flags);
+
+    assert.equal(invalid.status, 2, `${flags.join(" ")}: ${invalid.stderr}`);
+  }
+
+  const dry = verify(root, "--dry-run", "--skip-covered", "--skip-addon-scope", "--skip-uploader-scope");
+
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.deepEqual(dry.lines.filter(line => line.startsWith("Check:")), ["Check: node -e process.exit(4)"]);
+
+  const failed = verify(root, "--skip-covered", "--skip-addon-scope", "--skip-uploader-scope");
+
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /exit status 4/u);
 });
 
 test("in this repository the infra contract check follows a type generation check that the flag keeps", () => {
@@ -201,7 +253,7 @@ test("scoped npm run lint targets must exist on disk to be marked covered", () =
   ]);
 });
 
-test("filtered go test -run checks are never skipped under --skip-covered", () => {
+test("filtered go test -run checks are never skipped under --skip-covered and unfiltered go checks require --uploader-job", () => {
   const checks = [
     ["go", "-C", "tools/qm-uploader", "vet", "./..."],
     ["go", "-C", "tools/qm-uploader", "test", "./..."],
@@ -210,7 +262,13 @@ test("filtered go test -run checks are never skipped under --skip-covered", () =
     ["go", "test", "-C", "tools/qm-uploader", "-run", "^TestExample$", "./internal/installer"],
   ];
 
-  const result = verify(repo(...checks), "--dry-run", "--skip-covered");
+  const root = repo(...checks);
+  const withoutFlag = verify(root, "--dry-run", "--skip-covered");
+
+  assert.equal(withoutFlag.status, 0, withoutFlag.stderr);
+  assert.ok(withoutFlag.lines.every(line => line.startsWith("Check:")), "without --uploader-job, verify must not assume build-uploader ran");
+
+  const result = verify(root, "--dry-run", "--skip-covered", "--uploader-job");
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.lines, [
@@ -500,7 +558,7 @@ test("go checks with non-CI flags, -skip, bare paths, missing dirs, or non-test 
   mkdirSync(join(root, "tools/qm-uploader/internal/empty"), { recursive: true });
   writeFileSync(join(root, "tools/qm-uploader/internal/empty/empty.go"), "package empty\n");
 
-  const result = verify(root, "--dry-run", "--skip-covered");
+  const result = verify(root, "--dry-run", "--skip-covered", "--uploader-job");
 
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.lines, [

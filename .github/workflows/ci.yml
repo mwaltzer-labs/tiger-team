@@ -1,18 +1,23 @@
-# Application changes run check jobs (lint, type check, unit tests, build and
-# the verify checks that no other job runs) side by side. The nightly workflow
-# runs every verify family. ci_scope.py picks the rest from the
-# changed paths:
-#   addon  the addon tests and the loot sim: addon, uploader, shared-code,
-#          dependency, flake and CI changes;
-#   uploader-macos  the Go uploader vet, tests and Mac app check on macOS: changes
-#          under tools/qm-uploader/ and to the Go and signer installers only;
-#   nix    the flake check and the dev shells: flake, environment and CI changes;
-#   e2e    the deployed bot test, in three shards that run at the same time:
-#          bot, shared-code, dependency and CI changes. It does not wait for the checks.
-# A pull request gets this narrow scope. A push to main needs every job except
-# models and uploader-macos (which keep their own paths) unless the change is
-# documentation only, and deploys only after `check` passes. It skips a job
-# that passed for the same files in the pull request (ci_reuse.py).
+# Application changes run check jobs (lint, type check, unit tests, JS build,
+# round trips, Coherence, and the verify checks that no other job runs) side by
+# side. The nightly workflow runs every verify family. ci_scope.py picks the
+# rest from the changed paths:
+#   addon           the addon tests and the loot sim: addon, uploader,
+#                   shared-code, dependency, flake and CI changes;
+#   build-uploader  the Go uploader vet, tests and download bundling on Linux:
+#                   uploader, addon, core, flake, root package and CI changes;
+#   uploader-macos  the Go uploader vet, tests and Mac app check on macOS
+#                   (disabled while the hosted macOS runner is off);
+#   nix             the flake check and the dev shells: flake, environment and
+#                   CI changes;
+#   e2e             only the Cloudflare E2E shards affected by the change
+#                   (mentions, guild, apply, adoption). Proven CSS/token-only
+#                   and site-only changes run zero Cloudflare stages.
+# A pull request gets this narrow scope. A push to main needs every job and all
+# four E2E shards (except models and uploader-macos, which keep their own paths)
+# unless the change is documentation only, and deploys only after `check`
+# passes. It skips only a job or E2E shard that passed for the exact same files
+# in the pull request (ci_reuse.py).
 # Documentation-only changes run the `docs` job only. Unknown or missing
 # diffs run everything except nix (a missing diff runs nix too).
 # Production deployment keeps its existing controls and is never cancelled.
@@ -42,7 +47,17 @@ jobs:
       tree: ${{ steps.scope.outputs.tree }}
       check: ${{ steps.reuse.outputs.check || steps.scope.outputs.check }}
       addon: ${{ steps.reuse.outputs.addon || steps.scope.outputs.addon }}
-      e2e: ${{ steps.reuse.outputs.e2e || steps.scope.outputs.e2e }}
+      uploader_build: ${{ steps.resolve.outputs.uploader_build }}
+      verify: ${{ steps.resolve.outputs.verify }}
+      verify_mode: ${{ steps.resolve.outputs.verify_mode }}
+      verify_addon_scope: ${{ steps.resolve.outputs.verify_addon_scope }}
+      verify_uploader_scope: ${{ steps.resolve.outputs.verify_uploader_scope }}
+      e2e: ${{ steps.resolve.outputs.e2e }}
+      e2e_shards: ${{ steps.resolve.outputs.e2e_shards }}
+      e2e_mentions: ${{ steps.resolve.outputs.e2e_mentions }}
+      e2e_guild: ${{ steps.resolve.outputs.e2e_guild }}
+      e2e_apply: ${{ steps.resolve.outputs.e2e_apply }}
+      e2e_adoption: ${{ steps.resolve.outputs.e2e_adoption }}
       nix: ${{ steps.reuse.outputs.nix || steps.scope.outputs.nix }}
       agent_eval: ${{ steps.scope.outputs.agent_eval }}
       deploy: ${{ steps.scope.outputs.check }}
@@ -111,6 +126,61 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEPLOYED_SHA: ${{ steps.deployed.outputs.sha }}
         run: python3 .github/scripts/ci_reuse.py --deployed "$DEPLOYED_SHA" >> "$GITHUB_OUTPUT"
+      - name: Resolve effective matrix and verify scope
+        id: resolve
+        env:
+          SCOPE_CHECK: ${{ steps.scope.outputs.check }}
+          SCOPE_ADDON: ${{ steps.scope.outputs.addon }}
+          SCOPE_UPLOADER_BUILD: ${{ steps.scope.outputs.uploader_build }}
+          SCOPE_E2E: ${{ steps.scope.outputs.e2e }}
+          SCOPE_E2E_MENTIONS: ${{ steps.scope.outputs.e2e_mentions }}
+          SCOPE_E2E_GUILD: ${{ steps.scope.outputs.e2e_guild }}
+          SCOPE_E2E_APPLY: ${{ steps.scope.outputs.e2e_apply }}
+          SCOPE_E2E_ADOPTION: ${{ steps.scope.outputs.e2e_adoption }}
+          REUSE_UPLOADER_BUILD: ${{ steps.reuse.outputs.uploader_build }}
+          REUSE_VERIFY: ${{ steps.reuse.outputs.verify }}
+          REUSE_E2E_MENTIONS: ${{ steps.reuse.outputs.e2e_mentions }}
+          REUSE_E2E_GUILD: ${{ steps.reuse.outputs.e2e_guild }}
+          REUSE_E2E_APPLY: ${{ steps.reuse.outputs.e2e_apply }}
+          REUSE_E2E_ADOPTION: ${{ steps.reuse.outputs.e2e_adoption }}
+        run: |
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          scope_check = os.environ.get("SCOPE_CHECK") or "true"
+          scope_addon = os.environ.get("SCOPE_ADDON") or "true"
+          scope_uploader = os.environ.get("SCOPE_UPLOADER_BUILD") or scope_check
+          scope_e2e = os.environ.get("SCOPE_E2E") or "true"
+
+          eff_uploader = os.environ.get("REUSE_UPLOADER_BUILD") or scope_uploader
+          eff_verify = os.environ.get("REUSE_VERIFY") or scope_check
+
+          verify_addon_scope = "job" if scope_addon == "true" else "skip"
+          verify_uploader_scope = "job" if scope_uploader == "true" else "skip"
+          verify_mode = "full" if (verify_addon_scope == "job" and verify_uploader_scope == "job") else "scoped"
+
+          shards = []
+          shard_flags = {}
+          for shard in ("mentions", "guild", "apply", "adoption"):
+              key = shard.upper()
+              raw_scope = os.environ.get(f"SCOPE_E2E_{key}") or scope_e2e
+              eff_shard = os.environ.get(f"REUSE_E2E_{key}") or raw_scope
+              enabled = eff_shard == "true"
+              shard_flags[shard] = "true" if enabled else "false"
+              if enabled:
+                  shards.append(shard)
+
+          print(f"uploader_build={eff_uploader}")
+          print(f"verify={eff_verify}")
+          print(f"verify_mode={verify_mode}")
+          print(f"verify_addon_scope={verify_addon_scope}")
+          print(f"verify_uploader_scope={verify_uploader_scope}")
+          print(f"e2e={'true' if shards else 'false'}")
+          print(f"e2e_shards={json.dumps(shards, separators=(',', ':'))}")
+          for shard, flag in shard_flags.items():
+              print(f"e2e_{shard}={flag}")
+          PY
 
   # The doc lint runs on every change. ci_scope.py skips every other job for a
   # docs-only change, so this is the one job that guards the docs then. It
@@ -456,14 +526,8 @@ jobs:
     if: needs.design.outputs.check == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
-    # `uploader` tests the Go programs and builds the downloads. `contracts`
-    # builds the JavaScript and checks the addon, uploader and bot together.
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [uploader, contracts]
     concurrency:
-      group: ci-build-${{ github.event.pull_request.number || github.ref }}-${{ matrix.part }}
+      group: ci-build-${{ github.event.pull_request.number || github.ref }}-contracts
       cancel-in-progress: true
     env:
       CI: "true"
@@ -474,7 +538,6 @@ jobs:
           path: tiger-team
           persist-credentials: false
       - name: Restore node_modules
-        if: matrix.part == 'contracts'
         id: node-modules
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -485,57 +548,33 @@ jobs:
             tiger-team/packages/*/node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('tiger-team/package-lock.json') }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.part == 'contracts'
         with:
           node-version: ">=26.15.0 <27"
           package-manager-cache: ${{ steps.node-modules.outputs.cache-hit != 'true' }}
           cache: ${{ steps.node-modules.outputs.cache-hit != 'true' && 'npm' || '' }}
           cache-dependency-path: tiger-team/package-lock.json
       - name: Install
-        if: matrix.part == 'contracts' && steps.node-modules.outputs.cache-hit != 'true'
+        if: steps.node-modules.outputs.cache-hit != 'true'
         working-directory: tiger-team
         run: npm ci
       - name: Restore Coherence without optional packages
-        if: matrix.part == 'contracts'
         id: coherence
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tiger-team/tools/coherence/node_modules
           key: coherence-required-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('tiger-team/tools/coherence/package-lock.json') }}
-      # Use the same pinned Go and build scripts as the deploy. Only the deploy can sign the downloads.
       - name: Restore the lua5.1 package
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/apt
           key: apt-lua5.1-ubuntu-2404-${{ runner.arch }}-${{ hashFiles('tiger-team/.github/scripts/install-apt.sh') }}
-      - name: Install Lua for the addon build
+      - name: Install Lua for the cross-language round trips
         working-directory: tiger-team
         run: sh .github/scripts/install-apt.sh "$RUNNER_TEMP/apt" lua5.1
       - name: Install the pinned Go toolchain
         working-directory: tiger-team
         run: sh .github/scripts/install-go.sh
-      - name: Install the pinned Mac app signer
-        if: matrix.part == 'uploader'
-        working-directory: tiger-team
-        run: sh .github/scripts/install-rcodesign.sh
-      # Each command runs even when an earlier one failed, so one run lists
-      # every failure.
-      - name: Test the uploader and the installer, build the downloads
-        if: matrix.part == 'uploader'
-        working-directory: tiger-team
-        env:
-          LUA: lua5.1
-        run: |
-          fail=0
-          run() { echo "+ $*"; "$@" || { echo "::error::Failed: $*"; fail=1; }; }
-          run go version
-          run go -C tools/qm-uploader vet ./...
-          run go -C tools/qm-uploader test ./...
-          run sh addon/build-downloads.sh "$RUNNER_TEMP/downloads"
-          run cat "$RUNNER_TEMP/downloads/manifest.json"
-          exit "$fail"
       - name: Build the JavaScript, check the round trips and Coherence
-        if: matrix.part == 'contracts'
         working-directory: tiger-team
         env:
           COHERENCE_CACHE_HIT: ${{ steps.coherence.outputs.cache-hit }}
@@ -584,6 +623,54 @@ jobs:
             run npm ci --prefix tools/coherence --omit=optional --ignore-scripts --no-audit --no-fund
           fi
           run sh tools/coherence/check.sh
+          exit "$fail"
+
+  # Tests the Go uploader and installer and builds the release downloads when
+  # uploader, addon, core, flake, root package or CI inputs change.
+  build-uploader:
+    needs: design
+    if: needs.design.outputs.uploader_build == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    concurrency:
+      group: ci-build-${{ github.event.pull_request.number || github.ref }}-uploader
+      cancel-in-progress: true
+    env:
+      CI: "true"
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+        with:
+          path: tiger-team
+          persist-credentials: false
+      # Use the same pinned Go and build scripts as the deploy. Only the deploy can sign the downloads.
+      - name: Restore the lua5.1 package
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/apt
+          key: apt-lua5.1-ubuntu-2404-${{ runner.arch }}-${{ hashFiles('tiger-team/.github/scripts/install-apt.sh') }}
+      - name: Install Lua for the addon build
+        working-directory: tiger-team
+        run: sh .github/scripts/install-apt.sh "$RUNNER_TEMP/apt" lua5.1
+      - name: Install the pinned Go toolchain
+        working-directory: tiger-team
+        run: sh .github/scripts/install-go.sh
+      - name: Install the pinned Mac app signer
+        working-directory: tiger-team
+        run: sh .github/scripts/install-rcodesign.sh
+      # Each command runs even when an earlier one failed, so one run lists
+      # every failure.
+      - name: Test the uploader and the installer, build the downloads
+        working-directory: tiger-team
+        env:
+          LUA: lua5.1
+        run: |
+          fail=0
+          run() { echo "+ $*"; "$@" || { echo "::error::Failed: $*"; fail=1; }; }
+          run go version
+          run go -C tools/qm-uploader vet ./...
+          run go -C tools/qm-uploader test ./...
+          run sh addon/build-downloads.sh "$RUNNER_TEMP/downloads"
+          run cat "$RUNNER_TEMP/downloads/manifest.json"
           exit "$fail"
 
   # The addon gate has its own job so the build job stays short. A change to
@@ -720,7 +807,7 @@ jobs:
   # checks at a time because each check can start several compilers.
   verify:
     needs: design
-    if: needs.design.outputs.check == 'true'
+    if: needs.design.outputs.verify == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     strategy:
@@ -763,7 +850,8 @@ jobs:
       - name: Run the verify checks no other job runs, including Events screenshots after the site build
         working-directory: tiger-team
         env:
-          ADDON_JOB: ${{ needs.design.outputs.addon }}
+          VERIFY_ADDON_SCOPE: ${{ needs.design.outputs.verify_addon_scope }}
+          VERIFY_UPLOADER_SCOPE: ${{ needs.design.outputs.verify_uploader_scope }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
@@ -779,9 +867,39 @@ jobs:
             echo "::error::No verify/*.verify.json specs found."
             exit 1
           fi
+          select_flags=()
+          flags=(--jobs 2 --skip-covered)
+          case "$VERIFY_ADDON_SCOPE" in
+            job) flags+=(--addon-job) ;;
+            skip)
+              select_flags+=(--exclude-addon-only)
+              flags+=(--skip-addon-scope)
+              ;;
+            *)
+              echo "::error::Invalid VERIFY_ADDON_SCOPE: '$VERIFY_ADDON_SCOPE'"
+              exit 1
+              ;;
+          esac
+          case "$VERIFY_UPLOADER_SCOPE" in
+            job) flags+=(--uploader-job) ;;
+            skip) flags+=(--skip-uploader-scope) ;;
+            *)
+              echo "::error::Invalid VERIFY_UPLOADER_SCOPE: '$VERIFY_UPLOADER_SCOPE'"
+              exit 1
+              ;;
+          esac
+          selected_lines=$(python3 -I .github/scripts/ci_shards.py select-families "${select_flags[@]}" "${all_families[@]}")
+          selected_families=()
+          while IFS= read -r family; do
+            if [ -n "$family" ]; then selected_families+=("$family"); fi
+          done <<< "$selected_lines"
+          if [ "${#selected_families[@]}" -eq 0 ]; then
+            echo "::error::No verify families selected for shard allocation."
+            exit 1
+          fi
           # Keep the QA simulation, stress test and addon check on separate runners.
           # Order the full client checks for reuse before a command can change files.
-          alloc_json=$(python3 -I .github/scripts/ci_shards.py allocate --shards "$SHARDS" --weights .github/scripts/ci-verify-weights.json "${all_families[@]}")
+          alloc_json=$(python3 -I .github/scripts/ci_shards.py allocate --shards "$SHARDS" --weights .github/scripts/ci-verify-weights.json "${selected_families[@]}")
           shard_lines=$(python3 -I -c 'import json, os, sys; print("\n".join(json.loads(sys.argv[1])[int(os.environ["SHARD"])]))' "$alloc_json")
           while IFS= read -r family; do
             if [ -n "$family" ]; then families+=("$family"); fi
@@ -791,8 +909,6 @@ jobs:
             exit 1
           fi
           status=0
-          flags=(--jobs 2 --skip-covered)
-          if [ "$ADDON_JOB" = true ]; then flags+=(--addon-job); fi
           flags+=(--shard "$((SHARD + 1))/$SHARDS" --report "$RUNNER_TEMP/verify-shard-${SHARD}.json")
           nix develop --command bash verify/run.sh "${flags[@]}" "${families[@]}" || status=$?
           echo "verify took ${SECONDS} s" >> "$GITHUB_STEP_SUMMARY"
@@ -805,9 +921,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The three bot shards and the Pi adoption check run with the other jobs.
+  # The selected bot shards and/or the Pi adoption check run with the other jobs.
   # Each uses a separate stage to isolate data and alarms. Stage names have
-  # at most 32 characters. All four parts must pass for e2e to succeed.
+  # at most 32 characters. Every selected shard must pass and upload its commit-SHA
+  # report for e2e and check to succeed.
   e2e:
     needs: design
     if: needs.design.outputs.e2e == 'true'
@@ -816,7 +933,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [mentions, guild, apply, adoption]
+        shard: ${{ fromJSON(needs.design.outputs.e2e_shards) }}
     concurrency:
       group: ci-e2e-${{ github.event.pull_request.number || github.ref }}-${{ matrix.shard }}
       cancel-in-progress: true
@@ -903,6 +1020,40 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: npx vitest run
 
+      - name: Write E2E shard report
+        working-directory: tiger-team
+        env:
+          SHARD: ${{ matrix.shard }}
+          REPORT_PATH: ${{ runner.temp }}/e2e-shard-${{ matrix.shard }}.json
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          shard = os.environ["SHARD"]
+          report = {
+              "commit_sha": sha,
+              "shard": shard,
+              "expected_families": [shard],
+              "completed_families": [shard],
+              "failed_families": [],
+              "duration_ms": 0,
+              "status": "passed",
+          }
+          Path(os.environ["REPORT_PATH"]).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload E2E shard report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/e2e-shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 7
+
       # The run's own stage, also after a failure or a cancel.
       - name: Remove the test stage
         if: always() && matrix.shard != 'adoption'
@@ -918,7 +1069,7 @@ jobs:
   # (see its table). It runs after a failure or a skip too, and the deploy
   # waits on it alone.
   check:
-    needs: [design, docs, lint, typecheck, test, models, build, verify, addon, uploader-macos, nix, e2e]
+    needs: [design, docs, lint, typecheck, test, models, build, build-uploader, verify, addon, uploader-macos, nix, e2e]
     if: ${{ !cancelled() }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
@@ -953,25 +1104,31 @@ jobs:
             python3 -I .github/scripts/ci_check.py
           fi
       - name: Download verify shard reports
-        if: needs.design.outputs.check == 'true' && needs.verify.result == 'success'
+        if: needs.design.outputs.verify == 'true' && needs.verify.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: verify-shard-*
           path: ${{ runner.temp }}/verify-shards
           merge-multiple: true
       - name: Grade verify shard reports
-        if: needs.design.outputs.check == 'true' && needs.verify.result == 'success'
+        if: needs.design.outputs.verify == 'true' && needs.verify.result == 'success'
         working-directory: tiger-team
         env:
           HEAD_SHA: ${{ github.sha }}
           REPORT_DIR: ${{ runner.temp }}/verify-shards
+          VERIFY_ADDON_SCOPE: ${{ needs.design.outputs.verify_addon_scope }}
         run: |
-          families=()
+          set -euo pipefail
+          shopt -s nullglob
+          all_families=()
           for spec in verify/*.verify.json; do
             spec=${spec#verify/}
-            families+=("${spec%.verify.json}")
+            all_families+=("${spec%.verify.json}")
           done
-          shopt -s nullglob
+          if [ "${#all_families[@]}" -eq 0 ]; then
+            echo "::error::No verify/*.verify.json specs found."
+            exit 1
+          fi
           reports=("$REPORT_DIR"/verify-shard-*.json)
           if [ "${#reports[@]}" -eq 0 ]; then
             echo "::error::No verify shard reports downloaded."
@@ -981,9 +1138,26 @@ jobs:
           trusted="../.trusted-judge/.github/scripts/ci_shards.py"
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -f "$trusted" ]; then
             help_out=$(python3 -I "$trusted" grade --help 2>/dev/null || true)
+            select_help=$(python3 -I "$trusted" select-families --help 2>/dev/null || true)
             case "$help_out" in
-              *--allow-covered-skips*) grader="$trusted" ;;
+              *--allow-covered-skips*)
+                if [ "$VERIFY_ADDON_SCOPE" = job ] || [ -n "$select_help" ]; then
+                  grader="$trusted"
+                fi
+                ;;
             esac
+          fi
+          families=()
+          if [ "$VERIFY_ADDON_SCOPE" = skip ]; then
+            selected_lines=$(python3 -I "$grader" select-families --exclude-addon-only "${all_families[@]}")
+            while IFS= read -r family; do
+              if [ -n "$family" ]; then families+=("$family"); fi
+            done <<< "$selected_lines"
+          elif [ "$VERIFY_ADDON_SCOPE" = job ]; then
+            families=("${all_families[@]}")
+          else
+            echo "::error::Invalid VERIFY_ADDON_SCOPE: '$VERIFY_ADDON_SCOPE'"
+            exit 1
           fi
           python3 -I "$grader" grade \
             --allow-covered-skips \
@@ -991,8 +1165,49 @@ jobs:
             --expected-shards 1/3 2/3 3/3 \
             --expected-items "${families[@]}" \
             -- "${reports[@]}"
+      - name: Download E2E shard reports
+        if: needs.design.outputs.e2e == 'true' && needs.e2e.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: e2e-shard-*
+          path: ${{ runner.temp }}/e2e-shards
+          merge-multiple: true
+      - name: Grade E2E shard reports
+        if: needs.design.outputs.e2e == 'true' && needs.e2e.result == 'success'
+        working-directory: tiger-team
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          REPORT_DIR: ${{ runner.temp }}/e2e-shards
+          E2E_SHARDS_JSON: ${{ needs.design.outputs.e2e_shards }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          reports=("$REPORT_DIR"/e2e-shard-*.json)
+          if [ "${#reports[@]}" -eq 0 ]; then
+            echo "::error::No E2E shard reports downloaded."
+            exit 1
+          fi
+          shard_lines=$(python3 -I -c 'import json, os; items = json.loads(os.environ["E2E_SHARDS_JSON"]); assert isinstance(items, list) and items and all(isinstance(x, str) and x for x in items); print("\n".join(items))')
+          expected_shards=()
+          while IFS= read -r shard; do
+            if [ -n "$shard" ]; then expected_shards+=("$shard"); fi
+          done <<< "$shard_lines"
+          if [ "${#expected_shards[@]}" -eq 0 ]; then
+            echo "::error::No expected E2E shards resolved from E2E_SHARDS_JSON."
+            exit 1
+          fi
+          grader=".github/scripts/ci_shards.py"
+          trusted="../.trusted-judge/.github/scripts/ci_shards.py"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -f "$trusted" ]; then
+            grader="$trusted"
+          fi
+          python3 -I "$grader" grade \
+            --expected-sha "$HEAD_SHA" \
+            --expected-shards "${expected_shards[@]}" \
+            --expected-items "${expected_shards[@]}" \
+            -- "${reports[@]}"
       # ci_reuse.py reads this step name from the run record.
-      - name: "Proof: tree ${{ needs.design.outputs.tree }}, base ${{ github.event.pull_request.base.sha }}"
+      - name: "Proof: tree ${{ needs.design.outputs.tree }}, base ${{ github.event.pull_request.base.sha }}, verify ${{ needs.design.outputs.verify_mode }}"
         run: echo "The name of this step records what this run tested."
 
   # A push to main: deploy after the green check. GitHub skips a job after any skipped job before it, also when

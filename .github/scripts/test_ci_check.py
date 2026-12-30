@@ -12,7 +12,8 @@ from unittest import mock
 
 import ci_protected_paths
 import ci_reuse
-from ci_check import JOBS, evaluate_judge, problems
+import ci_shards
+from ci_check import E2E_SHARDS, JOBS, evaluate_judge, problems, scope_contract_errors
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parents[1]
@@ -20,7 +21,30 @@ WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text()
 
 
 def needs(results=None, **scope):
-    switches = {"check": "true", "addon": "true", "e2e": "true", "nix": "true", "models": "true", "uploader_macos": "true", **scope}
+    switches = {
+        "check": "true",
+        "verify": "true",
+        "addon": "true",
+        "uploader_build": "true",
+        "e2e": "true",
+        "e2e_shards": json.dumps(list(E2E_SHARDS), separators=(",", ":")),
+        "e2e_mentions": "true",
+        "e2e_guild": "true",
+        "e2e_apply": "true",
+        "e2e_adoption": "true",
+        "nix": "true",
+        "models": "true",
+        "uploader_macos": "true",
+        **scope,
+    }
+    if "verify" not in scope and "check" in scope:
+        switches["verify"] = switches["check"]
+    if "e2e_shards" not in scope and switches["e2e"] == "false":
+        switches["e2e_shards"] = "[]"
+        for shard in E2E_SHARDS:
+            switches.setdefault(f"e2e_{shard}", "false")
+            if f"e2e_{shard}" not in scope:
+                switches[f"e2e_{shard}"] = "false"
     done = {job: {"result": "success"} for job in JOBS}
     done["design"]["outputs"] = switches
     for name, switch in JOBS.items():
@@ -34,9 +58,20 @@ def needs(results=None, **scope):
 class CheckTableTests(unittest.TestCase):
     def test_a_full_run_that_passed_passes(self):
         self.assertEqual(problems(needs()), [])
+        self.assertEqual(scope_contract_errors(needs()), [])
 
     def test_a_docs_only_run_passes(self):
-        self.assertEqual(problems(needs(check="false", addon="false", e2e="false", nix="false", models="false", uploader_macos="false")), [])
+        done = needs(
+            check="false",
+            addon="false",
+            uploader_build="false",
+            e2e="false",
+            nix="false",
+            models="false",
+            uploader_macos="false",
+        )
+        self.assertEqual(problems(done), [])
+        self.assertEqual(scope_contract_errors(done), [])
 
     def test_each_job_fails_the_check_on_each_bad_result(self):
         for job in JOBS:
@@ -55,6 +90,9 @@ class CheckTableTests(unittest.TestCase):
         self.assertEqual(problems(needs(addon="false")), [])
         self.assertEqual(problems(needs({"addon": "success"}, addon="false")), ["addon"])
         self.assertEqual(problems(needs({"nix": "failure"}, nix="false")), ["nix"])
+        self.assertEqual(problems(needs(uploader_build="false")), [])
+        self.assertEqual(problems(needs({"build-uploader": "success"}, uploader_build="false")), ["build-uploader"])
+        self.assertEqual(problems(needs({"build-uploader": "skipped"}, uploader_build="true")), ["build-uploader"])
 
     def test_the_macos_uploader_job_follows_its_own_scope(self):
         self.assertEqual(problems(needs({"uploader-macos": "failure"})), ["uploader-macos"])
@@ -70,7 +108,7 @@ class CheckTableTests(unittest.TestCase):
         self.assertEqual(problems(done), ["design", "lint"])
 
     def test_docs_must_pass_even_for_a_docs_only_run(self):
-        done = needs({"docs": "failure"}, check="false", addon="false", e2e="false", nix="false")
+        done = needs({"docs": "failure"}, check="false", addon="false", uploader_build="false", e2e="false", nix="false")
         self.assertEqual(problems(done), ["docs"])
 
     def test_a_run_without_the_stage_passes_only_with_the_stage_skipped(self):
@@ -86,6 +124,26 @@ class CheckTableTests(unittest.TestCase):
     def test_one_failure_does_not_hide_another(self):
         self.assertEqual(problems(needs({"e2e": "failure", "verify": "skipped"})), ["verify", "e2e"])
 
+    def test_e2e_scope_contract_rejects_empty_mismatched_and_unknown_shards(self):
+        empty_when_enabled = needs(e2e="true", e2e_shards="[]", e2e_mentions="false", e2e_guild="false", e2e_apply="false", e2e_adoption="false")
+        self.assertTrue(scope_contract_errors(empty_when_enabled))
+
+        nonempty_when_disabled = needs(e2e="false", e2e_shards='["apply"]', e2e_apply="true")
+        self.assertTrue(scope_contract_errors(nonempty_when_disabled))
+
+        mismatch = needs(e2e="true", e2e_shards='["apply"]', e2e_mentions="true", e2e_guild="false", e2e_apply="true", e2e_adoption="false")
+        self.assertTrue(scope_contract_errors(mismatch))
+
+        unknown = needs(e2e="true", e2e_shards='["bogus"]')
+        self.assertTrue(scope_contract_errors(unknown))
+
+        invalid_json = needs(e2e="true", e2e_shards="{not-json")
+        self.assertTrue(scope_contract_errors(invalid_json))
+
+        pr_verify_skip = needs(check="true", verify="false")
+        self.assertTrue(scope_contract_errors(pr_verify_skip, event_name="pull_request"))
+        self.assertEqual(scope_contract_errors(pr_verify_skip, event_name="push"), [])
+
 
 class CommandLineTests(unittest.TestCase):
     def run_check(self, done):
@@ -93,11 +151,19 @@ class CommandLineTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(SCRIPTS / "ci_check.py")], env=env,
                               capture_output=True, text=True)
 
-    def test_exit_status_follows_the_table(self):
+    def test_exit_status_follows_the_table_and_scope_contract(self):
         self.assertEqual(self.run_check(needs()).returncode, 0)
         failed = self.run_check(needs({"verify": "skipped"}))
         self.assertEqual(failed.returncode, 1)
         self.assertIn("verify", failed.stderr)
+
+        uploader_skip = self.run_check(needs({"build-uploader": "skipped"}))
+        self.assertEqual(uploader_skip.returncode, 1)
+        self.assertIn("build-uploader", uploader_skip.stderr)
+
+        empty_e2e = self.run_check(needs(e2e="true", e2e_shards="[]", e2e_mentions="false", e2e_guild="false", e2e_apply="false", e2e_adoption="false"))
+        self.assertEqual(empty_e2e.returncode, 1)
+        self.assertIn("e2e_shards is empty", empty_e2e.stderr)
 
 
 def job_text(name):
@@ -124,6 +190,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("go -C tools/qm-uploader test ./...", macos)
         self.assertNotIn("secrets.", macos)
 
+    def test_the_uploader_build_job_is_scoped_independently_of_check(self):
+        uploader = job_text("build-uploader")
+        self.assertIn("\n    needs: design\n", uploader)
+        self.assertIn("if: needs.design.outputs.uploader_build == 'true'", uploader)
+        self.assertIn("go -C tools/qm-uploader vet ./...", uploader)
+        self.assertIn("go -C tools/qm-uploader test ./...", uploader)
+        self.assertIn('sh addon/build-downloads.sh "$RUNNER_TEMP/downloads"', uploader)
+
     def test_the_go_installer_pins_a_checksum_for_each_platform(self):
         script = (SCRIPTS / "install-go.sh").read_text()
         self.assertIn("1.27.4", script)
@@ -149,11 +223,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("github.event.pull_request.head.repo.full_name != github.repository", design)
         self.assertIn("mode+=(--no-stage)", design)
 
-    def test_the_stage_job_runs_only_when_the_scope_asks_for_it(self):
+    def test_the_stage_job_uses_dynamic_shard_matrix_and_uploads_reports(self):
         e2e = job_text("e2e")
         self.assertIn("\n    if: needs.design.outputs.e2e == 'true'\n", e2e)
+        self.assertIn("shard: ${{ fromJSON(needs.design.outputs.e2e_shards) }}", e2e)
         self.assertNotIn("secrets.", e2e.split("\n    steps:", 1)[0])
-        self.assertIn("e2e: ${{ steps.reuse.outputs.e2e || steps.scope.outputs.e2e }}", job_text("design"))
+        self.assertIn("e2e-shard-${{ matrix.shard }}", e2e)
+        design = job_text("design")
+        self.assertIn("e2e: ${{ steps.resolve.outputs.e2e }}", design)
+        self.assertIn("e2e_shards: ${{ steps.resolve.outputs.e2e_shards }}", design)
 
     def test_the_models_job_runs_only_when_the_scope_asks_for_it(self):
         self.assertIn("\n    if: needs.design.outputs.models == 'true'\n", job_text("models"))
@@ -164,14 +242,19 @@ class WorkflowTests(unittest.TestCase):
     def test_the_docs_job_runs_every_script_test(self):
         self.assertIn("run node --test scripts/*.test.ts", job_text("docs"))
 
-    def test_verify_is_a_blocking_nix_job_that_skips_what_other_jobs_run(self):
+    def test_verify_is_a_blocking_nix_job_with_explicit_addon_and_uploader_scope(self):
         verify = job_text("verify")
+        self.assertIn("if: needs.design.outputs.verify == 'true'", verify)
         self.assertIn("blacksmith-4vcpu-ubuntu-2404", verify)
         self.assertIn("nix develop --command npm run setup", verify)
         self.assertIn("flags=(--jobs 2 --skip-covered)", verify)
         self.assertIn('verify/run.sh "${flags[@]}" "${families[@]}"', verify)
-        self.assertIn("ADDON_JOB: ${{ needs.design.outputs.addon }}", verify)
-        self.assertIn('if [ "$ADDON_JOB" = true ]; then flags+=(--addon-job); fi', verify)
+        self.assertIn("VERIFY_ADDON_SCOPE: ${{ needs.design.outputs.verify_addon_scope }}", verify)
+        self.assertIn("VERIFY_UPLOADER_SCOPE: ${{ needs.design.outputs.verify_uploader_scope }}", verify)
+        self.assertIn("--skip-addon-scope", verify)
+        self.assertIn("--skip-uploader-scope", verify)
+        self.assertIn("--uploader-job", verify)
+        self.assertIn("select-families", verify)
         self.assertIn("--report", verify)
         self.assertIn("--shard", verify)
         self.assertIn("actions/upload-artifact@", verify)
@@ -179,40 +262,68 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("verify/*.verify.json", verify)
         self.assertNotIn("continue-on-error", verify)
 
-    def test_check_downloads_and_grades_verify_shard_reports(self):
+    def test_check_downloads_and_grades_verify_and_e2e_shard_reports(self):
         check = job_text("check")
         self.assertIn("actions/download-artifact@", check)
         self.assertIn("pattern: verify-shard-*", check)
+        self.assertIn("pattern: e2e-shard-*", check)
         self.assertIn("--allow-covered-skips", check)
         self.assertIn('--expected-sha "$HEAD_SHA"', check)
         self.assertIn("../.trusted-judge/.github/scripts/ci_shards.py", check)
         self.assertIn(".github/scripts/ci_shards.py", check)
+        self.assertIn("E2E_SHARDS_JSON: ${{ needs.design.outputs.e2e_shards }}", check)
 
-    def test_the_verify_shards_together_run_every_family_once(self):
+    def test_the_verify_shards_cover_exact_expected_families_in_full_and_scoped_modes(self):
         verify = job_text("verify")
         shards = json.loads(re.search(r"shard: (\[.+\])", verify).group(1))
         self.assertEqual(shards, list(range(len(shards))))
         self.assertIn("SHARD: ${{ matrix.shard }}", verify)
         self.assertIn("SHARDS: ${{ strategy.job-total }}", verify)
         select = textwrap.dedent(verify[verify.index("          families=()"):verify.index("          status=0")])
-        chosen = []
+        all_specs = sorted(path.name.removesuffix(".verify.json") for path in (ROOT / "verify").glob("*.verify.json"))
+
+        # Full mode (addon=job, uploader=job): every family covered once, heavy families split.
+        chosen_full = []
         for shard in shards:
-            env = {**os.environ, "SHARD": str(shard), "SHARDS": str(len(shards))}
+            env = {
+                **os.environ,
+                "SHARD": str(shard),
+                "SHARDS": str(len(shards)),
+                "VERIFY_ADDON_SCOPE": "job",
+                "VERIFY_UPLOADER_SCOPE": "job",
+            }
             done = subprocess.run(["bash", "-euc", select + 'printf "%s\\n" "${families[@]}"'], cwd=ROOT, env=env, check=True, capture_output=True, text=True)
             families = done.stdout.split()
-            chosen += families
+            chosen_full += families
             heavy = {"quartermaster-qa", "quartermaster-performance", "addon-crafts"}
             self.assertEqual(len(heavy.intersection(families)), 1, families)
+        self.assertEqual(sorted(chosen_full), all_specs)
+
+        # Scoped mode (CSS/site/bot PR: addon=skip, uploader=skip): addon-only families excluded,
+        # bot-side families (including addon-report) preserved, zero addon/check.sh or Lua/Go checks.
+        chosen_scoped = []
+        for shard in shards:
+            env = {
+                **os.environ,
+                "SHARD": str(shard),
+                "SHARDS": str(len(shards)),
+                "VERIFY_ADDON_SCOPE": "skip",
+                "VERIFY_UPLOADER_SCOPE": "skip",
+            }
+            done = subprocess.run(["bash", "-euc", select + 'printf "%s\\n" "${families[@]}"'], cwd=ROOT, env=env, check=True, capture_output=True, text=True)
+            families = done.stdout.split()
+            chosen_scoped += families
             plan = subprocess.run(
-                ["bash", "verify/run.sh", "--dry-run", "--skip-covered", *families],
+                ["bash", "verify/run.sh", "--dry-run", "--skip-covered", "--skip-addon-scope", "--skip-uploader-scope", *families],
                 cwd=ROOT, check=True, capture_output=True, text=True,
             )
-            full_client = re.findall(
-                r"^Check: (?:timeout \d+ )?lua addon/test/client\.test\.lua(?: addon/TigerQuartermaster)?$",
-                plan.stdout, re.MULTILINE,
-            )
-            self.assertLessEqual(len(full_client), 1, families)
-        self.assertEqual(sorted(chosen), sorted(path.name.removesuffix(".verify.json") for path in (ROOT / "verify").glob("*.verify.json")))
+            kept = [line for line in plan.stdout.splitlines() if line.startswith("Check:")]
+            for forbidden in ("addon/check.sh", "lua addon/test/", "luac -p addon/", "luacheck ", "go -C tools/qm-uploader", "go test -C tools/qm-uploader"):
+                self.assertFalse(any(forbidden in line for line in kept), f"unexpected {forbidden!r} in scoped verify shard {shard}: {kept}")
+        expected_scoped = sorted(ci_shards.select_verify_families(all_specs, include_addon_only=False))
+        self.assertEqual(sorted(chosen_scoped), expected_scoped)
+        self.assertIn("addon-report", chosen_scoped)
+        self.assertIn("events", chosen_scoped)
 
     def test_the_nightly_run_runs_every_verify_check_and_fails_the_run(self):
         nightly = (ROOT / ".github/workflows/quartermaster-qa.yml").read_text()
@@ -229,7 +340,8 @@ class WorkflowTests(unittest.TestCase):
             "typecheck": ("npm run typecheck", "npm run typecheck --workspace @tiger/site", "npm run typecheck --workspace @tiger/agent"),
             "test": ("npm test", "npm run test:effect", "npm run test:tear", "npm run check:specs", "npm test --workspace @tiger/agent", "npm test --workspace @tiger/site"),
             "models": ("bash verify/run.sh lifecycle-models",),
-            "build": ("npm run build", "npm run build:site", "go -C tools/qm-uploader vet ./...", "go -C tools/qm-uploader test ./...", "sh tools/coherence/check.sh"),
+            "build": ("npm run build", "npm run build:site", "sh tools/coherence/check.sh"),
+            "build-uploader": ("go -C tools/qm-uploader vet ./...", "go -C tools/qm-uploader test ./..."),
             "addon": ("sh addon/check.sh",),
             "docs": ("npm run check:docs",),
         }
@@ -284,12 +396,19 @@ class LifecycleCheckerTests(unittest.TestCase):
 
 
 class ReuseTests(unittest.TestCase):
-    MATRIX = {"test": ["test (1/3)", "test (rest)"], "e2e": ["e2e (guild)", "e2e (adoption)"], "verify": ["verify (0)", "verify (1)"]}
+    MATRIX = {
+        "test": ["test (1/3)", "test (2/3)", "test (3/3)", "test (rest)"],
+        "e2e": [f"e2e ({shard})" for shard in E2E_SHARDS],
+        "verify": ["verify (0)", "verify (1)", "verify (2)"],
+    }
 
-    def jobs(self, results=None, proof="tree a1, base b1"):
+    def jobs(self, results=None, proof="tree a1, base b1, verify full", exclude=()):
         done = [{"name": "check", "conclusion": "success", "steps": [{"name": "Set up job"}, {"name": f"Proof: {proof}"}]}]
         for job in JOBS:
-            done += [{"name": name, "conclusion": "success"} for name in self.MATRIX.get(job, [job])]
+            for name in self.MATRIX.get(job, [job]):
+                if name in exclude:
+                    continue
+                done.append({"name": name, "conclusion": "success"})
         for job in done:
             job["conclusion"] = (results or {}).get(job["name"], job["conclusion"])
         return done
@@ -308,19 +427,81 @@ class ReuseTests(unittest.TestCase):
               mock.patch.object(ci_reuse, "changed_paths", lambda base, head: list(paths) if (base, head) == (deployed, "b1") else [])):
             return ci_reuse.find("o/r", deployed)
 
-    def test_a_green_run_of_the_same_files_proves_each_switch_that_ran(self):
+    def test_a_green_full_run_of_the_same_files_proves_every_switch_and_shard(self):
         run, proved = self.find()
-        self.assertEqual((run, set(proved)), (7, {switch for switch in JOBS.values() if switch}))
+        expected = {
+            "check", "addon", "uploader_build", "verify", "models", "uploader_macos", "nix",
+            "e2e", "e2e_mentions", "e2e_guild", "e2e_apply", "e2e_adoption",
+        }
+        self.assertEqual((run, set(proved)), (7, expected))
+
+    def test_partial_e2e_matrix_never_proves_full_e2e_or_missing_shards(self):
+        # e2e (apply) alone must NEVER falsely prove full `e2e` or the other 3 shards.
+        only_apply = self.jobs(exclude=("e2e (mentions)", "e2e (guild)", "e2e (adoption)"))
+        _, proved = self.find(only_apply)
+        self.assertIn("e2e_apply", proved)
+        for missing in ("e2e", "e2e_mentions", "e2e_guild", "e2e_adoption"):
+            self.assertNotIn(missing, proved)
+
+        # Three bot shards without adoption prove only the three bot shards, never full `e2e` or `e2e_adoption`.
+        bot_only = self.jobs(exclude=("e2e (adoption)",))
+        _, proved_bot = self.find(bot_only)
+        for ok in ("e2e_mentions", "e2e_guild", "e2e_apply"):
+            self.assertIn(ok, proved_bot)
+        self.assertNotIn("e2e", proved_bot)
+        self.assertNotIn("e2e_adoption", proved_bot)
+
+        # Adoption alone proves only `e2e_adoption`.
+        only_adoption = self.jobs(exclude=("e2e (mentions)", "e2e (guild)", "e2e (apply)"))
+        _, proved_adoption = self.find(only_adoption)
+        self.assertIn("e2e_adoption", proved_adoption)
+        for missing in ("e2e", "e2e_mentions", "e2e_guild", "e2e_apply"):
+            self.assertNotIn(missing, proved_adoption)
+
+    def test_partial_test_or_verify_matrix_never_proves_its_switch(self):
+        missing_test_shard = self.jobs(exclude=("test (2/3)",))
+        self.assertNotIn("check", self.find(missing_test_shard)[1])
+
+        missing_verify_shard = self.jobs(exclude=("verify (2)",))
+        self.assertNotIn("verify", self.find(missing_verify_shard)[1])
+
+    def test_scoped_verify_or_skipped_addon_or_uploader_never_proves_full_verify(self):
+        scoped = self.jobs(proof="tree a1, base b1, verify scoped", exclude=("addon", "build-uploader"))
+        _, proved = self.find(scoped)
+        self.assertIn("check", proved)
+        self.assertNotIn("verify", proved)
+        self.assertNotIn("addon", proved)
+        self.assertNotIn("uploader_build", proved)
+
+        # Even if Proof claims full, missing addon or build-uploader prevents verify reuse (fail-closed).
+        missing_addon = self.jobs(proof="tree a1, base b1, verify full", exclude=("addon",))
+        self.assertNotIn("verify", self.find(missing_addon)[1])
+
+        missing_uploader = self.jobs(proof="tree a1, base b1, verify full", exclude=("build-uploader",))
+        self.assertNotIn("verify", self.find(missing_uploader)[1])
+        self.assertNotIn("uploader_build", self.find(missing_uploader)[1])
 
     def test_a_switch_with_a_job_that_did_not_pass_runs_again(self):
-        for job, switch in (("e2e (guild)", "e2e"), ("addon", "addon"), ("uploader-macos", "uploader_macos"), ("test (rest)", "check"), ("nix", "nix"), ("models", "models")):
+        cases = (
+            ("e2e (guild)", ("e2e", "e2e_guild")),
+            ("addon", ("addon", "verify")),
+            ("build-uploader", ("uploader_build", "verify")),
+            ("uploader-macos", ("uploader_macos",)),
+            ("test (rest)", ("check",)),
+            ("verify (1)", ("verify",)),
+            ("nix", ("nix",)),
+            ("models", ("models",)),
+        )
+        for job, switches_blocked in cases:
             for result in ("skipped", "failure", "cancelled", None):
                 with self.subTest(job=job, result=result):
                     jobs = [{**entry, "conclusion": result} if entry["name"] == job else entry for entry in self.jobs()]
-                    self.assertNotIn(switch, self.find(jobs)[1])
+                    proved = self.find(jobs)[1]
+                    for switch in switches_blocked:
+                        self.assertNotIn(switch, proved)
 
     def test_a_missing_job_is_not_proved(self):
-        self.assertNotIn("uploader_macos", self.find([job for job in self.jobs() if job["name"] != "uploader-macos"])[1])
+        self.assertNotIn("uploader_macos", self.find(self.jobs(exclude=("uploader-macos",)))[1])
 
     def test_other_files_or_missing_deployed_or_a_cut_list_prove_nothing(self):
         for case in ({"tree": "a2"}, {"deployed": ""}, {"total": 150}):
@@ -328,7 +509,7 @@ class ReuseTests(unittest.TestCase):
                 self.assertEqual(self.find(**case), (None, []))
 
     def test_the_tested_tree_counts_and_not_the_tree_of_the_pull_request_head(self):
-        for proof in ("tree a2, base b1", "tree , base b1", "tree a1, base "):
+        for proof in ("tree a2, base b1, verify full", "tree , base b1, verify full", "tree a1, base "):
             with self.subTest(proof=proof):
                 self.assertEqual(self.find(self.jobs(proof=proof)), (None, []))
 
@@ -357,17 +538,23 @@ class ReuseTests(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stdout), (0, ""))
                 self.assertIn("search for a green pull request run failed", done.stderr)
 
-    def test_only_a_push_reuses_results_and_each_run_records_its_tree_and_base(self):
+    def test_only_a_push_reuses_results_and_each_run_records_its_tree_base_and_verify_mode(self):
         design = job_text("design")
         self.assertIn("if: github.event_name == 'push' && steps.scope.outputs.check == 'true'\n        id: reuse\n", design)
         self.assertIn("      actions: read\n", design)
         name = re.search(r'- name: "(Proof: .*)"\n', job_text("check"))[1]
-        for value, text in (("needs.design.outputs.tree", "a1"), ("github.event.pull_request.base.sha", "b1")):
+        for value, text in (
+            ("needs.design.outputs.tree", "a1"),
+            ("github.event.pull_request.base.sha", "b1"),
+            ("needs.design.outputs.verify_mode", "full"),
+        ):
             name = name.replace(f"${{{{ {value} }}}}", text)
-        self.assertEqual(ci_reuse.PROOF.fullmatch(name).groups(), ("a1", "b1"))
+        self.assertEqual(ci_reuse.PROOF.fullmatch(name).groups(), ("a1", "b1", "full"))
         self.assertIn("      tree: ${{ steps.scope.outputs.tree }}\n", design)
-        for switch in {switch for switch in JOBS.values() if switch}:
-            self.assertIn(f"      {switch}: ${{{{ steps.reuse.outputs.{switch} || steps.scope.outputs.{switch} }}}}\n", design)
+        for direct in ("check", "addon", "nix", "models", "uploader_macos"):
+            self.assertIn(f"      {direct}: ${{{{ steps.reuse.outputs.{direct} || steps.scope.outputs.{direct} }}}}\n", design)
+        for resolved in ("uploader_build", "verify", "e2e", "e2e_shards", "e2e_mentions", "e2e_guild", "e2e_apply", "e2e_adoption"):
+            self.assertIn(f"      {resolved}: ${{{{ steps.resolve.outputs.{resolved} }}}}\n", design)
 
 
 class LastDeployedTests(unittest.TestCase):

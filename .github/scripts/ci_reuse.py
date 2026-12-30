@@ -11,11 +11,14 @@ A pull request run proves a switch when all of these are true:
   - only documentation differs between its base and the deployed commit. The
     lint ratchet and the choice of jobs compare with the base, and a full run
     here compares with the deployed commit;
-  - every job of the switch ended with success. A job that the pull request
-    skipped is not proved, so main still runs it.
+  - every exact required job and matrix shard of the switch ended with success.
+    A partial matrix (for example, `e2e (apply)` alone) proves only its own
+    per-shard switch (`e2e_apply`) and never proves the full `e2e` matrix. A
+    scoped `verify` run (where addon or uploader checks were excluded) never
+    proves full `verify` on main.
 
-The `check` job of each run records the tree and the base in the name of a
-step.
+The `check` job of each run records the tree, the base, and the verify mode in
+the name of a step.
 
 GitHub's own run records are the only source; no job can upload a proof.
 Needs GH_TOKEN and GITHUB_REPOSITORY.
@@ -27,12 +30,14 @@ import re
 import subprocess
 import sys
 
-from ci_check import JOBS
-from ci_scope import changed_paths, classify, option
+from ci_scope import E2E_SHARDS, changed_paths, classify, option
 from last_deployed import api
 
 DAYS = 7
-PROOF = re.compile(r"Proof: tree ([0-9a-f]+), base ([0-9a-f]+)")
+PROOF = re.compile(r"Proof: tree ([0-9a-f]+), base ([0-9a-f]+)(?:, verify (full|scoped))?")
+
+TEST_MATRIX_JOBS = tuple(f"test ({part})" for part in ("1/3", "2/3", "3/3", "rest"))
+VERIFY_MATRIX_JOBS = tuple(f"verify ({shard})" for shard in ("0", "1", "2"))
 
 
 def git(*args):
@@ -44,21 +49,64 @@ def only_docs_differ(deployed, base):
     return deployed == base or not any(classify(changed_paths(deployed, base)).values())
 
 
+def exact_job_passed(jobs, name):
+    results = [job["conclusion"] for job in jobs if job["name"] == name]
+    return bool(results) and set(results) == {"success"}
+
+
 def proved_switches(jobs, tree, deployed):
     steps = [step["name"] for job in jobs if job["name"] == "check" for step in job["steps"]]
     proof = next(filter(None, map(PROOF.fullmatch, steps)), None)
-    if not proof or proof.group(1) != tree or not only_docs_differ(deployed, proof[2]):
+    if not proof or proof.group(1) != tree or not only_docs_differ(deployed, proof.group(2)):
         return []
-    by_switch = {}
-    for name, switch in JOBS.items():
-        if switch:
-            by_switch.setdefault(switch, []).append(name)
+    verify_mode = proof.group(3) or "full"
 
-    def passed(name):
-        results = [job["conclusion"] for job in jobs if job["name"] == name or job["name"].startswith(f"{name} (")]
-        return bool(results) and set(results) == {"success"}
+    proved = []
+    build_contracts_ok = exact_job_passed(jobs, "build") or exact_job_passed(jobs, "build (contracts)")
+    check_ok = (
+        exact_job_passed(jobs, "lint")
+        and exact_job_passed(jobs, "typecheck")
+        and all(exact_job_passed(jobs, name) for name in TEST_MATRIX_JOBS)
+        and build_contracts_ok
+    )
+    if check_ok:
+        proved.append("check")
 
-    return [switch for switch, names in by_switch.items() if all(map(passed, names))]
+    addon_ok = exact_job_passed(jobs, "addon")
+    if addon_ok:
+        proved.append("addon")
+
+    uploader_build_ok = exact_job_passed(jobs, "build-uploader") or exact_job_passed(jobs, "build (uploader)")
+    if uploader_build_ok:
+        proved.append("uploader_build")
+
+    verify_ok = (
+        verify_mode == "full"
+        and addon_ok
+        and uploader_build_ok
+        and all(exact_job_passed(jobs, name) for name in VERIFY_MATRIX_JOBS)
+    )
+    if verify_ok:
+        proved.append("verify")
+
+    if exact_job_passed(jobs, "models"):
+        proved.append("models")
+
+    if exact_job_passed(jobs, "uploader-macos"):
+        proved.append("uploader_macos")
+
+    if exact_job_passed(jobs, "nix"):
+        proved.append("nix")
+
+    proved_shards = []
+    for shard in E2E_SHARDS:
+        if exact_job_passed(jobs, f"e2e ({shard})"):
+            proved_shards.append(shard)
+            proved.append(f"e2e_{shard}")
+    if len(proved_shards) == len(E2E_SHARDS):
+        proved.append("e2e")
+
+    return proved
 
 
 def find(repo, deployed):

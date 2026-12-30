@@ -23,6 +23,36 @@ REQUIRED_REPORT_KEYS = (
 )
 SHARD_LABEL_RE = re.compile(r"^([1-9][0-9]*)/([1-9][0-9]*)$")
 
+# Verify families whose checks are exclusively addon/Lua/Go-uploader checks or
+# TypeScript/Python checks already covered by the `lint` and `test` CI jobs.
+# Never include bot-only families such as `addon-report` here.
+ADDON_ONLY_VERIFY_FAMILIES = frozenset({
+    "addon-whats-new",
+    "quartermaster-interface",
+    "quartermaster-performance",
+    "quartermaster-qa",
+    "shaman-totems",
+})
+
+
+def select_verify_families(all_families, *, include_addon_only=True):
+    """Return the ordered expected verify families for the active CI scope.
+
+    Excludes only the audited `ADDON_ONLY_VERIFY_FAMILIES` set when
+    `include_addon_only` is False, and fails closed on empty or duplicate input.
+    """
+    items = list(all_families)
+    if not items or not all(isinstance(item, str) and item for item in items):
+        raise ValueError("all_families must be a non-empty collection of non-empty strings")
+    if len(set(items)) != len(items):
+        raise ValueError("all_families contains duplicate entries")
+    if include_addon_only:
+        return items
+    selected = [item for item in items if item not in ADDON_ONLY_VERIFY_FAMILIES]
+    if not selected:
+        raise ValueError("excluding addon-only families left zero verify families")
+    return selected
+
 
 @dataclass(frozen=True)
 class GradeResult:
@@ -299,6 +329,14 @@ def _main(argv):
     alloc.add_argument("--weights", help="Optional JSON file mapping item name to numeric weight.")
     alloc.add_argument("items", nargs="*", help="Items to allocate.")
 
+    select = subparsers.add_parser("select-families", help="Select expected verify families for the active CI scope.")
+    select.add_argument(
+        "--exclude-addon-only",
+        action="store_true",
+        help="Exclude audited addon-only verify families when the addon scope switch is false.",
+    )
+    select.add_argument("items", nargs="+", help="All discovered verify family names.")
+
     grade = subparsers.add_parser("grade", help="Grade shard JSON reports against commit SHA and items.")
     grade.add_argument("--expected-sha", required=True, help="Expected git commit SHA.")
     grade.add_argument("--expected-items", nargs="+", required=True, help="Expected items across all shards.")
@@ -321,6 +359,16 @@ def _main(argv):
             )
         shards = allocate_shards(parsed.items, parsed.shards, weights=weights)
         print(json.dumps(shards, indent=2))
+        return 0
+
+    if parsed.command == "select-families":
+        try:
+            selected = select_verify_families(parsed.items, include_addon_only=not parsed.exclude_addon_only)
+        except ValueError as error:
+            print(f"ci_shards: {error}", file=sys.stderr)
+            return 1
+        for family in selected:
+            print(family)
         return 0
 
     loaded = []

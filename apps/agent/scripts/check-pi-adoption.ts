@@ -7,7 +7,7 @@ import { fileURLToPath, URL } from "node:url";
 import * as Schema from "effect/Schema";
 import { requireTestStage } from "../../bot/test-stage.ts";
 import { AGENT_CONFIG, agentBundle } from "./agent-config.ts";
-import { PiMetadataError, cloudflareCredentials, piCloudflare, piQuery, piQueryNumber, waitForPiWorker } from "./pi-cloudflare.ts";
+import { PiMetadataError, cloudflareCredentials, piCloudflare, piQuery, piQueryNumber, waitForPiNamespaceReady, waitForPiWorker } from "./pi-cloudflare.ts";
 import { agentDirectory, buildPi, releasePi } from "./pi-release.ts";
 
 const stage = requireTestStage(`e2e-pi-${process.env["GITHUB_RUN_ID"]}-${process.env["GITHUB_RUN_ATTEMPT"]}`);
@@ -59,6 +59,7 @@ try {
   const before = await waitForPiWorker(api, name, false);
 
   for (const namespace of before.namespaces) {
+    await waitForPiNamespaceReady(api, namespace, sentinel);
     await piQuery(api, namespace, sentinel, [
       "CREATE TABLE IF NOT EXISTS adoption_proof (marker INTEGER PRIMARY KEY)",
       "INSERT OR IGNORE INTO adoption_proof VALUES (1)",

@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import sys
@@ -5,7 +6,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ci_scope import EXACT, NAMES, classify, switches
+from ci_scope import (
+    ADOPTION_E2E_SHARDS,
+    APPLY_E2E_SHARDS,
+    BOT_E2E_SHARDS,
+    E2E_SHARDS,
+    EXACT,
+    MENTIONS_E2E_SHARDS,
+    NAMES,
+    classify,
+    switches,
+)
 
 SCRIPT = Path(__file__).with_name("ci_scope.py")
 
@@ -82,12 +93,19 @@ def missing_checked_docs_from_exact(checked_docs, exact_rules):
     )
 
 
-def result(check=False, addon=False, e2e=False, nix=False):
-    return {"check": check, "addon": addon, "e2e": e2e, "nix": nix}
+def result(check=False, addon=False, uploader_build=False, e2e=False, nix=False, e2e_shards=None):
+    return switches(
+        check=check,
+        addon=addon,
+        uploader_build=uploader_build,
+        e2e=e2e,
+        nix=nix,
+        e2e_shards=e2e_shards,
+    )
 
 
-FULL = result(True, True, True, True)
-NO_NIX = result(True, True, True, False)
+FULL = result(check=True, addon=True, uploader_build=True, e2e=True, nix=True)
+NO_NIX = result(check=True, addon=True, uploader_build=True, e2e=True, nix=False)
 
 
 class ScopeTests(unittest.TestCase):
@@ -103,17 +121,28 @@ class ScopeTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(classify([path])["check"])
 
-    def test_site_keeps_checks_without_bot_stage_addon_or_nix(self):
-        self.assertEqual(classify(["apps/site/src/content/site-copy.md", "README.md"]),
-                         result(check=True))
-        self.assertEqual(classify(["apps/site/public/downloads/x.zip"]), result(check=True))
+    def test_site_and_css_token_changes_run_checks_with_zero_e2e_addon_or_uploader(self):
+        for path in (
+            "apps/site/src/content/site-copy.md",
+            "apps/site/public/downloads/x.zip",
+            "packages/ui/src/styles.ts",
+            "packages/ui/src/tokens.ts",
+            "packages/ui/test/design-tokens.test.ts",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(classify([path]), result(check=True))
+                self.assertEqual(classify([path, "README.md"]), result(check=True))
+                self.assertEqual(classify([path])["e2e_shards"], ())
+                self.assertFalse(classify([path])["uploader_build"])
+                self.assertFalse(classify([path])["addon"])
+                self.assertEqual(classify([path], push=True), FULL)
 
     def test_spock_specs_run_checks_without_bot_stage_addon_or_nix(self):
         self.assertEqual(classify(["spec/ReminderCancel.spock"]), result(check=True))
         self.assertEqual(classify(["spec/README.md"]), result(check=True))
 
     def test_lifecycle_models_select_check_scope(self):
-        self.assertEqual(classify(["packages/core/src/lifecycle/table.ts"]), result(check=True, addon=True, e2e=True))
+        self.assertEqual(classify(["packages/core/src/lifecycle/table.ts"]), NO_NIX)
         self.assertEqual(classify(["spec/lifecycle/job.tla.ts"]), result(check=True))
         self.assertEqual(classify(["spec/lifecycle/README.md"]), result(check=True))
         self.assertEqual(classify(["tools/lifecycle-models/run.ts"]), result(check=True))
@@ -139,13 +168,16 @@ class ScopeTests(unittest.TestCase):
                      "verify/coherence.verify.json"]:
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), result(check=True))
-                self.assertEqual(classify([path, "apps/bot/src/domain/addon-diagnostics.ts"]), NO_NIX)
+                self.assertEqual(
+                    classify([path, "apps/bot/src/domain/addon-diagnostics.ts"]),
+                    result(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS),
+                )
 
-    def test_addon_and_uploader_skip_the_bot_stage(self):
+    def test_addon_and_uploader_run_addon_and_uploader_build_without_e2e(self):
         for paths in (["addon/TigerQuartermaster/Store.lua"], ["addon/check.sh", "docs/addon.md"],
                       ["tools/qm-uploader/main.go"], ["tools/qm-uploader/internal/x.go", "addon/GUIDE.md", "README.md"]):
             with self.subTest(paths=paths):
-                self.assertEqual(classify(paths), result(check=True, addon=True))
+                self.assertEqual(classify(paths), result(check=True, addon=True, uploader_build=True))
 
     def test_each_addon_round_trip_runs_once_in_ci(self):
         root = SCRIPT.resolve().parents[2]
@@ -159,12 +191,12 @@ class ScopeTests(unittest.TestCase):
         for script in scripts:
             path = script.relative_to(root).as_posix()
             with self.subTest(path=path):
-                self.assertEqual(classify([path]), result(check=True, addon=True))
+                self.assertEqual(classify([path]), result(check=True, addon=True, uploader_build=True))
                 self.assertEqual(commands.count(f"run sh {path}") + addon.count(f"run sh {path}"), 1)
 
     def test_flake_changes_run_nix_and_the_addon_but_not_the_bot_stage(self):
-        self.assertEqual(classify(["flake.nix"]), result(check=True, addon=True, nix=True))
-        self.assertEqual(classify(["flake.nix", "docs/nix.md"]), result(check=True, addon=True, nix=True))
+        self.assertEqual(classify(["flake.nix"]), result(check=True, addon=True, uploader_build=True, nix=True))
+        self.assertEqual(classify(["flake.nix", "docs/nix.md"]), result(check=True, addon=True, uploader_build=True, nix=True))
         self.assertEqual(classify([".luacheckrc"]), result(check=True, addon=True, nix=True))
 
     def test_environment_files_run_nix_without_addon_or_bot_stage(self):
@@ -186,26 +218,62 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(classify(["tools/vitest.effect.config.ts"]), result(check=True))
         self.assertEqual(classify(["tools/vitest.effect.config.ts", "docs/bot-stores.md"]), result(check=True))
 
-    def test_bot_and_app_code_run_the_bot_stage_without_addon_or_nix(self):
-        for path in ["apps/bot/src/index.ts", "apps/bot/test/stage.e2e.ts", "apps/bot/test/effect/stores.effect.test.ts", "apps/bot/alchemy.run.ts",
-                     "packages/ui/src/apply.ts", "apps/agent/src/main.ts", "apps/relay/src/main.ts"]:
-            with self.subTest(path=path):
+    def test_e2e_shards_are_scoped_per_area(self):
+        for path in ("packages/ui/src/apply.ts", "packages/ui/src/apply-script.ts", "packages/ui/src/apply-types.ts",
+                     "apps/bot/src/application.ts", "apps/bot/src/application-pages.ts", "apps/bot/src/apply-funnel.ts"):
+            with self.subTest(apply_path=path):
+                self.assertEqual(classify([path]), result(check=True, e2e_shards=APPLY_E2E_SHARDS))
+
+        for path in ("apps/agent/src/main.ts", "apps/agent/scripts/check-pi-adoption.ts", "apps/agent/alchemy.run.ts"):
+            with self.subTest(agent_path=path):
+                self.assertEqual(classify([path]), result(check=True, e2e_shards=ADOPTION_E2E_SHARDS))
+
+        for path in ("apps/relay/src/main.ts", "apps/relay/src/ingress.ts"):
+            with self.subTest(relay_path=path):
+                self.assertEqual(classify([path]), result(check=True, e2e_shards=MENTIONS_E2E_SHARDS))
+
+        for path in ("apps/bot/src/index.ts", "apps/bot/test/stage.e2e.ts", "apps/bot/test/effect/stores.effect.test.ts",
+                     "apps/bot/src/application-security.ts", "packages/ui/src/page.ts", "packages/ui/src/discord-cards.ts"):
+            with self.subTest(bot_path=path):
+                self.assertEqual(classify([path]), result(check=True, e2e_shards=BOT_E2E_SHARDS))
+
+        for path in ("apps/bot/alchemy.run.ts", "apps/bot/protect-production.ts", "apps/bot/stage-state.ts",
+                     "apps/bot/sentry-env.ts", "apps/bot/test-stage.ts", "apps/bot/sentry-debug-id.ts",
+                     "apps/bot/scripts/production-release.ts", "apps/bot/scripts/upload-sourcemaps.ts"):
+            with self.subTest(shared_infra_path=path):
                 self.assertEqual(classify([path]), result(check=True, e2e=True))
 
-    def test_shared_core_and_dependencies_also_run_the_addon_sim(self):
-        for path in ["packages/core/src/api.ts", "apps/bot/src/stores/addon-sync-store.ts", "apps/bot/src/domain/addon-diagnostics.ts",
-                     "apps/bot/test/core/sim/differential.test.ts",
-                     "package.json", "package-lock.json"]:
+    def test_bot_helpers_imported_by_agent_infra_always_select_adoption(self):
+        root = SCRIPT.resolve().parents[2]
+        import_re = re.compile(r'from\s+["\']((?:\.\./)+bot/[^"\']+)["\']')
+        checked = set()
+        for source in [root / "apps/agent/alchemy.run.ts", *sorted((root / "apps/agent/scripts").glob("*.ts"))]:
+            text = source.read_text(encoding="utf-8")
+            for match in import_re.finditer(text):
+                resolved = (source.parent / match.group(1)).resolve().relative_to(root).as_posix()
+                checked.add(resolved)
+        self.assertTrue(checked)
+        for path in sorted(checked):
             with self.subTest(path=path):
-                self.assertEqual(classify([path]), result(check=True, addon=True, e2e=True))
+                self.assertIn("adoption", classify([path])["e2e_shards"])
+
+    def test_shared_core_and_dependencies_run_addon_uploader_and_all_e2e_shards(self):
+        for path in ("packages/core/src/api.ts", "packages/core/src/pi-bot.ts", "package.json", "package-lock.json"):
+            with self.subTest(path=path):
+                self.assertEqual(classify([path]), NO_NIX)
+
+        for path in ("apps/bot/src/stores/addon-sync-store.ts", "apps/bot/src/domain/addon-diagnostics.ts",
+                     "apps/bot/test/core/sim/differential.test.ts"):
+            with self.subTest(path=path):
+                self.assertEqual(classify([path]), result(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS))
 
     def test_the_generated_loot_guide_is_checked_by_the_addon_job(self):
         self.assertEqual(classify(["docs/discord-loot-guide-pin.md"]), result(check=True, addon=True))
         self.assertEqual(classify(["scripts/build-loot-guide.ts"]), result(check=True, addon=True))
-        self.assertEqual(classify(["apps/bot/src/loot-guide-data.ts"]), result(check=True, addon=True, e2e=True))
-        self.assertEqual(classify(["apps/bot/src/loot-guide-data.tsx"]), result(check=True, e2e=True))
+        self.assertEqual(classify(["apps/bot/src/loot-guide-data.ts"]), result(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS))
+        self.assertEqual(classify(["apps/bot/src/loot-guide-data.tsx"]), result(check=True, e2e_shards=BOT_E2E_SHARDS))
 
-    def test_root_tsconfig_runs_worker_e2e(self):
+    def test_root_tsconfig_runs_all_worker_e2e_shards(self):
         self.assertEqual(classify(["tsconfig.json"]), result(check=True, e2e=True))
         self.assertEqual(classify(["tsconfig.json", "README.md"]), result(check=True, e2e=True))
         self.assertEqual(classify(["tsconfig.json"], push=True), FULL)
@@ -235,7 +303,7 @@ class ScopeTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), result(check=True))
                 self.assertEqual(classify([path, "README.md"]), result(check=True))
-                self.assertEqual(classify([path, "apps/bot/src/index.ts"]), result(check=True, e2e=True))
+                self.assertEqual(classify([path, "apps/bot/src/index.ts"]), result(check=True, e2e_shards=BOT_E2E_SHARDS))
                 self.assertEqual(classify([path], push=True), FULL)
 
     def test_tracked_check_and_verify_files_do_not_fall_through_to_e2e(self):
@@ -326,28 +394,31 @@ class ScopeTests(unittest.TestCase):
                 self.assertEqual(classify(["apps/site/src/page.ts", path]), NO_NIX)
 
     def test_mixed_paths_add_up(self):
-        self.assertEqual(classify(["addon/check.sh", "apps/site/src/a.ts"]), result(check=True, addon=True))
-        self.assertEqual(classify(["addon/check.sh", "apps/bot/src/a.ts"]), result(check=True, addon=True, e2e=True))
-        self.assertEqual(classify(["flake.nix", "apps/bot/src/a.ts"]), result(check=True, addon=True, e2e=True, nix=True))
+        self.assertEqual(classify(["addon/check.sh", "apps/site/src/a.ts"]), result(check=True, addon=True, uploader_build=True))
+        self.assertEqual(classify(["addon/check.sh", "apps/bot/src/a.ts"]), result(check=True, addon=True, uploader_build=True, e2e_shards=BOT_E2E_SHARDS))
+        self.assertEqual(classify(["flake.nix", "apps/bot/src/a.ts"]), result(check=True, addon=True, uploader_build=True, e2e_shards=BOT_E2E_SHARDS, nix=True))
         self.assertEqual(classify([".envrc", "apps/site/src/a.ts"]), result(check=True, nix=True))
-        self.assertEqual(classify(["tools/qm-uploader/main.go", ".envrc"]), result(check=True, addon=True, nix=True))
+        self.assertEqual(classify(["tools/qm-uploader/main.go", ".envrc"]), result(check=True, addon=True, uploader_build=True, nix=True))
         self.assertEqual(classify(["packages/ui/src/a.ts", "apps/agent/src/a.ts"]), result(check=True, e2e=True))
+        self.assertEqual(classify(["packages/ui/src/apply.ts", "apps/agent/src/a.ts"]), result(check=True, e2e_shards=("apply", "adoption")))
+        self.assertEqual(classify(["packages/ui/src/styles.ts", "packages/ui/src/apply.ts"]), result(check=True, e2e_shards=APPLY_E2E_SHARDS))
 
     def test_the_order_of_paths_does_not_matter(self):
         paths = ["README.md", "addon/check.sh", ".envrc", "apps/bot/src/a.ts", "apps/site/src/a.ts"]
         self.assertEqual(classify(paths), classify(list(reversed(paths))))
-        self.assertEqual(classify(paths), result(check=True, addon=True, e2e=True, nix=True))
+        self.assertEqual(classify(paths), result(check=True, addon=True, uploader_build=True, e2e_shards=BOT_E2E_SHARDS, nix=True))
 
     def test_missing_diff_needs_everything(self):
         self.assertEqual(classify([]), FULL)
 
-    def test_result_has_exactly_the_four_switches(self):
-        self.assertEqual(tuple(classify(["README.md"])), NAMES)
+    def test_result_has_expected_switches_and_shards_keys(self):
+        self.assertEqual(set(classify(["README.md"])), {*NAMES, "e2e_shards"})
 
 
 class PushTests(unittest.TestCase):
     def test_any_code_change_runs_everything(self):
-        for paths in (["apps/site/src/page.ts"], ["addon/check.sh"], ["new-tool.conf"], ["README.md", "apps/agent/src/a.ts"],
+        for paths in (["apps/site/src/page.ts"], ["packages/ui/src/styles.ts"], ["addon/check.sh"],
+                      ["new-tool.conf"], ["README.md", "apps/agent/src/a.ts"],
                       ["docs/discord-loot-guide-pin.md"], ["verify/coherence.verify.json"]):
             with self.subTest(paths=paths):
                 self.assertEqual(classify(paths, push=True), FULL)
@@ -357,33 +428,78 @@ class CommandLineTests(unittest.TestCase):
     def run_scope(self, stdin=b"", *args):
         done = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], input=stdin,
                               capture_output=True, check=True)
-        return done.stdout.decode()
+        return dict(line.split("=", 1) for line in done.stdout.decode().splitlines() if line)
 
-    def test_prints_four_lowercase_lines_in_order(self):
-        out = self.run_scope(b"addon/check.sh\0README.md\0")
-        self.assertEqual(out, "check=true\naddon=true\ne2e=false\nnix=false\n")
+    def test_css_only_diff_prints_zero_e2e_addon_and_uploader_build(self):
+        out = self.run_scope(b"packages/ui/src/styles.ts\0")
+        self.assertEqual(out, {
+            "check": "true",
+            "addon": "false",
+            "uploader_build": "false",
+            "e2e": "false",
+            "e2e_shards": "[]",
+            "e2e_mentions": "false",
+            "e2e_guild": "false",
+            "e2e_apply": "false",
+            "e2e_adoption": "false",
+            "nix": "false",
+        })
+
+    def test_agent_only_and_apply_only_and_bot_only_print_exact_e2e_shards(self):
+        agent = self.run_scope(b"apps/agent/src/worker.ts\0")
+        self.assertEqual(json.loads(agent["e2e_shards"]), ["adoption"])
+        self.assertEqual((agent["e2e"], agent["e2e_adoption"], agent["e2e_mentions"], agent["uploader_build"]), ("true", "true", "false", "false"))
+
+        apply = self.run_scope(b"packages/ui/src/apply.ts\0")
+        self.assertEqual(json.loads(apply["e2e_shards"]), ["apply"])
+        self.assertEqual((apply["e2e"], apply["e2e_apply"], apply["e2e_adoption"], apply["uploader_build"]), ("true", "true", "false", "false"))
+
+        bot = self.run_scope(b"apps/bot/src/index.ts\0")
+        self.assertEqual(json.loads(bot["e2e_shards"]), ["mentions", "guild", "apply"])
+        self.assertEqual((bot["e2e"], bot["e2e_adoption"], bot["uploader_build"], bot["addon"]), ("true", "false", "false", "false"))
 
     def test_names_with_newlines_are_one_path(self):
         out = self.run_scope(b"docs/a.md\0file\nname\0")
-        self.assertEqual(out, "check=true\naddon=true\ne2e=true\nnix=false\n")
+        self.assertEqual(out["check"], "true")
+        self.assertEqual(out["addon"], "true")
+        self.assertEqual(out["uploader_build"], "true")
+        self.assertEqual(json.loads(out["e2e_shards"]), list(E2E_SHARDS))
+        self.assertEqual(out["nix"], "false")
 
     def test_empty_input_and_full_run_everything(self):
-        everything = "check=true\naddon=true\ne2e=true\nnix=true\n"
-        self.assertEqual(self.run_scope(b""), everything)
-        self.assertEqual(self.run_scope(b"README.md\0", "--full"), everything + "agent_eval=true\nmodels=true\nuploader_macos=false\n")
+        empty = self.run_scope(b"")
+        self.assertEqual(json.loads(empty["e2e_shards"]), list(E2E_SHARDS))
+        self.assertEqual((empty["check"], empty["addon"], empty["uploader_build"], empty["e2e"], empty["nix"]), ("true", "true", "true", "true", "true"))
+
+        full = self.run_scope(b"README.md\0", "--full")
+        self.assertEqual(json.loads(full["e2e_shards"]), list(E2E_SHARDS))
+        self.assertEqual((full["agent_eval"], full["models"], full["uploader_macos"], full["uploader_build"]), ("true", "true", "false", "true"))
 
     def test_push_turns_every_switch_on_for_code_and_none_for_docs(self):
-        everything = "check=true\naddon=true\ne2e=true\nnix=true\n"
-        self.assertEqual(self.run_scope(b"apps/site/src/a.ts\0", "--push"), everything)
-        self.assertEqual(self.run_scope(b"docs/a.md\0", "--push"), "check=false\naddon=false\ne2e=false\nnix=false\n")
-        self.assertEqual(self.run_scope(b"SPEC.md\0LICENSE\0", "--push"), "check=false\naddon=false\ne2e=false\nnix=false\n")
+        pushed = self.run_scope(b"packages/ui/src/styles.ts\0", "--push")
+        self.assertEqual(json.loads(pushed["e2e_shards"]), list(E2E_SHARDS))
+        self.assertEqual((pushed["check"], pushed["addon"], pushed["uploader_build"], pushed["e2e"], pushed["nix"]), ("true", "true", "true", "true", "true"))
+
+        for payload in (b"docs/a.md\0", b"SPEC.md\0LICENSE\0"):
+            docs = self.run_scope(payload, "--push")
+            self.assertEqual(json.loads(docs["e2e_shards"]), [])
+            self.assertEqual((docs["check"], docs["addon"], docs["uploader_build"], docs["e2e"], docs["nix"]), ("false", "false", "false", "false", "false"))
 
     def test_documentation_only_prints_all_false(self):
-        self.assertEqual(self.run_scope(b"docs/a.md\0LICENSE\0"), "check=false\naddon=false\ne2e=false\nnix=false\n")
+        docs = self.run_scope(b"docs/a.md\0LICENSE\0")
+        self.assertEqual(json.loads(docs["e2e_shards"]), [])
+        self.assertEqual((docs["check"], docs["addon"], docs["uploader_build"], docs["e2e"], docs["nix"]), ("false", "false", "false", "false", "false"))
 
-    def test_no_stage_turns_only_the_stage_off(self):
-        self.assertEqual(self.run_scope(b"package-lock.json\0", "--no-stage"), "check=true\naddon=true\ne2e=false\nnix=false\n")
-        self.assertEqual(self.run_scope(b"", "--full", "--no-stage"), "check=true\naddon=true\ne2e=false\nnix=true\nagent_eval=true\nmodels=true\nuploader_macos=false\n")
+    def test_no_stage_turns_only_the_stage_and_all_shards_off(self):
+        out = self.run_scope(b"package-lock.json\0", "--no-stage")
+        self.assertEqual((out["check"], out["addon"], out["uploader_build"], out["e2e"], out["nix"]), ("true", "true", "true", "false", "false"))
+        self.assertEqual(out["e2e_shards"], "[]")
+        for shard in E2E_SHARDS:
+            self.assertEqual(out[f"e2e_{shard}"], "false")
+
+        full = self.run_scope(b"", "--full", "--no-stage")
+        self.assertEqual((full["check"], full["addon"], full["uploader_build"], full["e2e"], full["nix"]), ("true", "true", "true", "false", "true"))
+        self.assertEqual(full["e2e_shards"], "[]")
 
 
 class BaseTests(unittest.TestCase):
@@ -407,7 +523,7 @@ class BaseTests(unittest.TestCase):
     def scope(self, base, *args):
         done = subprocess.run([sys.executable, "-I", str(SCRIPT), *args, "--base", base], cwd=self.directory.name,
                               capture_output=True, check=True, text=True)
-        return dict(line.split("=") for line in done.stdout.split())
+        return dict(line.split("=", 1) for line in done.stdout.splitlines() if line)
 
     def test_capability_change_requires_agent_eval(self):
         deployed = self.push("apps/bot/src/a.ts")
@@ -432,7 +548,21 @@ class BaseTests(unittest.TestCase):
         deployed = self.push("apps/bot/src/a.ts")
         self.push("apps/agent/src/b.ts")
         self.push("docs/note.md")
-        self.assertEqual(self.scope(deployed, "--push"), {"check": "true", "addon": "true", "e2e": "true", "nix": "true", "agent_eval": "true", "models": "false", "uploader_macos": "false"})
+        self.assertEqual(self.scope(deployed, "--push"), {
+            "check": "true",
+            "addon": "true",
+            "uploader_build": "true",
+            "e2e": "true",
+            "e2e_shards": '["mentions","guild","apply","adoption"]',
+            "e2e_mentions": "true",
+            "e2e_guild": "true",
+            "e2e_apply": "true",
+            "e2e_adoption": "true",
+            "nix": "true",
+            "agent_eval": "true",
+            "models": "false",
+            "uploader_macos": "false",
+        })
 
     def test_unrelated_code_after_a_failed_agent_push_still_evaluates_the_agent(self):
         deployed = self.push("apps/bot/src/a.ts")
@@ -444,7 +574,21 @@ class BaseTests(unittest.TestCase):
         self.push("apps/bot/src/a.ts")
         deployed = self.push("apps/bot/src/b.ts")
         self.push("docs/note.md")
-        self.assertEqual(self.scope(deployed, "--push"), {"check": "false", "addon": "false", "e2e": "false", "nix": "false", "agent_eval": "false", "models": "false", "uploader_macos": "false"})
+        self.assertEqual(self.scope(deployed, "--push"), {
+            "check": "false",
+            "addon": "false",
+            "uploader_build": "false",
+            "e2e": "false",
+            "e2e_shards": "[]",
+            "e2e_mentions": "false",
+            "e2e_guild": "false",
+            "e2e_apply": "false",
+            "e2e_adoption": "false",
+            "nix": "false",
+            "agent_eval": "false",
+            "models": "false",
+            "uploader_macos": "false",
+        })
 
     def test_only_a_change_to_what_the_models_read_runs_the_models(self):
         base = self.push("apps/bot/src/a.ts")
@@ -470,9 +614,12 @@ class BaseTests(unittest.TestCase):
 
     def test_an_unknown_base_needs_everything(self):
         self.push("docs/note.md")
-        self.assertEqual(self.scope("0" * 40, "--push")["e2e"], "true")
-        self.assertEqual(self.scope("0" * 40, "--push")["models"], "true")
-        self.assertEqual(self.scope("0" * 40, "--push")["uploader_macos"], "false")
+        scoped = self.scope("0" * 40, "--push")
+        self.assertEqual(scoped["e2e"], "true")
+        self.assertEqual(json.loads(scoped["e2e_shards"]), list(E2E_SHARDS))
+        self.assertEqual(scoped["uploader_build"], "true")
+        self.assertEqual(scoped["models"], "true")
+        self.assertEqual(scoped["uploader_macos"], "false")
 
 
 if __name__ == "__main__":

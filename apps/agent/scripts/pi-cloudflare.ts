@@ -50,12 +50,19 @@ export function cloudflareCredentials(environment: NodeJS.ProcessEnv = process.e
   return account && token ? { account, token } : null;
 }
 
-export function piCloudflare(account: string, token: string) {
+export interface PiCloudflareOptions {
+  readonly fetchImpl?: typeof fetch;
+  readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+export function piCloudflare(account: string, token: string, options: PiCloudflareOptions = {}) {
   const origin = `https://api.cloudflare.com/client/v4/accounts/${decodeIdentifier(account)}`;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const sleep = options.sleep ?? ((ms, signal) => delay(ms, undefined, { signal }));
 
   return async <T>(schema: Schema.Decoder<T>, path: string, init?: RequestInit): Promise<T> => {
     for (let attempt = 0; ; attempt++) {
-      const response = await fetch(`${origin}${path}`, {
+      const response = await fetchImpl(`${origin}${path}`, {
         ...init,
         redirect: "error",
         signal: AbortSignal.any([AbortSignal.timeout(15000), ...(init?.signal ? [init.signal] : [])]),
@@ -64,8 +71,10 @@ export function piCloudflare(account: string, token: string) {
 
       if (response.ok) return Schema.decodeUnknownSync(schema)(await response.json());
 
+      await response.body?.cancel().catch(() => undefined);
+
       if (attempt === 4 || (response.status < 500 && response.status !== 429)) throw new PiMetadataError(response.status, path);
-      await delay(2000 * 2 ** attempt, undefined, { signal: init?.signal ?? undefined });
+      await sleep(2000 * 2 ** attempt, init?.signal ?? undefined);
     }
   };
 }
@@ -179,6 +188,46 @@ export async function piQueryNumber(api: PiCloudflare, namespace: string, object
   const result = await piQuery(api, namespace, object, [sql]);
 
   return decodeCountRows(result[0]?.rows)[0][0];
+}
+
+export interface PiNamespaceReadinessOptions {
+  readonly maxAttempts?: number;
+  readonly initialDelayMs?: number;
+  readonly maxDelayMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+export async function waitForPiNamespaceReady(
+  api: PiCloudflare,
+  namespace: string,
+  object: { id: string } | { name: string },
+  options: PiNamespaceReadinessOptions = {},
+): Promise<void> {
+  const maxAttempts = options.maxAttempts ?? 4;
+  const initialDelayMs = options.initialDelayMs ?? 1_000;
+  const maxDelayMs = options.maxDelayMs ?? 8_000;
+  const sleep = options.sleep ?? (ms => delay(ms));
+
+  if (maxAttempts < 1 || initialDelayMs <= 0 || maxDelayMs < initialDelayMs) {
+    throw new RangeError("Invalid Pi namespace readiness bounds.");
+  }
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const value = await piQueryNumber(api, namespace, object, "SELECT 1");
+
+      if (value !== 1) {
+        throw new Error(`Pi namespace readiness probe returned unexpected value ${value}.`);
+      }
+
+      return;
+    } catch (error) {
+      const transient = error instanceof PiMetadataError && (error.status >= 500 || error.status === 429);
+
+      if (!transient || attempt + 1 >= maxAttempts) throw error;
+      await sleep(Math.min(initialDelayMs * 2 ** attempt, maxDelayMs));
+    }
+  }
 }
 
 async function objectHasActiveRuns(api: PiCloudflare, namespace: string, object: { id: string }): Promise<boolean> {

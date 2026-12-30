@@ -428,7 +428,7 @@
     "modulePath": "tigerteam.gg/qm-uploader",
     "goVersion": "1.26",
     "ciChecksByJob": {
-      "build": [
+      "build-uploader": [
         "go -C tools/qm-uploader test ./...",
         "go -C tools/qm-uploader vet ./..."
       ],

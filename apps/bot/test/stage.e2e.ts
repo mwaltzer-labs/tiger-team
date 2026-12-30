@@ -21,7 +21,7 @@ import { COMMAND_DEFINITIONS } from "../src/commands.ts";
 import type { DiscordApplicationCommand } from "../src/capabilities/command-definition.ts";
 import { RELEASES, releaseId } from "../src/release-notes.ts";
 import { stageCalls } from "./stage-calls.ts";
-import { stageNotReady } from "./stage-ready.ts";
+import { stageNotReady, waitForFakeDiscordReady } from "./stage-ready.ts";
 import { stageCommandCases, stageCommandToken, STAGE_RETRY_TOKEN, type CommandItem } from "./stage-command-cases.ts";
 import { AWAY_TEXT, day, shiftDates } from "./e2e-dates.ts";
 import { runStep, timeLeft } from "./run-steps.ts";
@@ -91,8 +91,10 @@ const stack = beforeAll(Effect.gen(function* () {
   const first = yield* deployWhenBucketFree;
 
   yield* Effect.promise(() => waitForTestHooks(first.url));
-  assert.ok(first.fakeDiscordUrl, "a test stage has a fake Discord");
-  queueReady = queueWarmUp(stage(first.url, first.fakeDiscordUrl));
+  const { fakeDiscordUrl } = first;
+  assert.ok(fakeDiscordUrl, "a test stage has a fake Discord");
+  yield* Effect.promise(() => waitForFakeDiscordReady(fakeDiscordUrl));
+  queueReady = queueWarmUp(stage(first.url, fakeDiscordUrl));
   queueReady.catch(() => {});
   process.env.TIGER_TEAM_SITE_REFRESH = "1";
 
@@ -980,6 +982,7 @@ if (runsStep(shard, READY)) test(READY, Effect.gen(function* () {
   yield* Effect.promise(() => runStep(passed, runDeadline, READY, [], async () => {
     at = stage(url, fakeDiscordUrl);
     await waitForTestHooks(url);
+    await waitForFakeDiscordReady(fakeDiscordUrl);
   }));
 }), { timeout: RUN_MINUTES * MINUTES });
 

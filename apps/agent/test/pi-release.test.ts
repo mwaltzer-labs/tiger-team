@@ -8,7 +8,7 @@ import * as Schema from "effect/Schema";
 import { agentSchemaId } from "../scripts/agent-build-id.ts";
 import { AGENT_CONFIG } from "../scripts/agent-config.ts";
 import { evaluatePiSchemaGate, releasePi } from "../scripts/pi-release.ts";
-import { inspectPiWorker, waitForPiDrain, type PiCloudflare } from "../scripts/pi-cloudflare.ts";
+import { PiMetadataError, inspectPiWorker, piCloudflare, waitForPiDrain, waitForPiNamespaceReady, type PiCloudflare } from "../scripts/pi-cloudflare.ts";
 
 const decodeQueryRequest = Schema.decodeUnknownSync(Schema.Struct({ queries: Schema.Tuple([Schema.Struct({ sql: Schema.String })]) }));
 
@@ -351,4 +351,143 @@ test("the upload guard refuses forced Worker deletes", () => {
     assert.equal((await fetch(target + "/settings")).status, 200);
     assert.equal((await fetch(target + "/secrets/OLD", { method: "DELETE" })).status, 200);
   `], { cwd: new URL("../../../", import.meta.url), stdio: "inherit" });
+});
+
+test("piCloudflare retries transient 5xx and 429 responses and fails immediately on 4xx or exhausted retries", async () => {
+  const account = "a".repeat(32);
+  const schema = Schema.Struct({ ok: Schema.Literal(true) });
+  const sleeps: number[] = [];
+  const statuses = [500, 429, 503, 200];
+  let index = 0;
+
+  const recovering = piCloudflare(account, "token", {
+    sleep: async ms => { sleeps.push(ms); },
+    fetchImpl: async () => {
+      const status = statuses[index++] ?? 200;
+
+      return status === 200
+        ? new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } })
+        : new Response("transient", { status });
+    },
+  });
+
+  assert.deepEqual(await recovering(schema, "/workers/scripts/test"), { ok: true });
+  assert.equal(index, 4);
+  assert.deepEqual(sleeps, [2000, 4000, 8000]);
+
+  for (const fatalStatus of [400, 401, 403, 404]) {
+    let attempts = 0;
+    const fatalSleeps: number[] = [];
+
+    const client = piCloudflare(account, "token", {
+      sleep: async ms => { fatalSleeps.push(ms); },
+      fetchImpl: async () => {
+        attempts += 1;
+
+        return new Response("fatal", { status: fatalStatus });
+      },
+    });
+
+    await assert.rejects(client(schema, "/workers/scripts/test"), error => error instanceof PiMetadataError && error.status === fatalStatus);
+    assert.equal(attempts, 1, `HTTP ${fatalStatus} must not retry`);
+    assert.deepEqual(fatalSleeps, []);
+  }
+
+  let exhaustedAttempts = 0;
+  const exhaustedSleeps: number[] = [];
+
+  const always500 = piCloudflare(account, "token", {
+    sleep: async ms => { exhaustedSleeps.push(ms); },
+    fetchImpl: async () => {
+      exhaustedAttempts += 1;
+
+      return new Response("server error", { status: 500 });
+    },
+  });
+
+  await assert.rejects(always500(schema, "/workers/scripts/test"), error => error instanceof PiMetadataError && error.status === 500);
+  assert.equal(exhaustedAttempts, 5);
+  assert.deepEqual(exhaustedSleeps, [2000, 4000, 8000, 16000]);
+});
+
+test("waitForPiNamespaceReady recovers from transient 5xx/429 startup failures and fails immediately on 4xx, bad rows, or exhausted retries", async () => {
+  const namespace = "b".repeat(32);
+  const sentinel = { name: "adoption-proof" };
+  const sleeps: number[] = [];
+  let attempts = 0;
+
+  const recoveringApi: PiCloudflare = async (schema, path) => {
+    attempts += 1;
+
+    if (attempts === 1) throw new PiMetadataError(500, path);
+
+    if (attempts === 2) throw new PiMetadataError(429, path);
+
+    if (attempts === 3) throw new PiMetadataError(503, path);
+
+    return Schema.decodeUnknownSync(schema)({ success: true, result: { results: [{ rows: [[1]] }] } });
+  };
+
+  await waitForPiNamespaceReady(recoveringApi, namespace, sentinel, {
+    maxAttempts: 5,
+    initialDelayMs: 500,
+    maxDelayMs: 1_500,
+    sleep: async ms => { sleeps.push(ms); },
+  });
+  assert.equal(attempts, 4);
+  assert.deepEqual(sleeps, [500, 1_000, 1_500]);
+
+  for (const status of [400, 401, 403, 404]) {
+    let fatalAttempts = 0;
+    const fatalSleeps: number[] = [];
+
+    const fatalApi: PiCloudflare = async (_schema, path) => {
+      fatalAttempts += 1;
+      throw new PiMetadataError(status, path);
+    };
+
+    await assert.rejects(
+      waitForPiNamespaceReady(fatalApi, namespace, sentinel, {
+        maxAttempts: 4,
+        sleep: async ms => { fatalSleeps.push(ms); },
+      }),
+      error => error instanceof PiMetadataError && error.status === status,
+    );
+    assert.equal(fatalAttempts, 1, `HTTP ${status} must fail immediately`);
+    assert.deepEqual(fatalSleeps, []);
+  }
+
+  let badRowAttempts = 0;
+
+  const badRowApi: PiCloudflare = async schema => {
+    badRowAttempts += 1;
+
+    return Schema.decodeUnknownSync(schema)({ success: true, result: { results: [{ rows: [[0]] }] } });
+  };
+
+  await assert.rejects(
+    waitForPiNamespaceReady(badRowApi, namespace, sentinel, { maxAttempts: 4, sleep: async () => undefined }),
+    /unexpected value 0/u,
+  );
+  assert.equal(badRowAttempts, 1);
+
+  let exhaustedAttempts = 0;
+  const exhaustedSleeps: number[] = [];
+
+  const alwaysFailingApi: PiCloudflare = async (_schema, path) => {
+    exhaustedAttempts += 1;
+    throw new PiMetadataError(500, path);
+  };
+
+  await assert.rejects(
+    waitForPiNamespaceReady(alwaysFailingApi, namespace, sentinel, {
+      maxAttempts: 3,
+      initialDelayMs: 200,
+      maxDelayMs: 500,
+      sleep: async ms => { exhaustedSleeps.push(ms); },
+    }),
+    error => error instanceof PiMetadataError && error.status === 500,
+  );
+  assert.equal(exhaustedAttempts, 3);
+  assert.deepEqual(exhaustedSleeps, [200, 400]);
 });

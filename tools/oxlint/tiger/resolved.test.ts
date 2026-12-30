@@ -69,7 +69,7 @@ describe("resolved config snapshot", () => {
     assert.match(stdout.output(), /^Resolved config snapshot matches \(6 tsconfigs, \d+ oxlint rules, 1 go module\)\.\n$/u);
     assert.notEqual(committed.tsconfigs["packages/core/tsconfig.build.json"], undefined);
     assert.notEqual(committed.tsconfigs["tools/infra-contract/tsconfig.json"], undefined);
-    assert.deepEqual(committed.go.ciChecksByJob["build"], [
+    assert.deepEqual(committed.go.ciChecksByJob["build-uploader"], [
       "go -C tools/qm-uploader test ./...",
       "go -C tools/qm-uploader vet ./...",
     ]);
@@ -318,7 +318,7 @@ describe("resolved config snapshot", () => {
 
     assert.equal(realComparison.ok, false);
     assert.deepEqual(realComparison.diffs, [
-      'go.ciChecksByJob.build: removed "go -C tools/qm-uploader vet ./..."',
+      'go.ciChecksByJob["build-uploader"]: removed "go -C tools/qm-uploader vet ./..."',
     ]);
   });
 

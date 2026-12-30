@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Run from the project Nix shell: nix develop --command bash verify/run.sh [--dry-run] [--skip-covered] [--addon-job] [--jobs N] [--report PATH] [--shard LABEL] [--command-timeout SECONDS] [family ...]
+# Run from the project Nix shell: nix develop --command bash verify/run.sh [--dry-run] [--skip-covered] [--addon-job|--skip-addon-scope] [--uploader-job|--skip-uploader-scope] [--jobs N] [--report PATH] [--shard LABEL] [--command-timeout SECONDS] [family ...]
 exec python3 - "$@" <<'PY'
 import json
 import os
@@ -19,7 +19,7 @@ from glob import glob
 from pathlib import Path
 
 DEFAULT_JOBS = min(4, max(1, os.cpu_count() or 1))
-USAGE = "usage: verify/run.sh [--dry-run] [--skip-covered] [--addon-job] [--jobs N] [--report PATH] [--shard LABEL] [--command-timeout SECONDS] [family ...]"
+USAGE = "usage: verify/run.sh [--dry-run] [--skip-covered] [--addon-job|--skip-addon-scope] [--uploader-job|--skip-uploader-scope] [--jobs N] [--report PATH] [--shard LABEL] [--command-timeout SECONDS] [family ...]"
 
 ADDON_ROOT_ARG = "addon/TigerQuartermaster"
 ADDON_ROOT_TESTS = frozenset({
@@ -740,8 +740,56 @@ def covered_vitest(argv, cwd):
     return bool(files) and all(matches_any(file, ci_vitest_globs()) for file in files)
 
 
-def covered_by_ci(family, argv, env, cwd, addon_job):
+GO_CROSS_ENV_KEYS = frozenset({"GOOS", "GOARCH"})
+
+
+def is_addon_scoped_check(argv, env, cwd):
+    if cwd is not None or env:
+        return False
+    if argv == ADDON_CHECK or argv in ci_addon_commands():
+        return True
+    if len(argv) >= 2 and argv[0] == "lua" and argv[1].startswith("addon/test/") and ".." not in Path(argv[1]).parts:
+        return True
+    if len(argv) >= 3 and argv[:2] == ("luac", "-p") and all(
+        arg.startswith("addon/") and ".." not in Path(arg).parts for arg in argv[2:]
+    ):
+        return True
+    if argv == ("luacheck", "--no-cache", "--config", ".luacheckrc", "addon/TigerQuartermaster"):
+        return True
+    if len(argv) == 2 and argv[0] == "sh" and argv[1].startswith("addon/test/") and ".." not in Path(argv[1]).parts:
+        return True
+    return False
+
+
+def is_uploader_scoped_check(argv, env, cwd):
+    if cwd is not None:
+        return False
+    if any(key not in GO_CROSS_ENV_KEYS for key, _ in env):
+        return False
+    if not env and argv == ("sh", "-c", 'test -z "$(gofmt -l tools/qm-uploader/internal tools/qm-uploader/cmd)"'):
+        return True
+    parsed = parse_go_command(argv)
+    if parsed is None:
+        return False
+    _, go_dir, _ = parsed
+    return go_dir is not None and not os.path.isabs(go_dir) and os.path.normpath(go_dir) == "tools/qm-uploader"
+
+
+def covered_by_ci(
+    family,
+    argv,
+    env,
+    cwd,
+    addon_job,
+    skip_addon_scope=False,
+    uploader_job=False,
+    skip_uploader_scope=False,
+):
     if family in CI_FAMILIES:
+        return True
+    if skip_addon_scope and is_addon_scoped_check(argv, env, cwd):
+        return True
+    if skip_uploader_scope and is_uploader_scoped_check(argv, env, cwd):
         return True
     if env:
         return cwd is None and covered_legendary_save(argv, env)
@@ -754,7 +802,7 @@ def covered_by_ci(family, argv, env, cwd, addon_job):
             return True
         if covered_unittest_discover(argv):
             return True
-        if covered_go_uploader(argv):
+        if uploader_job and covered_go_uploader(argv):
             return True
     if covered_vitest(argv, cwd):
         return True
@@ -1688,6 +1736,9 @@ args = sys.argv[1:]
 dry_run = False
 skip_covered = False
 addon_job = False
+skip_addon_scope = False
+uploader_job = False
+skip_uploader_scope = False
 jobs = None
 report_path = None
 shard_label = os.environ.get("VERIFY_SHARD") or "1/1"
@@ -1702,6 +1753,12 @@ while i < len(args):
         skip_covered = True
     elif arg == "--addon-job":
         addon_job = True
+    elif arg == "--skip-addon-scope":
+        skip_addon_scope = True
+    elif arg == "--uploader-job":
+        uploader_job = True
+    elif arg == "--skip-uploader-scope":
+        skip_uploader_scope = True
     elif arg == "--jobs" or arg.startswith("--jobs="):
         if "=" in arg:
             raw_jobs = arg.partition("=")[2]
@@ -1756,6 +1813,13 @@ families = list(dict.fromkeys(raw_families))
 if jobs is None:
     jobs = DEFAULT_JOBS if families else 1
 
+if addon_job and skip_addon_scope:
+    stop(f"--addon-job and --skip-addon-scope are mutually exclusive\n{USAGE}", 2)
+if uploader_job and skip_uploader_scope:
+    stop(f"--uploader-job and --skip-uploader-scope are mutually exclusive\n{USAGE}", 2)
+if (skip_addon_scope or skip_uploader_scope) and not skip_covered:
+    stop(f"--skip-addon-scope and --skip-uploader-scope require --skip-covered\n{USAGE}", 2)
+
 signal.signal(signal.SIGTERM, handle_termination)
 signal.signal(signal.SIGINT, handle_termination)
 
@@ -1779,7 +1843,16 @@ try:
             argv, env, cwd = check
             inner_argv, timeout_s = unwrap_addon_wrapper(argv) if cwd is None else (argv, None)
             canon_argv = canonical_argv(inner_argv, cwd)
-            if skip_covered and covered_by_ci(family, canon_argv, env, cwd, addon_job):
+            if skip_covered and covered_by_ci(
+                family,
+                canon_argv,
+                env,
+                cwd,
+                addon_job,
+                skip_addon_scope=skip_addon_scope,
+                uploader_job=uploader_job,
+                skip_uploader_scope=skip_uploader_scope,
+            ):
                 covered.append(check)
                 continue
             ro = reusable(canon_argv, env, cwd)
