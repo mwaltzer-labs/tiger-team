@@ -347,13 +347,24 @@ end)
 
 test("the rules name the prized rules only on the prized list", function()
     local m = model()
-    local base = "Higher credit wins.|Earlier turn breaks a tie.|A contested win puts you last."
-    local function rules(model_, name) return table.concat(Ledger.rules(model_, name), "|") end
+    local base = "Credit: Highest balance wins.|Tie-break: Earlier turn wins.|Rotation: Contested wins move you last."
+    local prized = "|Priority: Qualified members go first (6+ raids)."
+    local empty_prized = "|Prized list: No items yet. Legendaries always count."
+    local function rules(model_, name)
+        local parts = {}
+        for i, rule in ipairs(Ledger.rules(model_, name)) do
+            equal(type(rule), "table", "rule " .. i .. " is a structured entry")
+            assert(type(rule.label) == "string" and rule.label ~= "", "rule " .. i .. " has a label")
+            assert(type(rule.text) == "string" and rule.text ~= "", "rule " .. i .. " has text")
+            parts[i] = rule.label .. ": " .. rule.text
+        end
+        return table.concat(parts, "|")
+    end
     equal(rules(m, "ordinary"), base)
     equal(rules(m, "offspec"), base)
-    equal(rules(m, "prized"), base .. "|Qualified members claim first.")
+    equal(rules(m, "prized"), base .. prized)
     local empty = model(function(d) d.prized_items = 0 end)
-    equal(rules(empty, "prized"), base .. "|Qualified members claim first.|No prized items yet. Legendaries always count.")
+    equal(rules(empty, "prized"), base .. prized .. empty_prized)
     equal(rules(empty, "ordinary"), base)
 end)
 

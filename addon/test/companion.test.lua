@@ -4685,4 +4685,179 @@ check("Live Forever feedback: Blizzard RAID_CLASS_COLORS override + fallback on 
         end
     end
 end)
+
+check("Standings rules card: Carved Stone surface, AAA contrast, TTF bullet glyph, and 3/5-bullet fit", function()
+    local function inspect_ttf(font_file)
+        local f = assert(io.open("addon/TigerQuartermaster/Media/" .. font_file, "rb"), "open " .. font_file)
+        local data = f:read("*a")
+        f:close()
+        local function u16(o) local a, b = data:byte(o, o + 1); return a * 256 + b end
+        local function s16(o) local v = u16(o); return v >= 32768 and v - 65536 or v end
+        local function u32(o) local a, b, c, d = data:byte(o, o + 3); return ((a * 256 + b) * 256 + c) * 256 + d end
+        local tables = {}
+        for i = 0, u16(5) - 1 do
+            local off = 13 + i * 16
+            tables[data:sub(off, off + 3)] = u32(off + 8) + 1
+        end
+        local upem = u16(tables.head + 18)
+        local idx_fmt = s16(tables.head + 50)
+        local num_hmetrics = u16(tables.hhea + 34)
+        local cmap_off = tables.cmap
+        local sub_off
+        for i = 0, u16(cmap_off + 2) - 1 do
+            local rec = cmap_off + 4 + i * 8
+            local plat = u16(rec)
+            local off = cmap_off + u32(rec + 4)
+            if u16(off) == 4 and (plat == 3 or plat == 0) then sub_off = off; break end
+        end
+        assert(sub_off, "TTF cmap format 4 present in " .. font_file)
+        local seg_count = u16(sub_off + 6) / 2
+        local end_off = sub_off + 14
+        local start_off = end_off + seg_count * 2 + 2
+        local delta_off = start_off + seg_count * 2
+        local range_off = delta_off + seg_count * 2
+        local hmtx_off = tables.hmtx
+        local last_adv = u16(hmtx_off + (num_hmetrics - 1) * 4)
+        local function gid(cp)
+            for i = 0, seg_count - 1 do
+                if cp <= u16(end_off + i * 2) then
+                    local sc = u16(start_off + i * 2)
+                    if cp < sc then return 0 end
+                    local ro = u16(range_off + i * 2)
+                    local d = u16(delta_off + i * 2)
+                    if ro == 0 then return (cp + d) % 65536 end
+                    local g = u16(range_off + i * 2 + ro + (cp - sc) * 2)
+                    return g == 0 and 0 or (g + d) % 65536
+                end
+            end
+            return 0
+        end
+        local function glyf_contours(g)
+            local loca_off = tables.loca
+            local g_off, g_next
+            if idx_fmt == 0 then
+                g_off = u16(loca_off + g * 2) * 2
+                g_next = u16(loca_off + (g + 1) * 2) * 2
+            else
+                g_off = u32(loca_off + g * 4)
+                g_next = u32(loca_off + (g + 1) * 4)
+            end
+            if g_next <= g_off then return 0 end
+            return s16(tables.glyf + g_off)
+        end
+        local function width(str, pt)
+            local plain = tostring(str or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            local total, i = 0, 1
+            while i <= #plain do
+                local b, cp = plain:byte(i), plain:byte(i)
+                if b >= 192 and b < 224 then cp = (b - 192) * 64 + (plain:byte(i + 1) - 128); i = i + 2
+                elseif b >= 224 and b < 240 then cp = ((b - 224) * 64 + (plain:byte(i + 1) - 128)) * 64 + (plain:byte(i + 2) - 128); i = i + 3
+                else i = i + 1 end
+                local g = gid(cp)
+                total = total + (g < num_hmetrics and u16(hmtx_off + g * 4) or last_adv)
+            end
+            return total * pt / upem
+        end
+        return {gid = gid, contours = glyf_contours, width = width}
+    end
+
+    local regular = inspect_ttf("QuartermasterSans-Regular.ttf")
+    local semibold = inspect_ttf("QuartermasterSans-SemiBold.ttf")
+    for name, font in pairs({Regular = regular, SemiBold = semibold}) do
+        local g = font.gid(0x2022)
+        assert(g > 0, name .. " maps U+2022 bullet glyph")
+        assert(font.contours(g) > 0, name .. " U+2022 bullet glyph has contours")
+    end
+
+    local h, api = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local C, T = UI.kit.C, UI.kit.tokens
+
+    api.TigerQuartermasterLedgerData.prized_items = 0
+    api.TigerQuartermasterLedgerData.ledgers.prized = {
+        {name = "Oak", member_id = "m1", credit_dec = 1, turn = 1, qualified = true},
+        {name = "Birch", member_id = "m2", credit_dec = 0, turn = 2, qualified = false},
+    }
+    api.TigerQuartermasterLedgerData.ledgers.offspec = {
+        {name = "Oak", member_id = "m1", credit_dec = 0, turn = 1, qualified = true},
+    }
+    app.ledger = h.ns.Ledger.load(api.TigerQuartermasterLedgerData)
+    app.handle_action("open_loot")
+    app.handle_action("open_standings")
+
+    local page = assert(app.view.standings_page, "Standings page built")
+    assert(page.rule and page.rule:IsShown(), "rules card shown")
+    assert(page.rule_bg, "rules card background texture exists")
+    rgb_near(page.rule_bg.color, C.panel, "rules card background uses C.panel")
+    assert(page.rule_border, "rules card border exists")
+    for _, side in ipairs({"top", "bot", "left", "right"}) do
+        local edge = assert(page.rule_border[side], "rules card border has " .. side .. " edge")
+        rgb_near(edge.color, C.bevel, "rules card " .. side .. " border uses C.bevel")
+    end
+    assert(page.rule_head and page.rule_head:IsShown(), "rules heading shown")
+    eq(page.rule_head.text, "How loot works", "rules heading text")
+    rgb_near(page.rule_head.color, C.accent, "rules heading uses C.accent")
+    eq(page.rule_head.font_size, T.type.section.size, "rules heading uses T.type.section size")
+    eq(page.rule_head.weight, T.type.section.weight, "rules heading uses T.type.section SemiBold weight")
+    assert(semibold.width(page.rule_head.text, T.type.section.size) * 1.07 <= page.rule_head.w, "rules heading fits on one line at 1.07x TTF")
+    assert(page.rule_line and page.rule_line:IsShown(), "rules divider hairline shown")
+    rgb_near(page.rule_line.color, C.rule, "rules divider uses C.rule")
+
+    assert(wcag_contrast(C.accent, C.panel) >= 7.0, "C.accent heading/bullet on C.panel >= 7.0:1 AAA")
+    assert(wcag_contrast(C.ink, C.panel) >= 7.0, "C.ink lead-in on C.panel >= 7.0:1 AAA")
+    assert(wcag_contrast(C.dim, C.panel) >= 7.0, "C.dim detail on C.panel >= 7.0:1 AAA")
+
+    local function wrap_count_ttf(text, box_w)
+        local plain = tostring(text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        local lines, cur = 0, ""
+        for word in plain:gmatch("%S+") do
+            local cand = cur == "" and word or (cur .. " " .. word)
+            if cur ~= "" and regular.width(cand, T.type.small.size) * 1.07 > box_w then
+                lines = lines + 1
+                cur = word
+            else
+                cur = cand
+            end
+        end
+        if cur ~= "" then lines = lines + 1 end
+        return lines
+    end
+
+    local function verify_layout(ledger_name, expected_count)
+        local before_frames = #api.frames
+        local pick = ledger_name == "ordinary" and 1 or ledger_name == "prized" and 2 or 3
+        page.cells[pick].button.scripts.OnClick(page.cells[pick].button)
+        eq(#api.frames, before_frames, ledger_name .. ": switching ledger allocates zero frames")
+        local shown = {}
+        local content_bottom = 38
+        for _, slot in ipairs(page.rule_slots) do
+            if slot:IsShown() then
+                shown[#shown + 1] = slot
+                rgb_near(slot.color, C.dim, ledger_name .. " slot " .. #shown .. " uses C.dim")
+                assert(slot.text:find("^|cfff2a44e• |r|cffe8e6e1[^:]+:|r "),
+                    ledger_name .. " slot " .. #shown .. " formats accent bullet + ink lead-in: " .. tostring(slot.text))
+                assert((slot.font_path or ""):find("QuartermasterSans%-Regular%.ttf$"),
+                    ledger_name .. " slot " .. #shown .. " keeps QuartermasterSans font: " .. tostring(slot.font_path))
+                assert(wrap_count_ttf(slot.text, slot.w) <= 2,
+                    ledger_name .. " slot " .. #shown .. " wraps cleanly in <= 2 lines at 1.07x TTF: " .. tostring(slot.text))
+                if #shown > 1 then content_bottom = content_bottom + 6 end
+                content_bottom = content_bottom + slot:GetStringHeight()
+            end
+        end
+        eq(#shown, expected_count, ledger_name .. " shows " .. expected_count .. " rule bullets")
+        eq(page.rule.width, 184, ledger_name .. " card width is 184")
+        assert(content_bottom + 8 <= page.rule.height,
+            string.format("%s: bullets end at %.1f inside card height %.1f", ledger_name, content_bottom, page.rule.height))
+        assert(224 + page.rule.height <= page.well.frame.height,
+            string.format("%s: card bottom %d exceeds well height %d", ledger_name, 224 + page.rule.height, page.well.frame.height))
+        return page.rule.height
+    end
+
+    local h_ord = verify_layout("ordinary", 3)
+    local h_off = verify_layout("offspec", 3)
+    local h_prized = verify_layout("prized", 5)
+    eq(h_ord, h_off, "Ordinary and Offspec share 3-bullet card height")
+    assert(h_prized > h_ord, "5-bullet Prized card grows taller than 3-bullet card")
+end)
 assert(failed == 0, failed .. " companion regressions")

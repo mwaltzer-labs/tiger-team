@@ -5813,6 +5813,19 @@ end
 
 -- ===== Standings =====================================================================================================
 
+local function lp_rule_line(rule)
+    return LP.CODE.accent .. "• |r" .. LP.CODE.ink .. rule.label .. ":|r " .. rule.text
+end
+
+local function lp_rule_slot_height(slot, rule)
+    local measured = Client.method(slot, "GetStringHeight")
+    if type(measured) == "number" and measured > 0 then
+        return math.max(T.type.small.line, math.ceil(measured))
+    end
+    local lines = math.max(1, math.ceil((#rule.label + #rule.text + 4) / 26))
+    return lines * T.type.small.line
+end
+
 function LP.build_standings(api, parent, content_x, inner_w, ctx)
     local C = LP.C
     local page = {inner_w = inner_w, cells = {}, rows = {}}
@@ -5850,14 +5863,30 @@ function LP.build_standings(api, parent, content_x, inner_w, ctx)
         page.cells[index] = cell
     end
 
-    -- The rules: a padded band, one short rule per slot, three slots per row.
+    -- The loot rules card: Carved Stone panel, heading, divider, and pooled bullet slots.
     page.rule = Client.create_frame(api, "Frame", nil, panel)
     Client.method(page.rule, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -224)
+    page.rule_bg = lp_fill(page.rule, "BACKGROUND", C.panel)
+    if page.rule_bg then Client.method(page.rule_bg, "SetAllPoints", page.rule) end
+    page.rule_border = add_border(page.rule, unpack(C.bevel))
+    page.rule_head = make_font(api, page.rule, "GameFontNormal", "LEFT")
+    Client.method(page.rule_head, "SetPoint", "TOPLEFT", page.rule, "TOPLEFT", 10, -10)
+    Client.method(page.rule_head, "SetWidth", 164)
+    Client.method(page.rule_head, "SetWordWrap", false)
+    Client.method(page.rule_head, "SetText", "How loot works")
+    lp_paint(page.rule_head, C.accent)
+    page.rule_line = make_line(page.rule, "h", 1, C.rule, "ARTWORK")
+    if page.rule_line then
+        Client.method(page.rule_line, "SetPoint", "TOPLEFT", page.rule, "TOPLEFT", 10, -30)
+        Client.method(page.rule_line, "SetPoint", "TOPRIGHT", page.rule, "TOPRIGHT", -10, -30)
+    end
     page.rule_slots = {}
     for index = 1, LP.RULE_SLOTS do
         local slot = make_font(api, page.rule, "GameFontHighlightSmall", "LEFT")
         Client.method(slot, "SetWidth", 164)
-        lp_paint(slot, C.muted)
+        Client.method(slot, "SetWordWrap", true)
+        Client.method(slot, "SetJustifyV", "TOP")
+        lp_paint(slot, C.dim)
         page.rule_slots[index] = slot
     end
 
@@ -5972,17 +6001,25 @@ function LP.render_standings(page, api, view, state, extra, page_h)
 
     local ledger = model.ledgers[selected]
     local rules = Ledger.rules(model, selected)
-    local above
-    for index, slot in ipairs(page.rule_slots) do
-        local text = rules[index]
-        Client.method(slot, "ClearAllPoints")
-        Client.method(slot, "SetPoint", "TOPLEFT", above or page.rule, above and "BOTTOMLEFT" or "TOPLEFT", above and 0 or 10, above and -4 or -8)
-        Client.method(slot, "SetText", text or "")
-        Client.method(slot, text and "Show" or "Hide")
-        if text then above = slot end
-    end
-    lp_size(page.rule, 184, 140)
     local well_h = page_h - 28
+    local above
+    local rule_h = 48
+    for index, slot in ipairs(page.rule_slots) do
+        local rule = rules[index]
+        if rule then
+            Client.method(slot, "ClearAllPoints")
+            Client.method(slot, "SetPoint", "TOPLEFT", above or page.rule, above and "BOTTOMLEFT" or "TOPLEFT", above and 0 or 10, above and -6 or -38)
+            Client.method(slot, "SetText", lp_rule_line(rule))
+            Client.method(slot, "Show")
+            if above then rule_h = rule_h + 6 end
+            rule_h = rule_h + lp_rule_slot_height(slot, rule)
+            above = slot
+        else
+            Client.method(slot, "SetText", "")
+            Client.method(slot, "Hide")
+        end
+    end
+    lp_size(page.rule, 184, math.min(math.max(1, well_h - 224), rule_h))
     LP.place(page.well.frame, page.panel, 192, 0, page.inner_w - 192, well_h)
     local visible = math.max(1, math.min(LP.STANDINGS_POOL, math.floor((well_h - 22) / LP.ROW_H)))
     local items = ledger.items

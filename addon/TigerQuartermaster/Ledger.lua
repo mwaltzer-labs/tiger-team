@@ -458,12 +458,18 @@ function Ledger.own(model, name)
     return row, row.rank, model.ledgers[name].total
 end
 
--- The rules of one list as short phrases. The Standings page shows each phrase in its own slot.
+local RULE_CREDIT = {label = "Credit", text = "Highest balance wins."}
+local RULE_TIE = {label = "Tie-break", text = "Earlier turn wins."}
+local RULE_ROTATION = {label = "Rotation", text = "Contested wins move you last."}
+local RULE_PRIZED = {label = "Priority", text = "Qualified members go first (6+ raids)."}
+local RULE_LEGENDARY = {label = "Prized list", text = "No items yet. Legendaries always count."}
+
+-- The rules of one list as {label, text} entries. Standings renders one bullet per entry.
 function Ledger.rules(model, name)
-    local rules = {"Higher credit wins.", "Earlier turn breaks a tie.", "A contested win puts you last."}
+    local rules = {RULE_CREDIT, RULE_TIE, RULE_ROTATION}
     if name == "prized" then
-        rules[#rules + 1] = "Qualified members claim first."
-        if (model.prized_items or 0) == 0 then rules[#rules + 1] = "No prized items yet. Legendaries always count." end
+        rules[#rules + 1] = RULE_PRIZED
+        if (model.prized_items or 0) == 0 then rules[#rules + 1] = RULE_LEGENDARY end
     end
     return rules
 end

@@ -15509,6 +15509,16 @@ local function rule_text(page)
     for _, slot in ipairs(page.rule_slots) do if slot:IsShown() then parts[#parts + 1] = slot.text end end
     return table.concat(parts, "|")
 end
+local function rule_bullet(label, text)
+    return "|cfff2a44e• |r|cffe8e6e1" .. label .. ":|r " .. text
+end
+local BASE_RULES = table.concat({
+    rule_bullet("Credit", "Highest balance wins."),
+    rule_bullet("Tie-break", "Earlier turn wins."),
+    rule_bullet("Rotation", "Contested wins move you last."),
+}, "|")
+local PRIZED_RULE = "|" .. rule_bullet("Priority", "Qualified members go first (6+ raids).")
+local EMPTY_PRIZED_RULE = "|" .. rule_bullet("Prized list", "No items yet. Legendaries always count.")
 
 test("Standings with no file shows one card, and an officer reads another way to get the file", function()
     local raider = ledger_client({ledger = false})
@@ -15567,8 +15577,16 @@ test("Standings: the three own cells, the selected cell, the rule line and the f
     equal(view.standings_ledger, "ordinary", "the first open selects Ordinary")
     assert(color_is(cells[1].name_fs, C_DIM) and color_is(cells[2].name_fs, C_MUTED))
     equal(cells[1].bg.color[4], 1, "selected fill"); equal(cells[2].bg.color[4], 0)
-    equal(rule_text(page), "Higher credit wins.|Earlier turn breaks a tie.|A contested win puts you last.")
+    equal(rule_text(page), BASE_RULES)
+    equal(page.rule_head.text, "How loot works")
+    assert(color_is(page.rule_head, C_ACCENT), "rules heading uses C.accent")
+    equal(page.rule_head.weight, 600, "rules heading uses SemiBold section weight")
+    assert(color_is(page.rule_slots[1], C_DIM), "rules detail uses C.dim")
+    equal(page.rule_bg.color[1], 26 / 255, "rules card uses C.panel fill")
+    equal(page.rule_border.top.color[1], 61 / 255, "rules card uses C.bevel border")
     equal(page.rule_slots[1].point[4], 10, "the rules line up with the text of the cells")
+    equal(page.rule.width, 184)
+    assert(224 + page.rule.height <= page.well.frame.height, "3-bullet rules card fits beside the list")
     equal(page.hint.text, "Click a member to see their loot.")
     assert(color_is(page.hint, C_MUTED))
     equal(page.well.frame.point[3], "TOPLEFT"); equal(page.well.frame.point[5], 0, "the list starts under the title row")
@@ -15711,7 +15729,7 @@ test("the Prized list has a Qualified and a Recruits section, and the rule line 
     equal(rows[7].name.text, "Nimblecask|cffb8b4ab (new)|r"); equal(rows[7].rank.text, "5")
     equal(rows[2].mark:IsShown(), true); equal(rows[6].mark:IsShown(), false)
     equal(rows[1].frame.height, 20, "a section row is a row of 20 px")
-    equal(rule_text(page), "Higher credit wins.|Earlier turn breaks a tie.|A contested win puts you last.|Qualified members claim first.")
+    equal(rule_text(page), BASE_RULES .. PRIZED_RULE)
         -- No tie across the border: Thistlewick and Emberlash both have +1/4.
     assert(color_is(rows[3].turn, C_DIM) and color_is(rows[6].turn, C_MUTED))
     -- A click on a section row does nothing.
@@ -15721,7 +15739,9 @@ test("the Prized list has a Qualified and a Recruits section, and the rule line 
     local empty = ledger_client({ledger = ledger_data(function(d) d.prized_items = 0 end)})
     local epage = standings_of(empty)
     epage.cells[2].button.scripts.OnClick(epage.cells[2].button)
-    equal(rule_text(epage), "Higher credit wins.|Earlier turn breaks a tie.|A contested win puts you last.|Qualified members claim first.|No prized items yet. Legendaries always count.")
+    equal(rule_text(epage), BASE_RULES .. PRIZED_RULE .. EMPTY_PRIZED_RULE)
+    assert(epage.rule.height > page.rule.height, "5-bullet Prized card expands past 4-bullet Prized card")
+    assert(224 + epage.rule.height <= epage.well.frame.height, "5-bullet Prized card fits above the footer")
     equal(epage.well.frame.point[5], 0, "rules stay beside the list")
     -- One group only: no section row.
     local single = ledger_client({ledger = ledger_data(function(d) for _, r in ipairs(d.ledgers.prized) do r.qualified = true end end)})
