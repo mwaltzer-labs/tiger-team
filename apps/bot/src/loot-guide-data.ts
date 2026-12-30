@@ -66,7 +66,7 @@ export const LOOT_GUIDE_SECTIONS: readonly LootGuideSection[] = [
       },
       {
         "heading": "Hub shortcuts",
-        "text": "- Open loot and standings tabs with `/qm catalog`, `/qm closeout` (officers), and `/qm simulator`.\n- Open profile and guild tabs with `/qm passport`, `/qm coach`, `/qm directory`, `/qm market`, `/qm bank` (or `/qm stock`), `/qm lockouts`, and `/qm bounties`.\n- Open raid tabs with `/qm duties`, `/qm summons`, `/qm bench` (officers), `/qm autopsy`, and `/qm survival`.\n- `/qm news` opens addon patch notes, and `/qm strategy` toggles the floating strategy window."
+        "text": "- Open Drops and Standings tabs with `/qm drops` (or `/qm loot`), `/qm catalog`, `/qm closeout` (officers), `/qm records` (officers), and `/qm simulator`.\n- Open Profile and Guild tabs with `/qm profile` (or `/qm passport`), `/qm coach`, `/qm directory`, `/qm market`, `/qm bank` (or `/qm stock`), `/qm lockouts`, and `/qm bounties`.\n- Open Raid tabs with `/qm duties`, `/qm summons`, `/qm bench` (officers), `/qm autopsy`, and `/qm survival`.\n- `/qm news` opens addon patch notes, and `/qm strategy` toggles the floating strategy window."
       }
     ]
   },
@@ -82,7 +82,7 @@ export const LOOT_GUIDE_SECTIONS: readonly LootGuideSection[] = [
       },
       {
         "heading": "Running boss loot",
-        "text": "- Open the corpse or chest. The first successful message starts the 30 seconds. Select your own claim too.\n- Click Hide to close the window. Use `/qm` to show it again during loot. Open addon shows the full Loot page with Loot tonight and End raid.\n- Claims close after 30 seconds. They close automatically before time runs out if every eligible online raider has the addon and has answered for every item.\n- Use free rolls on optional runs. The addon does not open a claim window."
+        "text": "- Open the corpse or chest. The first successful message starts the 30 seconds. Select your own claim too.\n- Click Hide to close the window. Use `/qm` to show it again during loot. Open addon shows the full Drops page with Tonight and End raid.\n- Claims close after 30 seconds. They close automatically before time runs out if every eligible online raider has the addon and has answered for every item.\n- Use free rolls on optional runs. The addon does not open a claim window."
       },
       {
         "heading": "Practice in a raid",
@@ -90,7 +90,7 @@ export const LOOT_GUIDE_SECTIONS: readonly LootGuideSection[] = [
       },
       {
         "heading": "Giving items and proxy claims",
-        "text": "- Check the winner. Click Give for one item. Wait for delivery confirmation before you give the next item.\n- After you trade an unclaimed item, select its Bank / DE row in Loot tonight. Click Give to player. Select Choose player and select the recipient. Click Review trade. Click Confirm trade only after the trade is complete. This records the trade. Credit and turns stay the same.\n- Before delivery, use Pass in the Claims list to mark a factual pass (already owned or breaks a set bonus). Need cannot become Offspec.\n- If a player disconnects or cannot answer, click Proxy claim during the 30-second window. Select the item in the small window or click Proxy here on the Loot page. Then select the player’s claim."
+        "text": "- Check the winner. Click Give for one item. Wait for delivery confirmation before you give the next item.\n- After you trade an unclaimed item, select its Bank / DE row in Drops, Tonight. Click Give to player. Select Choose player and select the recipient. Click Review trade. Click Confirm trade only after the trade is complete. This records the trade. Credit and turns stay the same.\n- Before delivery, use Pass in the Claims list to mark a factual pass (already owned or breaks a set bonus). Need cannot become Offspec.\n- If a player disconnects or cannot answer, click Proxy claim during the 30-second window. Select the item in the small window or click Proxy here on the Drops page. Then select the player’s claim."
       },
       {
         "heading": "Offline winners and handoff",
@@ -122,7 +122,7 @@ export const LOOT_GUIDE_SECTIONS: readonly LootGuideSection[] = [
       },
       {
         "heading": "Seasons and incidents",
-        "text": "- Open a season with `/officer loot season name:<new name>` once no awards or uploads are pending.\n- Closing order becomes new turns, credit resets to zero, and old ledgers stay fixed.\n- Legendary lists follow the new season's opening Prized Main Spec order (no new draw), and existing Legendary ownership and chain progress stay intact.\n- Map new drops to a season at https://tigerteam.gg/officers/prized. Full rules: https://tigerteam.gg/loot-system.\n- Log issues with `/officer loot incident`, resolve with `/officer loot resolve`, and view via `/officer loot incidents` or `/qm records`."
+        "text": "- Open a season with `/officer loot season name:<new name>` once no awards or uploads are pending.\n- Closing order becomes new turns, credit resets to zero, and old ledgers stay fixed.\n- Legendary lists follow the new season's opening Prized Main Spec order (no new draw), and existing Legendary ownership and chain progress stay intact.\n- Map new drops to a season at https://tigerteam.gg/officers/prized. Full rules: https://tigerteam.gg/loot-system.\n- Log issues with `/officer loot incident`, resolve with `/officer loot resolve`, and view via `/officer loot incidents` or `/qm records` (Drops, Records)."
       }
     ]
   },

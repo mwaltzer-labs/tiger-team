@@ -198,31 +198,37 @@ UI.PAGE.TITLED_ACTION_OFF = UI.PAGE.TITLED - UI.PAGE.HEAD_ACTION_Y
 UI.SIDEBAR_W = T.width.rail
 UI.RAIL_ROW, UI.RAIL_GAP = 24, 12
 UI.RAIL_PAD, UI.RAIL_ITEM_GAP = 8, 4
-UI.RAIL_HEAD_TOP, UI.RAIL_HEAD_H, UI.RAIL_HEAD_BOT = 12, 16, 4
+UI.RAIL_HEAD_TOP, UI.RAIL_HEAD_H, UI.RAIL_HEAD_BOT = 10, 16, 4
 UI.RAIL_ICON_INSET, UI.RAIL_ICON_GAP = 8, 8
 -- A page row, and the compact foot row that Guide and Settings share under a hairline.
 UI.RAIL_NAV = {h = UI.RAIL_ROW, icon = T.icon.inline, inset = UI.RAIL_ICON_INSET, gap = UI.RAIL_ICON_GAP,
     pad = UI.RAIL_ICON_INSET, type = T.type.body}
 UI.RAIL_FOOT = {h = 22, icon = 12, inset = 4, gap = 3, pad = 0, type = T.type.small, y = 36, rule_y = 64, guide_w = 52}
+UI.RAIL_SECTIONS = {
+    {key = "Me", label = "Me", field = "me_label"},
+    {key = "Loot", label = "Loot", field = "loot_label"},
+    {key = "Raid", label = "Raid", field = "raid_label"},
+    {key = "Guild", label = "Guild", field = "guild_label"},
+}
 
 -- Single route table: drives the sidebar rail, unified header tab strip, access rules, and /qm commands.
 -- page = rail row id. view = page function in MemberPages (nil for native tabs).
 UI.ROUTES = {
-    {page = "loot", label = "Loot", icon = "loot", tabs = {
+    {page = "passport", label = "Profile", icon = "passport", group = "Me", live_only = true, tabs = {
+        {key = "passport", label = "Character", view = "Passport", word = "passport", aliases = {"profile"}},
+        {key = "coach", label = "Coach", view = "Coach", word = "coach"},
+    }},
+    {page = "loot", label = "Drops", icon = "loot", group = "Loot", tabs = {
         {key = "tonight", label = "Tonight"},
         {key = "catalog", label = "Catalog", view = "Catalog", word = "catalog"},
         {key = "closeout", label = "Closeout", view = "Closeout", word = "closeout", officer = true},
+        {key = "records", label = "Records", records_only = true},
     }},
-    {page = "standings", label = "Standings", icon = "standings", tabs = {
+    {page = "standings", label = "Standings", icon = "standings", group = "Loot", tabs = {
         {key = "standings", label = "Standings"},
         {key = "simulator", label = "Simulator", view = "Simulator", word = "simulator"},
     }},
-    {page = "history", label = "History", icon = "history", tabs = {}},
-    {page = "passport", label = "Passport", icon = "passport", live_only = true, tabs = {
-        {key = "passport", label = "Passport", view = "Passport", word = "passport"},
-        {key = "coach", label = "Coach", view = "Coach", word = "coach"},
-    }},
-    {page = "records", label = "Records", icon = "records", records_only = true, tabs = {}},
+    {page = "history", label = "History", icon = "history", group = "Loot", tabs = {}},
     {page = "overview", label = "Overview", icon = "overview", group = "Raid", private_tabs = true, tabs = {}},
     {page = "strategy", label = "Strategy", icon = "strategy", group = "Raid", module = "strategy",
         native_tabs = "strategy_nights", tabs = {
@@ -1468,7 +1474,7 @@ local function build_records_panel(api, parent, content_x, inner_w, on_action, s
     local back_btn = make_button(api, panel, 52, UI.PAGE.ACTION_H, "Back", "GameFontDisableSmall", function()
         on_action("toggle_records")
     end)
-    Client.method(back_btn.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", -36, UI.PAGE.TITLED_ACTION_OFF)
+    Client.method(back_btn.button, "SetPoint", "TOPRIGHT", panel, "TOPRIGHT", 0, 0)
     set_bg_color(back_btn.bg, Client.channels(C.head, 0.92))
     Client.safe_text_color(back_btn.label, unpack(C.ink))
 
@@ -1493,7 +1499,7 @@ local function build_records_panel(api, parent, content_x, inner_w, on_action, s
 
     local filters = {query = ""}
     local category
-    category = UI.kit.make_dropdown_trigger(api, panel, 110, -UI.PAGE.TITLED_ACTION_OFF, 124, UI.PAGE.ACTION_H, "All entries", function()
+    category = UI.kit.make_dropdown_trigger(api, panel, 0, 0, 124, UI.PAGE.ACTION_H, "All entries", function()
         UI.open_filter(api, category.button, "All entries", filters.categories, filters.category, 124, function(value)
             filters.category = value
             scroll_fn(0)
@@ -1501,8 +1507,8 @@ local function build_records_panel(api, parent, content_x, inner_w, on_action, s
     end)
     local search = Client.create_search_box(api, panel)
     if search then
-        Client.method(search, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 242, UI.PAGE.TITLED_ACTION_OFF)
-        Client.method(search, "SetSize", inner_w - 242 - 36 - 2 * 60, UI.PAGE.ACTION_H)
+        Client.method(search, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 132, 0)
+        Client.method(search, "SetSize", inner_w - 132 - 8 - 52 - 8 - 52, UI.PAGE.ACTION_H)
         local fill = lp_fill(search, "BACKGROUND", C.control)
         Client.method(fill, "SetAllPoints", search)
         add_border(search, unpack(C.controlEdge))
@@ -1521,8 +1527,8 @@ local function build_records_panel(api, parent, content_x, inner_w, on_action, s
     end)
     Client.method(clear.button, "SetPoint", "RIGHT", back_btn.button, "LEFT", -8, 0)
     local well = Client.create_frame(api, "Frame", nil, panel)
-    Client.method(well, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, 0)
-    Client.method(well, "SetSize", inner_w, UI.PAGE.BOX_END - UI.PAGE.HEAD_UP)
+    Client.method(well, "SetPoint", "TOPLEFT", panel, "TOPLEFT", 0, -UI.PAGE.BODY)
+    Client.method(well, "SetSize", inner_w, UI.PAGE.BOX_END - UI.PAGE.HEAD_UP - UI.PAGE.BODY)
     make_well(well)
     for _, spec in ipairs({{"Date", 8, 56}, {"Kind", 72, 90}, {"Note", 168, inner_w - 176}}) do
         local label = make_font(api, well, "GameFontDisableSmall", "LEFT")
@@ -1537,7 +1543,7 @@ local function build_records_panel(api, parent, content_x, inner_w, on_action, s
         -- Non-clickable Frame rows: strictly read-only. A tooltip shows the whole line and the date.
         local row = Client.create_frame(api, "Frame", nil, well)
         Client.method(row, "SetSize", inner_w, 24)
-        Client.method(row, "SetPoint", "TOPLEFT", well, "TOPLEFT", 0, -(26 + (i - 1) * 26))
+        Client.method(row, "SetPoint", "TOPLEFT", well, "TOPLEFT", 0, -(26 + (i - 1) * 24))
 
         local kind_fs = make_font(api, row, "GameFontDisableSmall", "LEFT")
         Client.method(kind_fs, "SetPoint", "LEFT", row, "LEFT", 72, UI.label_drop(kind_fs))
@@ -1612,8 +1618,9 @@ local function render_records_panel(rp, records, scroll, inner_w, page_h)
         records = matches
     end
     local total = #records
-    local visible = math.max(1, math.min(UI.RECORDS_POOL, math.floor((page_h - 50) / 26)))
-    if rp.well then Client.method(rp.well, "SetHeight", math.max(60, page_h - 22)) end
+    local well_h = math.max(60, page_h - UI.PAGE.BODY - 22)
+    local visible = math.max(1, math.min(UI.RECORDS_POOL, math.floor((well_h - 28) / 24)))
+    if rp.well then Client.method(rp.well, "SetHeight", well_h) end
     local max_scroll = math.max(0, total - visible)
     local s = scroll or 0
     if s < 0 then s = 0 end
@@ -1669,7 +1676,7 @@ local function render_records_panel(rp, records, scroll, inner_w, page_h)
         end
     end
 
-    update_scrollbar(rp.scrollbar, s, visible, total, 22, visible * 26 - 2)
+    update_scrollbar(rp.scrollbar, s, visible, total, 22, visible * 24 - 2)
     Client.method(rp.panel, "SetHeight", page_h)
     Client.method(rp.panel, "Show")
     return s
@@ -6953,7 +6960,7 @@ function UI.create_main(api, ui_prefs, on_action)
         Client.method(header_section, "SetPoint", "LEFT", frame, "TOPLEFT", content_x, -20)
         Client.apply_font(header_section, T.type.display)
         Client.method(header_section, "SetWidth", 220)
-        Client.method(header_section, "SetText", "Loot")
+        Client.method(header_section, "SetText", "Drops")
         Client.safe_text_color(header_section, unpack(C.ink))
         -- The carved rule of the website closes the title of every page.
         local title_cut = UI.make_cut(frame, C.bevel)
@@ -7229,16 +7236,19 @@ function UI.create_main(api, ui_prefs, on_action)
 
         -- Section headers align on the exact same horizontal inset as nav item icons.
         local function group_label(text)
-            local fs = make_font(api, frame, "GameFontDisableSmall", "LEFT")
-            Client.apply_font(fs, T.type.small)
+            local fs = make_font(api, frame, "GameFontNormal", "LEFT")
+            Client.apply_font(fs, T.type.section)
             Client.safe_text_color(fs, unpack(C.mut))
+            Client.method(fs, "SetWordWrap", false)
             Client.method(fs, "SetText", text)
             return fs
         end
-        local sidebar = {
-            raid_label = group_label("Raid"),
-            guild_label = group_label("Guild"),
-        }
+        local sidebar = {headers = {}}
+        for _, sec in ipairs(UI.RAIL_SECTIONS) do
+            local lbl = group_label(sec.label)
+            sidebar.headers[sec.key] = lbl
+            sidebar[sec.field] = lbl
+        end
         local foot = UI.RAIL_FOOT
         local foot_w = {guide = foot.guide_w, settings = rail_btn_w - foot.guide_w - UI.RAIL_ITEM_GAP}
         for _, route in ipairs(UI.ROUTES) do
@@ -7290,7 +7300,6 @@ function UI.create_main(api, ui_prefs, on_action)
         local loot_badge, loot_badge_text = make_rail_badge(sidebar.loot, C.warn)
         local strategy_badge, strategy_badge_text = make_rail_badge(sidebar.strategy, C.warn)
         local order_badge, order_badge_text = make_rail_badge(sidebar.orders, C.mut)
-        local records_badge, records_badge_text = make_rail_badge(sidebar.records, C.mut)
         local passport_dot = Client.safe_color_texture(sidebar.passport.button, "OVERLAY", unpack(C.warn))
         if passport_dot then
             Client.method(passport_dot, "SetSize", 6, 6)
@@ -7328,16 +7337,16 @@ function UI.create_main(api, ui_prefs, on_action)
             Client.method(btn.button, "ClearAllPoints")
             Client.method(btn.button, "SetPoint", "TOPLEFT", frame, "TOPLEFT", UI.RAIL_PAD, -y)
         end
-        local sb_laid, sb_hr, sb_se, sb_ce, sb_re, sb_ge, sb_live, sb_off, sb_bottom
-        local function layout_sidebar(has_records, strategy_enabled, checks_enabled, recap_enabled, groups_enabled, live, officer)
-            local hr = has_records == true
+        local sb_laid, sb_se, sb_ce, sb_re, sb_ge, sb_live, sb_off, sb_bottom
+        local function layout_sidebar(strategy_enabled, checks_enabled, recap_enabled, groups_enabled, live, officer)
             local se, ce, re, ge = strategy_enabled == true, checks_enabled == true, recap_enabled == true, groups_enabled == true
             local lv, of = live == true, officer == true
-            if sb_laid and sb_hr == hr and sb_se == se and sb_ce == ce and sb_re == re and sb_ge == ge and sb_live == lv and sb_off == of then
+            if sb_laid and sb_se == se and sb_ce == ce and sb_re == re and sb_ge == ge and sb_live == lv and sb_off == of then
                 return sb_bottom
             end
-            sb_laid, sb_hr, sb_se, sb_ce, sb_re, sb_ge, sb_live, sb_off = true, hr, se, ce, re, ge, lv, of
-            local y = 48
+            sb_laid, sb_se, sb_ce, sb_re, sb_ge, sb_live, sb_off = true, se, ce, re, ge, lv, of
+            -- First visible section header lands at y = 44 (12u below crest bottom 32, 6u below title cut 38).
+            local y = 34
             local function head(fs, shown)
                 Client.method(fs, shown and "Show" or "Hide")
                 if not shown then return end
@@ -7349,7 +7358,6 @@ function UI.create_main(api, ui_prefs, on_action)
             local any_raid_module = se or ce or re or ge
             local function route_shown(route)
                 if route.group == "Foot" then return false end
-                if route.records_only then return hr end
                 if route.page == "overview" then return any_raid_module end
                 if route.page == "strategy" then return se or UI.route_has_folded(route, lv, of) end
                 if route.page == "checks" then return ce or UI.route_has_folded(route, lv, of) end
@@ -7357,32 +7365,29 @@ function UI.create_main(api, ui_prefs, on_action)
                 if route.page == "recap" then return re or UI.route_has_folded(route, lv, of) end
                 return true
             end
-            local any_raid = false
-            for _, route in ipairs(UI.ROUTES) do
-                if route.group == "Raid" and route_shown(route) then any_raid = true; break end
-            end
-            local first = true
-            local function item(btn, shown)
-                Client.method(btn.button, shown and "Show" or "Hide")
-                if shown then
-                    if not first then y = y + UI.RAIL_ITEM_GAP end
-                    place_sidebar_button(btn, y)
-                    y = y + UI.RAIL_ROW
-                    first = false
+            for _, sec in ipairs(UI.RAIL_SECTIONS) do
+                local any_shown = false
+                for _, route in ipairs(UI.ROUTES) do
+                    if route.group == sec.key and route_shown(route) then
+                        any_shown = true
+                        break
+                    end
                 end
-            end
-            for _, route in ipairs(UI.ROUTES) do
-                if route.group == nil then item(sidebar[route.page], route_shown(route)) end
-            end
-            head(sidebar.raid_label, any_raid)
-            first = true
-            for _, route in ipairs(UI.ROUTES) do
-                if route.group == "Raid" then item(sidebar[route.page], route_shown(route)) end
-            end
-            head(sidebar.guild_label, true)
-            first = true
-            for _, route in ipairs(UI.ROUTES) do
-                if route.group == "Guild" then item(sidebar[route.page], route_shown(route)) end
+                head(sidebar.headers[sec.key], any_shown)
+                local first = true
+                for _, route in ipairs(UI.ROUTES) do
+                    if route.group == sec.key then
+                        local shown = route_shown(route)
+                        local btn = sidebar[route.page]
+                        Client.method(btn.button, shown and "Show" or "Hide")
+                        if shown then
+                            if not first then y = y + UI.RAIL_ITEM_GAP end
+                            place_sidebar_button(btn, y)
+                            y = y + UI.RAIL_ROW
+                            first = false
+                        end
+                    end
+                end
             end
             sb_bottom = y
             return y
@@ -7394,8 +7399,13 @@ function UI.create_main(api, ui_prefs, on_action)
         Client.method(end_raid_btn.button, "SetPoint", "RIGHT", header_cfg_btn.button, "LEFT", -8, 0)
         Client.method(end_raid_btn.button, "Hide")
 
-        local function set_rail_count(btn, badge, badge_text, count)
+        local function set_rail_count(btn, badge, badge_text, count, tone)
             local shown = type(count) == "number" and count > 0
+            if tone then
+                btn.badge_tone = tone
+                local bright = tone == C.mut and ((btn.sidebar_active and not btn.sidebar_disabled) or btn._sb_hovered)
+                Client.safe_text_color(badge_text, unpack(bright and C.ink or tone))
+            end
             Client.method(badge, shown and "Show" or "Hide")
             if shown then
                 Client.method(badge_text, "SetText", count > 9 and "9+" or tostring(count))
@@ -7420,7 +7430,8 @@ function UI.create_main(api, ui_prefs, on_action)
                 Client.method(header_section, "SetText", text)
             end
         end
-        local function render_tab_strip(v, active_page, extra, live, officer)
+        local function render_tab_strip(v, active_page, extra, live, officer, records_count)
+            local has_records = (tonumber(records_count) or 0) > 0
             local route = UI.ROUTE_BY_PAGE[active_page]
             if not route or route.private_tabs then
                 if strip_shown then strip:hide(); strip_shown = false; strip_count = 0 end
@@ -7445,7 +7456,7 @@ function UI.create_main(api, ui_prefs, on_action)
             local active_key
             if active_page == "loot" then
                 push("loot", "tonight", "Tonight")
-                active_key = not v.sub and "tonight" or nil
+                active_key = (not v.sub and not (has_records and v.records_open)) and "tonight" or nil
             elseif active_page == "standings" then
                 push("standings", "standings", "Standings")
                 active_key = not v.sub and "standings" or nil
@@ -7485,15 +7496,17 @@ function UI.create_main(api, ui_prefs, on_action)
                 if list then for i = 1, #list do push("recap", list[i].key, list[i].label) end end
                 if not v.sub then active_key = extra.recap_active end
             end
-            if live and not (active_page == "crafts" and v.order_recipe_browse) then
-                local rtabs = route.tabs
-                if rtabs then
-                    for i = 1, #rtabs do
-                        local tab = rtabs[i]
-                        if tab.view and (not tab.officer or officer) then
-                            push(active_page, tab.key, tab.label, tab.view)
-                            if v.sub == tab.view then active_key = tab.key end
-                        end
+            local rtabs = route.tabs
+            if rtabs then
+                local allow_folded = live and not (active_page == "crafts" and v.order_recipe_browse)
+                for i = 1, #rtabs do
+                    local tab = rtabs[i]
+                    if tab.view and allow_folded and (not tab.officer or officer) then
+                        push(active_page, tab.key, tab.label, tab.view)
+                        if v.sub == tab.view then active_key = tab.key end
+                    elseif tab.records_only and has_records then
+                        push(active_page, tab.key, tab.label .. " (" .. tostring(records_count) .. ")")
+                        if not v.sub and v.records_open then active_key = tab.key end
                     end
                 end
             end
@@ -7547,7 +7560,8 @@ function UI.create_main(api, ui_prefs, on_action)
             v.strip_right = tx
         end
 
-        local function render_sidebar(v, has_records, craft_available, orders, available_count, strategy_enabled, checks_enabled, recap_enabled, groups_enabled, demo, extra)
+        local function render_sidebar(v, records_count, craft_available, orders, available_count, strategy_enabled, checks_enabled, recap_enabled, groups_enabled, demo, extra)
+            local has_records = (tonumber(records_count) or 0) > 0
             local live = extra.desk_live == true and not demo
             local officer = extra.guild_officer == true
             local perf = v.settings_open == true and not demo
@@ -7555,11 +7569,10 @@ function UI.create_main(api, ui_prefs, on_action)
                 perf_shown = perf
                 Client.method(perf_box, perf and "Show" or "Hide")
             end
-            v.rail_bottom = layout_sidebar(has_records, strategy_enabled, checks_enabled, recap_enabled, groups_enabled, live, officer)
+            v.rail_bottom = layout_sidebar(strategy_enabled, checks_enabled, recap_enabled, groups_enabled, live, officer)
             local orders_active = v.orders_open or v.order_create
             local active_page = (v.settings_open and "settings")
                 or (v.guide_open and "guide")
-                or (has_records and v.records_open and "records")
                 or (v.passport_open and "passport")
                 or (v.directory_open and "directory")
                 or (v.overview_open and "overview")
@@ -7574,7 +7587,7 @@ function UI.create_main(api, ui_prefs, on_action)
                 or (v.history_open and "history")
                 or "loot"
             v.active_page = active_page
-            v.loot_active = active_page == "loot" and not v.sub
+            v.loot_active = active_page == "loot" and not v.sub and not (has_records and v.records_open)
             for _, route in ipairs(UI.ROUTES) do
                 local btn = sidebar[route.page]
                 local disabled = (route.guild_row and craft_available == false)
@@ -7589,7 +7602,14 @@ function UI.create_main(api, ui_prefs, on_action)
             local count = available_count or (orders and orders.binding_id and orders.snapshot and #(orders.snapshot.available or {})) or 0
             set_rail_count(sidebar.orders, order_badge, order_badge_text, count)
             local marks = live and extra.rail_marks or nil
-            set_rail_count(sidebar.loot, loot_badge, loot_badge_text, marks and marks.loot or 0)
+            local loot_marks = marks and marks.loot or 0
+            if loot_marks > 0 then
+                set_rail_count(sidebar.loot, loot_badge, loot_badge_text, loot_marks, C.warn)
+            elseif has_records then
+                set_rail_count(sidebar.loot, loot_badge, loot_badge_text, records_count, C.mut)
+            else
+                set_rail_count(sidebar.loot, loot_badge, loot_badge_text, 0, C.warn)
+            end
             set_rail_count(sidebar.strategy, strategy_badge, strategy_badge_text, marks and marks.strategy or 0)
             if passport_dot then
                 local show_dot = live and marks and marks.passport == true
@@ -7600,13 +7620,12 @@ function UI.create_main(api, ui_prefs, on_action)
                 and not v.standings_open and not v.history_open and not v.passport_open
                 and not v.directory_open and not v.sub
             Client.method(header_cfg_btn.button, show_cfg and "Show" or "Hide")
-            render_tab_strip(v, active_page, extra, live, officer)
+            render_tab_strip(v, active_page, extra, live, officer, records_count)
         end
         local view
         local trade = create_trade_picker(api, frame, on_action, function() return view end)
         local guide_btn = sidebar.guide
         local settings_btn = sidebar.settings
-        local records_btn = sidebar.records
         local crafts_btn = sidebar.crafts
 
         -- 1. Stand-in take-over panel (shown when loot master is not in the raid).
@@ -8741,7 +8760,6 @@ function UI.create_main(api, ui_prefs, on_action)
                 loot = {badge = loot_badge, text = loot_badge_text},
                 strategy = {badge = strategy_badge, text = strategy_badge_text},
                 passport = {dot = passport_dot},
-                records = {badge = records_badge, text = records_badge_text},
                 orders = {badge = order_badge, text = order_badge_text},
             },
             craft_query = "",
@@ -8765,7 +8783,6 @@ function UI.create_main(api, ui_prefs, on_action)
             set_scale_listener = function(_, fn)
                 scale_listener = fn
             end,
-            records_btn = records_btn,
             takeover_btn = takeover_btn,
             details_panel = details_panel,
             details_up_btn = details_up_btn,
@@ -9532,16 +9549,10 @@ function UI.create_main(api, ui_prefs, on_action)
             Client.method(self.version_button, version_shown and "Show" or "Hide")
             Client.method(exit_demo_btn.button, "SetWidth", demo and 58 or 100)
 
-            -- Rule 24: show read-only Records toggle only when Data.lua provided records.
+            -- Rule 24: show read-only Records tab on Drops only when Data.lua provided records.
             local records = type(state.records) == "table" and state.records or {}
-            if #records > 0 then
-                Client.method(records_btn.label, "SetText", "Records")
-                set_rail_count(records_btn, records_badge, records_badge_text, #records)
-                Client.method(records_btn.button, "Show")
-            else
+            if #records == 0 then
                 self.records_open = false
-                set_rail_count(records_btn, records_badge, records_badge_text, 0)
-                Client.method(records_btn.button, "Hide")
             end
             if self.strategy_open and (self.settings_open or self.guide_open or self.records_open or self.crafts_open or self.orders_open or self.order_create or self.calendar_open or self.passport_open or self.directory_open) then
                 self.strategy_open = false
@@ -9570,7 +9581,7 @@ function UI.create_main(api, ui_prefs, on_action)
                 self.directory_open = false
             end
             if not self.sub and self.sub_panel then Client.method(self.sub_panel, "Hide") end
-            render_sidebar(self, #records > 0, extra.craft_available, extra.orders, extra.orders_available_count, Store.module_enabled(extra.module_db, "strategy"),
+            render_sidebar(self, #records, extra.craft_available, extra.orders, extra.orders_available_count, Store.module_enabled(extra.module_db, "strategy"),
                 Store.module_enabled(extra.module_db, "pull_check") or Store.module_enabled(extra.module_db, "gear_check"),
                 Store.module_enabled(extra.module_db, "recap"), Store.module_enabled(extra.module_db, "groups") and extra.raid_lead_view,
                 extra.run_mode == "demo_lm" or extra.run_mode == "demo_raider", extra)

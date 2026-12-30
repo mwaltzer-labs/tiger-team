@@ -58,9 +58,9 @@
 - Select Show first raid checklist below to open Overview, Me again.
 
 ### Hub shortcuts
-- Open loot and standings tabs with `/qm catalog`, `/qm closeout` (officers), and `/qm simulator`.
-- Open profile and guild tabs with `/qm passport`, `/qm coach`, `/qm directory`, `/qm market`, `/qm bank` (or `/qm stock`), `/qm lockouts`, and `/qm bounties`.
-- Open raid tabs with `/qm duties`, `/qm summons`, `/qm bench` (officers), `/qm autopsy`, and `/qm survival`.
+- Open Drops and Standings tabs with `/qm drops` (or `/qm loot`), `/qm catalog`, `/qm closeout` (officers), `/qm records` (officers), and `/qm simulator`.
+- Open Profile and Guild tabs with `/qm profile` (or `/qm passport`), `/qm coach`, `/qm directory`, `/qm market`, `/qm bank` (or `/qm stock`), `/qm lockouts`, and `/qm bounties`.
+- Open Raid tabs with `/qm duties`, `/qm summons`, `/qm bench` (officers), `/qm autopsy`, and `/qm survival`.
 - `/qm news` opens addon patch notes, and `/qm strategy` toggles the floating strategy window.
 
 ## Loot masters
@@ -73,7 +73,7 @@
 
 ### Running boss loot
 - Open the corpse or chest. The first successful message starts the 30 seconds. Select your own claim too.
-- Click Hide to close the window. Use `/qm` to show it again during loot. Open addon shows the full Loot page with Loot tonight and End raid.
+- Click Hide to close the window. Use `/qm` to show it again during loot. Open addon shows the full Drops page with Tonight and End raid.
 - Claims close after 30 seconds. They close automatically before time runs out if every eligible online raider has the addon and has answered for every item.
 - Use free rolls on optional runs. The addon does not open a claim window.
 
@@ -84,9 +84,9 @@
 
 ### Giving items and proxy claims
 - Check the winner. Click Give for one item. Wait for delivery confirmation before you give the next item.
-- After you trade an unclaimed item, select its Bank / DE row in Loot tonight. Click Give to player. Select Choose player and select the recipient. Click Review trade. Click Confirm trade only after the trade is complete. This records the trade. Credit and turns stay the same.
+- After you trade an unclaimed item, select its Bank / DE row in Drops, Tonight. Click Give to player. Select Choose player and select the recipient. Click Review trade. Click Confirm trade only after the trade is complete. This records the trade. Credit and turns stay the same.
 - Before delivery, use Pass in the Claims list to mark a factual pass (already owned or breaks a set bonus). Need cannot become Offspec.
-- If a player disconnects or cannot answer, click Proxy claim during the 30-second window. Select the item in the small window or click Proxy here on the Loot page. Then select the player’s claim.
+- If a player disconnects or cannot answer, click Proxy claim during the 30-second window. Select the item in the small window or click Proxy here on the Drops page. Then select the player’s claim.
 
 ### Offline winners and handoff
 - Offline winners keep their win while other ledgers continue. At raid end, click Raid ended: reassign or run `/qm endraid`.
@@ -121,7 +121,7 @@
 - Closing order becomes new turns, credit resets to zero, and old ledgers stay fixed.
 - Legendary lists follow the new season's opening Prized Main Spec order (no new draw), and existing Legendary ownership and chain progress stay intact.
 - Map new drops to a season at https://tigerteam.gg/officers/prized. Full rules: https://tigerteam.gg/loot-system.
-- Log issues with `/officer loot incident`, resolve with `/officer loot resolve`, and view via `/officer loot incidents` or `/qm records`.
+- Log issues with `/officer loot incident`, resolve with `/officer loot resolve`, and view via `/officer loot incidents` or `/qm records` (Drops, Records).
 
 ## Updates
 <!-- guide: id=updates; tab=Updates; summary=Start the member watcher, update the addon, and check old-version behavior. -->

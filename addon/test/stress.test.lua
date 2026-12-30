@@ -633,7 +633,7 @@ test("calendar clears the previous notes when the last event leaves the list", f
     local h = calendar_client({now = now, events = {event}})
     assert(has(h:visible_text(), event.notes), h:visible_text())
     h:tick(5)
-    h:click_matching("Loot")
+    h:click_matching("Drops")
     h:click_matching("Events")
     assert(not has(h:visible_text(), event.title))
     assert(not has(h:visible_text(), event.notes), "notes for the ended event are still visible")

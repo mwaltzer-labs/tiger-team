@@ -1788,7 +1788,7 @@ function Main.install(api, name)
         if v.orders_open or v.order_create then return "orders" end
         if v.calendar_open then return "calendar" end
         if v.crafts_open then return "crafts" end
-        if v.records_open then return "records" end
+        if v.records_open then return "loot" end
         if v.standings_open then return "standings" end
         if v.history_open then return "history" end
         if v.guide_open then return "guide" end
@@ -3319,6 +3319,7 @@ function Main.install(api, name)
     -- Canonical hub route opener: opens a host page and an optional native or folded tab.
     function app.open_route(page, tab)
         if not ensure_state() then return false, "Quartermaster is not ready." end
+        if page == "records" then page, tab = "loot", "records" end
         local route = UI.ROUTE_BY_PAGE[page]
         if not route then return false, "Unknown page." end
         local live_now, officer_now = guild_live(), guild_officer()
@@ -3375,6 +3376,18 @@ function Main.install(api, name)
 
         -- Native page / native tab routing.
         if page == "loot" then
+            if tab == "records" then
+                if #(app.state.records or {}) == 0 then return false, "No officer records synced." end
+                open_window()
+                if not app.view then return false end
+                if not app.view.records_open then app.view.records_return_page = current_page() end
+                close_auxiliary_panels()
+                app.view.records_open = true
+                app.view.records_scroll = 0
+                refresh_ui()
+                remember_page()
+                return true
+            end
             close_auxiliary_panels()
             open_window()
             refresh_ui()
@@ -3395,11 +3408,6 @@ function Main.install(api, name)
             app.view.history_open = true
             refresh_ui()
             remember_page()
-            return true
-        elseif page == "records" then
-            if #(app.state.records or {}) == 0 then return false, "No officer records synced." end
-            open_window()
-            app.handle_action("open_records")
             return true
         elseif page == "overview" then
             if not app.raid_tools then return false end
@@ -3906,10 +3914,10 @@ function Main.install(api, name)
                 end
                 refresh_ui()
             elseif (kind == "open_records" or kind == "toggle_records") and app.view then
-                local show = kind == "open_records" or not app.view.records_open
-                if not app.view.records_open then app.view.records_return_page = current_page() end
+                local show = (kind == "open_records" or not app.view.records_open) and #(app.state.records or {}) > 0
+                if not app.view.records_open and show then app.view.records_return_page = current_page() end
                 close_auxiliary_panels()
-                if kind == "open_records" then open_window() end
+                if kind == "open_records" and show then open_window() end
                 app.view.records_open = show
                 app.view.records_scroll = 0
                 if not show then
@@ -5196,7 +5204,7 @@ function Main.install(api, name)
             elseif cmd == "frames reset" then
                 if app.raid_tools then app.raid_tools:reset_frames() end
                 if app.strategy_view then app.strategy_view:reset_position() end
-            elseif cmd == "loot" then
+            elseif cmd == "loot" or cmd == "drops" then
                 if ensure_state() then
                     close_auxiliary_panels()
                     open_window()
@@ -5293,14 +5301,8 @@ function Main.install(api, name)
                 end
             elseif cmd == "records" then
                 if not ensure_state() then return end
-                if #(app.state.records or {}) > 0 then
-                    open_window()
-                    if app.view then
-                        app.handle_action("open_records")
-                    end
-                else
-                    Client.message(api, "No officer records synced.")
-                end
+                local ok, err = app.open_route("loot", "records")
+                if not ok and err then Client.message(api, err) end
             elseif cmd == "standings compact" then
                 app.handle_action("compact_standings")
             elseif cmd == "standings" or cmd == "history" or cmd:match("^history%s+") then
@@ -5331,7 +5333,7 @@ function Main.install(api, name)
             elseif cmd == "" or cmd == "show" then
                 toggle_window()
             else
-                Client.message(api, "Use /qm (or /tigerteam) with loot, catalog, closeout, standings, history, simulator, passport, coach, strategy, duties, pullcheck, gearcheck, addoncheck, summons, bench, autopsy, survival, professions, crafts, market, bank, stock, lockouts, bounties, directory, modules, pull, break, timer, stop, settings, advanced, guide, news, records, demo (on or off), demo raider, test, practice, endraid, diag, diagnostics (off, on or status), qa (start, share, stop, status or reset), or reset.")
+                Client.message(api, "Use /qm (or /tigerteam) with loot, drops, catalog, closeout, standings, history, simulator, profile, passport, coach, strategy, duties, pullcheck, gearcheck, addoncheck, summons, bench, autopsy, survival, professions, crafts, market, bank, stock, lockouts, bounties, directory, modules, pull, break, timer, stop, settings, advanced, guide, news, records, demo (on or off), demo raider, test, practice, endraid, diag, diagnostics (off, on or status), qa (start, share, stop, status or reset), or reset.")
             end
         end, family_of(type(message) == "string" and message:lower():match("^%s*(%S*)") or nil))
     end

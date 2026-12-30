@@ -673,7 +673,7 @@ check("H16: selected rail rows and boxed buttons use four-sided brand frame whil
     local loot_btn, standings_btn
     for _, f in ipairs(h.api.frames) do
         if f.parent == mf and f.kind == "Button" then
-            if f.qmDestination == "Loot" then loot_btn = f
+            if f.qmDestination == "Drops" then loot_btn = f
             elseif f.qmDestination == "Standings" then standings_btn = f end
         end
     end

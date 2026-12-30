@@ -970,10 +970,11 @@ check("HubPages pixel-perfect formatting, typed layouts, stable rail labels and 
 
     -- Stable sidebar labels and no footer desk_bar across hub pages.
     h:command("settings")
-    eq(h.ns.app.view.sidebar.passport.label.text, "Passport")
+    eq(h.ns.app.view.sidebar.passport.label.text, "Profile")
     eq(h.ns.app.view.sidebar.directory.label.text, "Directory")
     h.ns.app.handle_action("open_loot")
-    eq(h.ns.app.view.sidebar.passport.label.text, "Passport")
+    eq(h.ns.app.view.sidebar.passport.label.text, "Profile")
+    eq(h.ns.app.view.sidebar.loot.label.text, "Drops")
     assert(h.ns.app.view.desk_bar == nil, "footer desk_bar is removed in unified IA")
 
     -- Market gold/silver + Craft/Buy column.
@@ -1978,10 +1979,11 @@ check("Unified IA: every one of the 16 folded pages has exactly one canonical ro
     end
     eq(total, 16)
     eq(UI.ROUTE_BY_WORD.stock and UI.ROUTE_BY_WORD.stock.tab.view, "Bank")
+    eq(UI.ROUTE_BY_WORD.profile and UI.ROUTE_BY_WORD.profile.tab.view, "Passport")
     eq(UI.ROUTE_BY_WORD.news, nil, "/qm news must not be bound in UI.ROUTE_BY_WORD")
 end)
 
-check("Unified IA: officer rail <= 492, raider rail <= 436, 8u rail marks, and zero hub header overlap", function()
+check("Unified IA: officer rail <= 502, raider rail <= 474, 8u rail marks, and zero hub header overlap", function()
     local h, api, s = boot_measured()
     local UI = h.ns.UI
     local C = UI.kit.tokens.color
@@ -1999,15 +2001,17 @@ check("Unified IA: officer rail <= 492, raider rail <= 436, 8u rail marks, and z
         snapshot = {available = {{order_id = "o1", recipe_name = "Flask", state = "open"}}}}
     h.ns.app.handle_action("open_loot")
     local v = h.ns.app.view
-    assert(v.rail_bottom <= 492, "officer rail ends at <= 492, got " .. tostring(v.rail_bottom))
-    eq(v.rail_bottom, 492, "exact officer rail bottom with records")
+    assert(v.rail_bottom <= 502, "officer rail ends at <= 502, got " .. tostring(v.rail_bottom))
+    eq(v.rail_bottom, 502, "exact officer rail bottom across four sections")
+    local foot_rule_y = UI.BASE_HEIGHT - UI.RAIL_FOOT.rule_y
+    assert(foot_rule_y - v.rail_bottom >= 10, "at least 10u clearance between rail bottom and footer hairline")
     local guide_top = UI.BASE_HEIGHT - v.sidebar.guide.button.point[5] - v.sidebar.guide.button.height
     eq(guide_top, 546, "Guide starts at y = 546")
     assert(guide_top - v.rail_bottom >= 12, "at least 12u clearance between rail bottom and Guide")
 
     -- Verify rail marks and 8u right inset (-UI.RAIL_ICON_INSET).
     local marks = v.rail_marks_ui
-    assert(marks.loot.badge:IsShown(), "Loot rail mark shown for officer with pending give-out")
+    assert(marks.loot.badge:IsShown(), "Drops rail mark shown for officer with pending give-out")
     eq(marks.loot.text.text, "1")
     eq(marks.loot.badge.point[4], -UI.RAIL_ICON_INSET)
     eq(marks.loot.text.color[1], C.warn[1])
@@ -2015,22 +2019,21 @@ check("Unified IA: officer rail <= 492, raider rail <= 436, 8u rail marks, and z
     eq(marks.strategy.text.text, "2")
     eq(marks.strategy.badge.point[4], -UI.RAIL_ICON_INSET)
     eq(marks.strategy.text.color[1], C.warn[1])
-    assert(marks.passport.dot:IsShown(), "Passport 6x6 warn dot shown when spec differs from profile")
+    assert(marks.passport.dot:IsShown(), "Profile 6x6 warn dot shown when spec differs from profile")
     eq(marks.passport.dot.w, 6)
     eq(marks.passport.dot.h, 6)
     eq(marks.passport.dot.point[4], -UI.RAIL_ICON_INSET)
     assert(marks.orders.badge:IsShown(), "Work Orders mut count shown")
     eq(marks.orders.badge.point[4], -UI.RAIL_ICON_INSET)
-    assert(marks.records.badge:IsShown(), "Records mut count shown")
-    eq(marks.records.badge.point[4], -UI.RAIL_ICON_INSET)
+    eq(marks.records, nil, "Records rail mark removed because Records is folded into Drops")
 
-    -- Matching spec hides Passport dot.
+    -- Matching spec hides Profile dot.
     s.ledger.you_profile.active_spec = "Destruction"
     s.ledger.you_profile.differs_from_me = false
     h.ns.app.handle_action("open_loot")
-    assert(not marks.passport.dot:IsShown(), "Passport dot hides when spec matches profile")
+    assert(not marks.passport.dot:IsShown(), "Profile dot hides when spec matches profile")
 
-    -- Raider rail (no records, no groups) ends at <= 436 and hides Loot officer mark.
+    -- Raider rail (no records, no groups) ends at <= 474 and hides Drops officer mark.
     local hr = boot(false)
     hr.ns.app.state.records = {}
     hr.ns.app.state.in_raid = false
@@ -2040,8 +2043,8 @@ check("Unified IA: officer rail <= 492, raider rail <= 436, 8u rail marks, and z
     hr.ns.ClientAdapter.invalidate_roster(hr.api)
     hr.ns.app.handle_action("open_loot")
     local vr = hr.ns.app.view
-    assert(vr.rail_bottom <= 436, "raider rail ends at <= 436, got " .. tostring(vr.rail_bottom))
-    assert(not vr.rail_marks_ui.loot.badge:IsShown(), "Loot mark stays hidden for non-officers")
+    assert(vr.rail_bottom <= 474, "raider rail ends at <= 474, got " .. tostring(vr.rail_bottom))
+    assert(not vr.rail_marks_ui.loot.badge:IsShown(), "Drops mark stays hidden for non-officers")
 
     -- Zero header overlap check across Professions (5 tabs + Online + Search) and Events (4 tabs + 3 buttons).
     h.ns.app.open_route("crafts", "recipes")
@@ -2476,10 +2479,10 @@ check("Round 1 S4: Selected rail row count badge meets 7.0:1 WCAG AAA contrast o
     assert(cr_orders >= 7.0, string.format("Selected Orders badge contrast %.2f:1 < 7.0:1 AAA", cr_orders))
 
     app.open_route("records")
-    local records_mark = app.view.rail_marks_ui.records
-    assert(records_mark.badge:IsShown(), "Records badge is visible when selected")
-    local cr_records = contrast_ratio(records_mark.text.color, C.sel)
-    assert(cr_records >= 7.0, string.format("Selected Records badge contrast %.2f:1 < 7.0:1 AAA", cr_records))
+    local drops_mark = app.view.rail_marks_ui.loot
+    assert(drops_mark.badge:IsShown(), "Drops records badge is visible when selected")
+    local cr_drops = contrast_ratio(drops_mark.text.color, C.sel)
+    assert(cr_drops >= 7.0, string.format("Selected Drops records badge contrast %.2f:1 < 7.0:1 AAA", cr_drops))
 end)
 
 check("Round 1 S1: Catalog Thunderfury and 12-letter winner fit at 1.07x live width without clipping or overlap", function()
@@ -5110,5 +5113,178 @@ check("Recap pull header stands in three rows with no overlap in every log state
     eq(check_state("strategy off, log on", 1, "Reload for full log", false), 226, "the title uses the room of the hidden button")
     eq(check_state("strategy off, no log data", 3, nil, false), 380, "with no button the title has the full row")
     app.set_module("strategy", true)
+end)
+
+check("Four-section rail (Me, Loot, Raid, Guild), Profile tabs, and folded Drops -> Records tab", function()
+    local h, api = boot_measured()
+    local UI = h.ns.UI
+    local T = UI.kit.tokens
+    local C = T.color
+    local app = h.ns.app
+
+    local function srgb_lum(rgb)
+        local function chan(c) return c <= 0.04045 and (c / 12.92) or (((c + 0.055) / 1.055) ^ 2.4) end
+        return 0.2126 * chan(rgb[1]) + 0.7152 * chan(rgb[2]) + 0.0722 * chan(rgb[3])
+    end
+    local function contrast_ratio(fg, bg)
+        local l1, l2 = srgb_lum(fg), srgb_lum(bg)
+        if l1 < l2 then l1, l2 = l2, l1 end
+        return (l1 + 0.05) / (l2 + 0.05)
+    end
+
+    app.state.records = {}
+    app.state.night_awards = {}
+    app.state.delivered_slots = {}
+    app.handle_action("open_loot")
+    local v = app.view
+    local sb = v.sidebar
+
+    local expected_sections = {
+        {key = "Me", field = "me_label", pages = {"passport"}},
+        {key = "Loot", field = "loot_label", pages = {"loot", "standings", "history"}},
+        {key = "Raid", field = "raid_label", pages = {"overview", "strategy", "checks", "groups", "recap"}},
+        {key = "Guild", field = "guild_label", pages = {"crafts", "orders", "calendar", "directory"}},
+    }
+    local prev_bottom = 32 -- crest bottom
+    local main_rows = 0
+    for _, sec in ipairs(expected_sections) do
+        local hdr = assert(sb[sec.field], "missing section header: " .. sec.field)
+        assert(hdr:IsShown(), sec.key .. " header must be shown")
+        eq(hdr.text, sec.key, sec.key .. " header text")
+        eq(hdr.font_size, T.type.section.size, sec.key .. " header uses T.type.section size")
+        eq(hdr.weight, T.type.section.weight, sec.key .. " header uses T.type.section weight")
+        eq(hdr.color[1], C.mut[1], sec.key .. " header uses C.mut")
+        assert(contrast_ratio(hdr.color, C.rail) >= 7.0, sec.key .. " header meets WCAG AAA on C.rail")
+        eq(hdr.point[4], UI.RAIL_PAD + UI.RAIL_ICON_INSET, sec.key .. " header aligns with rail icons")
+        local hy = -(hdr.point[5])
+        assert(hy > prev_bottom, string.format("%s header (y=%d) sits below previous element (bottom=%d)", sec.key, hy, prev_bottom))
+        prev_bottom = hy + UI.RAIL_HEAD_H
+        for _, page in ipairs(sec.pages) do
+            local btn = assert(sb[page], "missing rail button: " .. page)
+            assert(btn.button:IsShown(), page .. " rail button must be shown")
+            local by = -(btn.button.point[5])
+            assert(by >= prev_bottom, string.format("%s button (y=%d) does not overlap previous element (bottom=%d)", page, by, prev_bottom))
+            prev_bottom = by + btn.button.height
+            main_rows = main_rows + 1
+        end
+    end
+    eq(main_rows, 13, "rail has 13 main page rows")
+    eq(sb.records, nil, "Records is not a standalone sidebar rail button")
+    eq(v.records_btn, nil, "view.records_btn is removed")
+    for _, f in ipairs(api.frames) do
+        if f.parent == v.frame and f.kind == "Button" then
+            assert(f.qmDestination ~= "Records", "no Records rail button in hub frame")
+        end
+    end
+    local foot_rule_y = UI.BASE_HEIGHT - UI.RAIL_FOOT.rule_y
+    assert(foot_rule_y - prev_bottom >= 10,
+        string.format("Directory bottom (%d) clears footer hairline (%d) by >= 10u", prev_bottom, foot_rule_y))
+    eq(v.rail_bottom, prev_bottom, "rail_bottom matches Directory bottom")
+
+    eq(sb.passport.label.text, "Profile", "Profile label under Me")
+    eq(sb.loot.label.text, "Drops", "Drops label under Loot")
+    for _, cmd in ipairs({"passport", "profile"}) do
+        app.handle_action("open_loot")
+        h:command(cmd)
+        eq(v.active_page, "passport", "/qm " .. cmd .. " activates Profile")
+        eq(v.sub, "Passport", "/qm " .. cmd .. " opens Character view")
+        local tab_labels = {}
+        for _, tb in ipairs(v.strip.buttons) do
+            if tb.button:IsShown() then tab_labels[#tab_labels + 1] = tb.label.text end
+        end
+        eq(table.concat(tab_labels, "|"), "Character|Coach", "/qm " .. cmd .. " shows Character | Coach tabs")
+    end
+    h:command("coach")
+    eq(v.active_page, "passport", "/qm coach activates Profile")
+    eq(v.sub, "Coach", "/qm coach opens Coach view")
+
+    app.handle_action("open_loot")
+    local function visible_strip_tabs()
+        local out = {}
+        for _, tb in ipairs(v.strip.buttons) do
+            if tb.button:IsShown() then out[#out + 1] = tb end
+        end
+        return out
+    end
+    local function strip_labels()
+        local out = {}
+        for _, tb in ipairs(visible_strip_tabs()) do out[#out + 1] = tb.label.text end
+        return table.concat(out, "|")
+    end
+    eq(strip_labels(), "Tonight|Catalog|Closeout", "Drops hides Records tab when records are empty")
+    local msg_before = #api.messages
+    h:command("records")
+    eq(v.records_open, false, "/qm records stays closed when records are empty")
+    assert(#api.messages > msg_before and api.messages[#api.messages]:find("No officer records synced.", 1, true),
+        "/qm records prints calm notice when empty")
+
+    local recs = {}
+    for i = 1, 40 do
+        recs[i] = {category = "Incident", subject = "Oak", summary = "Note " .. i, display_line = "[Incident] Oak: Note " .. i, at = start - i * 60}
+    end
+    app.state.records = recs
+    app.state.role = "deciding"
+    app.state.chain_walk = {ended = false}
+    app.state.data = app.state.data or {}
+    app.state.data.raid = {id = 512, title = "Molten Core"}
+    app.handle_action("open_loot")
+    eq(strip_labels(), "Tonight|Catalog|Closeout|Records (40)", "Drops shows all 4 tabs with count")
+    assert(v.rail_marks_ui.loot.badge:IsShown(), "Drops rail badge shows records count when no undelivered awards exist")
+    eq(v.rail_marks_ui.loot.text.text, "9+", "Drops rail badge caps 40 records at 9+")
+    assert(contrast_ratio(v.rail_marks_ui.loot.text.color, C.sel) >= 7.0,
+        "Selected Drops records badge meets WCAG AAA contrast on C.sel")
+
+    -- Check 1.07x real TTF width of all 4 Drops tabs against End raid / header_cfg / Close controls.
+    local tabs = visible_strip_tabs()
+    eq(#tabs, 4, "4 Drops tabs visible")
+    local measured_total = 0
+    for _, tb in ipairs(tabs) do
+        local live_w = measure_ttf_width("QuartermasterSans-SemiBold.ttf", tb.label.text, T.type.body.size) * 1.07
+        assert(live_w <= tb.button.width, string.format("Drops tab '%s' 1.07x width %.1f exceeds button %.1f", tb.label.text, live_w, tb.button.width))
+        measured_total = measured_total + math.ceil(live_w) + 20
+    end
+    local end_raid_left = UI.PAGE.W - 52 - 8 - v.end_raid_btn.button.width
+    assert(v.strip_right + 8 <= end_raid_left,
+        string.format("Drops 4-tab strip right (%d) clears End raid left (%d) by >= 8u", v.strip_right, end_raid_left))
+    assert(measured_total + 8 <= end_raid_left,
+        string.format("Drops 4-tab 1.07x total (%d) clears End raid left (%d) by >= 8u", measured_total, end_raid_left))
+
+    app.handle_action("open_history")
+    h:command("records")
+    eq(v.active_page, "loot", "/qm records activates Drops in sidebar")
+    eq(v.records_open, true, "/qm records sets records_open")
+    eq(v.sub, nil, "/qm records keeps sub nil")
+    assert(v.records_panel and v.records_panel.panel:IsShown(), "Records panel is visible")
+    assert(not v.footer_status:IsShown(), "Loot status line stays hidden on Drops -> Records")
+    local rp = v.records_panel
+    assert(rp.rows[1].frame:IsShown(), "Records row 1 renders")
+    assert((rp.rows[1].text.text or ""):find("Note 1", 1, true), "Records row 1 text matches")
+    local strip_bottom = UI.PAGE.HEAD_TAB_Y + T.height.tab
+    local filter_top = UI.PAGE.TITLED - (rp.filter.button.point[5] or 0)
+    assert(filter_top >= strip_bottom + 8,
+        string.format("Records filter bar top (%d) clears hub.strip bottom (%d) with zero overlap", filter_top, strip_bottom))
+
+    -- Clicking Tonight tab returns to Drops -> Tonight; open_route("records") returns to Drops -> Records.
+    tabs[1].button.scripts.OnClick(tabs[1].button)
+    eq(v.active_page, "loot", "Tonight tab stays on Drops")
+    eq(v.records_open, false, "Tonight tab leaves Records")
+    assert(not rp.panel:IsShown(), "Records panel hides on Tonight")
+    assert(app.open_route("records"), "open_route('records') routes to Drops -> Records")
+    eq(v.active_page, "loot")
+    eq(v.records_open, true)
+    assert(rp.panel:IsShown(), "Records panel shows via open_route('records')")
+
+    h:command("demo")
+    for _, mod in ipairs({"strategy", "pull_check", "gear_check", "groups", "recap"}) do
+        app.set_module(mod, false)
+    end
+    app.handle_action("open_loot")
+    assert(not sb.raid_label:IsShown(), "Raid section header hides dynamically when zero Raid items are shown")
+    assert(sb.me_label:IsShown() and sb.loot_label:IsShown() and sb.guild_label:IsShown(),
+        "Other section headers stay shown")
+    for _, mod in ipairs({"strategy", "pull_check", "gear_check", "groups", "recap"}) do
+        app.set_module(mod, true)
+    end
+    h:command("demo off")
 end)
 assert(failed == 0, failed .. " companion regressions")

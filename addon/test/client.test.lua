@@ -2103,7 +2103,7 @@ test("missing Data.lua: deciding LM shows Not synced yet and records roster; rai
     equal(#raider.api.TigerQuartermasterDB.outbox, 0, "raider mode must not write outbox events")
     raider:command()
     assert(raider:visible_text():find("No boss selected.", 1, true), "the first open shows Raid Tools, Overview")
-    raider:click_matching("Loot")
+    raider:click_matching("Drops")
     local idle = raider:visible_text()
     assert(idle:find("No loot yet tonight.", 1, true), "an empty Loot page says so")
     assert(idle:find("The claim window opens when a boss drops loot.", 1, true))
@@ -3515,16 +3515,13 @@ test("Rule 24: optional Data.lua records show read-only in UI, hide when absent 
     h.ns.Store.set_role(h.ns.app.state, "deciding", "Alder Stone", false)
     h:command()
     local main_txt = h:visible_text()
-    local records_button = h.ns.app.view.records_btn.button
-    local count
-    for _, frame in ipairs(h.api.frames) do
-        if frame.parent == records_button and frame.fonts[1] then count = frame.fonts[1].text end
-    end
-    equal(count, "3", "Records shows its count")
+    equal(h.ns.app.view.records_btn, nil, "Records is folded out of the sidebar rail")
+    assert(h:has_button("Records (3)", h.ns.app.view.strip.frame), "Drops header strip shows Records (3)")
+    equal(h.ns.app.view.rail_marks_ui.loot.text.text, "3", "Drops rail row shows records count")
     assert(main_txt:find("Ready. Uploads after you log out.", 1, true), "footer must show Ready when only acked events remain")
 
     -- Clicking Records (3) opens read-only panel with non-clickable rows.
-    h:click_matching("Records")
+    h:click_matching("Records", h.ns.app.view.strip.frame)
     local rec_txt = h:visible_text()
     assert(rec_txt:find("Officer records (read-only)", 1, true), "records panel must show read-only title")
     assert(rec_txt:find("Incident", 1, true) and rec_txt:find("Alder Stone: Late to first pull", 1, true))
@@ -4942,6 +4939,7 @@ test("Settings saves preferences and returns to the active claim window", functi
     assert(h:visible_text(frame):find("Preferences", 1, true))
     assert(not h:has_button("Decide now", frame))
     assert(not h:has_button("Back", frame))
+    h:click_matching("Drops", frame)
     h:click_matching("Records", frame)
     assert(not h:has_button("Run diagnostics", frame))
     h:click_matching("Settings", frame)
@@ -4962,7 +4960,7 @@ test("Settings saves preferences and returns to the active claim window", functi
     h:click_matching("Advanced", frame)
     h:click_matching("Run diagnostics", frame)
     assert(h.api.messages[#h.api.messages]:find("16001", 1, true))
-    h:click_matching("Loot", frame)
+    h:click_matching("Drops", frame)
     assert(not h:has_button("Decide now", frame))
     assert(h:visible_text(frame):find("Band of Accuria", 1, true))
     h:command("settings")
@@ -13435,7 +13433,7 @@ test("calendar: every member sees the events with the roster of each role and th
     assert(not h:has_button("Tank 1/1"), "no signup before the link")
     assert(not h:has_button("New event"))
     assert(not h:has_button("Manage"), "an ordinary member has no management buttons")
-    h:click_matching("Loot")
+    h:click_matching("Drops")
     assert(not h:visible_text():find("Waiting |cffe8e6e11|r", 1, true), "another page closes the calendar")
 end)
 
@@ -13954,7 +13952,7 @@ end)
 test("calendar slot: the Events page is a remembered page", function()
     local h = cal_client(cal_data())
     h:click_matching("Events")
-    h:click_matching("Loot")
+    h:click_matching("Drops")
     h:click_matching("Events")
     equal(h.api.TigerQuartermasterDB.ui.last_page, "calendar")
 end)
@@ -14974,7 +14972,7 @@ test("The hub keeps its size and footer across pages and fits the screen", funct
         local frame = h:main_frame()
         equal(h.api.TigerQuartermasterDB.ui.height, nil)
         local exit = assert(button_with(h, "Exit demo", frame))
-        local titles = {crafts = "Professions", orders = "Orders", calendar = "Events"}
+        local titles = {loot = "Drops", records = "Drops", crafts = "Professions", orders = "Orders", calendar = "Events"}
         for _, page in ipairs({"loot", "overview", "strategy", "checks", "groups", "recap", "standings",
             "history", "records", "crafts", "orders", "calendar", "guide", "settings"}) do
             h.ns.app.handle_action("open_" .. page)
@@ -16171,7 +16169,7 @@ test("the sidebar: Standings and History sit under Loot, the pages are exclusive
             if f.kind == "Button" and f.parent == mf and f.fonts[1] and f.fonts[1].text == label and f.width == 120 then return f end
         end
     end
-    equal(side("Loot").point[5], -48); equal(side("Standings").point[5], -76); equal(side("History").point[5], -104); equal(side("Passport").point[5], -132)
+    equal(side("Profile").point[5], -64); equal(side("Drops").point[5], -118); equal(side("Standings").point[5], -146); equal(side("History").point[5], -174)
     h:click_matching("Standings", mf)
     local view = h.ns.app.view
     equal(view.standings_open, true)
@@ -16187,7 +16185,7 @@ test("the sidebar: Standings and History sit under Loot, the pages are exclusive
         h.ns.app.handle_action(action)
         equal(view.standings_open, false, action); equal(view.standings_page.panel:IsShown(), false, action)
     end
-    -- The sidebar with a Records entry.
+    -- Records is folded into Drops tabs (not a standalone rail button).
     local data = sample_synced_data()
     data.records = {incidents = {{member = "Alder Stone", summary = "Arrived late"}}}
     local officer = boot({in_raid = false, player = "Brindle", data = data, ledger_data = ledger_data(), now = 1795651200})
@@ -16195,8 +16193,11 @@ test("the sidebar: Standings and History sit under Loot, the pages are exclusive
     officer:command("")
     local omf = officer:main_frame()
     for _, f in ipairs(officer.api.frames) do
-        if f.kind == "Button" and f.parent == omf and f.fonts[1] and f.fonts[1].text == "Records" then equal(f.point[5], -160) end
+        if f.kind == "Button" and f.parent == omf and f.fonts[1] then
+            assert(f.fonts[1].text ~= "Records", "Records must not appear as a standalone sidebar rail button")
+        end
     end
+    assert(officer:has_button("Records (1)", officer.ns.app.view.strip.frame), "Records tab appears on Drops")
     -- Slash commands.
     h:command("standings")
     equal(view.standings_open, true)
@@ -21088,7 +21089,7 @@ test("Carved Stone: warm tokens, single quality table, uniform sidebar with 13 i
     local mf = h:main_frame()
     assert(mf.qmGrain and mf.qmGrain.texture:find("Media\\grain", 1, true), "hub has 3% stone grain")
     local expected_icons = {
-        Loot = "loot", Standings = "standings", History = "history", Passport = "passport",
+        Profile = "passport", Drops = "loot", Standings = "standings", History = "history",
         Overview = "overview", Strategy = "strategy", Checks = "checks", Groups = "groups", Recap = "recap",
         Professions = "professions", Orders = "workorders", Events = "events", Directory = "directory",
         Guide = "guide", Settings = "settings",
@@ -21131,7 +21132,7 @@ test("Carved Stone: warm tokens, single quality table, uniform sidebar with 13 i
         equal(b.fonts[1].point[4], foot[label] and 19 or 32, label .. " label inset after the icon")
     end
     -- Uniform vertical rhythm of the page rows (24u height + 4u gap = 28u pitch)
-    equal(nav_buttons.Standings.point[5] - nav_buttons.Loot.point[5], -28)
+    equal(nav_buttons.Standings.point[5] - nav_buttons.Drops.point[5], -28)
     equal(nav_buttons.History.point[5] - nav_buttons.Standings.point[5], -28)
     equal(nav_buttons.Strategy.point[5] - nav_buttons.Overview.point[5], -28)
     equal(nav_buttons.Guide.point[5], nav_buttons.Settings.point[5], "Guide and Settings stand side by side")
@@ -21578,12 +21579,15 @@ test("Opus B1, B3, B5, B6, B7, M1, Low #2/#5: sidebar geometry, selected button 
     equal(exit_btn.point[4], 128, "Exit demo right edge aligns at 128")
     equal(exit_btn.point[5], 12, "Exit demo aligns at 12u bottom gap")
 
-    local loot_btn, orders_btn
+    local profile_btn, drops_btn, orders_btn
     for _, f in ipairs(h.api.frames) do
-        if f.parent == frame and f.kind == "Button" and f.qmDestination == "Loot" then loot_btn = f end
+        if f.parent == frame and f.kind == "Button" and f.qmDestination == "Profile" then profile_btn = f end
+        if f.parent == frame and f.kind == "Button" and f.qmDestination == "Drops" then drops_btn = f end
         if f.parent == frame and f.kind == "Button" and f.qmDestination == "Orders" then orders_btn = f end
     end
-    equal(loot_btn.point[5], -48, "16u top gap above first nav item (crest bottom 32 -> nav top 48)")
+    equal(app.view.sidebar.me_label.point[5], -44, "Me header sits 12u below crest bottom (32 -> 44)")
+    equal(profile_btn.point[5], -64, "Profile row sits below Me header (44 + 16 + 4 = 64)")
+    equal(drops_btn.point[5], -118, "Drops row sits below Loot header")
 
     -- Simulate 12 open work orders and verify badge caps at "9+" with symmetrical 8u right inset
     app.orders_count = 12
@@ -22027,9 +22031,9 @@ test("Opus Opt-5 pixel-perfect UI: uniform -4,-4 locks, ink selected label, head
     app.handle_action("open_loot")
     local loot_btn
     for _, f in ipairs(h.api.frames) do
-        if f.parent == frame and f.kind == "Button" and f.qmDestination == "Loot" then loot_btn = f end
+        if f.parent == frame and f.kind == "Button" and f.qmDestination == "Drops" then loot_btn = f end
     end
-    assert(loot_btn, "Loot sidebar button exists")
+    assert(loot_btn, "Drops sidebar button exists")
     equal(loot_btn.fonts[1].color[1], C.ink[1], "selected sidebar label uses high-contrast ink")
     local loot_brand_edges = 0
     for _, tex in ipairs(loot_btn.textures) do
@@ -22381,6 +22385,47 @@ test("locking disables resizing across Strategy, Totems, and Cooldowns (hover, u
     equal(cv.frame.sizing, nil, "Cooldowns stops active resize on set_locked(true)")
     equal(cv.resizing, nil, "Cooldowns clears resizing flag on set_locked(true)")
     assert(not cv.frame.resizable, "Cooldowns set_locked(true) disables resizing")
+end)
+
+test("Sidebar four sections (Me, Loot, Raid, Guild), Profile routing, and folded Drops -> Records tab", function()
+    local data = sample_synced_data()
+    data.records = {
+        incidents = { { member = "Alder Stone", summary = "Late pull", date = "2026-11-18" } },
+        bench_marks = { { player = "Blair Oak", note = "Sat on Ragnaros", date = "2026-11-19" } },
+    }
+    local h = boot({ data = data, in_raid = false, player = "Brindle" })
+    h:ready()
+    h.ns.Store.set_role(h.ns.app.state, "deciding", "Alder Stone", false)
+    h:command("")
+    local frame = h:main_frame()
+    local view = h.ns.app.view
+    local sb = view.sidebar
+
+    -- All four section headers render in order above their items and clear the footer hairline.
+    for _, field in ipairs({"me_label", "loot_label", "raid_label", "guild_label"}) do
+        assert(sb[field] and sb[field]:IsShown(), field .. " must be visible")
+    end
+    assert(-(sb.me_label.point[5]) < -(sb.passport.button.point[5]), "Me header sits above Profile")
+    assert(-(sb.passport.button.point[5]) < -(sb.loot_label.point[5]), "Profile sits above Loot header")
+    assert(-(sb.loot_label.point[5]) < -(sb.loot.button.point[5]), "Loot header sits above Drops")
+    assert(-(sb.history.button.point[5]) < -(sb.raid_label.point[5]), "History sits above Raid header")
+    assert(-(sb.recap.button.point[5]) < -(sb.guild_label.point[5]), "Recap sits above Guild header")
+    local foot_rule_y = h.ns.UI.BASE_HEIGHT - h.ns.UI.RAIL_FOOT.rule_y
+    assert(view.rail_bottom <= foot_rule_y - 10, "rail clears footer hairline by >= 10u")
+
+    -- Records is not a standalone sidebar rail button, appears as a Drops tab, and renders read-only rows.
+    equal(sb.records, nil, "no standalone Records sidebar button")
+    equal(view.records_btn, nil, "no view.records_btn")
+    assert(h:has_button("Records (2)", view.strip.frame), "Drops header strip shows Records (2) tab")
+    h:command("records")
+    equal(view.active_page, "loot", "/qm records activates Drops")
+    equal(view.records_open, true, "/qm records opens Records")
+    assert(h:visible_text(frame):find("Alder Stone: Late pull", 1, true), "Records panel shows synced incident")
+    assert(h:visible_text(frame):find("Blair Oak: Sat on Ragnaros", 1, true), "Records panel shows synced bench mark")
+    h:click_matching("Tonight", view.strip.frame)
+    equal(view.records_open, false, "Tonight tab leaves Records")
+    h:command("drops")
+    equal(view.active_page, "loot", "/qm drops opens Drops")
 end)
 
 if selected then assert(count == 1, "Expected one client test named " .. selected) end
