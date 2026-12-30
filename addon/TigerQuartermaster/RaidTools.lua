@@ -4532,7 +4532,7 @@ function RaidTools.detail_head(p, pulls, live_secs)
             parts[#parts + 1] = "new best"
         end
     end
-    head.meta = table.concat(parts, "    ")
+    head.meta = table.concat(parts, ", ")
     return head
 end
 
@@ -6802,7 +6802,8 @@ end
 
 -- Recap panel in the hub: pulls on the left, the selected pull on the right; or boss stats.
 local TONE_COLOR = {kill = CODE.ok, wipe = CODE.fail, live = CODE.warn}
-local HEAD_H, LIST_HEAD, STRIP_Y, LINE_STEP = 120, 34, 62, 18
+local HEAD_H, LIST_HEAD, STRIP_Y, LINE_STEP = 138, 34, 80, 18
+local HEAD_BTN_H = 18 -- the buttons of the pull header end above the result row
 local LIST_FILTERS = {{"all", "All pulls"}, {"wipe", "Wipes"}, {"kill", "Kills"}}
 local LIST_SCOPES = {{"tonight", "Tonight"}, {"all", "All saved"}}
 local BOSS_ROW_H, BOSS_ROWS, BOSS_BARS, BOSS_MARKS = 24, 10, 30, 14
@@ -6894,22 +6895,23 @@ local function create_recap_panel(api, parent, ctx)
     Client.method(detail, "SetSize", 400, BOX_H)
     K.make_well(detail)
     view.detail = detail
-    local reload = K.make_button(api, detail, 150, K.PAGE.ACTION_H, "", "GameFontHighlightSmall", function() view:reload_for_log() end)
-    Client.method(reload.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -130, -4)
+    local reload = K.make_button(api, detail, 150, HEAD_BTN_H, "", "GameFontHighlightSmall", function() view:reload_for_log() end)
+    Client.method(reload.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -130, -6)
     Client.method(reload.button, "SetMotionScriptsWhileDisabled", true)
     local reload_note = K.make_reload_note(api, detail, "right", true)
-    K.place_reload_note(reload_note, reload.button, "right")
+    -- The caution stands at the right edge: under the button it would cover the result row.
+    Client.method(reload_note.frame, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -10, -30)
     local reload_status = K.make_font(api, detail, "GameFontDisableSmall", "RIGHT")
-    Client.method(reload_status, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -32, -97)
+    Client.method(reload_status, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -32, -115)
     Client.method(reload_status, "SetWidth", 140)
     Client.method(reload_status, "SetWordWrap", false)
-    local auto_log_btn = K.make_button(api, detail, 70, K.PAGE.ACTION_H, "Auto-log", "GameFontHighlightSmall", function()
+    local auto_log_btn = K.make_button(api, detail, 70, HEAD_BTN_H, "Auto-log", "GameFontHighlightSmall", function()
         ctx.enable_auto_log(); view:render()
     end)
-    Client.method(auto_log_btn.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -130, -4)
+    Client.method(auto_log_btn.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -130, -6)
     Client.method(auto_log_btn.button, "Hide")
-    local strategy_btn = K.make_button(api, detail, 112, K.PAGE.ACTION_H, "", "GameFontHighlightSmall", function() view:open_strategy() end)
-    Client.method(strategy_btn.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -10, -4)
+    local strategy_btn = K.make_button(api, detail, 112, HEAD_BTN_H, "", "GameFontHighlightSmall", function() view:open_strategy() end)
+    Client.method(strategy_btn.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -10, -6)
     Client.method(strategy_btn.button, "SetMotionScriptsWhileDisabled", true)
 
     local head_line = K.make_line(detail, "h", 1, C.bevel, "ARTWORK", 0.86)
@@ -6918,16 +6920,17 @@ local function create_recap_panel(api, parent, ctx)
         Client.method(head_line, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -1, -(HEAD_H + 1))
     end
     local title = K.make_font(api, detail, "GameFontNormal", "LEFT")
-    Client.method(title, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 10, -7)
+    Client.method(title, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 10, -8)
     Client.method(title, "SetWidth", 116)
     Client.method(title, "SetWordWrap", false)
     Client.safe_text_color(title, K.C.title[1], K.C.title[2], K.C.title[3])
     local result = K.make_font(api, detail, "GameFontNormalLarge", "LEFT")
     Client.apply_font(result, K.tokens.type.figure)
-    Client.method(result, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 10, -21)
+    Client.method(result, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 10, -24)
     Client.method(result, "SetWordWrap", false)
     local meta = K.make_font(api, detail, "GameFontHighlightSmall", "LEFT")
-    Client.method(meta, "SetPoint", "BOTTOMLEFT", result, "BOTTOMRIGHT", 10, 3)
+    Client.method(meta, "SetPoint", "TOPLEFT", detail, "TOPLEFT", 10, -52)
+    Client.method(meta, "SetWidth", 380)
     Client.method(meta, "SetWordWrap", false)
     local view_btns = {}
     local VIEW_SPECS = {{"raid", "Raid", 52}, {"healer", "Healer", 60}, {"tank", "Tank", 52}, {"me", "Me", 44}}
@@ -7015,7 +7018,7 @@ local function create_recap_panel(api, parent, ctx)
     Client.method(legend_icon, "SetVertexColor", unpack(C.mut))
     Client.method(legend_icon, "SetSize", 12, 12)
     Client.method(legend_icon, "SetPoint", "CENTER", legend.button, "CENTER", 0, 0)
-    Client.method(legend.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -10, -95)
+    Client.method(legend.button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", -10, -113)
     K.set_bg_color(legend.bg, Client.channels(C.panel, 0.85))
     K.set_border_color(legend.border, Client.channels(C.rule, 0.70))
     Client.method(legend.button, "SetScript", "OnEnter", function(self)
@@ -7417,11 +7420,14 @@ local function create_recap_panel(api, parent, ctx)
         Client.method(reload_status, "SetText", state.status and (MUTED .. state.status .. "|r") or "")
         for _, button in ipairs({reload.button, auto_log_btn.button}) do
             Client.method(button, "ClearAllPoints")
-            Client.method(button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", state.strategy and -130 or -10, -4)
+            Client.method(button, "SetPoint", "TOPRIGHT", detail, "TOPRIGHT", state.strategy and -130 or -10, -6)
         end
         if state.enable_log then set_card_button(api, auto_log_btn, state.enable_log) end
         Client.method(auto_log_btn.button, state.enable_log and "Show" or "Hide")
-        Client.method(title, "SetWidth", state.reload and 106 or state.enable_log and 186 or 260)
+        local extra = state.reload and 150 or state.enable_log and 70
+        -- The name stops 4 px before the button left of Edit strategy, else it takes the free width.
+        local title_w = extra and 386 - (state.strategy and 130 or 10) - extra or state.strategy and 260 or 380
+        Client.method(title, "SetWidth", title_w)
         if state.strategy then set_card_button(api, strategy_btn, state.strategy) end
         Client.method(strategy_btn.button, state.strategy and "Show" or "Hide")
     end
@@ -7522,7 +7528,7 @@ local function create_recap_panel(api, parent, ctx)
             local head = RaidTools.detail_head(p, pulls, live)
             Client.method(title, "SetText", head.title)
             Client.method(result, "SetText", MUTED .. head.pull .. "|r  " .. TONE_COLOR[head.tone] .. head.word .. "|r")
-            Client.method(meta, "SetText", MUTED .. head.meta .. "  " .. head.started .. "|r")
+            Client.method(meta, "SetText", MUTED .. head.meta .. ", " .. head.started .. "|r")
             local cur_v, can_raid = ctx.view() or "raid", ctx.can_raid_view()
             local lx = 10
             for i = 1, #VIEW_SPECS do
@@ -7532,7 +7538,7 @@ local function create_recap_panel(api, parent, ctx)
                 Client.method(entry.btn.button, show_v and "Show" or "Hide")
                 if show_v then
                     Client.method(entry.btn.button, "ClearAllPoints")
-                    Client.method(entry.btn.button, "SetPoint", "TOPLEFT", detail, "TOPLEFT", lx, -92)
+                    Client.method(entry.btn.button, "SetPoint", "TOPLEFT", detail, "TOPLEFT", lx, -110)
                     K.style_choice_button(entry.btn, "segment", cur_v == key)
                     lx = lx + entry.w
                 end

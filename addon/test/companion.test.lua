@@ -4989,4 +4989,126 @@ check("Standings rules card: Carved Stone surface, AAA contrast, TTF bullet glyp
     eq(h_ord, h_off, "Ordinary and Offspec share 3-bullet card height")
     assert(h_prized > h_ord, "5-bullet Prized card grows taller than 3-bullet card")
 end)
+check("Recap pull header stands in three rows with no overlap in every log state", function()
+    local h, api = boot_measured()
+    local function pull(id, log_on)
+        local p = {id = id, number = 100, boss = "Sulfuron Harbinger", clock = "20:31", result = "wipe", boss_pct = 100,
+            duration = 63, log_on = log_on, bres = {}, deaths = {}}
+        for i, role in ipairs({"tank", "healer", "damager"}) do p.deaths[i] = {name = "Zed" .. i, secs = i, role = role} end
+        return p
+    end
+    local pulls = {pull(1, true), pull(2, false), pull(3, nil)}
+    api.TigerQuartermasterDB.ui.recap = {pulls = pulls, next = 4}
+    local app = h.ns.app
+    app.handle_action("open_recap")
+    local recap = app.raid_tools.recap
+    local detail = recap.detail
+
+    local function anchor(point, w, ht)
+        return point:find("LEFT") and 0 or point:find("RIGHT") and w or w / 2,
+            point:find("TOP") and 0 or point:find("BOTTOM") and ht or ht / 2
+    end
+    local function rect(f, w, ht)
+        if f == detail then return {x = 0, y = 0, w = detail.width, h = detail.height} end
+        local p = assert(f.point, "anchored")
+        local r = rect(p[2])
+        w = w or f.width or f.w or f:GetUnboundedStringWidth()
+        ht = ht or f.height or ((f.font_size or 12) >= 20 and 28 or 14)
+        local rx, ry = anchor(p[3], r.w, r.h)
+        local ox, oy = anchor(p[1], w, ht)
+        return {x = r.x + rx - ox + (p[4] or 0), y = r.y + ry - oy - (p[5] or 0), w = w, h = ht}
+    end
+    local function font_with(str)
+        for _, fs in ipairs(detail.fonts) do
+            if fs.visible and (fs.text or ""):find(str, 1, true) then return fs end
+        end
+    end
+    local function button(label)
+        for _, f in ipairs(api.frames) do
+            if f.parent == detail and f.kind == "Button" and f:IsShown() and f.fonts[1] and f.fonts[1].text == label then return f end
+        end
+    end
+    local head_line
+    for _, tex in ipairs(detail.textures) do
+        if tex.point and tex.point[1] == "TOPRIGHT" and tex.point[4] == -1 and tex.point[5] < -50 then head_line = tex end
+    end
+    assert(head_line, "the header has a divider")
+
+    local function check_state(state, id, secondary, module_on)
+        app.set_module("strategy", module_on)
+        recap.pick = id
+        app.raid_tools:render_recap()
+        local parts = {}
+        local function add(name, r) parts[#parts + 1] = {name = name, r = r} return r end
+        local function need(v, name) return (assert(v, state .. ": no " .. name)) end
+        local title_fs = need(font_with("Sulfuron Harbinger"), "title")
+        local result_fs = need(font_with("Pull 100"), "result")
+        local meta_fs = need(font_with("started 20:31"), "meta")
+        local title = add("title", rect(title_fs, title_fs.w, 16))
+        local result = add("result", rect(result_fs))
+        local meta = add("meta", rect(meta_fs))
+        if module_on then add("strategy", rect(need(button("Edit strategy"), "strategy button"))) end
+        if secondary then add(secondary, rect(need(button(secondary), secondary))) end
+        if secondary == "Reload for full log" then
+            local note
+            for _, f in ipairs(api.frames) do
+                if f.parent == detail and f:IsShown() and f.fonts[1] and f.fonts[1].text == "This reloads your UI." then note = f end
+            end
+            add("reload note", rect(need(note, "reload note")))
+        end
+        for _, label in ipairs({"Raid", "Healer", "Tank", "Me"}) do add(label .. " tab", rect(need(button(label), label))) end
+        local roles = 0
+        for _, fs in ipairs(detail.fonts) do
+            local p = fs.point
+            if fs.visible and (fs.text or "") ~= "" and p and p[5] <= -40 and p[5] > -80 and fs ~= meta_fs then
+                roles = roles + 1
+                add("role icon " .. roles, rect(fs, 11, 11))
+            end
+        end
+        eq(roles, 3, state .. ": each early death has its role icon")
+        local strip, legend
+        for _, f in ipairs(api.frames) do
+            if f.parent == detail and f:IsShown() then
+                if f.width == 380 and f.height == 22 then strip = f end
+                if f.width == 16 and f.height == 16 then legend = f end
+            end
+        end
+        add("strip", rect(need(strip, "strip")))
+        add("legend", rect(need(legend, "legend")))
+        local status = font_with("Combat log was off") or font_with("No full log for this pull")
+        if status then add("reload status", rect(status, status.w, 14)) end
+        local line = add("divider", rect(head_line, 398, 1))
+
+        for i, a in ipairs(parts) do
+            assert(a.r.x >= 0 and a.r.x + a.r.w <= detail.width, state .. ": " .. a.name .. " is outside the panel")
+            for j = i + 1, #parts do
+                local b = parts[j]
+                assert(not (a.r.x < b.r.x + b.r.w and b.r.x < a.r.x + a.r.w and a.r.y < b.r.y + b.r.h and b.r.y < a.r.y + a.r.h),
+                    string.format("%s: %s (x %g..%g, y %g..%g) overlaps %s (x %g..%g, y %g..%g)", state,
+                        a.name, a.r.x, a.r.x + a.r.w, a.r.y, a.r.y + a.r.h, b.name, b.r.x, b.r.x + b.r.w, b.r.y, b.r.y + b.r.h))
+            end
+        end
+        assert(result.y >= title.y + title.h, state .. ": the result has its own row under the title")
+        assert(meta.y >= result.y + result.h and meta.x == result.x, state .. ": the facts stand under the result")
+        eq(meta.w, 380, state .. ": the facts line spans the panel")
+        assert(meta_fs.text:find("1:03, 3 deaths, best 100% (#100), started 20:31", 1, true), state .. ": " .. meta_fs.text)
+        local body = 0
+        for _, fs in ipairs(detail.fonts) do
+            local p = fs.point
+            if fs.visible and (fs.text or "") ~= "" and p and p[2] == detail and p[1] == "TOPLEFT" and -p[5] > line.y then
+                body = body + 1
+                assert(-p[5] + 14 <= detail.height, state .. ": a body row is clipped")
+            end
+        end
+        assert(body > 0, state .. ": the body starts under the divider")
+        return title_fs.w
+    end
+
+    eq(check_state("log on", 1, "Reload for full log", true), 106, "the title stops before Reload")
+    eq(check_state("log off", 2, "Auto-log", true), 186, "the title stops before Auto-log")
+    eq(check_state("no log data", 3, nil, true), 260, "with one button the title has the free width")
+    eq(check_state("strategy off, log on", 1, "Reload for full log", false), 226, "the title uses the room of the hidden button")
+    eq(check_state("strategy off, no log data", 3, nil, false), 380, "with no button the title has the full row")
+    app.set_module("strategy", true)
+end)
 assert(failed == 0, failed .. " companion regressions")

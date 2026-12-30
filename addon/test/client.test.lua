@@ -14093,7 +14093,7 @@ test("recap: a pull notice opens the Recap at that pull; the list has date heade
     rt.menu:hide()
     local raid = assert(button_with(h, "Raid", recap.detail))
     local healer = assert(button_with(h, "Healer", recap.detail))
-    equal(raid.height, 28); equal(raid.width, 52); equal(raid.point[5], -92)
+    equal(raid.height, 28); equal(raid.width, 52); equal(raid.point[5], -110)
     equal(healer.width, 60); equal(healer.point[4], raid.point[4] + raid.width)
     local text = h:visible_text(recap.panel)
     assert(text:find("Kill", 1, true) and text:find("Wipe 31%", 1, true) == nil, "the kill is the pinned result")
@@ -14236,8 +14236,8 @@ test("recap band: Reload for full log shows for a pull with the combat log on, s
     local btn = button_with(h, "Reload for full log", panel)
     assert(btn, "the log was on and no log is loaded")
     assert(h:visible_text(panel):find("This reloads your UI.", 1, true), "Reload for full log has the caution line under it")
-    equal(btn.width, 150); equal(btn.height, 24)
-    equal(btn.parent, rt.recap.detail); equal(btn.point[4], -130); equal(btn.point[5], -4)
+    equal(btn.width, 150); equal(btn.height, 18)
+    equal(btn.parent, rt.recap.detail); equal(btn.point[4], -130); equal(btn.point[5], -6)
     local text = h:visible_text(panel)
     assert(text:find("Pulls", 1, true) and text:find("Kills", 1, true), "the band shows the pulls and kills facts")
     h.api.mock.in_combat = true
@@ -14339,7 +14339,7 @@ test("recap band: the strategy button edits for a lead, reads for a raider, and 
     local h, rt, panel = recap_page({pulls = band_pulls(), strategies = true})
     local btn = button_with(h, "Edit strategy", panel)
     assert(btn, "a lead sees Edit strategy")
-    equal(btn.width, 112); equal(btn.height, 24); equal(btn.parent, rt.recap.detail); equal(btn.point[3], "TOPRIGHT"); equal(btn.point[4], -10); equal(btn.point[5], -4)
+    equal(btn.width, 112); equal(btn.height, 18); equal(btn.parent, rt.recap.detail); equal(btn.point[3], "TOPRIGHT"); equal(btn.point[4], -10); equal(btn.point[5], -6)
     assert(btn.enabled ~= false, "Bandalar has a strategy")
     btn.scripts.OnClick(btn)
     assert(h.ns.app.view.strategy_open, "it opens the Strategy page")
@@ -21683,7 +21683,7 @@ test("Opus B1, B3, B5, B6, B7, M1, Low #2/#5: sidebar geometry, selected button 
     local recap_detail = rt.recap.detail
     local res_y, role_y
     for _, fs in ipairs(recap_detail.fonts or {}) do
-        if fs.visible and fs.text and (fs.text:find("Wipe", 1, true) or fs.text:find("Kill", 1, true)) and fs.point and fs.point[5] == -21 then res_y = fs.point[5] end
+        if fs.visible and fs.text and (fs.text:find("Wipe", 1, true) or fs.text:find("Kill", 1, true)) and fs.point and fs.point[5] == -24 then res_y = fs.point[5] end
         if fs.visible and fs.text and fs.text:find("Media\\", 1, true) and fs.point and fs.point[5] < -30 then role_y = fs.point[5] end
     end
     assert(res_y, "Recap 24u result text rendered")
