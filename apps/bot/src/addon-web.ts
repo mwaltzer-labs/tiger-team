@@ -317,7 +317,7 @@ const publicAddonDoor = createStaticPublicDoor(() => ({
   imageBase: "/images/addon/raid-overview",
   imageAlt: "The raid overview in Tiger Quartermaster",
   extraHtml: `<style>${ADDON_FEATURE_STYLES}</style>${renderFeatures()}`,
-}));
+}), ADDON_CONTENT_SECURITY_POLICY);
 
 const officerHandbookPage = createStaticAddonPage(() => renderPage({
   id: "officer-handbook",

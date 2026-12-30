@@ -78,18 +78,22 @@ export function renderPublicDoorResponse(options: PublicDoorOptions): Response {
   return new Response(renderPublicDoorHtml(options), { status: 200, headers: PUBLIC_DOOR_HEADERS });
 }
 
-export function createStaticPublicDoor(buildOptions: () => Omit<PublicDoorOptions, "headOnly">): (headOnly: boolean) => Response {
+export function createStaticPublicDoor(
+  buildOptions: () => Omit<PublicDoorOptions, "headOnly">,
+  csp?: string,
+): (headOnly: boolean) => Response {
   let cachedBytes: Uint8Array<ArrayBuffer> | undefined;
+  const headers = csp === undefined ? PUBLIC_DOOR_HEADERS : { ...PUBLIC_DOOR_HEADERS, "Content-Security-Policy": csp };
 
   return (headOnly: boolean): Response => {
     if (headOnly) {
-      return new Response(null, { status: 200, headers: PUBLIC_DOOR_HEADERS });
+      return new Response(null, { status: 200, headers });
     }
 
     if (cachedBytes === undefined) {
       cachedBytes = new Uint8Array(UTF8_ENCODER.encode(renderPublicDoorHtml(buildOptions())));
     }
 
-    return new Response(cachedBytes, { status: 200, headers: PUBLIC_DOOR_HEADERS });
+    return new Response(cachedBytes, { status: 200, headers });
   };
 }

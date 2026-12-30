@@ -1504,7 +1504,13 @@ test("Astra review: /addon mobile and desktop pages emit zero inline script tags
   const doorHtml = await door?.text() ?? "";
 
   assert.equal(door?.status, 200);
+  assert.match(door?.headers.get("Content-Security-Policy") ?? "", /script-src 'self';/u, "signed-out GET /addon drops unsafe-inline from script-src");
   checkNoInlineScripts("signed-out /addon door", doorHtml, true);
+
+  const doorHead = await f.web("/addon", { method: "HEAD" });
+
+  assert.equal(doorHead?.status, 200);
+  assert.match(doorHead?.headers.get("Content-Security-Policy") ?? "", /script-src 'self';/u, "signed-out HEAD /addon drops unsafe-inline from script-src");
 
   const handbook = await f.web("/officers/handbook", { headers: { Cookie: `tt_event_session=${SESSION_OFFICER}` } });
   const handbookHtml = await handbook?.text() ?? "";
