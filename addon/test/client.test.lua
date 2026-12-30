@@ -15515,12 +15515,12 @@ local function rule_bullet(label, text)
     return "|cfff2a44e• |r|cffe8e6e1" .. label .. ":|r " .. text
 end
 local BASE_RULES = table.concat({
-    rule_bullet("Credit", "Highest balance wins."),
-    rule_bullet("Tie-break", "Earlier turn wins."),
-    rule_bullet("Rotation", "Contested wins move you last."),
+    rule_bullet("Credit", "Highest credit wins."),
+    rule_bullet("Ties", "Lower Turn # wins (1 is first)."),
+    rule_bullet("Wins", "Contested wins move your Turn to the back."),
 }, "|")
-local PRIZED_RULE = "|" .. rule_bullet("Priority", "Qualified members go first (6+ raids).")
-local EMPTY_PRIZED_RULE = "|" .. rule_bullet("Prized list", "No items yet. Legendaries always count.")
+local PRIZED_RULE = "|" .. rule_bullet("Prized", "Raiders with 6+ raids go before recruits.")
+local EMPTY_PRIZED_RULE = "|" .. rule_bullet("Legendaries", "No prized items yet. Legendaries always count.")
 
 test("Standings with no file shows one card, and an officer reads another way to get the file", function()
     local raider = ledger_client({ledger = false})

@@ -347,9 +347,9 @@ end)
 
 test("the rules name the prized rules only on the prized list", function()
     local m = model()
-    local base = "Credit: Highest balance wins.|Tie-break: Earlier turn wins.|Rotation: Contested wins move you last."
-    local prized = "|Priority: Qualified members go first (6+ raids)."
-    local empty_prized = "|Prized list: No items yet. Legendaries always count."
+    local base = "Credit: Highest credit wins.|Ties: Lower Turn # wins (1 is first).|Wins: Contested wins move your Turn to the back."
+    local prized = "|Prized: Raiders with 6+ raids go before recruits."
+    local empty_prized = "|Legendaries: No prized items yet. Legendaries always count."
     local function rules(model_, name)
         local parts = {}
         for i, rule in ipairs(Ledger.rules(model_, name)) do
