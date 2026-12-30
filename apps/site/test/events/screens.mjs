@@ -1036,12 +1036,32 @@ async function verifyNormalization(browser) {
 
   const phoneHome = await phone.evaluate(() => ({
     discordH: document.querySelector(".hero-actions a:not(.apply)")?.getBoundingClientRect().height ?? 0,
-    aMoreH: document.querySelector("a.more")?.getBoundingClientRect().height ?? 0,
+    aMore: Array.from(document.querySelectorAll("a.more"), el => {
+      const style = getComputedStyle(el);
+
+      return {
+        href: el.getAttribute("href") ?? "",
+        height: el.getBoundingClientRect().height,
+        paddingBottom: style.paddingBottom,
+        backgroundPosition: style.backgroundPosition,
+      };
+    }),
     overflow: document.documentElement.scrollWidth > window.innerWidth,
   }));
 
   assert.ok(phoneHome.discordH >= 44, `phone Discord link >= 44px (${phoneHome.discordH})`);
-  assert.ok(phoneHome.aMoreH >= 44, `phone a.more >= 44px (${phoneHome.aMoreH})`);
+  assert.ok(phoneHome.aMore.length > 0, "phone home renders at least one a.more link");
+
+  for (const link of phoneHome.aMore) {
+    assert.ok(link.height >= 44, `phone a.more (${link.href}) >= 44px (${link.height})`);
+    assert.equal(
+      link.backgroundPosition,
+      "0% calc(50% + 12.75px)",
+      `phone a.more (${link.href}) anchors cut underline below centered text (background-position: ${link.backgroundPosition}, padding-bottom: ${link.paddingBottom})`,
+    );
+    assert.equal(link.paddingBottom, "0px", `phone a.more (${link.href}) clears base padding-bottom (${link.paddingBottom})`);
+  }
+
   assert.equal(phoneHome.overflow, false, "phone home has zero horizontal overflow");
 
   await phone.goto(origin + "/raiding");
