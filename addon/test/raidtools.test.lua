@@ -2908,6 +2908,8 @@ test("pull check: the Problems view draws low durability as an anvil, and the wo
     local entry = RaidTools.problem_list({rows = {row}, rules = rules, ends = 10}, 11).rows[1]
     equal(RaidTools.problem_line(entry, rules, nil, -3),
         "|TInterface\\AddOns\\TigerQuartermaster\\Media\\blacksmithing:14:14:0:-3:64:64:0:64:0:64:255:154:140|t 42%")
+    equal(RaidTools.popup_problem_text("Durability 42%\nNo weapon buff", -3),
+        "|TInterface\\AddOns\\TigerQuartermaster\\Media\\blacksmithing:14:14:0:-3:64:64:0:64:0:64:255:154:140|t 42%\nNo weapon buff")
     equal(entry.text, "Durability 42%")
     local tip = {}
     for _, line in ipairs(select(2, RaidTools.row_tip(row))) do tip[#tip + 1] = line.text end

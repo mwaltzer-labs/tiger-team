@@ -9971,7 +9971,10 @@ test("small pull check shows both failed and passed durability values", function
     assert(not text:find("97%", 1, true))
     h:click_matching("All", rt.check_popup.frame)
     local rows = rt.check_popup.rows
-    equal(rows[1].needs.text, "Durability 42%", "the row says what the number is")
+    assert(rows[1].needs.text:find("|TInterface\\AddOns\\TigerQuartermaster\\Media\\blacksmithing:14:14:", 1, true)
+        and rows[1].needs.text:find(" 42%", 1, true)
+        and not rows[1].needs.text:find("Durability", 1, true),
+        "popup draws low durability with the red anvil icon and percent: " .. tostring(rows[1].needs.text))
     assert(rows[1].needs.color[1] > rows[1].needs.color[2])
     local _, failed = h.ns.RaidTools.row_tip(rows[1].data)
     assert(failed[2].text:find("42%", 1, true) and failed[2].text:find("needs 60%", 1, true))

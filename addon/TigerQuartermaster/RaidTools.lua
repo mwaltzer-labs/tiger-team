@@ -9271,6 +9271,21 @@ function RaidTools.durability_only(rules)
     return rules and rules.base and #(rules.buffs or {}) == 0 and #(rules.consumables or {}) == 0 and #(rules.resistances or {}) == 0
 end
 
+function RaidTools.durability_anvil(pct, drop)
+    return string.format("|TInterface\\AddOns\\TigerQuartermaster\\Media\\blacksmithing:14:14:0:%d:64:64:0:64:0:64:255:154:140|t %s", drop, pct)
+end
+
+-- Replace "Durability 42%" lines with the red anvil icon in floating Ready/Pull check popups.
+function RaidTools.popup_problem_text(text, drop)
+    local d = type(drop) == "number" and drop or Client.icon_drop(drop, 2.5)
+    local out = {}
+    for line in tostring(text or ""):gmatch("[^\n]+") do
+        local pct = line:match("^Durability (%d+%%)$")
+        out[#out + 1] = pct and RaidTools.durability_anvil(pct, d) or line
+    end
+    return table.concat(out, "\n")
+end
+
 -- The problems of a player on one line: an icon for each missing buff and consumable, then the rest.
 -- Low durability is an anvil in the fail color and its value. The row tooltip has the words.
 function RaidTools.problem_line(entry, rules, resolve, drop)
@@ -9285,7 +9300,7 @@ function RaidTools.problem_line(entry, rules, resolve, drop)
         if icon then
             icons[#icons + 1] = "|T" .. icon .. ":16:16:0:" .. d .. ":64:64:5:59:5:59|t"
         elseif pct then
-            words[#words + 1] = string.format("|TInterface\\AddOns\\TigerQuartermaster\\Media\\blacksmithing:14:14:0:%d:64:64:0:64:0:64:255:154:140|t %s", d, pct)
+            words[#words + 1] = RaidTools.durability_anvil(pct, d)
         else
             words[#words + 1] = line
         end
@@ -9544,7 +9559,7 @@ local function problem_rows(api, frame, width, top, detail, redraw, ctx)
             row.data, row.warnings = r, entry.warnings
             Client.method(row.name, "SetText", group_icons[entry.group] .. "  " .. (r.colored_name or r.name))
             Client.method(row.answer, "SetText", detail and "" or entry.answer == "Not ready" and FAIL .. entry.answer .. "|r" or entry.answer)
-            Client.method(row.needs, "SetText", detail and RaidTools.problem_line(entry, rules, ctx and ctx.rule_icon, row_drop) or entry.text)
+            Client.method(row.needs, "SetText", detail and RaidTools.problem_line(entry, rules, ctx and ctx.rule_icon, row_drop) or RaidTools.popup_problem_text(entry.text, row_drop))
             if entry.group == 1 then Client.safe_text_color(row.needs, unpack(C.fail))
             else Client.safe_text_color(row.needs, unpack(C.ink)) end
             local left = (Client.method(row.name, "GetStringHeight") or 15) + (not detail and entry.answer ~= "" and 16 or 0)
