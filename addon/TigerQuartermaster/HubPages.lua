@@ -195,6 +195,136 @@ local function passport_metrics_card_height(m)
     return math.max(110, (ly - 2) + 14)
 end
 
+local function news_badge_text(m)
+    local date = type(m and m.date) == "string" and m.date or ""
+    if m and m.mine and date ~= "" then return "Your class · " .. date end
+    if m and m.mine then return "Your class" end
+    return date
+end
+
+local function trim_odd_pipe(str)
+    local pipes = 0
+    local pos = #str
+    while pos >= 1 and str:sub(pos, pos) == "|" do
+        pipes = pipes + 1
+        pos = pos - 1
+    end
+    return (pipes % 2 == 1) and str:sub(1, #str - 1) or str
+end
+
+local function truncate_for_lines(text, width_px, char_px, max_lines)
+    if type(text) ~= "string" or text == "" then return "" end
+    if wrap_lines(text, width_px, char_px) <= max_lines then return text end
+    local per_line = math.max(8, math.floor((width_px or 300) / (char_px or 8.0)))
+    local budget = math.max(8, per_line * max_lines - 3)
+    if #text <= budget then return text end
+    local slice = text:sub(1, budget + 1)
+    local sp = slice:match("^.*()%s")
+    local cut = (sp and sp > math.floor(budget * 0.5)) and (sp - 1) or budget
+    local trimmed = trim_odd_pipe(text:sub(1, cut):gsub("[%s,.;:]+$", ""))
+    if trimmed == "" then trimmed = trim_odd_pipe(text:sub(1, budget)) end
+    return trimmed .. "..."
+end
+
+local function news_card_layout(row, width, title_fs, body_fs, tag_fs)
+    local m = row and row.meta or {}
+    local badge = news_badge_text(m)
+    local tag_w = 0
+    if badge ~= "" then
+        if tag_fs then
+            call(tag_fs, "SetText", badge)
+            tag_w = math.min(144, math.max(46, math.ceil(measure_width(tag_fs, badge, 5.8) * 1.07) + 4))
+        else
+            tag_w = math.min(144, math.max(46, math.ceil(#badge * 6.2) + 4))
+        end
+    end
+    local title_w = tag_w > 0 and math.max(120, width - 24 - tag_w - 8) or (width - 24)
+    local headline = truncate_for_lines(m.headline or (row and row.title) or "", title_w, 8.0, 2)
+    local summary = m.summary or (row and row.text) or ""
+    local title_lines
+    if title_fs then
+        Client.apply_font(title_fs, T.type.title, false, true)
+        call(title_fs, "SetWidth", title_w)
+        call(title_fs, "SetWordWrap", true)
+        call(title_fs, "SetMaxLines", 2)
+        call(title_fs, "SetText", headline)
+        local raw_th = measure_wrapped_height(title_fs, headline, title_w, 20, 8.0)
+        title_lines = math.min(2, math.max(1, math.ceil(raw_th / 20)))
+    else
+        title_lines = math.min(2, wrap_lines(headline, title_w, 8.0))
+    end
+    local title_h = title_lines * 20
+    local summary_h = 0
+    if summary ~= "" then
+        if body_fs then
+            call(body_fs, "SetWidth", width - 24)
+            call(body_fs, "SetWordWrap", true)
+            call(body_fs, "SetText", summary)
+            local raw_sh = measure_wrapped_height(body_fs, summary, width - 24, 14, 5.4)
+            summary_h = math.max(1, math.ceil(raw_sh / 14)) * 14
+        else
+            summary_h = wrap_lines(summary, width - 24, 5.4) * 14
+        end
+    end
+    local content_h = summary_h > 0 and (title_h + 4 + summary_h) or title_h
+    local card_h = math.max(summary_h > 0 and 68 or 52, content_h + 24)
+    local top_y = math.max(10, math.floor((card_h - content_h) / 2 + 2))
+    local body_y = top_y + title_h + 4
+    return card_h, top_y, body_y, title_w, tag_w, badge, headline, summary
+end
+
+local function news_head_layout(row, width, title_fs, body_fs)
+    local m = row and row.meta or {}
+    local inner_w = width - 24
+    local headline = m.headline or (row and row.title) or ""
+    local meta_text = m.meta_text or (row and row.text) or ""
+    local title_h
+    if title_fs then
+        Client.apply_font(title_fs, T.type.title, false, true)
+        call(title_fs, "SetWidth", inner_w)
+        call(title_fs, "SetWordWrap", true)
+        call(title_fs, "SetMaxLines", 0)
+        call(title_fs, "SetText", headline)
+        local raw_th = measure_wrapped_height(title_fs, headline, inner_w, 20, 8.0)
+        title_h = math.max(1, math.ceil(raw_th / 20)) * 20
+    else
+        title_h = wrap_lines(headline, inner_w, 8.0) * 20
+    end
+    local meta_h = 0
+    if meta_text ~= "" then
+        if body_fs then
+            call(body_fs, "SetWidth", inner_w)
+            call(body_fs, "SetWordWrap", true)
+            call(body_fs, "SetText", meta_text)
+            local raw_mh = measure_wrapped_height(body_fs, meta_text, inner_w, 14, 5.4)
+            meta_h = math.max(1, math.ceil(raw_mh / 14)) * 14
+        else
+            meta_h = wrap_lines(meta_text, inner_w, 5.4) * 14
+        end
+    end
+    local meta_y = 12 + title_h + 4
+    local head_h = meta_h > 0 and (meta_y + meta_h + 12) or (12 + title_h + 12)
+    return head_h, meta_y, headline, meta_text
+end
+
+local function news_body_layout(row, width, body_fs)
+    local m = row and row.meta or {}
+    local inner_w = width - 24
+    local para = m.text or (row and row.text) or ""
+    local body_h
+    if body_fs then
+        Client.apply_font(body_fs, T.type.body, false, true)
+        call(body_fs, "SetWidth", inner_w)
+        call(body_fs, "SetWordWrap", true)
+        call(body_fs, "SetText", para)
+        local raw_h = measure_wrapped_height(body_fs, para, inner_w, 16, 6.0)
+        body_h = math.max(1, math.ceil(raw_h / 16)) * 16
+    else
+        body_h = wrap_lines(para, inner_w, 6.0) * 16
+    end
+    return math.max(28, 6 + body_h + 8), para
+end
+
 local function row_height(row)
     local m = row and row.meta or {}
     local k = m.kind or "default"
@@ -219,7 +349,10 @@ local function row_height(row)
     end
     if k == "passport_resist" then return 58 end
     if k == "duty" then return math.max(74, 28 + duty_body_height(row) + 8 + 16 + 8) end
-    if k == "news_card" then return 68 end
+    if k == "news_card" then local h = news_card_layout(row, UI.PAGE.W); return h end
+    if k == "news_bar" then return 34 end
+    if k == "news_head" then local h = news_head_layout(row, UI.PAGE.W); return h end
+    if k == "news_body" then local h = news_body_layout(row, UI.PAGE.W); return h end
     if k == "goal_bar" then return 38 end
     if k == "quiet_link" then return 28 end
     if k == "empty_row" then return 110 end
@@ -257,7 +390,7 @@ local function create_slot(api, parent, width, run_action)
         _width = width, _base_level = base_level, _clean = false,
         _d_title = true, _d_body = true, _d_hero = true, _d_status = true,
         _d_right = true, _d_tag = true, _d_step = true, _d_icons = true,
-        _d_bar = true, _d_btns = true, _d_search = true, _d_cols = true,
+        _d_bar = true, _d_btns = true, _d_card_btn = true, _d_search = true, _d_cols = true,
         _d_sub_cols = true, _d_pips = true, _d_att = true, _d_seats = true,
         _d_cards = true, _d_nodes = true, _d_resist = true, _d_frame = true,
         title = fs("GameFontNormal", "LEFT"),
@@ -438,6 +571,26 @@ local function create_slot(api, parent, width, run_action)
         slot.search_hint = shint
     end
 
+    -- Pooled clickable card button (fill-only hover) for interactive card rows such as News.
+    local card_btn = Client.create_frame(api, "Button", nil, f)
+    if card_btn then
+        call(card_btn, "SetAllPoints", f)
+        call(card_btn, "SetFrameLevel", base_level + 1)
+        call(card_btn, "EnableMouse", true)
+        call(card_btn, "RegisterForClicks", "LeftButtonUp")
+        local card_hover = Client.safe_color_texture(card_btn, "HIGHLIGHT", unpack(C.rowHover))
+        if card_hover then call(card_hover, "SetAllPoints", card_btn) end
+        call(card_btn, "SetScript", "OnClick", function()
+            if slot._card_act then run_action(slot._card_act) end
+        end)
+        call(card_btn, "SetScript", "OnEnter", function(self)
+            if slot.row then Client.strategy_tooltip(api, self, slot.row.title, slot.row.text) end
+        end)
+        call(card_btn, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
+        call(card_btn, "Hide")
+        slot.card_btn = card_btn
+    end
+
     call(f, "EnableMouse", true)
     call(f, "SetScript", "OnEnter", function(self)
         if slot.row then Client.strategy_tooltip(api, self, slot.row.title, slot.row.text) end
@@ -456,6 +609,7 @@ local function reset_fs(fs, font_token, bold, justify_h, color)
     call(fs, "SetJustifyH", justify_h or "LEFT")
     call(fs, "SetJustifyV", "MIDDLE")
     call(fs, "SetWordWrap", false)
+    call(fs, "SetMaxLines", 0)
     call(fs, "SetText", "")
     Client.safe_text_color(fs, unpack(color or C.ink))
 end
@@ -524,6 +678,14 @@ local function reset_slot(slot)
                 call(b.label, "SetWordWrap", false)
                 if b.caret then call(b.caret, "Hide") end
             end
+        end
+    end
+    if slot._d_card_btn then
+        slot._d_card_btn = false
+        slot._card_act = nil
+        if slot.card_btn then
+            slot.card_btn.qmAction = nil
+            call(slot.card_btn, "Hide")
         end
     end
     if slot._d_search then
@@ -1529,23 +1691,75 @@ local function paint_slot(api, slot, row, width, desk_render)
         if m.mine then K.set_bg_color(slot.bg, unpack(C.sel)) end
         K.set_border_color(slot.border, unpack(C.stroke))
         call(slot.div, "Hide")
-        local summary_txt = m.summary or row.text or ""
-        call(slot.body, "SetWidth", width - 24)
-        call(slot.body, "SetWordWrap", true)
-        call(slot.body, "SetText", summary_txt)
-        local summary_h = measure_wrapped_height(slot.body, summary_txt, width - 24, 14, 5.4)
-        local top_y = math.max(10, math.floor((68 - (24 + summary_h)) / 2 + 2))
-        place(slot.title, 12, top_y, width - 110)
+        local card_h, top_y, body_y, title_w, tag_w, badge, headline, summary = news_card_layout(
+            row, width, slot.title, slot.body, slot.tag
+        )
+        call(slot.frame, "SetSize", width, card_h)
+        place(slot.title, 12, top_y, title_w)
         Client.apply_font(slot.title, T.type.title, false, true)
-        call(slot.title, "SetText", m.headline or row.title or "")
+        call(slot.title, "SetWordWrap", true)
+        call(slot.title, "SetMaxLines", 2)
+        call(slot.title, "SetText", headline)
         Client.safe_text_color(slot.title, unpack(C.ink))
-        if m.mine then
-            place(slot.tag, width - 96, top_y + 2, 84)
-            call(slot.tag, "SetText", "Your class")
-            Client.safe_text_color(slot.tag, unpack(C.ink))
+        if badge ~= "" and tag_w > 0 then
+            place(slot.tag, width - 12 - tag_w, top_y + 2, tag_w)
+            call(slot.tag, "SetText", badge)
+            Client.safe_text_color(slot.tag, unpack(m.mine and C.ink or C.mut))
         end
-        place(slot.body, 12, top_y + 24, width - 24)
-        Client.safe_text_color(slot.body, unpack(C.dim))
+        if summary ~= "" then
+            place(slot.body, 12, body_y, width - 24)
+            call(slot.body, "SetWordWrap", true)
+            call(slot.body, "SetText", summary)
+            Client.safe_text_color(slot.body, unpack(C.dim))
+        end
+        if row.action and slot.card_btn then
+            slot._d_card_btn = true
+            slot._card_act = row.action
+            slot.card_btn.qmAction = m.headline or row.title
+            call(slot.card_btn, "SetFrameLevel", slot._base_level + 1)
+            call(slot.card_btn, "Show")
+        end
+
+    elseif k == "news_bar" then
+        K.set_bg_color(slot.bg, unpack(C.base))
+        call(slot.div, "Hide")
+        if row.action then
+            slot._act1 = place_btn(slot.btn1, 0, 4, 84, row.caption or "All news", row.action, false, false)
+        end
+        if m.copy_action then
+            slot._act2 = place_btn(slot.btn2, width - 92, 4, 92, "Copy link", m.copy_action, false, false)
+        end
+
+    elseif k == "news_head" then
+        if m.mine then K.set_bg_color(slot.bg, unpack(C.sel)) end
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        local head_h, meta_y, headline, meta_text = news_head_layout(row, width, slot.title, slot.body)
+        call(slot.frame, "SetSize", width, head_h)
+        place(slot.title, 12, 12, width - 24)
+        Client.apply_font(slot.title, T.type.title, false, true)
+        call(slot.title, "SetWordWrap", true)
+        call(slot.title, "SetMaxLines", 0)
+        call(slot.title, "SetText", headline)
+        Client.safe_text_color(slot.title, unpack(C.ink))
+        if meta_text ~= "" then
+            place(slot.body, 12, meta_y, width - 24)
+            call(slot.body, "SetWordWrap", true)
+            call(slot.body, "SetText", meta_text)
+            Client.safe_text_color(slot.body, unpack(C.mut))
+        end
+
+    elseif k == "news_body" then
+        K.set_bg_color(slot.bg, unpack(C.panel))
+        K.set_border_color(slot.border, Client.channels(C.black, 0))
+        call(slot.div, "Hide")
+        local body_h, para = news_body_layout(row, width, slot.body)
+        call(slot.frame, "SetSize", width, body_h)
+        place(slot.body, 12, 6, width - 24)
+        Client.apply_font(slot.body, T.type.body, false, true)
+        call(slot.body, "SetWordWrap", true)
+        call(slot.body, "SetText", para)
+        Client.safe_text_color(slot.body, unpack(m.muted and C.mut or C.ink))
 
     elseif k == "goal_bar" then
         K.set_border_color(slot.border, unpack(C.stroke))
@@ -1650,6 +1864,8 @@ local function mount(s, hub, hub_view)
     call(hub, "HookScript", "OnSizeChanged", align_targets)
     call(hub, "HookScript", "OnShow", align_targets)
     call(frame, "HookScript", "OnHide", function()
+        s.news_selected_id = nil
+        if desk.input_bar then call(desk.input_bar, "Hide") end
         for _, slot in ipairs(desk.slots) do
             slot.target_active = nil
             call(slot.btn1.button, "SetScript", "OnUpdate", nil)
@@ -1734,7 +1950,7 @@ local function mount(s, hub, hub_view)
 
     local function row_gap(row)
         local k = row and row.meta and row.meta.kind
-        return (k == "hero" or k == "swap_bar" or k == "bounty_card" or k == "news_card" or k == "passport_alert") and 6 or 0
+        return (k == "hero" or k == "swap_bar" or k == "bounty_card" or k == "news_card" or k == "news_head" or k == "passport_alert") and 6 or 0
     end
     local function scroll(delta)
         local data = desk.data_rows or desk.rows or {}
@@ -1952,6 +2168,7 @@ local function mount(s, hub, hub_view)
 
     function desk.open(name)
         if not s:live() or not name then return false end
+        s.news_selected_id = nil
         desk.page, desk.offset, desk.note = name, 0, nil
         call(input_bar, "Hide")
         call(frame, "Show")
@@ -1985,6 +2202,7 @@ function Ops:hub(v, open)
     if not v then return false end
     local sub = open or v.sub
     if not self:live() or not sub then
+        self.news_selected_id = nil
         if self.desk then call(self.desk.frame, "Hide") end
         return false
     end

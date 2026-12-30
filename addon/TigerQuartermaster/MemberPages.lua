@@ -866,15 +866,187 @@ function Pages.Directory(s, add)
     end
 end
 
+local NEWS_MONTHS = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
+
+local function format_news_date(iso)
+    if type(iso) ~= "string" then return "" end
+    local _, month, day = iso:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)")
+    local mn, dn = tonumber(month), tonumber(day)
+    if mn and dn and NEWS_MONTHS[mn] and dn >= 1 and dn <= 31 then
+        return NEWS_MONTHS[mn] .. " " .. tostring(dn)
+    end
+    return ""
+end
+
+local function news_article_id(item, index)
+    if type(item.id) == "string" and item.id ~= "" then return item.id end
+    if type(item.id) == "number" then return tostring(item.id) end
+    return tostring(item.published_at or "") .. "|" .. tostring(item.title or "") .. "|" .. tostring(index or 0)
+end
+
+local function valid_news_url(url)
+    if type(url) ~= "string" then return nil end
+    local trimmed = url:match("^%s*(.-)%s*$")
+    if #trimmed <= 8 or #trimmed > 300 or trimmed:find("%c") or not trimmed:match("^https://%S+$") then
+        return nil
+    end
+    return trimmed
+end
+
+local function trim_odd_pipe(str)
+    local pipes = 0
+    local pos = #str
+    while pos >= 1 and str:sub(pos, pos) == "|" do
+        pipes = pipes + 1
+        pos = pos - 1
+    end
+    return (pipes % 2 == 1) and str:sub(1, #str - 1) or str
+end
+
+local function split_news_paragraphs(text)
+    if type(text) ~= "string" or text == "" then return {} end
+    local out = {}
+    for raw in (text .. "\n"):gmatch("([^\n]*)\n") do
+        local seg = raw:match("^%s*(.-)%s*$")
+        while #seg > 320 do
+            local cut
+            local window = seg:sub(1, 321)
+            local pos = 180
+            while true do
+                local s_idx = window:find("[.!?]%s", pos)
+                if not s_idx or s_idx > 320 then break end
+                cut = s_idx
+                pos = s_idx + 1
+            end
+            if not cut then
+                local sp = window:match("^.*()%s")
+                if sp and sp >= 120 and sp <= 321 then cut = sp - 1 end
+            end
+            cut = cut or 320
+            local raw_chunk = seg:sub(1, cut):match("^%s*(.-)%s*$")
+            local chunk = trim_odd_pipe(raw_chunk)
+            if chunk == "" then chunk = raw_chunk end
+            local advance = #chunk > 0 and #chunk or cut
+            if chunk ~= "" then out[#out + 1] = chunk end
+            seg = seg:sub(advance + 1):match("^%s*(.-)%s*$")
+            if seg == "" then break end
+        end
+        if seg ~= "" then out[#out + 1] = seg end
+    end
+    return out
+end
+
+local function format_news_classes(classes)
+    local seen, labels = {}, {}
+    for _, tag in ipairs(classes or {}) do
+        if type(tag) == "string" and tag ~= "" then
+            local low = tag:lower()
+            if not seen[low] then
+                seen[low] = true
+                labels[#labels + 1] = cap_word(low)
+            end
+        end
+    end
+    return labels
+end
+
 function Pages.News(s, add)
     local class = Client.player_class(s.api)
-    for _, n in ipairs((s.api.TigerQuartermasterNewsData or {}).news or {}) do
-        local mine = false
-        for _, tag in ipairs(n.classes or {}) do if tag:upper() == class then mine = true end end
-        add((mine and "Your class · " or "") .. n.title, n.summary or "", nil, nil, mine, nil, {
+    local list = (s.api.TigerQuartermasterNewsData or {}).news or {}
+    local function is_mine(item)
+        for _, tag in ipairs(item.classes or {}) do
+            if type(tag) == "string" and tag:upper() == class then return true end
+        end
+        return false
+    end
+
+    if s.news_selected_id ~= nil then
+        local selected
+        for idx, item in ipairs(list) do
+            if news_article_id(item, idx) == s.news_selected_id then
+                selected = item
+                break
+            end
+        end
+        if selected then
+            local mine = is_mine(selected)
+            local date_text = format_news_date(selected.published_at)
+            local url = valid_news_url(selected.url)
+            local back_action = function()
+                s.news_selected_id = nil
+                if s.desk then
+                    s.desk.offset = 0
+                    if s.desk.input_bar then Client.method(s.desk.input_bar, "Hide") end
+                end
+                return true
+            end
+            local copy_action = url and function() return s:copy(url) end or nil
+            add("All news", "", "All news", back_action, false, nil, {
+                kind = "news_bar",
+                pinned = true,
+                copy_action = copy_action,
+            })
+            if copy_action and not (s.desk and s.desk._rendering) then
+                add("Article link", url, "Copy link", copy_action)
+            end
+
+            local meta_parts = {}
+            if date_text ~= "" then meta_parts[#meta_parts + 1] = date_text end
+            local class_labels = format_news_classes(selected.classes)
+            if #class_labels > 0 then meta_parts[#meta_parts + 1] = table.concat(class_labels, ", ") end
+            if mine then meta_parts[#meta_parts + 1] = "Your class" end
+            local meta_text = table.concat(meta_parts, " · ")
+
+            add(selected.title or "", meta_text, nil, nil, mine, nil, {
+                kind = "news_head",
+                headline = selected.title or "",
+                meta_text = meta_text,
+                mine = mine,
+            })
+
+            local raw_body = (type(selected.content) == "string" and selected.content ~= "") and selected.content
+                or (type(selected.summary) == "string" and selected.summary or "")
+            local paras = split_news_paragraphs(raw_body)
+            if #paras == 0 then
+                add("", "No article text available.", nil, nil, false, nil, {
+                    kind = "news_body",
+                    text = "No article text available.",
+                    muted = true,
+                })
+            else
+                for _, para in ipairs(paras) do
+                    add("", para, nil, nil, false, nil, {
+                        kind = "news_body",
+                        text = para,
+                    })
+                end
+            end
+            return
+        end
+        s.news_selected_id = nil
+        if s.desk then
+            s.desk.offset = 0
+            if s.desk.input_bar then Client.method(s.desk.input_bar, "Hide") end
+        end
+    end
+
+    for idx, n in ipairs(list) do
+        local mine = is_mine(n)
+        local date_text = format_news_date(n.published_at)
+        local aid = news_article_id(n, idx)
+        local open_action = function()
+            s.news_selected_id = aid
+            if s.desk then
+                s.desk.offset = 0
+                if s.desk.input_bar then Client.method(s.desk.input_bar, "Hide") end
+            end
+            return true
+        end
+        add((mine and "Your class · " or "") .. (n.title or ""), n.summary or "", nil, open_action, mine, nil, {
             kind = "news_card",
-            headline = n.title,
+            headline = n.title or "",
             summary = n.summary or "",
+            date = date_text,
             mine = mine,
         })
     end

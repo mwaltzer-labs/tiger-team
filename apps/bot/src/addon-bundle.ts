@@ -20,6 +20,57 @@ import { NewsStore } from "./stores/news-store.ts";
 import { SettingsStore } from "./stores/settings-store.ts";
 import { WorkOrderStore, type WorkOrderView } from "./stores/work-order-store.ts";
 
+const MAX_NEWS_CONTENT = 1600;
+
+const MAX_NEWS_URL = 300;
+
+const NEWS_ELLIPSIS = "...";
+
+function trimOddTrailingPipe(text: string): string {
+  let pipes = 0;
+
+  for (let index = text.length - 1; index >= 0 && text[index] === "|"; index -= 1) pipes += 1;
+
+  return pipes % 2 === 1 ? text.slice(0, -1) : text;
+}
+
+function formatNewsContent(raw: string): string {
+  const normalized = escapeWowText(raw.replaceAll(/[\s\u200B-\u200D\u2060]+/gu, " ").trim()).replaceAll(/ {2,}/gu, " ").trim();
+
+  if (normalized.length <= MAX_NEWS_CONTENT) return normalized;
+  const limit = MAX_NEWS_CONTENT - NEWS_ELLIPSIS.length;
+  const window = normalized.slice(0, limit + 1);
+  const minSentence = Math.floor(limit * 0.65);
+  let cut = -1;
+
+  for (const match of window.matchAll(/[.!?](?=\s)/gu)) {
+    if (match.index >= minSentence && match.index < limit) cut = match.index + 1;
+  }
+
+  if (cut < 0) {
+    const space = window.lastIndexOf(" ");
+
+    cut = space > 0 ? space : limit;
+  }
+
+  const candidate = normalized.slice(0, cut).replace(/[\s,.;:]+$/u, "");
+  const trimmed = trimOddTrailingPipe(candidate.length > 0 ? candidate : normalized.slice(0, limit));
+
+  return `${trimmed}${NEWS_ELLIPSIS}`;
+}
+
+function formatNewsUrl(raw: string): string {
+  const trimmed = raw.trim();
+
+  if (trimmed.length === 0 || trimmed.length > MAX_NEWS_URL || !trimmed.startsWith("https://") || /[\s\p{Cc}]/u.test(trimmed)) return "";
+  const parsed = URL.parse(trimmed);
+
+  if (parsed === null || parsed.protocol !== "https:" || parsed.hostname.length === 0 || parsed.username.length > 0 || parsed.password.length > 0) return "";
+  const escaped = escapeWowText(trimmed);
+
+  return escaped.length <= MAX_NEWS_URL ? escaped : "";
+}
+
 export function news(now: string) {
   return Effect.gen(function* () {
     const start = new Date(Date.parse(now) - 7 * 86400000).toISOString();
@@ -31,6 +82,7 @@ export function news(now: string) {
 
         return {
           id: escapeWowText(post.id), title: escapeWowText(post.title), summary: escapeWowText(post.summary),
+          content: formatNewsContent(post.content), url: formatNewsUrl(post.url),
           published_at: escapeWowText(post.published_at), classes: CHARACTER_CLASSES.filter(name => words.has(name) || words.has(`${name}s`)),
         };
       }),

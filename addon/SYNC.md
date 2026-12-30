@@ -3874,7 +3874,7 @@ Use JSON bodies of at most 32 KiB. The server escapes WoW text in replies.
 | Route under `/api/addon/` | Contract |
 | --- | --- |
 | GET `market` | Snapshot time, item prices, seven-day averages and trends, craft costs, savings and disenchant values. If Auction House is off, `synced_at` is null and both lists are empty. |
-| GET `news` | Published posts for the last seven days with class tags. |
+| GET `news` | Published posts for the last seven days with class tags, bounded article body (`content`), and optional `https://` article link (`url`). |
 | GET `coach` | The caller's goals and raid trends. If Warcraft Logs is off, the caller gets saved goals and no trends. A muted member gets empty lists. |
 | GET `bounties` | Open runs with `participants` (confirmed game name and role), `goals`, `my_goals` and `waiting` (confirmed name and goal). |
 | POST `bounties/action` | Send `command_id` and `op`. Use `add_goal` with `goal`, `clear_goal`, `claim_spot` with `run_id` and `role` (tank or healer), or `complete_run` with `run_id`. |
@@ -3882,6 +3882,25 @@ Use JSON bodies of at most 32 KiB. The server escapes WoW text in replies.
 | POST `strategies/ready` | Send `op: mark_boss_ready`, `command_id`, `raid_id` and `boss` for your assignment. |
 | GET or POST `guild-bank` | Read shared banks. Officers can send their own confirmed `character`, `designated: true` and `reagents` with item IDs and counts. The officer device token also permits this write. |
 | POST `gear` | Same request and reply as `gear/sync`. |
+
+### `GET /api/addon/news` and `NewsData.lua`
+
+The installer writes the `news` slice to `NewsData.lua` as
+`TigerQuartermasterNewsData = { news = { ... } }`. Each entry keeps the
+existing `id`, `title`, `summary`, `published_at`, and `classes` fields and
+adds two optional string fields:
+
+- `content`: bounded plain-text article body of at most 1600 characters, with
+  whitespace and blank lines normalized, truncated at a word or sentence
+  boundary with `...` when longer, and escaped for WoW text (`escapeWowText`).
+  Empty when the post has no body text.
+- `url`: valid `https://` article URL of at most 300 characters after trimming,
+  with no whitespace or control characters, escaped for WoW text. Empty when
+  absent or invalid.
+
+Older `NewsData.lua` files without `content` or `url` remain valid. The addon
+falls back to `summary` when `content` is missing or empty, and hides
+**Copy link** when `url` is missing or not an `https://` address.
 
 ### `GET` and `POST /api/addon/lockouts`
 

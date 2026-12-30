@@ -5400,4 +5400,117 @@ check("Astra fix #7: Slider trench and readout rest borders meet WCAG 1.4.11 >= 
         assert(s.trench_border.top.color[1] == C.edge[1], key .. " trench drag-end restores C.edge")
     end
 end)
+
+check("Directory News wraps long headlines clear of badges and opens an inline reader with Copy link and All news", function()
+    local h, api, s = boot_measured()
+    local UI = h.ns.UI
+    local C = UI.kit.tokens.color
+    local long_headline = "Major Warlock and Mage Shadow and Frost Tuning Arriving Before Molten Core Reset Next Tuesday"
+    local long_body = table.concat({
+        "Blizzard confirmed several spell scaling changes for Tuesday maintenance across raid encounters.",
+        "Warlock Shadow Bolt threat multipliers drop slightly while Curse of Elements keeps its full raid uptime.",
+        "Mage Frostbolt and Fireball coefficients stay balanced so both trees remain competitive in forty-player raids.",
+        "Guild leads recommend checking resistance flasks and mana potions before Wednesday pulls begin.",
+        "Additional hotfixes will roll out without a realm restart once raid telemetry finishes collecting.",
+    }, " ")
+    local fallback_summary = "Older news payload with no content or url field still reads cleanly."
+    api.TigerQuartermasterNewsData = {news = {
+        {
+            id = "art-1",
+            title = long_headline,
+            summary = "Short summary of Tuesday class tuning.",
+            content = long_body,
+            url = "https://www.wowhead.com/news=99999",
+            published_at = "2026-12-29T18:30:00Z",
+            classes = {"warlock", "mage"},
+        },
+        {
+            id = "art-2",
+            title = "Legacy post without body or link",
+            summary = fallback_summary,
+            published_at = "2026-12-28T12:00:00Z",
+            classes = {"warrior"},
+        },
+    }}
+
+    open_folded(h, "News")
+    local card1 = s.desk.slots[1]
+    local card2 = s.desk.slots[2]
+    assert(card1.frame:IsShown() and card2.frame:IsShown(), "both news cards shown")
+    assert(card1.title.wrap == true, "news card headline wraps instead of clipping on 1 line")
+    assert(card1.tag:IsShown() and card1.tag.text:find("Your class", 1, true) and card1.tag.text:find("Dec 29", 1, true),
+        "first card shows Your class and date badge: " .. tostring(card1.tag.text))
+    local title_right = card1.title.point[4] + card1.title.w
+    local tag_left = card1.tag.point[4]
+    assert(title_right <= tag_left - 4, string.format("headline (%d) clears badge (%d)", title_right, tag_left))
+    local title_y = -card1.title.point[5]
+    local body_y = -card1.body.point[5]
+    assert(body_y >= title_y + 40, string.format("wrapped 2-line headline (%d) clears summary (%d)", title_y, body_y))
+    assert(card1.frame.height > 68, "wrapped headline expands card height dynamically")
+    assert(card1.card_btn and card1.card_btn:IsShown() and card1.card_btn.scripts.OnClick, "news card is clickable")
+    assert(card2.tag:IsShown() and card2.tag.text == "Dec 28", "second card shows compact date badge")
+
+    -- Click first card to open the inline Article Reader.
+    card1.card_btn.scripts.OnClick(card1.card_btn)
+    local bar = s.desk.slots[1]
+    assert(bar.btn1.button:IsShown() and bar.btn1.label.text == "All news", "reader top bar shows All news")
+    assert(bar.btn2.button:IsShown() and bar.btn2.label.text == "Copy link", "reader top bar shows Copy link for https url")
+
+    local head = s.desk.slots[2]
+    eq(head.title.text, long_headline)
+    eq(head.title.color[1], C.ink[1])
+    assert(head.body.text:find("Dec 29", 1, true) and head.body.text:find("Warlock", 1, true) and head.body.text:find("Mage", 1, true),
+        "reader shows date and class tags: " .. tostring(head.body.text))
+    eq(head.body.color[1], C.mut[1])
+
+    local reader_text = {}
+    for i = 3, #s.desk.slots do
+        local sl = s.desk.slots[i]
+        if sl.frame:IsShown() and sl.body and sl.body:IsShown() then
+            reader_text[#reader_text + 1] = sl.body.text
+        end
+    end
+    local joined = table.concat(reader_text, " ")
+    assert(joined:find("Shadow Bolt threat multipliers", 1, true), "reader renders full content body")
+    assert(joined:find("raid telemetry finishes collecting", 1, true), "reader renders end of content body")
+
+    -- Clicking Copy link populates the copy box with the article URL.
+    bar.btn2.button.scripts.OnClick(bar.btn2.button)
+    assert(s.desk.input_bar:IsShown(), "Copy link opens input bar")
+    eq(s.desk.box:GetText(), "https://www.wowhead.com/news=99999")
+
+    -- Long article scrolls smoothly while keeping All news and Copy link pinned and clear of input_bar.
+    local max_bot = 0
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.frame.point then
+            local bot = -sl.frame.point[5] + sl.frame.height
+            if bot > max_bot then max_bot = bot end
+        end
+    end
+    local body_h = UI.PAGE.H - UI.PAGE.ACTION_H - 6 - UI.PAGE.HEAD_UP
+    assert(max_bot <= body_h - 68, "reader rows stay clear above open Copy link input bar")
+
+    -- Clicking All news returns cleanly to the list and closes the copy bar.
+    bar.btn1.button.scripts.OnClick(bar.btn1.button)
+    assert(not s.desk.input_bar:IsShown(), "All news hides copy bar")
+    assert(s.desk.slots[1].card_btn and s.desk.slots[1].card_btn:IsShown(), "All news returns to news card list")
+
+    -- Click second card (no content, no url): falls back to summary and hides Copy link.
+    s.desk.slots[2].card_btn.scripts.OnClick(s.desk.slots[2].card_btn)
+    eq(s.desk.slots[1].btn1.label.text, "All news")
+    assert(not s.desk.slots[1].btn2.button:IsShown(), "Copy link hidden when url is absent")
+    eq(s.desk.slots[3].body.text, fallback_summary)
+
+    -- Refreshing after selected article disappears falls back to the news list cleanly.
+    api.TigerQuartermasterNewsData = {news = {api.TigerQuartermasterNewsData.news[1]}}
+    s.desk.render()
+    assert(s.desk.slots[1].card_btn and s.desk.slots[1].card_btn:IsShown(), "missing selected article falls back to list")
+
+    -- Switching away from News resets selected article state.
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
+    eq(s.desk.slots[1].btn1.label.text, "All news")
+    open_folded(h, "Directory")
+    open_folded(h, "News")
+    assert(s.desk.slots[1].card_btn and s.desk.slots[1].card_btn:IsShown(), "returning from another tab shows news list")
+end)
 assert(failed == 0, failed .. " companion regressions")

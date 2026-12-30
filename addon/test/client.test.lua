@@ -23085,6 +23085,69 @@ test("Astra fix #8: Slider EditBox rejects malformed strings and restores prior 
     equal(px_slider:get_value(), 15)
 end)
 
+test("Directory News wraps headlines, opens inline reader with Copy link, and falls back when content or url is absent", function()
+    local h = craft_client({player_class = "WARLOCK", measure_strategy_text = true})
+    local headline = "Blackwing Lair Raid Tuning and Warlock Soul Shard Bag Changes Coming This Reset"
+    local body = "First section of detailed raid tuning notes for guild officers and raiders. "
+        .. "Second section explains Soul Shard bag capacity and boss encounter timings in plain text."
+    local legacy_summary = "Summary fallback when content is omitted in older NewsData."
+    h.api.TigerQuartermasterNewsData = {news = {
+        {
+            id = "news-100",
+            title = headline,
+            summary = "Raid tuning overview.",
+            content = body,
+            url = "https://www.icy-veins.com/wow-forever/news/raid-tuning/",
+            published_at = "2026-12-29T16:00:00Z",
+            classes = {"warlock"},
+        },
+        {
+            id = "news-101",
+            title = "Legacy announcement without link",
+            summary = legacy_summary,
+            published_at = "2026-12-27T09:00:00Z",
+            classes = {},
+        },
+    }}
+    h:ready()
+    local app = h.ns.app
+    local ops = assert(app.guild_ops)
+    app.handle_action("open_route", "directory", "news")
+    local desk = assert(ops.desk)
+
+    -- Card wraps headline clear of top-right badge and grows card height.
+    local card1 = desk.slots[1]
+    assert(card1.frame:IsShown() and card1.title.wrap == true, "news card wraps long headline")
+    assert(card1.tag:IsShown() and card1.tag.text:find("Dec 29", 1, true), "news card shows formatted date")
+    assert(card1.title.point[4] + card1.title.w <= card1.tag.point[4] - 4, "headline stays clear of badge")
+    assert(-card1.body.point[5] >= -card1.title.point[5] + 40, "wrapped headline clears summary")
+
+    -- Click card via h:click_matching to open inline reader.
+    local frames_before = #h.api.frames
+    h:click_matching(headline, desk.frame)
+    local visible = h:visible_text(desk.frame)
+    assert(visible:find("All news", 1, true), "reader shows All news button")
+    assert(visible:find("Copy link", 1, true), "reader shows Copy link button")
+    assert(visible:find("Soul Shard bag capacity", 1, true), "reader shows full content body")
+
+    -- Click Copy link -> populates copy box with url.
+    h:click_matching("Copy link", desk.frame)
+    assert(desk.input_bar:IsShown(), "Copy link reveals copy bar")
+    equal(desk.box:GetText(), "https://www.icy-veins.com/wow-forever/news/raid-tuning/")
+
+    -- Click All news -> returns to list cleanly.
+    h:click_matching("All news", desk.frame)
+    assert(not desk.input_bar:IsShown(), "All news hides copy bar")
+    assert(h:visible_text(desk.frame):find("Legacy announcement without link", 1, true), "All news restores news list")
+
+    -- Open legacy article (no content, no url): shows summary fallback and hides Copy link.
+    h:click_matching("Legacy announcement without link", desk.frame)
+    local legacy_vis = h:visible_text(desk.frame)
+    assert(legacy_vis:find(legacy_summary, 1, true), "legacy article falls back to summary")
+    assert(not legacy_vis:find("Copy link", 1, true), "Copy link stays hidden without https url")
+    equal(#h.api.frames, frames_before, "opening and switching news articles creates zero new frames")
+end)
+
 if selected then assert(count == 1, "Expected one client test named " .. selected) end
 if filter then assert(count >= 1, "Expected at least one client test matching filter: " .. filter) end
 print(string.format("%d client/UI integration tests passed (%s)", count, root))

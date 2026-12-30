@@ -98,7 +98,8 @@
     "Screens show Queue wording for stored turn reasons. Stored and sent reason text does not change.",
     "A destructive confirm names its action. The dismiss button on order confirms reads Keep it, and Reset positions confirms with Keep positions and Reset positions.",
     "The Legendary offer says before the click that a pass cannot be undone.",
-    "Open Profile Character with /qm profile; /qm passport is retired."
+    "Open Profile Character with /qm profile; /qm passport is retired.",
+    "Directory News cards wrap headlines up to two lines clear of the top-right date and class badge and open an inline article reader on click. The reader shows the full wrapped headline, date and class tags, scrollable body paragraphs with a summary fallback for older NewsData files, an All news back button, and a Copy link button only for valid https:// URLs."
   ],
   "checks": [
     ["lua", "addon/test/restricted-values.test.lua", "addon/TigerQuartermaster"],

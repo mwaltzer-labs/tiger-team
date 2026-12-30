@@ -114,9 +114,71 @@ test("published news covers seven days and escapes all WoW links, textures and c
   const response = await call("news");
 
   assert.deepEqual(await response.json(), { news: [{
-    id: "one||H", title: "Paladin||Ticon||t", summary: "Mages||Hitem:1||h", published_at: "2026-09-18T10:00:00Z", classes: ["paladin", "mage"],
+    id: "one||H", title: "Paladin||Ticon||t", summary: "Mages||Hitem:1||h", content: "", url: "",
+    published_at: "2026-09-18T10:00:00Z", classes: ["paladin", "mage"],
   }] });
   assert.equal((await call("news", { etag: response.headers.get("etag") })).status, 304);
+});
+
+test("published news bounds content, escapes pipes, validates https URLs, and preserves summary", async t => {
+  const { call, f } = await fixture(t);
+
+  const insert = f.database.prepare(
+    "INSERT INTO patchbot_items (id, title, summary, content, url, published_at, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'posted', ?)",
+  );
+
+  const sentence = "Warlock shadow bolts gain consistent scaling across every boss encounter in the tier. ";
+  const longBody = sentence.repeat(25).trim();
+  const pipeEdge = `${"a".repeat(1596)}|${"b".repeat(20)}`;
+  const overlongUrl = `https://example.com/${"x".repeat(290)}`;
+
+  insert.run("n1", "Class tuning", "Short summary.", "  First paragraph.\n\n\tSecond   line |Hitem:42|h  ", "  https://www.wowhead.com/news=999  ", "2026-09-18T10:01:00Z", UPLOAD);
+  insert.run("n2", "Long patch notes", "Patch summary.", longBody, "https://example.com/a|b", "2026-09-18T10:02:00Z", UPLOAD);
+  insert.run("n3", "Pipe edge", "Pipe summary.", pipeEdge, "javascript:alert(1)", "2026-09-18T10:03:00Z", UPLOAD);
+  insert.run("n4", "Http link", "Http summary.", "   \n\t  ", "http://www.wowhead.com/news=1", "2026-09-18T10:04:00Z", UPLOAD);
+  insert.run("n5", "Whitespace link", "Space summary.", "Body text.", "https://example.com/bad url", "2026-09-18T10:05:00Z", UPLOAD);
+  insert.run("n6", "Overlong link", "Long URL summary.", "Body text.", overlongUrl, "2026-09-18T10:06:00Z", UPLOAD);
+
+  const decode = Schema.decodeUnknownSync(Schema.Struct({
+    news: Schema.Array(Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      summary: Schema.String,
+      content: Schema.String,
+      url: Schema.String,
+      published_at: Schema.String,
+      classes: Schema.Array(Schema.String),
+    })),
+  }));
+
+  const byId = new Map(decode(await (await call("news")).json()).news.map(item => [item.id, item]));
+
+  const n1 = byId.get("n1");
+  assert.ok(n1);
+  assert.equal(n1.summary, "Short summary.");
+  assert.equal(n1.content, "First paragraph. Second line ||Hitem:42||h");
+  assert.equal(n1.url, "https://www.wowhead.com/news=999");
+
+  const n2 = byId.get("n2");
+  assert.ok(n2);
+  assert.equal(n2.summary, "Patch summary.");
+  assert.ok(n2.content.length <= 1600, `content length ${n2.content.length} exceeds 1600`);
+  assert.ok(n2.content.endsWith("..."), "truncated content ends with ellipsis");
+  assert.ok(!n2.content.endsWith("...."), "truncated content avoids four dots");
+  assert.ok(!n2.content.endsWith(" ..."), "truncated content avoids trailing space before ellipsis");
+  assert.equal(n2.url, "https://example.com/a||b");
+
+  const n3 = byId.get("n3");
+  assert.ok(n3);
+  assert.ok(n3.content.length <= 1600, `pipe-edge content length ${n3.content.length} exceeds 1600`);
+  assert.ok(n3.content.endsWith("..."));
+  assert.equal(n3.content.replaceAll("||", "").includes("|"), false, "no lone pipe after truncation");
+  assert.equal(n3.url, "");
+
+  assert.equal(byId.get("n4")?.content, "");
+  assert.equal(byId.get("n4")?.url, "");
+  assert.equal(byId.get("n5")?.url, "");
+  assert.equal(byId.get("n6")?.url, "");
 });
 
 test("a spec change belongs to the caller and freezes at exactly thirty minutes", async t => {
