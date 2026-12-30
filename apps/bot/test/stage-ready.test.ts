@@ -277,3 +277,270 @@ test("FakeDiscord readiness aborts a stalled response.json() at the deadline", a
   assert.equal(capturedSignal?.aborted, true, "stalled response.json() must abort the request signal at the deadline");
   assert.ok(elapsedMs < 1_000, `stalled response.json() waited ${elapsedMs} ms past the 30 ms deadline`);
 });
+
+const neverSettlingPromise = <T>(): Promise<T> => new Promise<T>(() => undefined);
+
+const keepStreamOpen = (): void => undefined;
+
+function createStalledCancelResponse(status: number, contentType: string): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start: keepStreamOpen,
+    cancel: () => neverSettlingPromise<void>(),
+  });
+
+  return new Response(stream, { status, headers: { "content-type": contentType } });
+}
+
+async function raceWithWatchdog<T>(work: Promise<T>, limitMs: number): Promise<T> {
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+
+  const limit = new Promise<never>((_resolve, reject) => {
+    watchdog = setTimeout(() => {
+      reject(new Error(`waitForFakeDiscordReady hung past ${limitMs} ms watchdog`));
+    }, limitMs);
+    watchdog.unref();
+  });
+
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    if (watchdog !== undefined) clearTimeout(watchdog);
+  }
+}
+
+async function expectNoUnhandledRejectionsOrLeakedTimers(runCase: () => Promise<void>): Promise<void> {
+  const unhandled: string[] = [];
+
+  const onUnhandled: NodeJS.UnhandledRejectionListener = reason => {
+    unhandled.push(reason instanceof Error ? reason.message : String(reason));
+  };
+
+  process.on("unhandledRejection", onUnhandled);
+  const timeoutsBefore = process.getActiveResourcesInfo().filter(resource => resource === "Timeout").length;
+
+  try {
+    await runCase();
+    await new Promise<void>(resolve => { setImmediate(resolve); });
+    await new Promise<void>(resolve => { setTimeout(resolve, 20); });
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+
+  const timeoutsAfter = process.getActiveResourcesInfo().filter(resource => resource === "Timeout").length;
+
+  assert.deepEqual(unhandled, [], "cleanup must not emit unhandled rejections");
+  assert.ok(
+    timeoutsAfter <= timeoutsBefore,
+    `cleanup leaked timers (before=${timeoutsBefore}, after=${timeoutsAfter})`,
+  );
+}
+
+test("FakeDiscord readiness does not hang past the deadline when body.cancel() stalls on HTTP 503", async () => {
+  await expectNoUnhandledRejectionsOrLeakedTimers(async () => {
+    const startedAt = Date.now();
+
+    await assert.rejects(
+      raceWithWatchdog(
+        waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+          timeoutMs: 40,
+          initialDelayMs: 10,
+          maxDelayMs: 20,
+          fetchImpl: async () => createStalledCancelResponse(503, "text/plain"),
+        }),
+        400,
+      ),
+      /not ready within 40 ms \(last failure: HTTP 503\)/u,
+    );
+
+    const elapsedMs = Date.now() - startedAt;
+
+    assert.ok(elapsedMs < 300, `stalled 503 body.cancel() waited ${elapsedMs} ms past the 40 ms deadline`);
+  });
+});
+
+test("FakeDiscord readiness does not hang when body.cancel() stalls on non-retryable HTTP 400", async () => {
+  await expectNoUnhandledRejectionsOrLeakedTimers(async () => {
+    const startedAt = Date.now();
+
+    await assert.rejects(
+      raceWithWatchdog(
+        waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+          timeoutMs: 500,
+          initialDelayMs: 10,
+          maxDelayMs: 20,
+          fetchImpl: async () => createStalledCancelResponse(400, "text/plain"),
+        }),
+        400,
+      ),
+      /non-retryable HTTP 400/u,
+    );
+
+    const elapsedMs = Date.now() - startedAt;
+
+    assert.ok(elapsedMs < 300, `stalled 400 body.cancel() waited ${elapsedMs} ms`);
+  });
+});
+
+test("FakeDiscord readiness does not hang when body.cancel() stalls on invalid content-type", async () => {
+  await expectNoUnhandledRejectionsOrLeakedTimers(async () => {
+    const startedAt = Date.now();
+
+    await assert.rejects(
+      raceWithWatchdog(
+        waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+          timeoutMs: 500,
+          initialDelayMs: 10,
+          maxDelayMs: 20,
+          fetchImpl: async () => createStalledCancelResponse(200, "text/html"),
+        }),
+        400,
+      ),
+      /unexpected content-type: text\/html/u,
+    );
+
+    const elapsedMs = Date.now() - startedAt;
+
+    assert.ok(elapsedMs < 300, `stalled invalid content-type body.cancel() waited ${elapsedMs} ms`);
+  });
+});
+
+test("FakeDiscord readiness handles stalled locked JSON streams and stalled body.cancel() within the deadline", async () => {
+  await expectNoUnhandledRejectionsOrLeakedTimers(async () => {
+    const startedReal = Date.now();
+
+    await assert.rejects(
+      raceWithWatchdog(
+        waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+          timeoutMs: 40,
+          initialDelayMs: 10,
+          maxDelayMs: 20,
+          fetchImpl: async () => createStalledCancelResponse(200, "application/json"),
+        }),
+        400,
+      ),
+      /not ready within 40 ms \(last failure: response body timed out\)/u,
+    );
+
+    assert.ok(Date.now() - startedReal < 300, "real locked JSON stream exceeded deadline");
+
+    const startedLocked = Date.now();
+    let cancelCalledOnLocked = false;
+
+    await assert.rejects(
+      raceWithWatchdog(
+        waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+          timeoutMs: 40,
+          initialDelayMs: 10,
+          maxDelayMs: 20,
+          fetchImpl: async () => {
+            const response = new Response(null, { status: 200, headers: { "content-type": "application/json" } });
+
+            Object.defineProperty(response, "json", {
+              value: () => neverSettlingPromise<never>(),
+            });
+            Object.defineProperty(response, "body", {
+              value: {
+                locked: true,
+                cancel() {
+                  cancelCalledOnLocked = true;
+
+                  return neverSettlingPromise<void>();
+                },
+              },
+            });
+
+            return response;
+          },
+        }),
+        400,
+      ),
+      /not ready within 40 ms \(last failure: response body timed out\)/u,
+    );
+
+    const elapsedLocked = Date.now() - startedLocked;
+
+    assert.equal(cancelCalledOnLocked, false, "locked response.body must not have cancel() invoked");
+    assert.ok(elapsedLocked < 300, `stalled locked JSON stream waited ${elapsedLocked} ms past the 40 ms deadline`);
+  });
+});
+
+test("FakeDiscord readiness absorbs rejecting and synchronously throwing body.cancel() without unhandled rejections", async () => {
+  await expectNoUnhandledRejectionsOrLeakedTimers(async () => {
+    await assert.rejects(
+      raceWithWatchdog(
+        waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+          timeoutMs: 200,
+          fetchImpl: async () => {
+            const response = new Response(null, { status: 400, headers: { "content-type": "text/plain" } });
+
+            Object.defineProperty(response, "body", {
+              value: {
+                locked: false,
+                cancel: () => Promise.reject(new Error("async cancel failure")),
+              },
+            });
+
+            return response;
+          },
+        }),
+        400,
+      ),
+      /non-retryable HTTP 400/u,
+    );
+
+    await assert.rejects(
+      raceWithWatchdog(
+        waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+          timeoutMs: 200,
+          fetchImpl: async () => {
+            const response = new Response(null, { status: 400, headers: { "content-type": "text/plain" } });
+
+            Object.defineProperty(response, "body", {
+              value: {
+                locked: false,
+                cancel: () => {
+                  throw new Error("sync cancel failure");
+                },
+              },
+            });
+
+            return response;
+          },
+        }),
+        400,
+      ),
+      /non-retryable HTTP 400/u,
+    );
+
+    let clock = 0;
+
+    await assert.rejects(
+      raceWithWatchdog(
+        waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+          timeoutMs: 10,
+          initialDelayMs: 5,
+          maxDelayMs: 10,
+          now: () => clock,
+          fetchImpl: async () => {
+            clock += 20;
+
+            return createStalledCancelResponse(200, "application/json");
+          },
+        }),
+        400,
+      ),
+      /not ready within 10 ms \(last failure: response exceeded deadline\)/u,
+    );
+
+    await assert.rejects(
+      raceWithWatchdog(
+        waitForFakeDiscordReady("https://fake-discord.example.workers.dev", {
+          timeoutMs: 200,
+          fetchImpl: async () => jsonResponse("{invalid json"),
+        }),
+        400,
+      ),
+      SyntaxError,
+    );
+  });
+});

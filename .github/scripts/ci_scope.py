@@ -82,8 +82,6 @@ def switches(check=False, addon=False, uploader_build=False, e2e=False, nix=Fals
 EXACT = {
     # The addon checks compare the generated guide with its source.
     "apps/bot/src/loot-guide-data.ts": switches(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS),
-    # Imported directly by apps/bot/test/core/sim/ (loot simulation in addon/check.sh).
-    "apps/bot/test/run-effect.ts": switches(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS),
     "docs/discord-loot-guide-pin.md": switches(check=True, addon=True),
     "scripts/build-loot-guide.ts": switches(check=True, addon=True),
     "docs/agent-tool-access.md": switches(check=True),
@@ -153,11 +151,11 @@ PREFIXES = (
     ("addon/", switches(check=True, addon=True, uploader_build=True)),
     ("tools/qm-uploader/", switches(check=True, addon=True, uploader_build=True)),
     ("packages/core/", switches(check=True, addon=True, uploader_build=True, e2e=True)),
-    ("packages/ui/", switches(check=True, e2e_shards=BOT_E2E_SHARDS)),
-    ("apps/bot/src/stores/", switches(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS)),
-    ("apps/bot/src/domain/", switches(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS)),
-    ("apps/bot/test/core/", switches(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS)),
-    ("apps/bot/", switches(check=True, e2e_shards=BOT_E2E_SHARDS)),
+    # Loot simulation (addon/check.sh) transitively imports bot runtime modules and shared UI helpers
+    # through apps/bot/test/run-effect.ts and apps/bot/src/operation-layer.ts. CSS/token and /apply
+    # files stay excluded via EXACT rules above.
+    ("packages/ui/", switches(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS)),
+    ("apps/bot/", switches(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS)),
     ("apps/agent/", switches(check=True, e2e_shards=ADOPTION_E2E_SHARDS)),
     ("apps/relay/", switches(check=True, e2e_shards=MENTIONS_E2E_SHARDS)),
 )

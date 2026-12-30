@@ -235,7 +235,7 @@ class ScopeTests(unittest.TestCase):
         for path in ("apps/bot/src/index.ts", "apps/bot/test/stage.e2e.ts", "apps/bot/test/effect/stores.effect.test.ts",
                      "apps/bot/src/application-security.ts", "packages/ui/src/page.ts", "packages/ui/src/discord-cards.ts"):
             with self.subTest(bot_path=path):
-                self.assertEqual(classify([path]), result(check=True, e2e_shards=BOT_E2E_SHARDS))
+                self.assertEqual(classify([path]), result(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS))
 
         for path in ("apps/bot/alchemy.run.ts", "apps/bot/protect-production.ts", "apps/bot/stage-state.ts",
                      "apps/bot/sentry-env.ts", "apps/bot/test-stage.ts", "apps/bot/sentry-debug-id.ts",
@@ -259,26 +259,169 @@ class ScopeTests(unittest.TestCase):
 
     def test_helpers_imported_by_loot_sim_always_select_addon(self):
         root = SCRIPT.resolve().parents[2]
-        import_re = re.compile(r"""(?:from|import)\s+["'](\.[^"']+)["']""")
-        checked = set()
-        for source in sorted((root / "apps/bot/test/core/sim").rglob("*.ts")):
-            text = source.read_text(encoding="utf-8")
-            for match in import_re.finditer(text):
-                target = (source.parent / match.group(1)).resolve()
-                if not target.exists() and target.with_suffix(".ts").exists():
-                    target = target.with_suffix(".ts")
-                self.assertTrue(target.is_file(), f"broken relative import {match.group(1)!r} in {source}")
-                rel = target.relative_to(root).as_posix()
-                if not rel.startswith("apps/bot/test/core/sim/"):
-                    checked.add(rel)
-        self.assertIn("apps/bot/test/run-effect.ts", checked)
-        for path in sorted(checked):
-            with self.subTest(path=path):
-                self.assertTrue(classify([path])["addon"], f"{path} is imported by loot sim but has addon=False")
+        workspaces = {}
+        for base in ("packages", "apps"):
+            for pkg_json in sorted((root / base).glob("*/package.json")):
+                data = json.loads(pkg_json.read_text(encoding="utf-8"))
+                pkg_name = data.get("name")
+                if pkg_name:
+                    workspaces[pkg_name] = (pkg_json.parent, data.get("exports") or {})
+
+        def strip_comments_and_templates(text):
+            out = []
+            i = 0
+            n = len(text)
+            while i < n:
+                ch = text[i]
+                nxt = text[i + 1] if i + 1 < n else ""
+                if ch == "/" and nxt == "/":
+                    i += 2
+                    while i < n and text[i] != "\n":
+                        i += 1
+                elif ch == "/" and nxt == "*":
+                    i += 2
+                    while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                        i += 1
+                    i += 2
+                    out.append(" ")
+                elif ch in ("'", '"'):
+                    quote = ch
+                    start = i
+                    i += 1
+                    while i < n:
+                        if text[i] == "\\":
+                            i += 2
+                            continue
+                        if text[i] == quote:
+                            i += 1
+                            break
+                        i += 1
+                    out.append(text[start:i])
+                elif ch == "`":
+                    i += 1
+                    depth = 0
+                    out.append("``")
+                    while i < n:
+                        if text[i] == "\\":
+                            i += 2
+                            continue
+                        if text[i] == "`" and depth == 0:
+                            i += 1
+                            break
+                        if text[i] == "$" and i + 1 < n and text[i + 1] == "{":
+                            depth += 1
+                            i += 2
+                            continue
+                        if text[i] == "}" and depth > 0:
+                            depth -= 1
+                            i += 1
+                            continue
+                        i += 1
+                else:
+                    out.append(ch)
+                    i += 1
+            return "".join(out)
+
+        import_stmt_re = re.compile(
+            r"""(?m)^\s*import\s+(?:(type)\s+)?(?:(?P<clause>[^;'"`]+?)\s+from\s+)?["'](?P<spec>[^"']+)["']"""
+        )
+        export_stmt_re = re.compile(
+            r"""(?m)^\s*export\s+(?:(type)\s+)?(?P<clause>\*(?:\s+as\s+\w+)?|\{[^}]*\})\s+from\s+["'](?P<spec>[^"']+)["']"""
+        )
+        dynamic_import_re = re.compile(r"""\bimport\s*\(\s*["'](?P<spec>[^"']+)["']\s*\)""")
+
+        def has_runtime_binding(clause):
+            if clause is None:
+                return True
+            stripped = clause.strip()
+            if not stripped:
+                return True
+            named = re.fullmatch(r"\{([^}]*)\}", stripped, re.DOTALL)
+            if named:
+                items = [part.strip() for part in named.group(1).split(",") if part.strip()]
+                return any(not re.match(r"^type\s+", item) for item in items)
+            return True
+
+        def resolve_local_import(from_file, spec):
+            if spec.startswith("."):
+                base = (from_file.parent / spec).resolve()
+                for candidate in (base, base.with_suffix(".ts"), base.with_suffix(".tsx"), base / "index.ts"):
+                    if candidate.is_file():
+                        return candidate
+                self.fail(f"broken relative import {spec!r} in {from_file}")
+            for pkg_name, (pkg_dir, exports) in workspaces.items():
+                if spec == pkg_name or spec.startswith(f"{pkg_name}/"):
+                    sub = "." if spec == pkg_name else f"./{spec[len(pkg_name) + 1:]}"
+                    if sub in exports:
+                        target = (pkg_dir / exports[sub]).resolve()
+                        if target.is_file():
+                            return target
+                    for pattern, mapped in exports.items():
+                        if "*" in pattern:
+                            pre, post = pattern.split("*", 1)
+                            if sub.startswith(pre) and sub.endswith(post):
+                                matched = sub[len(pre):len(sub) - len(post) if post else None]
+                                target = (pkg_dir / mapped.replace("*", matched)).resolve()
+                                if target.is_file():
+                                    return target
+                    self.fail(f"unresolved workspace import {spec!r} in {from_file}")
+            return None
+
+        seeds = sorted((root / "apps/bot/test/core/sim").rglob("*.ts"))
+        self.assertTrue(seeds)
+        visited = {seed.resolve() for seed in seeds}
+        queue = list(visited)
+        while queue:
+            current = queue.pop(0)
+            cleaned = strip_comments_and_templates(current.read_text(encoding="utf-8"))
+            specs = []
+            for match in import_stmt_re.finditer(cleaned):
+                if match.group(1) != "type" and has_runtime_binding(match.group("clause")):
+                    specs.append(match.group("spec"))
+            for match in export_stmt_re.finditer(cleaned):
+                if match.group(1) != "type" and has_runtime_binding(match.group("clause")):
+                    specs.append(match.group("spec"))
+            for match in dynamic_import_re.finditer(cleaned):
+                specs.append(match.group("spec"))
+            for spec in specs:
+                target = resolve_local_import(current, spec)
+                if target is not None and target not in visited:
+                    visited.add(target)
+                    queue.append(target)
+
+        reachable = sorted(path.relative_to(root).as_posix() for path in visited)
+        self.assertIn("apps/bot/test/run-effect.ts", reachable)
+        self.assertIn("apps/bot/src/operation-layer.ts", reachable)
+        self.assertIn("packages/ui/src/data-report.ts", reachable)
+
+        missing_addon = [path for path in reachable if not classify([path])["addon"]]
+        self.assertEqual(
+            missing_addon,
+            [],
+            f"{len(missing_addon)} of {len(reachable)} files transitively imported by loot sim have addon=False: {missing_addon[:10]}",
+        )
         self.assertEqual(
             classify(["apps/bot/test/run-effect.ts"]),
             result(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS),
         )
+
+        # Unrelated CSS, site, agent, relay, and /apply paths must remain minimal (addon=False, uploader_build=False).
+        for minimal_no_e2e in ("packages/ui/src/styles.ts", "packages/ui/src/tokens.ts", "apps/site/src/page.ts"):
+            with self.subTest(minimal_no_e2e=minimal_no_e2e):
+                self.assertEqual(classify([minimal_no_e2e]), result(check=True))
+                self.assertNotIn(minimal_no_e2e, reachable)
+
+        for minimal_scoped, expected_shards in (
+            ("apps/agent/src/main.ts", ADOPTION_E2E_SHARDS),
+            ("apps/relay/src/main.ts", MENTIONS_E2E_SHARDS),
+            ("packages/ui/src/apply.ts", APPLY_E2E_SHARDS),
+            ("apps/bot/src/application.ts", APPLY_E2E_SHARDS),
+            ("apps/bot/src/application-pages.ts", APPLY_E2E_SHARDS),
+            ("apps/bot/src/apply-funnel.ts", APPLY_E2E_SHARDS),
+        ):
+            with self.subTest(minimal_scoped=minimal_scoped):
+                self.assertEqual(classify([minimal_scoped]), result(check=True, e2e_shards=expected_shards))
+                self.assertNotIn(minimal_scoped, reachable)
 
     def test_shared_core_and_dependencies_run_addon_uploader_and_all_e2e_shards(self):
         for path in ("packages/core/src/api.ts", "packages/core/src/pi-bot.ts", "package.json", "package-lock.json"):
@@ -294,7 +437,7 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(classify(["docs/discord-loot-guide-pin.md"]), result(check=True, addon=True))
         self.assertEqual(classify(["scripts/build-loot-guide.ts"]), result(check=True, addon=True))
         self.assertEqual(classify(["apps/bot/src/loot-guide-data.ts"]), result(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS))
-        self.assertEqual(classify(["apps/bot/src/loot-guide-data.tsx"]), result(check=True, e2e_shards=BOT_E2E_SHARDS))
+        self.assertEqual(classify(["apps/bot/src/loot-guide-data.tsx"]), result(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS))
 
     def test_root_tsconfig_runs_all_worker_e2e_shards(self):
         self.assertEqual(classify(["tsconfig.json"]), result(check=True, e2e=True))
@@ -326,7 +469,7 @@ class ScopeTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(classify([path]), result(check=True))
                 self.assertEqual(classify([path, "README.md"]), result(check=True))
-                self.assertEqual(classify([path, "apps/bot/src/index.ts"]), result(check=True, e2e_shards=BOT_E2E_SHARDS))
+                self.assertEqual(classify([path, "apps/bot/src/index.ts"]), result(check=True, addon=True, e2e_shards=BOT_E2E_SHARDS))
                 self.assertEqual(classify([path], push=True), FULL)
 
     def test_tracked_check_and_verify_files_do_not_fall_through_to_e2e(self):
@@ -422,7 +565,7 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(classify(["flake.nix", "apps/bot/src/a.ts"]), result(check=True, addon=True, uploader_build=True, e2e_shards=BOT_E2E_SHARDS, nix=True))
         self.assertEqual(classify([".envrc", "apps/site/src/a.ts"]), result(check=True, nix=True))
         self.assertEqual(classify(["tools/qm-uploader/main.go", ".envrc"]), result(check=True, addon=True, uploader_build=True, nix=True))
-        self.assertEqual(classify(["packages/ui/src/a.ts", "apps/agent/src/a.ts"]), result(check=True, e2e=True))
+        self.assertEqual(classify(["packages/ui/src/a.ts", "apps/agent/src/a.ts"]), result(check=True, addon=True, e2e=True))
         self.assertEqual(classify(["packages/ui/src/apply.ts", "apps/agent/src/a.ts"]), result(check=True, e2e_shards=("apply", "adoption")))
         self.assertEqual(classify(["packages/ui/src/styles.ts", "packages/ui/src/apply.ts"]), result(check=True, e2e_shards=APPLY_E2E_SHARDS))
 
@@ -471,15 +614,15 @@ class CommandLineTests(unittest.TestCase):
     def test_agent_only_and_apply_only_and_bot_only_print_exact_e2e_shards(self):
         agent = self.run_scope(b"apps/agent/src/worker.ts\0")
         self.assertEqual(json.loads(agent["e2e_shards"]), ["adoption"])
-        self.assertEqual((agent["e2e"], agent["e2e_adoption"], agent["e2e_mentions"], agent["uploader_build"]), ("true", "true", "false", "false"))
+        self.assertEqual((agent["e2e"], agent["e2e_adoption"], agent["e2e_mentions"], agent["uploader_build"], agent["addon"]), ("true", "true", "false", "false", "false"))
 
         apply = self.run_scope(b"packages/ui/src/apply.ts\0")
         self.assertEqual(json.loads(apply["e2e_shards"]), ["apply"])
-        self.assertEqual((apply["e2e"], apply["e2e_apply"], apply["e2e_adoption"], apply["uploader_build"]), ("true", "true", "false", "false"))
+        self.assertEqual((apply["e2e"], apply["e2e_apply"], apply["e2e_adoption"], apply["uploader_build"], apply["addon"]), ("true", "true", "false", "false", "false"))
 
         bot = self.run_scope(b"apps/bot/src/index.ts\0")
         self.assertEqual(json.loads(bot["e2e_shards"]), ["mentions", "guild", "apply"])
-        self.assertEqual((bot["e2e"], bot["e2e_adoption"], bot["uploader_build"], bot["addon"]), ("true", "false", "false", "false"))
+        self.assertEqual((bot["e2e"], bot["e2e_adoption"], bot["uploader_build"], bot["addon"]), ("true", "false", "false", "true"))
 
     def test_names_with_newlines_are_one_path(self):
         out = self.run_scope(b"docs/a.md\0file\nname\0")

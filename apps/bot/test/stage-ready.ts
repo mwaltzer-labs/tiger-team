@@ -25,6 +25,22 @@ export interface FakeDiscordReadinessOptions {
 
 const ignoreRejection = (): undefined => undefined;
 
+function cancelResponseBody(response: Response, controller: AbortController): void {
+  if (!controller.signal.aborted) {
+    controller.abort();
+  }
+
+  const { body } = response;
+
+  if (!body || body.locked) return;
+
+  try {
+    Promise.resolve(body.cancel()).catch(ignoreRejection);
+  } catch {
+    ignoreRejection();
+  }
+}
+
 function raceWithDeadline<T>(work: Promise<T>, deadlineRejection: Promise<never>): Promise<T> {
   work.catch(ignoreRejection);
 
@@ -103,7 +119,7 @@ export async function waitForFakeDiscordReady(fakeUrl: string, options: FakeDisc
       if (response !== null) {
         if (response.status === 200) {
           if (deadline - now() <= 0) {
-            await response.body?.cancel().catch(ignoreRejection);
+            cancelResponseBody(response, controller);
             throw new Error(
               `FakeDiscord /__calls was not ready within ${timeoutMs} ms (last failure: response exceeded deadline).`,
             );
@@ -112,7 +128,7 @@ export async function waitForFakeDiscordReady(fakeUrl: string, options: FakeDisc
           const contentType = response.headers.get("content-type") ?? "";
 
           if (!/^application\/json\b/iu.test(contentType)) {
-            await response.body?.cancel().catch(ignoreRejection);
+            cancelResponseBody(response, controller);
             throw new Error(`FakeDiscord /__calls returned unexpected content-type: ${contentType || "(missing)"}`);
           }
 
@@ -121,9 +137,11 @@ export async function waitForFakeDiscordReady(fakeUrl: string, options: FakeDisc
           try {
             payload = await raceWithDeadline(response.json(), timeoutPromise);
           } catch (error) {
-            await response.body?.cancel().catch(ignoreRejection);
+            const abortedBeforeCleanup = timedOut || controller.signal.aborted;
 
-            if (timedOut || controller.signal.aborted) {
+            cancelResponseBody(response, controller);
+
+            if (abortedBeforeCleanup) {
               throw new Error(
                 `FakeDiscord /__calls was not ready within ${timeoutMs} ms (last failure: response body timed out).`,
                 { cause: error },
@@ -148,7 +166,7 @@ export async function waitForFakeDiscordReady(fakeUrl: string, options: FakeDisc
           return;
         }
 
-        await response.body?.cancel().catch(ignoreRejection);
+        cancelResponseBody(response, controller);
 
         if (!FAKE_DISCORD_STARTUP_TRANSIENT_STATUSES.has(response.status)) {
           throw new Error(`FakeDiscord /__calls failed with non-retryable HTTP ${response.status}.`);

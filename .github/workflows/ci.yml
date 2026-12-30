@@ -1216,22 +1216,74 @@ jobs:
             echo "::error::No expected E2E shards resolved from E2E_SHARDS_JSON."
             exit 1
           fi
-          grader=".github/scripts/ci_shards.py"
-          trusted="../.trusted-judge/.github/scripts/ci_shards.py"
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -f "$trusted" ]; then
-            help_out=$(python3 -I "$trusted" grade --help 2>/dev/null || true)
+          if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
+            trusted="../.trusted-judge/.github/scripts/ci_shards.py"
+            if [ ! -f "$trusted" ]; then
+              echo "::error::Trusted base grader missing: $trusted"
+              exit 1
+            fi
+            help_out=$(python3 -I "$trusted" grade --help)
             case "$help_out" in
               *--one-to-one*)
-                grader="$trusted"
+                python3 -I "$trusted" grade \
+                  --one-to-one \
+                  --expected-sha "$HEAD_SHA" \
+                  --expected-shards "${expected_shards[@]}" \
+                  --expected-items "${expected_shards[@]}" \
+                  -- "${reports[@]}"
+                ;;
+              *)
+                python3 -I "$trusted" grade \
+                  --expected-sha "$HEAD_SHA" \
+                  --expected-shards "${expected_shards[@]}" \
+                  --expected-items "${expected_shards[@]}" \
+                  -- "${reports[@]}"
                 ;;
             esac
+          else
+            python3 -I .github/scripts/ci_shards.py grade \
+              --one-to-one \
+              --expected-sha "$HEAD_SHA" \
+              --expected-shards "${expected_shards[@]}" \
+              --expected-items "${expected_shards[@]}" \
+              -- "${reports[@]}"
           fi
-          python3 -I "$grader" grade \
-            --one-to-one \
-            --expected-sha "$HEAD_SHA" \
-            --expected-shards "${expected_shards[@]}" \
-            --expected-items "${expected_shards[@]}" \
-            -- "${reports[@]}"
+          python3 -I - "${reports[@]}" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          def reject_duplicate_keys(pairs):
+              result = {}
+              for key, value in pairs:
+                  if key in result:
+                      raise ValueError(f"duplicate JSON key {key!r}")
+                  result[key] = value
+              return result
+
+          def reject_json_constant(token):
+              raise ValueError(f"invalid JSON constant {token!r}")
+
+          errors = []
+          for raw_path in sys.argv[1:]:
+              data = json.loads(
+                  Path(raw_path).read_text(encoding="utf-8"),
+                  object_pairs_hook=reject_duplicate_keys,
+                  parse_constant=reject_json_constant,
+              )
+              shard = data.get("shard") if isinstance(data, dict) else None
+              if not isinstance(shard, str) or not shard.strip():
+                  errors.append(f"{raw_path}: missing valid shard label")
+                  continue
+              if data.get("expected_families") != [shard]:
+                  errors.append(f"{raw_path}: expected_families {data.get('expected_families')!r} must equal {[shard]!r}")
+              if data.get("completed_families") != [shard]:
+                  errors.append(f"{raw_path}: completed_families {data.get('completed_families')!r} must equal {[shard]!r}")
+          if errors:
+              for err in errors:
+                  print(f"e2e-one-to-one: {err}", file=sys.stderr)
+              sys.exit(1)
+          PY
       # ci_reuse.py reads this step name from the run record.
       - name: "Proof: tree ${{ needs.design.outputs.tree }}, base ${{ github.event.pull_request.base.sha }}, verify ${{ needs.design.outputs.verify_mode }}"
         run: echo "The name of this step records what this run tested."
