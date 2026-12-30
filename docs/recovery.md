@@ -4,7 +4,7 @@ Verify the backups before recovery. Get the owner's approval before you
 restore data or remove resource protection.
 
 Keep runtime, guild operations, data, and deployment controls on Cloudflare.
-CI and the production deploy run on Blacksmith, except the uploader
+CI and the production deploy run on GitHub-hosted `ubuntu-24.04`, except the uploader
 macOS tests, which run on the hosted macOS runner. The Discord mention relay on
 the dedicated relay VM is the one remaining boundary exception; keep it
 isolated from unrelated automation hosts.

@@ -1,9 +1,9 @@
 # The prod deploy, as a reusable workflow. ci.yml calls it after a green run
 # on a push to main.
-# It runs on Blacksmith with the repository's Cloudflare token, the same token
-# the deployed test stages use. The bot keeps its existing Cloudflare secrets
-# through strict named inheritance; the release guard checks names and
-# version IDs only and never reads a secret value.
+# It runs on GitHub-hosted ubuntu-24.04 with the repository's Cloudflare token,
+# the same token the deployed test stages use. The bot keeps its existing
+# Cloudflare secrets through strict named inheritance; the release guard checks
+# names and version IDs only and never reads a secret value.
 # The deploy checks the private Pi Worker first. The bot deploy also applies new D1
 # migrations and syncs the Discord commands. The script runs Alchemy twice:
 # the second run rebuilds the site from the live Worker, so the published
@@ -61,7 +61,7 @@ concurrency:
 
 jobs:
   deploy:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     # A deployment record and its URL; the environment holds no secrets.
     environment:
@@ -74,7 +74,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       WORKERS_DEV_DOMAIN: ${{ vars.WORKERS_DEV_DOMAIN }}
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           ref: ${{ inputs.ref }}
           path: tiger-team

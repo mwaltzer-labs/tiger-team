@@ -290,7 +290,7 @@ class WorkflowTests(unittest.TestCase):
     def test_verify_is_a_blocking_nix_job_with_explicit_addon_and_uploader_scope(self):
         verify = job_text("verify")
         self.assertIn("if: needs.design.outputs.verify == 'true'", verify)
-        self.assertIn("blacksmith-4vcpu-ubuntu-2404", verify)
+        self.assertIn("ubuntu-24.04", verify)
         self.assertIn("nix develop --command npm run setup", verify)
         self.assertIn("flags=(--jobs 2 --skip-covered)", verify)
         self.assertIn('verify/run.sh "${flags[@]}" "${families[@]}"', verify)
@@ -374,7 +374,7 @@ class WorkflowTests(unittest.TestCase):
         nightly = (ROOT / ".github/workflows/quartermaster-qa.yml").read_text()
         job = nightly[nightly.index("\n  verify:\n"):]
         self.assertIn("schedule:", nightly)
-        self.assertIn("runs-on: blacksmith-4vcpu-ubuntu-2404", job)
+        self.assertIn("runs-on: ubuntu-24.04", job)
         self.assertIn('verify/run.sh --jobs 2 "${families[@]}"', job)
         self.assertNotIn("--skip-covered", job)
         self.assertNotIn("continue-on-error", job)
@@ -486,6 +486,188 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("needs.design", deploy)
         self.assertNotIn("needs.e2e", deploy)
 
+    def test_workflows_and_actionlint_have_zero_blacksmith_references(self):
+        workflows = sorted((ROOT / ".github/workflows").glob("*.yml"))
+        self.assertEqual(
+            [path.name for path in workflows],
+            ["ci.yml", "deploy.yml", "maintenance.yml", "quartermaster-qa.yml"],
+        )
+        pinned_checkout = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+        for path in (*workflows, ROOT / ".github/actionlint.yaml"):
+            text = path.read_text(encoding="utf-8")
+            lowered = text.lower()
+            with self.subTest(path=path.name):
+                self.assertNotIn("blacksmith", lowered, f"blacksmith reference remains in {path.name}")
+                self.assertNotIn("useblacksmith", lowered, f"useblacksmith reference remains in {path.name}")
+        for path in workflows:
+            text = path.read_text(encoding="utf-8")
+            runners = re.findall(r"^\s+runs-on:\s*(\S+)\s*$", text, flags=re.MULTILINE)
+            self.assertTrue(runners, f"expected runs-on entries in {path.name}")
+            for runner in runners:
+                self.assertIn(runner, {"ubuntu-24.04", "macos-15"}, f"unexpected runner {runner!r} in {path.name}")
+            checkouts = re.findall(r"uses:\s*(\S*checkout@\S+)", text)
+            self.assertTrue(checkouts, f"expected checkout steps in {path.name}")
+            for checkout in checkouts:
+                self.assertEqual(checkout, pinned_checkout, f"unexpected checkout pin {checkout!r} in {path.name}")
+
+    def test_ci_triggers_on_ready_for_review_and_skips_draft_pull_requests(self):
+        header = WORKFLOW.split("\njobs:\n", 1)[0]
+        match = re.search(r"pull_request:\s*\n\s+types:\s*\[([^\]]+)\]", header)
+        self.assertIsNotNone(match, "ci.yml pull_request trigger must declare explicit activity types")
+        pr_types = {item.strip() for item in match.group(1).split(",") if item.strip()}
+        self.assertEqual(pr_types, {"opened", "synchronize", "reopened", "ready_for_review"})
+
+        # Every job between design and check must depend on design without a status-check override,
+        # so skipping design on a Draft PR skips every downstream job automatically.
+        for job in JOBS:
+            if job == "design":
+                continue
+            block = job_text(job)
+            job_head = block.split("\n    steps:", 1)[0]
+            with self.subTest(downstream_job=job):
+                self.assertIn("\n    needs: design\n", job_head)
+                for override in ("always()", "failure()", "cancelled()"):
+                    self.assertNotIn(override, job_head)
+
+        def extract_if(name):
+            head = job_text(name).split("\n    steps:", 1)[0]
+            found = re.search(r"^    if:\s*(.+)$", head, flags=re.MULTILINE)
+            return found.group(1).strip() if found else None
+
+        def eval_gha_if(expr, ctx, needs_ok=True, cancelled=False):
+            if expr is None:
+                return needs_ok and not cancelled
+            text = expr.strip()
+            if text.startswith("${{") and text.endswith("}}"):
+                text = text[3:-2].strip()
+            tokens = re.findall(r"\|\||&&|==|!=|[()!]|'[^']*'|[A-Za-z_][\w.-]*", text)
+            pos = 0
+            saw_status_fn = False
+
+            def peek():
+                return tokens[pos] if pos < len(tokens) else None
+
+            def take(expected=None):
+                nonlocal pos
+                tok = peek()
+                if expected is not None and tok != expected:
+                    raise AssertionError(f"expected {expected!r}, got {tok!r} in {expr!r}")
+                pos += 1
+                return tok
+
+            def lookup(path):
+                cur = ctx
+                for part in path.split("."):
+                    cur = cur.get(part) if isinstance(cur, dict) else None
+                return cur
+
+            def parse_or():
+                left = parse_and()
+                while peek() == "||":
+                    take("||")
+                    right = parse_and()
+                    left = bool(left) or bool(right)
+                return left
+
+            def parse_and():
+                left = parse_not()
+                while peek() == "&&":
+                    take("&&")
+                    right = parse_not()
+                    left = bool(left) and bool(right)
+                return left
+
+            def parse_not():
+                if peek() == "!":
+                    take("!")
+                    return not bool(parse_not())
+                return parse_cmp()
+
+            def parse_cmp():
+                left = parse_atom()
+                if peek() in ("==", "!="):
+                    op = take()
+                    right = parse_atom()
+                    return (left == right) if op == "==" else (left != right)
+                return left
+
+            def parse_atom():
+                nonlocal saw_status_fn
+                tok = peek()
+                if tok == "(":
+                    take("(")
+                    val = parse_or()
+                    take(")")
+                    return val
+                if tok is None:
+                    raise AssertionError(f"unexpected end of expression: {expr!r}")
+                take()
+                if tok.startswith("'") and tok.endswith("'"):
+                    return tok[1:-1]
+                if tok == "true":
+                    return True
+                if tok == "false":
+                    return False
+                if peek() == "(":
+                    take("(")
+                    take(")")
+                    if tok == "cancelled":
+                        saw_status_fn = True
+                        return cancelled
+                    if tok == "always":
+                        saw_status_fn = True
+                        return True
+                    if tok == "success":
+                        saw_status_fn = True
+                        return needs_ok and not cancelled
+                    if tok == "failure":
+                        saw_status_fn = True
+                        return (not needs_ok) and not cancelled
+                    raise AssertionError(f"unsupported function {tok}() in {expr!r}")
+                return lookup(tok)
+
+            result = bool(parse_or())
+            self.assertEqual(pos, len(tokens), f"unparsed tokens in {expr!r}: {tokens[pos:]}")
+            if not saw_status_fn:
+                result = needs_ok and not cancelled and result
+            return result
+
+        design_if = extract_if("design")
+        check_if = extract_if("check")
+        deploy_if = extract_if("deploy")
+        self.assertIsNotNone(design_if, "design job must gate Draft PRs")
+        self.assertIsNotNone(check_if, "check job must gate Draft PRs")
+
+        # Draft PR: zero jobs run (design, check, and deploy all skip).
+        draft_ctx = {"github": {"event_name": "pull_request", "event": {"pull_request": {"draft": True}}}}
+        self.assertFalse(eval_gha_if(design_if, draft_ctx))
+        self.assertFalse(eval_gha_if(check_if, draft_ctx, needs_ok=False))
+        self.assertFalse(eval_gha_if(deploy_if, {**draft_ctx, "needs": {"check": {"result": "skipped", "outputs": {"deploy": ""}}}}, needs_ok=False))
+
+        # Non-draft PR (including ready_for_review): design and check run, and deliberate job failures still fail check.
+        ready_ctx = {"github": {"event_name": "pull_request", "event": {"pull_request": {"draft": False}}}}
+        self.assertTrue(eval_gha_if(design_if, ready_ctx))
+        self.assertTrue(eval_gha_if(check_if, ready_ctx, needs_ok=True))
+        self.assertTrue(eval_gha_if(check_if, ready_ctx, needs_ok=False))
+        self.assertFalse(eval_gha_if(check_if, ready_ctx, needs_ok=False, cancelled=True))
+        self.assertFalse(eval_gha_if(deploy_if, {**ready_ctx, "needs": {"check": {"result": "success", "outputs": {"deploy": "true"}}}}, needs_ok=True))
+
+        # Push to main: design and check run (including after a failure or reused skip), and deploy runs only after green check.
+        push_ctx = {"github": {"event_name": "push", "ref": "refs/heads/main", "event": {}}}
+        self.assertTrue(eval_gha_if(design_if, push_ctx))
+        self.assertTrue(eval_gha_if(check_if, push_ctx, needs_ok=True))
+        self.assertTrue(eval_gha_if(check_if, push_ctx, needs_ok=False))
+        self.assertTrue(eval_gha_if(deploy_if, {**push_ctx, "needs": {"check": {"result": "success", "outputs": {"deploy": "true"}}}}, needs_ok=True))
+        self.assertFalse(eval_gha_if(deploy_if, {**push_ctx, "needs": {"check": {"result": "failure", "outputs": {"deploy": "true"}}}}, needs_ok=False))
+
+        # Confirm a deliberate job failure on non-draft PR or push still exits 1 in ci_check.py.
+        for event_name, bad_job in (("pull_request", "test"), ("pull_request", "design"), ("push", "lint")):
+            with self.subTest(event_name=event_name, bad_job=bad_job):
+                env = {**os.environ, "NEEDS": json.dumps(needs({bad_job: "failure"})), "GITHUB_EVENT_NAME": event_name}
+                proc = subprocess.run([sys.executable, "-I", str(SCRIPTS / "ci_check.py")], env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(bad_job, proc.stderr)
+
 
 class LifecycleCheckerTests(unittest.TestCase):
     def test_only_the_approved_zero_zero_releases_are_pinned_and_proposed(self):
@@ -539,6 +721,19 @@ class ReuseTests(unittest.TestCase):
             "e2e", "e2e_mentions", "e2e_guild", "e2e_apply", "e2e_adoption",
         }
         self.assertEqual((run, set(proved)), (7, expected))
+
+    def test_skipped_draft_run_proves_nothing_while_ready_for_review_pr_run_is_reused(self):
+        draft_jobs = [{"name": "check", "conclusion": "skipped", "steps": []}]
+        for job in JOBS:
+            for name in self.MATRIX.get(job, [job]):
+                draft_jobs.append({"name": name, "conclusion": "skipped"})
+        self.assertEqual(ci_reuse.proved_switches(draft_jobs, "a1", "b1"), [])
+        self.assertEqual(self.find(draft_jobs), (None, []))
+
+        # A ready_for_review run is recorded by GitHub under event=pull_request and status=success.
+        run, proved = self.find()
+        self.assertEqual(run, 7)
+        self.assertIn("check", proved)
 
     def test_partial_e2e_matrix_never_proves_full_e2e_or_missing_shards(self):
         # e2e (apply) alone must NEVER falsely prove full `e2e` or the other 3 shards.

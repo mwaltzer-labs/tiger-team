@@ -21,12 +21,14 @@
 # Documentation-only changes run the `docs` job only. Unknown or missing
 # diffs run everything except nix (a missing diff runs nix too).
 # Production deployment keeps its existing controls and is never cancelled.
-# Every job runs on Blacksmith except uploader-macos, which runs on the hosted
-# macos-15 runner; local hosts run no CI.
+# Every Linux job runs on GitHub-hosted ubuntu-24.04; uploader-macos runs on
+# macos-15. Draft pull requests skip every job until marked ready for review.
+# Local hosts run no CI.
 name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
@@ -41,7 +43,8 @@ jobs:
   # Select which checks run from the changed paths and reuse matching pull
   # request results on a push to main.
   design:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       tree: ${{ steps.scope.outputs.tree }}
@@ -69,7 +72,7 @@ jobs:
       contents: read
       deployments: read
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           fetch-depth: 0
@@ -187,12 +190,12 @@ jobs:
   # needs Node only: no install.
   docs:
     needs: design
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       NODE_COMPILE_CACHE: /tmp/node-compile-cache
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false
@@ -214,7 +217,7 @@ jobs:
   lint:
     needs: design
     if: needs.design.outputs.check == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
       group: ci-lint-${{ github.event.pull_request.number || github.ref }}
@@ -223,7 +226,7 @@ jobs:
       CI: "true"
       NODE_COMPILE_CACHE: /tmp/node-compile-cache
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           fetch-depth: 0
@@ -329,7 +332,7 @@ jobs:
   typecheck:
     needs: design
     if: needs.design.outputs.check == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
       group: ci-typecheck-${{ github.event.pull_request.number || github.ref }}
@@ -337,7 +340,7 @@ jobs:
     env:
       CI: "true"
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false
@@ -404,7 +407,7 @@ jobs:
   test:
     needs: design
     if: needs.design.outputs.check == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Three shards share the unit test files. `rest` runs every other suite.
     strategy:
@@ -419,7 +422,7 @@ jobs:
       # The test processes share compiled TypeScript.
       NODE_COMPILE_CACHE: /tmp/node-compile-cache
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false
@@ -485,7 +488,7 @@ jobs:
   models:
     needs: design
     if: needs.design.outputs.models == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
       group: ci-models-${{ github.event.pull_request.number || github.ref }}
@@ -493,7 +496,7 @@ jobs:
     env:
       CI: "true"
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false
@@ -524,7 +527,7 @@ jobs:
   build:
     needs: design
     if: needs.design.outputs.check == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
       group: ci-build-${{ github.event.pull_request.number || github.ref }}-contracts
@@ -533,7 +536,7 @@ jobs:
       CI: "true"
       NODE_COMPILE_CACHE: /tmp/node-compile-cache
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false
@@ -630,7 +633,7 @@ jobs:
   build-uploader:
     needs: design
     if: needs.design.outputs.uploader_build == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
       group: ci-build-${{ github.event.pull_request.number || github.ref }}-uploader
@@ -638,7 +641,7 @@ jobs:
     env:
       CI: "true"
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false
@@ -680,7 +683,7 @@ jobs:
   addon:
     needs: design
     if: needs.design.outputs.addon == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
       group: ci-addon-${{ github.event.pull_request.number || github.ref }}
@@ -688,7 +691,7 @@ jobs:
     env:
       CI: "true"
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false
@@ -774,13 +777,13 @@ jobs:
   nix:
     needs: design
     if: needs.design.outputs.nix == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
       group: ci-nix-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false
@@ -808,7 +811,7 @@ jobs:
   verify:
     needs: design
     if: needs.design.outputs.verify == 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -821,7 +824,7 @@ jobs:
       CI: "true"
       NODE_COMPILE_CACHE: /tmp/node-compile-cache
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false
@@ -928,7 +931,7 @@ jobs:
   e2e:
     needs: design
     if: needs.design.outputs.e2e == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -944,7 +947,7 @@ jobs:
       E2E_SHARD: ${{ matrix.shard }}
       STAGE: ${{ (github.event_name == 'pull_request' && format('e2e-pr-{0}-{1}', github.event.pull_request.number, matrix.shard)) || format('e2e-main-{0}', matrix.shard) }}
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false
@@ -1066,18 +1069,18 @@ jobs:
 
   # The one name for "the whole check passed". It does no work itself:
   # ci_check.py fails it unless every job above ended as the scope asked
-  # (see its table). It runs after a failure or a skip too, and the deploy
-  # waits on it alone.
+  # (see its table). It runs after a failure or a skip too, skips Draft pull
+  # requests cleanly alongside `design`, and the deploy waits on it alone.
   check:
     needs: [design, docs, lint, typecheck, test, models, build, build-uploader, verify, addon, uploader-macos, nix, e2e]
-    if: ${{ !cancelled() }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       deploy: ${{ needs.design.outputs.deploy }}
       agent_eval: ${{ needs.design.outputs.agent_eval }}
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           fetch-depth: 0

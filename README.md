@@ -55,16 +55,16 @@ Addon and uploader checks run in the addon shell. See [addon/QA.md](addon/QA.md)
 
 ## CI
 
-`.github/workflows/ci.yml` runs on each pull request and each push to `main`. `.github/scripts/ci_scope.py` reads the changed paths and picks the jobs.
+`.github/workflows/ci.yml` runs on each non-draft pull request (including when marked ready for review) and each push to `main`. `.github/scripts/ci_scope.py` reads the changed paths and picks the jobs. Draft pull requests skip all jobs until marked ready for review.
 
 - A change to a root document (`README.md`, `AGENTS.md`, `CLAUDE.md`, `.github/SECURITY.md`) or to a file in `docs/` runs the `docs` job only. `docs/discord-loot-guide-pin.md`, `docs/agent-tool-access.md`, `docs/garden.md`, `docs/legendary-chains-design.md` and each `*.spec.md` file are exceptions. A README in an app, package or tool folder counts as a change to that folder.
 - A path that no rule names runs every job except `nix`.
 - A pull request runs the jobs that its paths need.
-- `uploader-macos` is skipped by `ci_scope.py` while hosted macOS minutes are disabled; `build` still runs Go vet, Go tests, and download bundling on Blacksmith Linux.
+- `uploader-macos` is skipped by `ci_scope.py` while hosted macOS minutes are disabled; `build-uploader` still runs Go vet, Go tests, and download bundling on GitHub-hosted `ubuntu-24.04`.
 - A push to `main` compares the change with the last commit that reached production. Any code change turns on every job except `models` and `uploader-macos`, which keep their own paths. A job that already passed for the same files in the pull request does not run again.
 - The `check` job fails unless every job ended as the scope asked. The deploy waits for `check` alone.
 
-The jobs are `docs`, `lint`, `typecheck`, `test`, `models`, `build`, `verify`, `addon`, `uploader-macos`, `nix` and `e2e`. The `e2e` job deploys a test stage in each of three shards, and checks the Pi adoption in a fourth part. Every job runs on Blacksmith, except `uploader-macos`, which runs on the hosted macOS runner.
+The jobs are `docs`, `lint`, `typecheck`, `test`, `models`, `build`, `build-uploader`, `verify`, `addon`, `uploader-macos`, `nix` and `e2e`. The `e2e` job deploys a test stage in each of three shards, and checks the Pi adoption in a fourth part. Every Linux job runs on GitHub-hosted `ubuntu-24.04`, and `uploader-macos` runs on the hosted macOS runner.
 
 Design tokens (`packages/ui/src/tokens.ts`) and site copy (`apps/site/src/content/`) live in this repository, so every CI job builds from the same checkout.
 

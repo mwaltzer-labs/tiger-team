@@ -10,10 +10,10 @@ permissions:
 
 jobs:
   raids:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           persist-credentials: false
       - name: Restore the lua5.1 package
@@ -64,7 +64,7 @@ jobs:
   # job. The pull request and push runs skip the checks that other CI jobs run
   # (verify/run.sh --skip-covered). A failure here fails the nightly run.
   verify:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -73,7 +73,7 @@ jobs:
     env:
       CI: "true"
     steps:
-      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3 (the v1 tag)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (the v7 tag)
         with:
           path: tiger-team
           persist-credentials: false

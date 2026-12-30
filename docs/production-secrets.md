@@ -53,7 +53,7 @@ split deployment exists. Do not use this path to create a new Worker or rotate a
 
 The launcher keeps the release-readiness gate and refuses CLI override flags. Two modes:
 
-- The GitHub Actions release job on Blacksmith holds `CLOUDFLARE_API_TOKEN`. The launcher refuses the proxy marker there.
+- The GitHub Actions release job on `ubuntu-24.04` holds `CLOUDFLARE_API_TOKEN`. The launcher refuses the proxy marker there.
   This is the normal release after a push to `main`. No CI or deploy runner runs on a local agent host.
 - A local release runs through an operator secret-manager proxy wrapper. The token marker is for proxy authentication, not an
   application credential.
