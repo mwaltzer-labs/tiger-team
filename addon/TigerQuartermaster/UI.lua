@@ -200,6 +200,10 @@ UI.RAIL_ROW, UI.RAIL_GAP = 24, 12
 UI.RAIL_PAD, UI.RAIL_ITEM_GAP = 8, 4
 UI.RAIL_HEAD_TOP, UI.RAIL_HEAD_H, UI.RAIL_HEAD_BOT = 12, 16, 4
 UI.RAIL_ICON_INSET, UI.RAIL_ICON_GAP = 8, 8
+-- A page row, and the compact foot row that Guide and Settings share under a hairline.
+UI.RAIL_NAV = {h = UI.RAIL_ROW, icon = T.icon.inline, inset = UI.RAIL_ICON_INSET, gap = UI.RAIL_ICON_GAP,
+    pad = UI.RAIL_ICON_INSET, type = T.type.body}
+UI.RAIL_FOOT = {h = 22, icon = 12, inset = 4, gap = 3, pad = 0, type = T.type.small, y = 36, rule_y = 64, guide_w = 52}
 
 -- Single route table: drives the sidebar rail, unified header tab strip, access rules, and /qm commands.
 -- page = rail row id. view = page function in MemberPages (nil for native tabs).
@@ -7079,7 +7083,7 @@ function UI.create_main(api, ui_prefs, on_action)
             set_border_color(btn.glow, Client.channels(C.black, 0))
             Client.method(btn.sel_bg, on and "Show" or "Hide")
             if btn.hover_bg then Client.method(btn.hover_bg, "Hide") end
-            Client.apply_font(btn.label, T.type.body, on, true)
+            Client.apply_font(btn.label, btn.size.type, on, true)
             local icon_tone = on and C.brand or C.mut
             local label_tone = on and C.ink or C.mut
             Client.safe_text_color(btn.label, unpack(label_tone))
@@ -7114,20 +7118,23 @@ function UI.create_main(api, ui_prefs, on_action)
 
         local rail_btn_w = sidebar_w - UI.RAIL_PAD * 2
         local rail_label_x = UI.RAIL_ICON_INSET + T.icon.inline + UI.RAIL_ICON_GAP
-        local function sidebar_button(label, action, icon_name, font)
+        local function sidebar_button(label, action, icon_name, size, width)
+            size, width = size or UI.RAIL_NAV, width or rail_btn_w
+            local label_x = size.inset + size.icon + size.gap
             local click = type(action) == "function" and action or function() on_action(action) end
-            local btn = make_button(api, frame, rail_btn_w, UI.RAIL_ROW, label, font or "GameFontNormalSmall", click)
-            btn.icon = make_icon(btn.button, icon_name, T.icon.inline)
+            local btn = make_button(api, frame, width, size.h, label, "GameFontNormalSmall", click)
+            btn.size = size
+            btn.icon = make_icon(btn.button, icon_name, size.icon)
             if btn.icon then
                 Client.method(btn.icon, "ClearAllPoints")
-                Client.method(btn.icon, "SetPoint", "LEFT", btn.button, "LEFT", UI.RAIL_ICON_INSET, 0)
+                Client.method(btn.icon, "SetPoint", "LEFT", btn.button, "LEFT", size.inset, 0)
             end
             Client.method(btn.label, "ClearAllPoints")
-            Client.method(btn.label, "SetPoint", "LEFT", btn.button, "LEFT", rail_label_x, UI.label_drop(btn.label))
-            Client.method(btn.label, "SetWidth", rail_btn_w - rail_label_x - UI.RAIL_ICON_INSET)
+            Client.method(btn.label, "SetPoint", "LEFT", btn.button, "LEFT", label_x, UI.label_drop(btn.label))
+            Client.method(btn.label, "SetWidth", width - label_x - size.pad)
             Client.method(btn.label, "SetJustifyH", "LEFT")
             Client.method(btn.label, "SetWordWrap", false)
-            Client.apply_font(btn.label, T.type.body)
+            Client.apply_font(btn.label, size.type)
             btn.button.qmDestination = label
             Client.method(btn.bg, "Hide")
             -- Selected state: sel fill + four-sided brand frame + brand icon (no left-only bar).
@@ -7232,14 +7239,20 @@ function UI.create_main(api, ui_prefs, on_action)
             raid_label = group_label("Raid"),
             guild_label = group_label("Guild"),
         }
+        local foot = UI.RAIL_FOOT
+        local foot_w = {guide = foot.guide_w, settings = rail_btn_w - foot.guide_w - UI.RAIL_ITEM_GAP}
         for _, route in ipairs(UI.ROUTES) do
-            sidebar[route.page] = sidebar_button(route.label, "open_" .. route.page, route.icon)
+            local width = foot_w[route.page]
+            sidebar[route.page] = sidebar_button(route.label, "open_" .. route.page, route.icon, width and foot, width)
         end
-        -- Uniform bottom anchors: equal 8u horizontal padding, 4u vertical gap, and 16u gap above footer.
-        local bottom_settings_y = 48
-        local bottom_guide_y = bottom_settings_y + UI.RAIL_ROW + UI.RAIL_ITEM_GAP
-        Client.method(sidebar.guide.button, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", UI.RAIL_PAD, bottom_guide_y)
-        Client.method(sidebar.settings.button, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", UI.RAIL_PAD, bottom_settings_y)
+        Client.method(sidebar.guide.button, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", UI.RAIL_PAD, foot.y)
+        Client.method(sidebar.settings.button, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT",
+            UI.RAIL_PAD + foot.guide_w + UI.RAIL_ITEM_GAP, foot.y)
+        local foot_rule = UI.make_line(frame, "h", 1, C.rule, "ARTWORK")
+        if foot_rule then
+            Client.method(foot_rule, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", UI.RAIL_PAD, foot.rule_y)
+            Client.method(foot_rule, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMLEFT", sidebar_w - UI.RAIL_PAD, foot.rule_y)
+        end
         sidebar_tooltip(sidebar.guide, "Guide", "Loot rules, commands, and help")
         sidebar_tooltip(sidebar.settings, "Settings", "Preferences and advanced tools")
         -- A greyed-out entry says why, so a member does not think the addon is broken.
@@ -8188,13 +8201,13 @@ function UI.create_main(api, ui_prefs, on_action)
 
         local version_fs = make_font(api, frame, "GameFontDisableSmall", "LEFT")
         Client.apply_font(version_fs, T.type.body)
-        Client.method(version_fs, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", UI.RAIL_PAD + UI.RAIL_ICON_INSET, 18)
+        Client.method(version_fs, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", UI.RAIL_PAD + UI.RAIL_ICON_INSET, 14)
         Client.method(version_fs, "SetWidth", 48)
         Client.method(version_fs, "SetText", "v" .. Client.ADDON_VERSION)
         Client.safe_text_color(version_fs, unpack(C.mut))
 
         local version_button = Client.create_frame(api, "Button", nil, frame)
-        Client.method(version_button, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", UI.RAIL_PAD + UI.RAIL_ICON_INSET, 16)
+        Client.method(version_button, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", UI.RAIL_PAD + UI.RAIL_ICON_INSET, 12)
         Client.method(version_button, "SetSize", 48, 16)
         Client.method(version_button, "EnableMouse", true)
         Client.method(version_button, "SetScript", "OnClick", function() on_action("open_news") end)
@@ -8219,7 +8232,7 @@ function UI.create_main(api, ui_prefs, on_action)
         local exit_demo_btn = make_flat_button(api, frame, 58, 16, "Exit demo", function()
             on_action(exit_session_action)
         end, "RIGHT")
-        Client.method(exit_demo_btn.button, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMLEFT", sidebar_w - UI.RAIL_PAD, 16)
+        Client.method(exit_demo_btn.button, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMLEFT", sidebar_w - UI.RAIL_PAD, 12)
         Client.method(exit_demo_btn.button, "Hide")
 
         local records_panel = nil

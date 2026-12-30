@@ -7793,11 +7793,13 @@ test("the addon answers /qm and /tigerteam and shows the branded sidebar hub", f
         assert(txt:find(label, 1, true), label .. " must show in the hub")
     end
     assert(not txt:find("GENERAL", 1, true), "GENERAL sidebar heading must be removed")
-    equal(h.ns.app.view.settings.button.button.width, 120)
-    equal(h.ns.app.view.guide_btn.button.width, 120)
+    equal(h.ns.app.view.guide_btn.button.width, 52)
+    equal(h.ns.app.view.settings.button.button.width, 64)
     equal(h.ns.app.view.guide_btn.button.point[1], "BOTTOMLEFT")
-    equal(h.ns.app.view.guide_btn.button.point[5], 76)
-    equal(h.ns.app.view.settings.button.button.point[5], 48)
+    equal(h.ns.app.view.guide_btn.button.point[4], 8)
+    equal(h.ns.app.view.settings.button.button.point[4], 64)
+    equal(h.ns.app.view.guide_btn.button.point[5], 36)
+    equal(h.ns.app.view.settings.button.button.point[5], 36)
     local kit = h.ns.UI.kit
     equal(kit.PAGE.BODY, 32)
     equal(kit.PAGE.SUMMARY_BODY, 54)
@@ -21097,16 +21099,20 @@ test("Carved Stone: warm tokens, single quality table, uniform sidebar with 13 i
             nav_buttons[f.qmDestination] = f
         end
     end
+    -- Guide and Settings share one compact foot row; every other entry is a full page row.
+    local foot = {Guide = {52, 8}, Settings = {64, 64}}
     for label, icon_name in pairs(expected_icons) do
         local b = assert(nav_buttons[label], "sidebar entry exists: " .. label)
-        equal(b.width, 120, label .. " equal 8u horizontal rail padding (136 - 16)")
-        equal(b.height, 24, label .. " uniform 24u nav height")
-        equal(b.point[4], 8, label .. " left rail padding 8u")
+        local width, left = unpack(foot[label] or {120, 8})
+        equal(b.width, width, label .. " width inside the 8u rail padding")
+        equal(b.height, foot[label] and 22 or 24, label .. " height")
+        equal(b.point[4], left, label .. " left edge")
         local found_icon, border_edges, found_bottom_underline = false, 0, false
         for _, tex in ipairs(b.textures) do
             if type(tex.texture) == "string" and tex.texture:find("Media\\" .. icon_name, 1, true) then
                 found_icon = true
-                equal(tex.w, 16); equal(tex.h, 16); equal(tex.point[4], 8)
+                local size = foot[label] and 12 or 16
+                equal(tex.w, size); equal(tex.h, size); equal(tex.point[4], foot[label] and 4 or 8)
             end
             -- Assert ZERO 3-unit colored vertical left strips
             if tex.layer == "OVERLAY" and tex.w and tex.w >= 2 and tex.w <= 4 and tex.point and tex.point[1] == "TOPLEFT" and not tex.h then
@@ -21122,13 +21128,13 @@ test("Carved Stone: warm tokens, single quality table, uniform sidebar with 13 i
         assert(found_icon, "sidebar icon wired: " .. icon_name)
         equal(border_edges, 4, "sidebar four-sided selection border wired: " .. label)
         assert(not found_bottom_underline, "sidebar has no 2px bottom selection bar: " .. label)
-        equal(b.fonts[1].point[4], 32, label .. " uniform label inset 8+16+8=32")
+        equal(b.fonts[1].point[4], foot[label] and 19 or 32, label .. " label inset after the icon")
     end
-    -- Uniform vertical rhythm (24u height + 4u gap = 28u pitch)
+    -- Uniform vertical rhythm of the page rows (24u height + 4u gap = 28u pitch)
     equal(nav_buttons.Standings.point[5] - nav_buttons.Loot.point[5], -28)
     equal(nav_buttons.History.point[5] - nav_buttons.Standings.point[5], -28)
     equal(nav_buttons.Strategy.point[5] - nav_buttons.Overview.point[5], -28)
-    equal(nav_buttons.Guide.point[5] - nav_buttons.Settings.point[5], 28)
+    equal(nav_buttons.Guide.point[5], nav_buttons.Settings.point[5], "Guide and Settings stand side by side")
 
     -- 3. Overview raid cells: 24u height, C.base + 30% Blizzard class tint, 100% solid 3px left class_bar, stroke border
     h.ns.app.handle_action("open_overview")
@@ -21558,8 +21564,8 @@ test("Opus B1, B3, B5, B6, B7, M1, Low #2/#5: sidebar geometry, selected button 
     assert(title_fs, "hub title exists")
     equal(title_fs.point[4], 40, "hub title aligns at x=40 matching nav labels")
     equal(app.view.version_fs.point[4], 16, "version aligns at x=16 matching nav icons")
-    equal(app.view.version_fs.point[5], 18, "version text baseline aligned +2u to sit flush with Exit demo")
-    equal(app.view.settings.button.button.point[5], 48, "16u gap above footer")
+    equal(app.view.version_fs.point[5], 14, "version text baseline aligned +2u to sit flush with Exit demo")
+    equal(app.view.settings.button.button.point[5], 36, "the Guide and Settings row stands above the footer")
     local exit_btn
     for _, f in ipairs(h.api.frames) do
         if f.parent == frame and f.kind == "Button" then
@@ -21570,7 +21576,7 @@ test("Opus B1, B3, B5, B6, B7, M1, Low #2/#5: sidebar geometry, selected button 
     end
     assert(exit_btn, "Exit demo button exists")
     equal(exit_btn.point[4], 128, "Exit demo right edge aligns at 128")
-    equal(exit_btn.point[5], 16, "Exit demo aligns at 16u bottom gap")
+    equal(exit_btn.point[5], 12, "Exit demo aligns at 12u bottom gap")
 
     local loot_btn, orders_btn
     for _, f in ipairs(h.api.frames) do

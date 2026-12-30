@@ -2896,8 +2896,22 @@ test("pull check: the problems of a player are one line, icons for buffs and con
     local function icon(_, name) return name == "Flask" and "F" or nil end
     local line = RaidTools.problem_line({answer = "Not ready", text = "Mark of the Wild\nFlask\nDurability 42%"}, rules, icon)
     assert(line:find("^|TF:16:16"), "icons are first: " .. line)
-    assert(line:find("Not ready   Mark of the Wild   Durability 42%", 1, true), "a rule with no icon keeps its name: " .. line)
+    assert(line:find("Not ready   Mark of the Wild   |TInterface\\AddOns\\TigerQuartermaster\\Media\\blacksmithing:", 1, true),
+        "a rule with no icon keeps its name: " .. line)
     equal(RaidTools.problem_line({answer = "Ready", text = "No food"}, rules, icon), "No food")
+end)
+
+test("pull check: the Problems view draws low durability as an anvil, and the words stay in the text and the tooltip", function()
+    local rules = {base = true, durability = 80, buffs = {}, consumables = {}, resistances = {}}
+    local row = RaidTools.judge(rules, RaidTools.decode_answer("C1|a|0042|0|42|-|-|-"))
+    row.name, row.state = "Bee", "fix"
+    local entry = RaidTools.problem_list({rows = {row}, rules = rules, ends = 10}, 11).rows[1]
+    equal(RaidTools.problem_line(entry, rules, nil, -3),
+        "|TInterface\\AddOns\\TigerQuartermaster\\Media\\blacksmithing:14:14:0:-3:64:64:0:64:0:64:255:154:140|t 42%")
+    equal(entry.text, "Durability 42%")
+    local tip = {}
+    for _, line in ipairs(select(2, RaidTools.row_tip(row))) do tip[#tip + 1] = line.text end
+    assert(table.concat(tip, "\n"):find("Durability 42%: needs 80%", 1, true), table.concat(tip, "\n"))
 end)
 
 test("last pull notice: text for a wipe, a kill and a pull with no deaths", function()

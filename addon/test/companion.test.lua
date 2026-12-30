@@ -342,6 +342,76 @@ eq(box:GetText(), "/raid Ready.")
 eq(#api.posted, 2)
 print("PASS companion controls in the real hub")
 
+-- Real advance widths from the shipped TTF files.
+local ttf_cache = {}
+local function measure_ttf_width(font_file, text, size)
+    local font = ttf_cache[font_file]
+    if not font then
+        local f = assert(io.open("addon/TigerQuartermaster/Media/" .. font_file, "rb"), "open " .. font_file)
+        local data = f:read("*a")
+        f:close()
+        local function u16(o) local a, b = data:byte(o, o + 1); return a * 256 + b end
+        local function u32(o) local a, b, c, d = data:byte(o, o + 3); return ((a * 256 + b) * 256 + c) * 256 + d end
+        local tables = {}
+        for i = 0, u16(5) - 1 do
+            local off = 13 + i * 16
+            tables[data:sub(off, off + 3)] = u32(off + 8) + 1
+        end
+        local upem = u16(tables.head + 18)
+        local num_hmetrics = u16(tables.hhea + 34)
+        local cmap_off = tables.cmap
+        local sub_off
+        for i = 0, u16(cmap_off + 2) - 1 do
+            local rec = cmap_off + 4 + i * 8
+            local plat = u16(rec)
+            local off = cmap_off + u32(rec + 4)
+            if u16(off) == 4 and (plat == 3 or plat == 0) then sub_off = off; break end
+        end
+        assert(sub_off, "TTF cmap format 4 table present in " .. font_file)
+        local seg_count = u16(sub_off + 6) / 2
+        local end_off = sub_off + 14
+        local start_off = end_off + seg_count * 2 + 2
+        local delta_off = start_off + seg_count * 2
+        local range_off = delta_off + seg_count * 2
+        local hmtx_off = tables.hmtx
+        local last_adv = u16(hmtx_off + (num_hmetrics - 1) * 4)
+        local function gid(cp)
+            for i = 0, seg_count - 1 do
+                if cp <= u16(end_off + i * 2) then
+                    local sc = u16(start_off + i * 2)
+                    if cp < sc then return 0 end
+                    local ro = u16(range_off + i * 2)
+                    local d = u16(delta_off + i * 2)
+                    if ro == 0 then return (cp + d) % 65536 end
+                    local g = u16(range_off + i * 2 + ro + (cp - sc) * 2)
+                    return g == 0 and 0 or (g + d) % 65536
+                end
+            end
+            return 0
+        end
+        font = function(str, pt)
+            local plain = tostring(str or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            local total, i = 0, 1
+            while i <= #plain do
+                local b = plain:byte(i)
+                local cp = b
+                if b >= 192 and b < 224 then
+                    cp = (b - 192) * 64 + (plain:byte(i + 1) - 128); i = i + 2
+                elseif b >= 224 and b < 240 then
+                    cp = ((b - 224) * 64 + (plain:byte(i + 1) - 128)) * 64 + (plain:byte(i + 2) - 128); i = i + 3
+                else
+                    i = i + 1
+                end
+                local g = gid(cp)
+                total = total + (g < num_hmetrics and u16(hmtx_off + g * 4) or last_adv)
+            end
+            return total * pt / upem
+        end
+        ttf_cache[font_file] = font
+    end
+    return font(text, size)
+end
+
 local failed = 0
 local function check(name, fn)
     local ok, err = pcall(fn)
@@ -1932,7 +2002,7 @@ check("Unified IA: officer rail <= 492, raider rail <= 436, 8u rail marks, and z
     assert(v.rail_bottom <= 492, "officer rail ends at <= 492, got " .. tostring(v.rail_bottom))
     eq(v.rail_bottom, 492, "exact officer rail bottom with records")
     local guide_top = UI.BASE_HEIGHT - v.sidebar.guide.button.point[5] - v.sidebar.guide.button.height
-    eq(guide_top, 504, "Guide starts at y = 504")
+    eq(guide_top, 546, "Guide starts at y = 546")
     assert(guide_top - v.rail_bottom >= 12, "at least 12u clearance between rail bottom and Guide")
 
     -- Verify rail marks and 8u right inset (-UI.RAIL_ICON_INSET).
@@ -2267,6 +2337,65 @@ check("Round 1 M5: Loot hides page title when hub.strip shows Tonight", function
     end
     assert(tonight_count <= 2, "Loot page must not repeat Tonight three times when strip is shown, got " .. tostring(tonight_count))
     assert(v.empty_title and not v.empty_title:IsShown(), "Loot empty_title hides when hub.strip shows Tonight")
+end)
+
+check("Rail foot: Guide and Settings are one compact row under a hairline, clear of the version", function()
+    local h = boot_measured()
+    local UI, T = h.ns.UI, h.ns.UI.kit.tokens
+    local C = T.color
+    h.ns.app.handle_action("open_loot")
+    local v = h.ns.app.view
+    local guide, settings = v.sidebar.guide, v.sidebar.settings
+    local g, s = guide.button, settings.button
+
+    eq(g.point[1], "BOTTOMLEFT")
+    eq(s.point[1], "BOTTOMLEFT")
+    eq(g.point[5], s.point[5], "Guide and Settings share one bottom")
+    for _, btn in ipairs({guide, settings}) do
+        eq(btn.button.height, 22)
+        assert(btn.button.height < UI.RAIL_ROW, "the foot row is lower than a page row")
+        eq(btn.icon.w, 12)
+        eq(btn.label.font_size, T.type.small.size)
+        eq(btn.label.color[1], C.mut[1], "rest color")
+        for _, face in ipairs({"QuartermasterSans-Regular.ttf", "QuartermasterSans-SemiBold.ttf"}) do
+            local live = measure_ttf_width(face, btn.label.text, T.type.small.size) * 1.07
+            assert(live <= btn.label.w, string.format("%s %s: %.1f clips in %.1f", btn.label.text, face, live, btn.label.w))
+        end
+        assert(btn.label.point[4] + btn.label.w <= btn.button.width, "the label box stays in its button")
+    end
+    eq(g.point[4], UI.RAIL_PAD)
+    assert(g.point[4] + g.width + 4 <= s.point[4], "4u between Guide and Settings")
+    eq(s.point[4] + s.width, UI.SIDEBAR_W - UI.RAIL_PAD, "the row ends at the rail padding")
+
+    assert(v.version_fs.point[5] + v.version_fs.line_height <= g.point[5], "version text is below the row")
+    assert(v.version_button.point[5] + v.version_button.height <= g.point[5], "version button is below the row")
+    assert(v.exit_demo_btn.button.point[5] + v.exit_demo_btn.button.height <= g.point[5], "Exit demo is below the row")
+
+    local rule
+    for _, tex in ipairs(v.frame.textures) do
+        if tex.h == 1 and tex.color and tex.color[1] == C.rule[1] and tex.point and tex.point[1] == "BOTTOMRIGHT"
+            and tex.point[4] == UI.SIDEBAR_W - UI.RAIL_PAD then rule = tex end
+    end
+    assert(rule, "a hairline spans the rail above the foot row")
+    assert(rule.point[5] >= g.point[5] + g.height + 4, "the hairline clears the row")
+
+    g.scripts.OnEnter(g)
+    eq(guide.label.color[1], C.ink[1], "hover brightens the label")
+    g.scripts.OnLeave(g)
+    eq(guide.label.color[1], C.mut[1])
+
+    for _, page in ipairs({"guide", "settings"}) do
+        h.ns.app.open_route(page)
+        local btn = h.ns.app.view.sidebar[page]
+        assert(btn.sel_bg:IsShown(), page .. " shows the selected fill")
+        eq(btn.label.color[1], C.selInk[1])
+        eq(btn.label.font_size, T.type.small.size, page .. " keeps the small type when selected")
+        local edges = 0
+        for _, tex in ipairs(btn.button.textures) do
+            if tex.layer == "BORDER" and tex.color and tex.color[1] == C.brand[1] and (tex.color[4] or 1) == 1 then edges = edges + 1 end
+        end
+        eq(edges, 4, page .. " keeps the four-sided frame")
+    end
 end)
 
 check("Round 1 M1: Every rail label fits at 1.07x live width with >= 2u clearance before rail marks", function()
