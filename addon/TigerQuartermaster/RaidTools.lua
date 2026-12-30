@@ -6012,7 +6012,7 @@ local function create_my_totems(api, ctx)
     K.register(api, frame, "totems", true)
     Client.method(frame, "SetClampedToScreen", true)
     Client.method(frame, "SetMovable", true)
-    Client.method(frame, "SetResizable", true)
+    Client.method(frame, "SetResizable", false)
     if type(frame.SetResizeBounds) == "function" then
         Client.method(frame, "SetResizeBounds", 180, 110, 420, 300)
     else
@@ -6100,11 +6100,23 @@ local function create_my_totems(api, ctx)
     end)
     Client.method(grip, "SetScript", "OnEnter", function(self) tooltip(api, self, "Resize totem window", "Drag to adjust width and height.\nRight-click to reset to default size.") end)
     Client.method(grip, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
-    mover.on_lock_changed = function(moving) Client.method(grip, moving and "Show" or "Hide") end
+    mover.on_lock_changed = function(moving)
+        Client.method(frame, "SetResizable", moving)
+        if not moving and resizing then
+            resizing = false
+            Client.method(frame, "StopMovingOrSizing")
+        end
+        Client.method(grip, moving and "Show" or "Hide")
+    end
     mover.on_lock_changed(mover.unlocked())
     local view = {frame = frame, grip = grip, mover = mover}
     function view:restore_size() apply_size(); layout() end
     function view:set_locked(value)
+        Client.method(frame, "SetResizable", not value)
+        if value and resizing then
+            resizing = false
+            Client.method(frame, "StopMovingOrSizing")
+        end
         K.set_border_color(border, Client.channels(value and C.line or C.brand, 1))
     end
     function view:render(own, publisher, visible, raid_rows)
@@ -6164,7 +6176,7 @@ local function create_cooldowns(api, ctx)
     K.register(api, frame, "cooldowns", true)
     Client.method(frame, "SetClampedToScreen", true)
     Client.method(frame, "SetMovable", true)
-    Client.method(frame, "SetResizable", true)
+    Client.method(frame, "SetResizable", false)
     if type(frame.SetResizeBounds) == "function" then
         Client.method(frame, "SetResizeBounds", 180, 90, 420, 680)
     else
@@ -6217,12 +6229,6 @@ local function create_cooldowns(api, ctx)
     end)
     Client.method(grip, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
     view.grip = grip
-    mover.on_lock_changed = function(moving)
-        Client.method(grip, moving and "Show" or "Hide")
-        view.grip_visible = moving
-        if view.last_groups then view:render(view.last_groups, view.last_visible) end
-    end
-    mover.on_lock_changed(mover.unlocked())
     local border, title_fs, title_rule = K.make_passive(api, frame, "Raid cooldowns")
     view.title_fs, view.title_rule = title_fs, title_rule
     local labels, bars = {}, {}
@@ -6293,6 +6299,11 @@ local function create_cooldowns(api, ctx)
     hook_cd_hover(gear)
     hook_cd_hover(mover.lock_button)
     mover.on_lock_changed = function(moving)
+        Client.method(frame, "SetResizable", moving)
+        if not moving and view.resizing then
+            view.resizing = nil
+            Client.method(frame, "StopMovingOrSizing")
+        end
         Client.method(grip, moving and "Show" or "Hide")
         view.grip_visible = moving
         update_cd_controls(false)
@@ -6363,6 +6374,11 @@ local function create_cooldowns(api, ctx)
 
     function view:set_locked(value)
         self.locked = value
+        Client.method(frame, "SetResizable", not value)
+        if value and self.resizing then
+            self.resizing = nil
+            Client.method(frame, "StopMovingOrSizing")
+        end
         Client.method(frame, "EnableMouse", true)
         K.set_border_color(border, Client.channels(value and C.stroke or C.brand, 1))
         -- Hide "Raid cooldowns" title when locked (keep group labels visible).
@@ -6371,6 +6387,7 @@ local function create_cooldowns(api, ctx)
         update_cd_controls(false)
     end
     view:set_locked(true)
+    mover.on_lock_changed(mover.unlocked())
 
     -- groups: {{label, right, rows = {{icon, name, class, state, ratio, text, own_next}}}}
     local flat_kind, flat_a, flat_b = {}, {}, {}
@@ -7806,18 +7823,28 @@ local function create_groups_panel(api, parent, ctx, actions)
             K.set_bg_color(b.bg, unpack(C.base))
             b.tint = Client.safe_color_texture(b.button, "BORDER", Client.channels(C.control, 0))
             if b.tint then Client.method(b.tint, "SetAllPoints", b.button) end
+            b.class_bar = Client.safe_color_texture(b.button, "ARTWORK", Client.channels(C.base, 0))
+            if b.class_bar then
+                Client.method(b.class_bar, "SetPoint", "TOPLEFT", b.button, "TOPLEFT", 1, -1)
+                Client.method(b.class_bar, "SetPoint", "BOTTOMLEFT", b.button, "BOTTOMLEFT", 1, 1)
+                Client.method(b.class_bar, "SetWidth", 3)
+                if type(b.class_bar.SetSnapToPixelGrid) == "function" then Client.method(b.class_bar, "SetSnapToPixelGrid", true) end
+                if type(b.class_bar.SetTexelSnappingBias) == "function" then Client.method(b.class_bar, "SetTexelSnappingBias", 0) end
+                Client.method(b.class_bar, "Hide")
+            end
             Client.method(b.button, "SetPoint", "TOPLEFT", box, "TOPLEFT", 0, -28 - (r - 1) * SEAT_H)
             K.set_border_color(b.border, unpack(C.stroke))
             Client.method(b.label, "ClearAllPoints")
             Client.apply_font(b.label, K.tokens.type.body)
-            Client.method(b.label, "SetPoint", "LEFT", b.button, "LEFT", 6, K.label_drop(b.label))
-            Client.method(b.label, "SetWidth", 94)
+            K.paint(b.label, C.white)
+            Client.method(b.label, "SetPoint", "LEFT", b.button, "LEFT", 8, K.label_drop(b.label))
+            Client.method(b.label, "SetWidth", 92)
             Client.method(b.label, "SetJustifyH", "LEFT")
             Client.method(b.label, "SetWordWrap", false)
             -- An empty seat sits on dark base ground with a faint line.
             b.empty = K.make_line(b.button, "h", 1, C.white, "ARTWORK", 0.16)
             if b.empty then
-                Client.method(b.empty, "SetPoint", "LEFT", b.button, "LEFT", 6, 0)
+                Client.method(b.empty, "SetPoint", "LEFT", b.button, "LEFT", 8, 0)
                 Client.method(b.empty, "SetWidth", 8)
             end
             local role = K.make_button(api, b.button, 24, 24, "", "GameFontHighlightSmall", nil)
@@ -7876,8 +7903,16 @@ local function create_groups_panel(api, parent, ctx, actions)
         entry.rows, entry.title, entry.cover, entry.top = rows, title, cover, top
         boxes[g] = entry
     end
+    local function set_shown(obj, key, widget, on)
+        local flag = on == true
+        if obj[key] ~= flag then
+            obj[key] = flag
+            Client.method(widget, flag and "Show" or "Hide")
+        end
+    end
     -- Drag and drop. The dragged row shows as picked, a name follows the cursor, and the row or group under it lights up.
-    -- Player cells use Overview's warm class-tinted Carved Stone fill (control ground + 12% class tint, 1px stroke, no left border).
+    -- Online cells sit on dark C.base with 30% Blizzard RAID_CLASS_COLORS tint and a 100% solid 3px left bar.
+    -- Offline cells stay untinted on C.control; empty, picked, and drag-target cells hide the bar.
     local function row_style(b)
         local m = b._member
         local picked = view.pick and m and view.pick.name == m.name and view.pick.key == m.key
@@ -7892,17 +7927,24 @@ local function create_groups_panel(api, parent, ctx, actions)
             K.set_bg_color(b.bg, unpack(C.sel))
             K.set_border_color(b.border, unpack(C.controlEdge))
             if b.tint then K.set_bg_color(b.tint, Client.channels(C.control, 0)) end
+            set_shown(b, "_bar_s", b.class_bar, false)
         elseif target then
             K.set_bg_color(b.bg, unpack(C.lift))
             K.set_border_color(b.border, unpack(C.stroke))
             if b.tint then K.set_bg_color(b.tint, Client.channels(C.control, 0)) end
+            set_shown(b, "_bar_s", b.class_bar, false)
         else
-            K.set_bg_color(b.bg, unpack(m and C.control or C.base))
+            local offline = m and m.online == false
+            local class_c = m and not offline and m.class and K.raid_class_color(api, m.class) or nil
+            K.set_bg_color(b.bg, unpack(offline and C.control or C.base))
             K.set_border_color(b.border, unpack(C.stroke))
             if b.tint then
-                local class_c = m and m.online ~= false and m.class and K.tokens.class[m.class]
                 if class_c then K.set_bg_color(b.tint, Client.channels(class_c, K.tokens.alpha.classTint))
                 else K.set_bg_color(b.tint, Client.channels(C.control, 0)) end
+            end
+            if b.class_bar then
+                if class_c then K.set_bg_color(b.class_bar, Client.channels(class_c, 1)) end
+                set_shown(b, "_bar_s", b.class_bar, class_c ~= nil)
             end
         end
     end
@@ -7914,6 +7956,7 @@ local function create_groups_panel(api, parent, ctx, actions)
     local function paint_hot(hot)
         if hot.row then
             K.set_bg_color(hot.row.bg, unpack(C.sel))
+            set_shown(hot.row, "_bar_s", hot.row.class_bar, false)
             if hot.row.hover then
                 hot.row._hover_off = true
                 K.set_bg_color(hot.row.hover, Client.channels(C.white, 0))
@@ -8247,13 +8290,6 @@ local function create_groups_panel(api, parent, ctx, actions)
         end
         K.update_scrollbar(totem_scroll, offset, #trows, #list, FIRST_Y, #trows * 28)
     end
-    local function set_shown(obj, key, widget, on)
-        local flag = on == true
-        if obj[key] ~= flag then
-            obj[key] = flag
-            Client.method(widget, flag and "Show" or "Hide")
-        end
-    end
     local function set_enabled(obj, key, widget, on)
         local flag = on == true
         if obj[key] ~= flag then
@@ -8357,7 +8393,7 @@ local function create_groups_panel(api, parent, ctx, actions)
                     elseif m.rank == 1 then name = name .. icons_for_drop(Client.icon_drop(b.button, 2.5)).assist end
                     local off_plan = not planned and m.planned_group ~= nil
                     put(b, "_target", off_plan and ("to " .. m.planned_group) or "", b.target, "SetText")
-                    put(b, "_lw", off_plan and 68 or 94, b.label, "SetWidth")
+                    put(b, "_lw", off_plan and 66 or 92, b.label, "SetWidth")
                     put(b, "_name", name, b.label, "SetText")
                     row_style(b)
                     put(b, "_ba", 1, b.button, "SetAlpha")
@@ -8420,7 +8456,7 @@ local function create_groups_panel(api, parent, ctx, actions)
     return view
 end
 
--- Overview raid cells: 24u height, control ground + 12% class fill, 1px stroke border, role icon left, ink name, status icon right (no colored left border).
+-- Overview raid cells: 24u height, dark C.base + 30% Blizzard RAID_CLASS_COLORS tint, 100% solid 3px left bar, 1px stroke border, crisp white online names.
 function RaidTools.create_roster(api, parent)
     local K = kit()
     local COLS, ROW, HEAD, GAP = 4, 24, 20, 12
@@ -8443,32 +8479,41 @@ function RaidTools.create_roster(api, parent)
         local frame = Client.create_frame(api, "Frame", nil, parent)
         Client.method(frame, "SetSize", cell_w, ROW)
         Client.method(frame, "EnableMouse", true)
-        local bg = Client.safe_color_texture(frame, "BACKGROUND", unpack(C.control))
+        local bg = Client.safe_color_texture(frame, "BACKGROUND", unpack(C.base))
         if bg then Client.method(bg, "SetAllPoints", frame) end
         local tint = Client.safe_color_texture(frame, "BORDER", Client.channels(C.control, 0))
         if tint then Client.method(tint, "SetAllPoints", frame) end
         local border = K.add_border(frame, unpack(C.stroke))
+        local class_bar = Client.safe_color_texture(frame, "ARTWORK", Client.channels(C.base, 0))
+        if class_bar then
+            Client.method(class_bar, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 1, -1)
+            Client.method(class_bar, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 1, 1)
+            Client.method(class_bar, "SetWidth", 3)
+            if type(class_bar.SetSnapToPixelGrid) == "function" then Client.method(class_bar, "SetSnapToPixelGrid", true) end
+            if type(class_bar.SetTexelSnappingBias) == "function" then Client.method(class_bar, "SetTexelSnappingBias", 0) end
+            Client.method(class_bar, "Hide")
+        end
         local role_tex = Client.safe_icon_texture(frame, "ARTWORK")
         if role_tex then
             Client.method(role_tex, "SetSize", 14, 14)
-            Client.method(role_tex, "SetPoint", "LEFT", frame, "LEFT", 5, 0)
+            Client.method(role_tex, "SetPoint", "LEFT", frame, "LEFT", 8, 0)
             Client.method(role_tex, "Hide")
         end
         local name = K.make_font(api, frame, "GameFontHighlight", "LEFT")
-        Client.method(name, "SetPoint", "LEFT", frame, "LEFT", 22, K.label_drop(name))
-        Client.method(name, "SetWidth", cell_w - 42)
+        Client.method(name, "SetPoint", "LEFT", frame, "LEFT", 25, K.label_drop(name))
+        Client.method(name, "SetWidth", cell_w - 44)
         Client.method(name, "SetWordWrap", false)
-        K.paint(name, C.ink)
+        K.paint(name, C.white)
         local status_tex = Client.safe_icon_texture(frame, "ARTWORK")
         if status_tex then
             Client.method(status_tex, "SetSize", 14, 14)
-            Client.method(status_tex, "SetPoint", "RIGHT", frame, "RIGHT", -5, 0)
+            Client.method(status_tex, "SetPoint", "RIGHT", frame, "RIGHT", -4, 0)
             Client.method(status_tex, "Hide")
         end
         local icon = K.make_font(api, frame, "GameFontHighlightSmall", "LEFT")
-        Client.method(icon, "SetPoint", "LEFT", frame, "LEFT", 5, 0)
+        Client.method(icon, "SetPoint", "LEFT", frame, "LEFT", 8, 0)
         Client.method(icon, "Hide")
-        local entry = {frame = frame, bg = bg, tint = tint, border = border, role_tex = role_tex, status_tex = status_tex, icon = icon, name = name}
+        local entry = {frame = frame, bg = bg, tint = tint, border = border, class_bar = class_bar, role_tex = role_tex, status_tex = status_tex, icon = icon, name = name}
         Client.method(frame, "SetScript", "OnEnter", function(self)
             local title, lines = RaidTools.row_tip(entry.row, entry.warnings)
             if title then tooltip(api, self, title, lines, "ANCHOR_RIGHT") end
@@ -8501,14 +8546,20 @@ function RaidTools.create_roster(api, parent)
                     Client.method(c.frame, "SetPoint", "TOPLEFT", parent, "TOPLEFT", x, cell_y)
                 end
                 local offline = member.offline == true
-                local class_key = (not offline and member.class) or ""
-                if c.tint and c._class ~= class_key then
-                    c._class = class_key
-                    local class_c = (not offline) and member.class and K.tokens.class[member.class]
+                local class_c = (not offline) and member.class and K.raid_class_color(api, member.class) or nil
+                if c.tint then
                     if class_c then
                         K.set_bg_color(c.tint, Client.channels(class_c, K.tokens.alpha.classTint))
                     else
                         K.set_bg_color(c.tint, Client.channels(C.control, 0))
+                    end
+                end
+                if c.class_bar then
+                    local bar_on = class_c ~= nil
+                    if bar_on then K.set_bg_color(c.class_bar, Client.channels(class_c, 1)) end
+                    if c._bar_s ~= bar_on then
+                        c._bar_s = bar_on
+                        Client.method(c.class_bar, bar_on and "Show" or "Hide")
                     end
                 end
                 local role_key = member.role and (member.role == "tank" or member.role == "healer" or member.role == "dps") and member.role or ""
@@ -8533,7 +8584,8 @@ function RaidTools.create_roster(api, parent)
                 end
                 if c._off ~= offline then
                     c._off = offline
-                    K.paint(c.name, offline and C.mut or C.ink)
+                    if c.bg then K.set_bg_color(c.bg, unpack(offline and C.control or C.base)) end
+                    K.paint(c.name, offline and C.dim or C.white)
                 end
                 local display = member.raw_name and K.player_name(member.raw_name) or member.name
                 put(c, "_name", display, c.name, "SetText")

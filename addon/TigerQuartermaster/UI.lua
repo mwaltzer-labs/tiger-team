@@ -37,7 +37,7 @@ local T = {
         actionDrop = -0.5,
     },
     alpha = {solid = 1, hover = 0.06, edge = 0.70, stripe = 0.012, grid = 0.06, iconEdge = 0.25, shadow = 0.20, passive = 0.95, bevel = 0.60, grain = 0.03,
-        classTint = 0.12, barReady = 0.20, barTimer = 0.25, barActive = 0.25, tint = 0.08, eff = 0.06},
+        classTint = 0.30, barReady = 0.20, barTimer = 0.25, barActive = 0.25, tint = 0.08, eff = 0.06},
     gap = {none = 0, tight = 4, column = 8, inset = 12, page = 16},
     height = {control = 24, tab = 28, choice = 28, row = 24, item = 56, column = 24, title = 40, footer = 32},
     pad = {buttonX = 10, rowX = 8, menuX = 12, tip = 12, page = 16},
@@ -96,6 +96,18 @@ local T = {
         ROGUE = Client.rgb(255, 244, 104),
         PRIEST = Client.rgb(255, 255, 255),
         SHAMAN = Client.rgb(47, 143, 255),
+        MAGE = Client.rgb(63, 199, 235),
+        WARLOCK = Client.rgb(135, 136, 238),
+        DRUID = Client.rgb(255, 124, 10),
+    },
+    -- Exact Blizzard RAID_CLASS_COLORS fallback for dark-ground raid cells when api.RAID_CLASS_COLORS is absent.
+    raidClass = {
+        WARRIOR = Client.rgb(198, 155, 109),
+        PALADIN = Client.rgb(244, 140, 186),
+        HUNTER = Client.rgb(170, 211, 114),
+        ROGUE = Client.rgb(255, 244, 104),
+        PRIEST = Client.rgb(255, 255, 255),
+        SHAMAN = Client.rgb(0, 112, 222),
         MAGE = Client.rgb(63, 199, 235),
         WARLOCK = Client.rgb(135, 136, 238),
         DRUID = Client.rgb(255, 124, 10),
@@ -497,8 +509,8 @@ function UI.set_primary(btn)
     set_border_color(btn.glow, unpack(C.ink))
 end
 
--- Need, Offspec and Pass: three separate equal-width buttons with a 4u gap, wide enough for checkmark + label + count.
-T.width.choice = 80
+-- Need, Offspec and Pass: three separate equal-width buttons with a 4u gap, wide enough for checkmark + label + middot count at 1.07x TTF width.
+T.width.choice = 88
 T.gap.choice = T.gap.tight
 T.width.choices = T.width.choice * 3 + T.gap.choice * 2
 
@@ -1168,6 +1180,13 @@ end
 function LP.counted(label, n, hide_zero)
     if hide_zero and (tonumber(n) or 0) == 0 then return label end
     return label .. " " .. LP.CODE.count .. tostring(n) .. "|r"
+end
+
+-- Standout middot and gold count for Loot claim buttons only (Need and Offspec).
+function LP.claim_counted(label, n)
+    local count = tonumber(n) or 0
+    if count <= 0 then return label end
+    return label .. LP.CODE.dim .. " · |r" .. LP.CODE.glow .. tostring(count) .. "|r"
 end
 
 -- The freshness slot: "Updated 3 h ago". A list that is 30 minutes old or more is stale: the text turns warn and the Reload button shows.
@@ -9625,8 +9644,8 @@ function UI.create_main(api, ui_prefs, on_action)
                         set_border_color(row.icon_border, qr, qg, qb, 1)
                         Client.method(row.name, "SetText", short_text(it.name, 32) .. (it.prized and "\n" .. LP.CODE.mut .. "Prized|r" or ""))
                         Client.safe_text_color(row.name, qr, qg, qb, 1)
-                        Client.method(row.b_need.label, "SetText", LP.counted("Need", it.main_count, true))
-                        Client.method(row.b_off.label, "SetText", LP.counted("Offspec", it.offspec_count, true))
+                        Client.method(row.b_need.label, "SetText", LP.claim_counted("Need", it.main_count))
+                        Client.method(row.b_off.label, "SetText", LP.claim_counted("Offspec", it.offspec_count))
                         if it.lm_unusable then
                             Client.method(row.b_need.button, "Hide")
                             Client.method(row.b_off.button, "Hide")
@@ -10260,7 +10279,7 @@ function UI.paint_claim(row, chosen, received, need, offspec)
         local selected = chosen == key
         local count = key == "main" and need or key == "offspec" and offspec or 0
         style_choice_button(btn, "choice", selected)
-        Client.method(btn.label, "SetText", choice_display_label(key) .. (count > 0 and " " .. LP.CODE.count .. count .. "|r" or ""))
+        Client.method(btn.label, "SetText", LP.claim_counted(choice_display_label(key), count))
         local check = selected and received
         Client.method(btn.label, "ClearAllPoints")
         Client.method(btn.label, "SetPoint", "CENTER", btn.button, "CENTER", check and 8 or 0, UI.label_drop(btn.label, true))
@@ -12191,7 +12210,7 @@ function UI.create_strategy(api, prefs, source, send)
     Client.round_layout(api, frame, false)
     Client.method(frame, "SetClampedToScreen", true)
     Client.method(frame, "SetMovable", true)
-    Client.method(frame, "SetResizable", true)
+    Client.method(frame, "SetResizable", not view.locked)
     -- The game version has one of the two ways to set the bounds. The other call does nothing.
     Client.method(frame, "SetResizeBounds", 240, 160, 520, 640)
     Client.method(frame, "SetMinResize", 240, 160)
@@ -12262,7 +12281,7 @@ function UI.create_strategy(api, prefs, source, send)
     Client.method(move_hint, "SetText", "Drag to move. Drag the corner to resize.")
     Client.safe_text_color(move_hint, unpack(C.mut))
     Client.method(move_hint, "Hide")
-    -- The resize grip in the bottom right corner: addon resize.tga icon. Shows on hover and in move mode.
+    -- The resize grip in the bottom right corner: addon resize.tga icon. Shows only while unlocked.
     local grip = Client.create_frame(api, "Button", nil, frame)
     Client.method(grip, "SetSize", 16, 16)
     Client.method(grip, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
@@ -12279,10 +12298,12 @@ function UI.create_strategy(api, prefs, source, send)
     view.grip_icon = grip_icon
     -- The text wraps again while the corner is dragged. The size is saved when the mouse is released.
     Client.method(grip, "SetScript", "OnMouseDown", function()
+        if view.locked then return end
         view.sizing = true
         Client.method(frame, "StartSizing", "BOTTOMRIGHT")
     end)
     Client.method(grip, "SetScript", "OnMouseUp", function()
+        if not view.sizing then return end
         view.sizing = false
         Client.method(frame, "StopMovingOrSizing"); save(); view:render()
     end)
@@ -12408,7 +12429,7 @@ function UI.create_strategy(api, prefs, source, send)
             local note = make_font(api, settings_panel, "GameFontDisableSmall", "LEFT")
             Client.method(note, "SetPoint", "TOPLEFT", settings_panel, "TOPLEFT", 10, -98)
             Client.method(note, "SetWidth", 216)
-            Client.method(note, "SetText", "Drag the corner to resize. Click the lock button to move.")
+            Client.method(note, "SetText", "Click the lock button to move or resize.")
             view.settings_panel = settings_panel
             Client.method(settings_panel, "Hide")
         end
@@ -12437,6 +12458,11 @@ function UI.create_strategy(api, prefs, source, send)
     -- Move mode (not locked): every frame of the addon can be moved. The window shows Done and a hint.
     function view:set_locked(value)
         self.locked = value
+        Client.method(frame, "SetResizable", not value)
+        if value and self.sizing then
+            self.sizing = false
+            Client.method(frame, "StopMovingOrSizing")
+        end
         Client.method(frame, "EnableMouse", true)
         Client.method(crest, value and "Hide" or "Show")
         Client.method(move_hint, value and "Hide" or "Show")
@@ -12462,7 +12488,7 @@ function UI.create_strategy(api, prefs, source, send)
         end
         Client.method(header_line, "SetVertexColor", Client.channels(C.track, a))
     end
-    -- Idle state shows boss name and lines only. Lock, gear, close, edit and grip appear on hover (or unlocked/settings open).
+    -- Idle state shows boss name and lines only. Lock, gear, close and edit appear on hover; grip shows only when unlocked.
     -- When shown, the lock keeps its exact corner anchor.
     function view:update_controls()
         local settings_open = self._settings_shown == true
@@ -12476,7 +12502,7 @@ function UI.create_strategy(api, prefs, source, send)
         local on_close = not moving and over
         local on_gear = moving or settings_open or over
         local on_chip = not moving and (over or self.filter ~= "all")
-        local on_grip = moving or self.sizing == true or over
+        local on_grip = moving
         local width = Client.method(frame, "GetWidth") or 320
         local plain_title = (Client.method(title, "GetText") or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
         local st = self._ctrl_state
@@ -13322,6 +13348,24 @@ function UI.class_color(class)
     return C.ink
 end
 
+-- Live Blizzard RAID_CLASS_COLORS for dark-ground raid cells, cached per live color table for zero combat allocations.
+local live_raid_class_cache = setmetatable({}, {__mode = "k"})
+function UI.raid_class_color(api, class)
+    if type(class) ~= "string" then return nil end
+    local key = T.raidClass[class] and class or class:upper()
+    local colors = type(api) == "table" and type(api.RAID_CLASS_COLORS) == "table" and api.RAID_CLASS_COLORS or nil
+    local c = colors and (colors[key] or colors[class]) or nil
+    if type(c) == "table" and type(c.r) == "number" and type(c.g) == "number" and type(c.b) == "number" then
+        local cached = live_raid_class_cache[c]
+        if not cached or cached[1] ~= c.r or cached[2] ~= c.g or cached[3] ~= c.b then
+            cached = {c.r, c.g, c.b}
+            live_raid_class_cache[c] = cached
+        end
+        return cached
+    end
+    return T.raidClass[key]
+end
+
 function UI.quality_color(quality)
     return QUALITY_COLORS[quality] or C.ink
 end
@@ -13400,7 +13444,7 @@ end
 -- Shared building blocks for RaidTools.lua and HubPages.lua, so every frame keeps one look.
 UI.kit = {
     tokens = T, codes = LP.CODE, make_head = UI.make_head, menu = UI.menu, make_passive = UI.make_passive, make_cut = UI.make_cut, burn = UI.burn, loot_tone = UI.loot_tone, PASSIVE_TOP = UI.PASSIVE_TOP, HEAD_H = UI.HEAD_H, player_name = UI.player_name, add_crest = add_crest,
-    format_money = UI.format_money, format_duration = UI.format_duration, format_clock_ms = UI.format_clock_ms, slot_name = UI.slot_name, class_color = UI.class_color, quality_color = UI.quality_color, make_empty_state = UI.make_empty_state,
+    format_money = UI.format_money, format_duration = UI.format_duration, format_clock_ms = UI.format_clock_ms, slot_name = UI.slot_name, class_color = UI.class_color, raid_class_color = UI.raid_class_color, quality_color = UI.quality_color, make_empty_state = UI.make_empty_state,
     add_hover = add_hover, hover_line = UI.hover_line, label_drop = UI.label_drop, make_flat_button = make_flat_button, make_surface = UI.make_surface, make_panel_surface = UI.make_panel_surface, make_lift_surface = UI.make_lift_surface, make_bar = UI.make_bar, make_line = make_line, make_hero_figure = UI.make_hero_figure, quality_hex = quality_hex, add_menu_hover = add_menu_hover, make_button = make_button, make_menu_option = make_menu_option, make_dropdown_trigger = make_dropdown_trigger, make_segment_button = make_segment_button, make_font = make_font, make_check = make_check, set_check = set_check,
     C = LP.C, paint = lp_paint, make_reload_note = make_reload_note, make_confirm = make_confirm, place_reload_note = place_reload_note, make_fact = make_fact, add_border = add_border, set_bg_color = set_bg_color,
     set_border_color = set_border_color, style_menu_item = style_menu_item, style_choice_button = style_choice_button, style_craft_control = style_craft_control,

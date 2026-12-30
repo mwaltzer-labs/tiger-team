@@ -9791,25 +9791,28 @@ test("the strategy window has one font face for the header, the summary and the 
     equal(head.color[1], 1, "a phase head is the glow color")
 end)
 
-test("the strategy window has a resize grip with the chat look, and saves its size", function()
+test("the strategy window disables resizing when locked and shows the resize grip only when unlocked", function()
     local h = boot({in_raid = false, player = "Brindle"})
     h:ready()
     local view = h.ns.app.strategy_view
     local frame, grip = view.frame, view.grip
     assert(grip, "a grip exists")
     equal(view.grip_icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\resize")
-    assert(frame.resizable, "the window can be resized")
     equal(frame.resize_bounds[1], 240)
     equal(frame.resize_bounds[4], 640)
-    -- Locked: the grip shows on mouse-over only.
+    -- Locked: not resizable, no grip even on mouse-over, and mouse-down on grip cannot size.
+    assert(not frame.resizable, "locked strategy window is not resizable")
     frame.mouse_over = false
     view:update_controls()
     assert(not grip:IsShown(), "locked and away: no grip")
     frame.mouse_over = true
     view:update_controls()
-    assert(grip:IsShown(), "mouse-over shows the grip")
+    assert(not grip:IsShown(), "locked mouse-over still hides the grip")
+    grip.scripts.OnMouseDown(grip)
+    equal(frame.sizing, nil, "locked grip OnMouseDown cannot start sizing")
     frame.mouse_over = false
     view:set_locked(false)
+    assert(frame.resizable, "unlocked strategy window is resizable")
     assert(grip:IsShown(), "unlocked: the grip always shows")
     grip.scripts.OnMouseDown(grip)
     equal(frame.sizing, "BOTTOMRIGHT")
@@ -9820,6 +9823,17 @@ test("the strategy window has a resize grip with the chat look, and saves its si
     local saved = h.api.TigerQuartermasterDB.ui.strategy_frame
     equal(saved.w, 400)
     equal(saved.h, 300)
+    -- Locking mid-resize stops sizing and disables resizing.
+    grip.scripts.OnMouseDown(grip)
+    equal(frame.sizing, "BOTTOMRIGHT")
+    view:set_locked(true)
+    equal(frame.sizing, nil, "locking mid-resize calls StopMovingOrSizing")
+    assert(not frame.resizable, "re-locking disables resizing")
+    assert(not grip:IsShown(), "re-locking hides the grip")
+    frame:Show()
+    view:toggle_settings()
+    local sp_text = h:visible_text(view.settings_panel)
+    assert(sp_text:find("Click the lock button to move or resize.", 1, true), "settings note explains lock controls move and resize: " .. sp_text)
 end)
 
 test("the strategy settings panel has a close control and closes on a click elsewhere or when the window hides", function()
@@ -14476,7 +14490,8 @@ test("Groups, Now: players who are not in their planned group show the target, a
             if row.target.text:find("to ", 1, true) then
                 marked = marked + 1
                 assert(not row.off_bar, "the target number identifies the move")
-                equal(row.bg.color[1], h.ns.UI.kit.C.control[1], "the row uses resting control fill, not selection fill")
+                equal(row.bg.color[1], h.ns.UI.kit.C.base[1], "the online row uses dark base fill, not selection fill")
+                assert((row.label.point[4] or 0) + (row.label.w or 0) <= 74, "shifted label clears 'to N' target")
             end
         end
     end
@@ -21095,29 +21110,32 @@ test("Carved Stone: warm tokens, single quality table, uniform sidebar with 13 i
     equal(nav_buttons.Strategy.point[5] - nav_buttons.Overview.point[5], -28)
     equal(nav_buttons.Guide.point[5] - nav_buttons.Settings.point[5], 28)
 
-    -- 3. Overview raid cells: 24u height, control + 12% class tint, stroke border, NO left strip
+    -- 3. Overview raid cells: 24u height, C.base + 30% Blizzard class tint, 100% solid 3px left class_bar, stroke border
     h.ns.app.handle_action("open_overview")
     local panel = h.ns.app.view.overview_panel
     local found_cell = false
     for _, f in ipairs(h.api.frames) do
-        if f.parent == panel and f.height == 24 and f.visible and #f.textures >= 6 then
-            local has_tint = false
+        if f.parent == panel and f.height == 24 and f.visible and #f.textures >= 7 then
+            local has_base, has_tint, has_bar = false, false, false
             for _, tex in ipairs(f.textures) do
-                if tex.layer == "BORDER" and tex.all_points == f and tex.color and math.abs((tex.color[4] or 0) - 0.12) < 0.01 then
+                if tex.layer == "BACKGROUND" and tex.all_points == f and tex.color and tex.color[1] == C.base[1] then
+                    has_base = true
+                end
+                if tex.layer == "BORDER" and tex.all_points == f and tex.color and math.abs((tex.color[4] or 0) - 0.30) < 0.01 then
                     has_tint = true
                 end
-                if tex.w == 3 and tex.point and tex.point[1] == "TOPLEFT" then
-                    error("forbidden 3-unit colored left border on Overview raid cell")
+                if tex.layer == "ARTWORK" and tex.w == 3 and tex:IsShown() and (tex.color[4] or 1) == 1 then
+                    has_bar = true
                 end
             end
-            if has_tint then found_cell = true end
+            if has_base and has_tint and has_bar then found_cell = true end
         end
     end
-    assert(found_cell, "Overview raid cells use 12% class fill tint with no colored left border")
+    assert(found_cell, "Overview raid cells use C.base + 30% class fill tint + solid 3px left class_bar")
     h.ns.app.handle_action("demo_exit")
 end)
 
-test("Carved Stone: claim popup P2 position, 480w/56h/36icon, 80w spaced choices, 8u row padding, inline standing, smooth countdown, win glow, and motion fallback", function()
+test("Carved Stone: claim popup P2 position, 480w/56h/36icon, 88w spaced choices, 8u row padding, inline standing, smooth countdown, win glow, and motion fallback", function()
     local h = claim_client(claim_items(1), ledger_data())
     -- Forever 16001 fallback: GetCVar exists but returns nil for reducedMotion -> motion defaults ON
     h.api.GetCVar = function() return nil end
@@ -21136,10 +21154,10 @@ test("Carved Stone: claim popup P2 position, 480w/56h/36icon, 80w spaced choices
     local row = cv.rows[1]
     equal(row.frame.height, 56)
     equal(row.icon_box.width, 36)
-    -- Choice buttons are 80u wide with 4u gaps and receipt anchored to the label
-    equal(row.b_need.button.width, 80)
-    equal(row.b_off.button.width, 80)
-    equal(row.b_pass.button.width, 80)
+    -- Choice buttons are 88u wide with 4u gaps and receipt anchored to the label
+    equal(row.b_need.button.width, 88)
+    equal(row.b_off.button.width, 88)
+    equal(row.b_pass.button.width, 88)
     equal(row.b_off.button.point[4], 4, "4u gap between Need and Offspec")
     equal(row.b_pass.button.point[4], 4, "4u gap between Offspec and Pass")
     equal(row.hover_zone.point[4], 8, "8u left inset inside highlighted row")
@@ -22037,20 +22055,25 @@ test("Opus Opt-5 pixel-perfect UI: uniform -4,-4 locks, ink selected label, head
     assert(wo_text:find("Open guild orders appear here", 1, true), "empty Work Orders shows empty message")
     assert(not wo_text:find("Reagent list is not available.", 1, true), "empty Work Orders hides reagent empty line (no overlap)")
 
-    -- 6. Groups player slots use Overview's warm class-tinted Carved Stone cells (control ground + 12% class tint).
+    -- 6. Groups player slots use dark C.base + 30% Blizzard class tint + solid 3px left class_bar.
     app.handle_action("open_groups")
     local grp_panel = app.view.groups_panel
     local found_tinted = false
     for _, f in ipairs(h.api.frames) do
         if f.kind == "Button" and f.width == 126 and f.parent and f.parent.parent == grp_panel then
+            local has_tint, has_bar = false, false
             for _, t in ipairs(f.textures or {}) do
-                if t.layer == "BORDER" and t.color and t.color[4] and math.abs(t.color[4] - 0.12) < 0.01 then
-                    found_tinted = true
+                if t.layer == "BORDER" and t.color and t.color[4] and math.abs(t.color[4] - 0.30) < 0.01 then
+                    has_tint = true
+                end
+                if t.layer == "ARTWORK" and t.w == 3 and t:IsShown() and (t.color[4] or 1) == 1 then
+                    has_bar = true
                 end
             end
+            if has_tint and has_bar then found_tinted = true end
         end
     end
-    assert(found_tinted, "Groups player cells render with 12% warm class tint")
+    assert(found_tinted, "Groups player cells render with 30% class tint and solid 3px left class_bar")
 end)
 
 test("Astra R4 #1: calendar month switch restores normal text color after confirmed event", function()
@@ -22247,6 +22270,91 @@ test("Astra R4 #7: set_border_color retries a failed non-top edge on the next id
     equal(border.left.color[2], 0.5)
     equal(border.left.color[3], 0.1)
     equal(border.left.calls, 2)
+end)
+
+test("locking disables resizing across Strategy, Totems, and Cooldowns (hover, unlocked, and mid-resize lock)", function()
+    -- 1. Strategy window
+    local hs = boot({in_raid = false, player = "Brindle"})
+    hs.api.GetTime = hs.api.time
+    hs:ready()
+    local sv = hs.ns.app.strategy_view
+    assert(not sv.frame.resizable, "Strategy starts non-resizable while locked")
+    sv.frame.mouse_over = true
+    sv:update_controls()
+    assert(not sv.grip:IsShown(), "Strategy hides grip on hover while locked")
+    sv.grip.scripts.OnMouseDown(sv.grip)
+    equal(sv.frame.sizing, nil, "Strategy grip OnMouseDown blocked while locked")
+    sv:set_locked(false)
+    assert(sv.frame.resizable and sv.grip:IsShown(), "Strategy enables resizing and shows grip when unlocked")
+    sv.grip.scripts.OnMouseDown(sv.grip)
+    equal(sv.frame.sizing, "BOTTOMRIGHT")
+    sv:set_locked(true)
+    equal(sv.frame.sizing, nil, "Strategy stops active resize on lock")
+    assert(not sv.frame.resizable and not sv.grip:IsShown(), "Strategy disables resizing and hides grip on lock")
+    sv.frame:Show()
+    sv:toggle_settings()
+    assert(hs:visible_text(sv.settings_panel):find("Click the lock button to move or resize.", 1, true),
+        "Strategy settings note matches lock-gated resize behavior")
+
+    -- 2. Totems window
+    local roster = {{name = "Lead", rank = 2, class = "SHAMAN", zone = "Z", online = true, subgroup = 1}}
+    local ht = boot({in_raid = true, player = "Lead", player_class = "SHAMAN", roster = roster})
+    ht.api.GetTime = ht.api.time
+    ht:ready()
+    local rt = ht.ns.app.raid_tools
+    assert(rt.totems:set(rt.totems:state().groups[1].shamans[1].id, "earth", "stoneskin"))
+    assert(rt.totems:share())
+    ht:raid_tick(1); ht:raid_tick(1)
+    local tv = assert(rt.my_totems)
+    local tlock = assert(mover_lock(ht, tv.frame))
+    assert(not tv.frame.resizable and not tv.grip:IsShown(), "Totems starts non-resizable with grip hidden")
+    tv.frame:SetSize(250, 140)
+    tv.grip.scripts.OnMouseDown(tv.grip, "LeftButton")
+    equal(tv.frame.sizing, nil, "Totems LeftButton resize blocked while locked")
+    tv.grip.scripts.OnMouseDown(tv.grip, "RightButton")
+    equal(tv.frame:GetWidth(), 250, "Totems RightButton size reset blocked while locked")
+    tlock.scripts.OnClick(tlock)
+    assert(tv.frame.resizable and tv.grip:IsShown(), "Totems unlock enables resizing and shows grip")
+    tv.grip.scripts.OnMouseDown(tv.grip, "LeftButton")
+    equal(tv.frame.sizing, "BOTTOMRIGHT")
+    tlock.scripts.OnClick(tlock)
+    equal(tv.frame.sizing, nil, "Totems stops active resize on lock button click")
+    assert(not tv.frame.resizable and not tv.grip:IsShown(), "Totems re-lock disables resizing and hides grip")
+    tlock.scripts.OnClick(tlock)
+    tv.grip.scripts.OnMouseDown(tv.grip, "LeftButton")
+    equal(tv.frame.sizing, "BOTTOMRIGHT")
+    tv:set_locked(true)
+    equal(tv.frame.sizing, nil, "Totems stops active resize on set_locked(true)")
+    assert(not tv.frame.resizable, "Totems set_locked(true) disables resizing")
+
+    -- 3. Cooldowns window
+    local hc, crt = moved_frames()
+    local cv = crt.cooldowns
+    local clock = assert(mover_lock(hc, cv.frame))
+    assert(not cv.frame.resizable and not cv.grip:IsShown(), "Cooldowns starts non-resizable with grip hidden")
+    cv.frame.mouse_over = true
+    cv.update_controls(false)
+    assert(not cv.grip:IsShown(), "Cooldowns hides grip even on mouse-over while locked")
+    cv.frame:SetSize(260, 130)
+    cv.grip.scripts.OnMouseDown(cv.grip, "LeftButton")
+    equal(cv.frame.sizing, nil, "Cooldowns LeftButton resize blocked while locked")
+    cv.grip.scripts.OnMouseDown(cv.grip, "RightButton")
+    equal(cv.frame:GetWidth(), 260, "Cooldowns RightButton size reset blocked while locked")
+    clock.scripts.OnClick(clock)
+    assert(cv.frame.resizable and cv.grip:IsShown(), "Cooldowns unlock enables resizing and shows grip")
+    cv.grip.scripts.OnMouseDown(cv.grip, "LeftButton")
+    equal(cv.frame.sizing, "BOTTOMRIGHT")
+    clock.scripts.OnClick(clock)
+    equal(cv.frame.sizing, nil, "Cooldowns stops active resize on lock button click")
+    equal(cv.resizing, nil, "Cooldowns clears resizing flag on lock button click")
+    assert(not cv.frame.resizable and not cv.grip:IsShown(), "Cooldowns re-lock disables resizing and hides grip")
+    clock.scripts.OnClick(clock)
+    cv.grip.scripts.OnMouseDown(cv.grip, "LeftButton")
+    equal(cv.frame.sizing, "BOTTOMRIGHT")
+    cv:set_locked(true)
+    equal(cv.frame.sizing, nil, "Cooldowns stops active resize on set_locked(true)")
+    equal(cv.resizing, nil, "Cooldowns clears resizing flag on set_locked(true)")
+    assert(not cv.frame.resizable, "Cooldowns set_locked(true) disables resizing")
 end)
 
 if selected then assert(count == 1, "Expected one client test named " .. selected) end

@@ -3864,6 +3864,74 @@ local function rgb_near(actual, want, label)
         string.format("%s: got (%.3f,%.3f,%.3f) want (%.3f,%.3f,%.3f)",
             label or "rgb", actual[1], actual[2], actual[3], want[1], want[2], want[3]))
 end
+local ttf_cache = {}
+local function measure_ttf_width(font_file, text, size)
+    local font = ttf_cache[font_file]
+    if not font then
+        local f = assert(io.open("addon/TigerQuartermaster/Media/" .. font_file, "rb"), "open " .. font_file)
+        local data = f:read("*a")
+        f:close()
+        local function u16(o) local a, b = data:byte(o, o + 1); return a * 256 + b end
+        local function u32(o) local a, b, c, d = data:byte(o, o + 3); return ((a * 256 + b) * 256 + c) * 256 + d end
+        local tables = {}
+        for i = 0, u16(5) - 1 do
+            local off = 13 + i * 16
+            tables[data:sub(off, off + 3)] = u32(off + 8) + 1
+        end
+        local upem = u16(tables.head + 18)
+        local num_hmetrics = u16(tables.hhea + 34)
+        local cmap_off = tables.cmap
+        local sub_off
+        for i = 0, u16(cmap_off + 2) - 1 do
+            local rec = cmap_off + 4 + i * 8
+            local plat = u16(rec)
+            local off = cmap_off + u32(rec + 4)
+            if u16(off) == 4 and (plat == 3 or plat == 0) then sub_off = off; break end
+        end
+        assert(sub_off, "TTF cmap format 4 table present in " .. font_file)
+        local seg_count = u16(sub_off + 6) / 2
+        local end_off = sub_off + 14
+        local start_off = end_off + seg_count * 2 + 2
+        local delta_off = start_off + seg_count * 2
+        local range_off = delta_off + seg_count * 2
+        local hmtx_off = tables.hmtx
+        local last_adv = u16(hmtx_off + (num_hmetrics - 1) * 4)
+        local function gid(cp)
+            for i = 0, seg_count - 1 do
+                if cp <= u16(end_off + i * 2) then
+                    local sc = u16(start_off + i * 2)
+                    if cp < sc then return 0 end
+                    local ro = u16(range_off + i * 2)
+                    local d = u16(delta_off + i * 2)
+                    if ro == 0 then return (cp + d) % 65536 end
+                    local g = u16(range_off + i * 2 + ro + (cp - sc) * 2)
+                    return g == 0 and 0 or (g + d) % 65536
+                end
+            end
+            return 0
+        end
+        font = function(str, pt)
+            local plain = tostring(str or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            local total, i = 0, 1
+            while i <= #plain do
+                local b = plain:byte(i)
+                local cp = b
+                if b >= 192 and b < 224 then
+                    cp = (b - 192) * 64 + (plain:byte(i + 1) - 128); i = i + 2
+                elseif b >= 224 and b < 240 then
+                    cp = ((b - 224) * 64 + (plain:byte(i + 1) - 128)) * 64 + (plain:byte(i + 2) - 128); i = i + 3
+                else
+                    i = i + 1
+                end
+                local g = gid(cp)
+                total = total + (g < num_hmetrics and u16(hmtx_off + g * 4) or last_adv)
+            end
+            return total * pt / upem
+        end
+        ttf_cache[font_file] = font
+    end
+    return font(text, size)
+end
 
 check("WCAG AAA: Carved Stone non-class tokens, fills, selected-row hover suppression, edit-box borders, and locked game class colors", function()
     local h, api = boot_measured()
@@ -3899,9 +3967,11 @@ check("WCAG AAA: Carved Stone non-class tokens, fills, selected-row hover suppre
         at_least(C.dark, C[key], 7.0, "C.dark on C." .. key)
     end
 
-    -- 3. Groups seats (12%), Cooldown bars (20%/25%), Loot timer bars (25%), warning/calendar/analysis/healing tints, passive panel (95%).
+    -- 3. Raid cells (30% Blizzard class tint over C.base with C.white), Cooldown bars (20%/25%), Loot timer bars (25%), warning/calendar/analysis/healing tints, passive panel (95%).
+    assert(type(UI.raid_class_color) == "function", "UI.raid_class_color helper exists")
     for class, color in pairs(T.class) do
-        at_least(C.ink, blend_rgb(C.control, color, T.alpha.classTint), 7.0, "C.ink on " .. class .. " 12% seat")
+        local raid_c = assert(UI.raid_class_color(nil, class), "UI.raid_class_color fallback for " .. class)
+        at_least(C.white, blend_rgb(C.base, raid_c, T.alpha.classTint), 7.0, "C.white on " .. class .. " 30% dark raid cell")
         at_least(C.ink, blend_rgb(C.panel, color, T.alpha.barReady), 7.0, "C.ink on " .. class .. " 20% cooldown bar")
     end
     at_least(C.ink, blend_rgb(C.panel, C.glow, T.alpha.barActive), 7.0, "C.ink on glow 25% active cooldown bar")
@@ -3978,10 +4048,10 @@ check("Pass 2C A1-A12: WCAG AAA contrast, white Groups names on class fills, off
     assert(wcag_contrast(C.ink, C.sel) >= 7.0, string.format("C.ink on C.sel >= 7.0:1 (got %.2f)", wcag_contrast(C.ink, C.sel)))
     assert(wcag_contrast(C.mut, C.control) >= 3.0, "A12: C.mut icon on C.control >= 3.0:1")
     for _, cls in ipairs({"WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID"}) do
-        local cc = assert(UI.class_color(cls), "UI.class_color(" .. cls .. ")")
-        local bg = blend_rgb(C.control, cc, 0.12)
-        local ratio = wcag_contrast(C.ink, bg)
-        assert(ratio >= 7.0, string.format("A1: C.ink on %s 12%% class cell >= 7.0:1 (got %.2f)", cls, ratio))
+        local cc = assert(UI.raid_class_color(nil, cls), "UI.raid_class_color(" .. cls .. ")")
+        local bg = blend_rgb(C.base, cc, 0.30)
+        local ratio = wcag_contrast(C.white, bg)
+        assert(ratio >= 7.0, string.format("A1: C.white on %s 30%% dark raid cell >= 7.0:1 (got %.2f)", cls, ratio))
     end
 
     -- A1, A2, A3, A6: Groups online seat white C.ink (no |cff class code) + class tint, offline muted alpha 1 untinted, empty group alpha 1.
@@ -4007,11 +4077,19 @@ check("Pass 2C A1-A12: WCAG AAA contrast, white Groups names on class fills, off
         if r._member and r._member.name == "Alder" then offline_row = r end
     end
     assert(online_row and offline_row, "Groups online and offline seats rendered")
-    assert(not (online_row.label.text or ""):find("|cff", 1, true), "A1: online Groups seat uses white C.ink without |cff class escape: " .. tostring(online_row.label.text))
+    local blizz_shaman = {0, 112 / 255, 222 / 255}
+    assert(not (online_row.label.text or ""):find("|cff", 1, true), "A1: online Groups seat uses white C.white without |cff class escape: " .. tostring(online_row.label.text))
     assert((online_row.label.text or ""):find("Media\\lead", 1, true), "A1: online Groups lead seat keeps lead icon")
-    rgb_near(online_row.label.color, C.ink, "A1: online Groups seat label color")
+    rgb_near(online_row.label.color, C.white, "A1: online Groups seat label uses crisp white")
+    rgb_near(online_row.bg.color, C.base, "A1: online Groups seat uses C.base dark ground")
     eq(online_row.button.alpha or 1, 1, "A1: online Groups seat alpha = 1")
-    assert(online_row.tint and online_row.tint.visible and math.abs((online_row.tint.color[4] or 0) - 0.12) < 0.01, "A1: online Groups seat keeps 12% class tint")
+    assert(online_row.tint and online_row.tint.visible and math.abs((online_row.tint.color[4] or 0) - 0.30) < 0.01, "A1: online Groups seat uses 30% class tint")
+    rgb_near(online_row.tint.color, blizz_shaman, "A1: online Groups Shaman tint uses Blizzard #0070DE")
+    assert(online_row.class_bar and online_row.class_bar:IsShown(), "A1: online Groups seat shows solid 3px left class_bar")
+    eq(online_row.class_bar.w, 3, "A1: online Groups class_bar width is 3px")
+    eq(online_row.class_bar.color[4] or 1, 1, "A1: online Groups class_bar is 100% solid")
+    rgb_near(online_row.class_bar.color, blizz_shaman, "A1: online Groups Shaman class_bar uses Blizzard #0070DE")
+    assert((online_row.label.point[4] or 0) >= 8, "A1: online Groups label clears 3px class_bar")
     local off_hex = assert((offline_row.label.text or ""):match("|cff(%x%x%x%x%x%x)"), "A2: offline Groups seat has explicit color escape")
     local off_rgb = {
         tonumber(off_hex:sub(1, 2), 16) / 255,
@@ -4019,7 +4097,11 @@ check("Pass 2C A1-A12: WCAG AAA contrast, white Groups names on class fills, off
         tonumber(off_hex:sub(5, 6), 16) / 255,
     }
     eq(offline_row.button.alpha or 1, 1, "A2: offline Groups seat keeps alpha = 1")
+    rgb_near(offline_row.bg.color, C.control, "A2: offline Groups seat stays on C.control")
     assert(not offline_row.tint or not offline_row.tint.visible or (offline_row.tint.color[4] or 0) == 0, "A2: offline Groups seat drops class tint")
+    assert(not (offline_row.class_bar and offline_row.class_bar:IsShown()), "A2: offline Groups seat hides class_bar")
+    local empty_row = g1.rows[4]
+    assert(empty_row and not empty_row._member and not (empty_row.class_bar and empty_row.class_bar:IsShown()), "A2: empty Groups seat hides class_bar")
     local idle_hover_a = (offline_row.hover and offline_row.hover:IsShown() and offline_row.hover.color and offline_row.hover.color[4]) or 0
     assert(idle_hover_a > 0, "A2: idle offline Groups seat keeps hover fill enabled")
     local off_idle_cr = wcag_contrast(off_rgb, offline_row.bg.color)
@@ -4044,10 +4126,12 @@ check("Pass 2C A1-A12: WCAG AAA contrast, white Groups names on class fills, off
         "A2: deselected Groups seat restores hover wash")
 
     online_row.button.scripts.OnClick(online_row.button)
+    assert(not (online_row.class_bar and online_row.class_bar:IsShown()), "A2: picked online Groups seat hides class_bar")
     if (online_row.hover and online_row.hover:IsShown()) or ((online_row.hover and online_row.hover.color and online_row.hover.color[4]) or 0) ~= 0 then
         grp_issues[#grp_issues + 1] = "selected_online_hover_active"
     end
     rgb_near(offline_row.bg.color, C.lift, "A2: unselected offline swap target uses C.lift")
+    assert(not (offline_row.class_bar and offline_row.class_bar:IsShown()), "A2: drag-target Groups seat hides class_bar")
     local tgt_hover_a = (offline_row.hover and offline_row.hover:IsShown() and offline_row.hover.color and offline_row.hover.color[4]) or 0
     local off_tgt_hover_cr = wcag_contrast(off_rgb, blend_rgb(offline_row.bg.color, C.white, tgt_hover_a))
     if off_tgt_hover_cr < 7.0 then grp_issues[#grp_issues + 1] = string.format("target_hovered=%.2f:1", off_tgt_hover_cr) end
@@ -4060,26 +4144,54 @@ check("Pass 2C A1-A12: WCAG AAA contrast, white Groups names on class fills, off
     rgb_near(online_row.target.color, C.ink, "A3: Groups 'to N' target label uses C.ink")
     eq(gp.boxes[2].box.alpha or 1, 1, "A6: empty group box keeps alpha = 1")
 
-    -- A4: Overview roster offline row uses alpha 1, C.mut color, and no class tint.
+    -- A4: Overview roster online cells use C.base + 30% Blizzard class tint + solid 3px class_bar + C.white; offline uses C.control + C.dim + hidden class_bar.
     rapp.open_route("overview", "raid")
     local ov = rapp.raid_tools.overview
-    local found_ov_off = false
+    local found_ov_off, found_ov_on = false, false
     for _, f in ipairs(hr.api.frames) do
-        if f.kind == "Frame" and f:IsVisible() and f.parent == ov.panel and f.fonts and f.fonts[1] and (f.fonts[1].text or ""):find("Alder", 1, true) then
-            found_ov_off = true
-            eq(f.alpha or 1, 1, "A4: Overview offline row keeps alpha = 1")
-            rgb_near(f.fonts[1].color, C.mut, "A4: Overview offline row name uses C.mut")
-            local saw_tint = false
-            for _, t in ipairs(f.textures or {}) do
-                if t.layer == "BORDER" and t.all_points == f then
-                    saw_tint = true
-                    eq(t.color and (t.color[4] or 0) or 0, 0, "A4: Overview offline row class tint alpha = 0")
+        if f.kind == "Frame" and f:IsVisible() and f.parent == ov.panel and f.fonts and f.fonts[1] then
+            local txt = f.fonts[1].text or ""
+            if txt:find("Alder", 1, true) then
+                found_ov_off = true
+                eq(f.alpha or 1, 1, "A4: Overview offline row keeps alpha = 1")
+                rgb_near(f.fonts[1].color, C.dim, "A4: Overview offline row name uses C.dim")
+                local saw_bg, saw_tint, saw_visible_bar = false, false, false
+                for _, t in ipairs(f.textures or {}) do
+                    if t.layer == "BACKGROUND" and t.all_points == f then
+                        saw_bg = true
+                        rgb_near(t.color, C.control, "A4: Overview offline row uses C.control ground")
+                    elseif t.layer == "BORDER" and t.all_points == f then
+                        saw_tint = true
+                        eq(t.color and (t.color[4] or 0) or 0, 0, "A4: Overview offline row class tint alpha = 0")
+                    elseif t.layer == "ARTWORK" and t.w == 3 and t:IsShown() then
+                        saw_visible_bar = true
+                    end
                 end
+                assert(saw_bg and saw_tint, "A4: Overview offline row bg and tint inspected")
+                assert(not saw_visible_bar, "A4: Overview offline row hides class_bar")
+            elseif txt:find("Oak", 1, true) then
+                found_ov_on = true
+                rgb_near(f.fonts[1].color, C.white, "A4: Overview online row name uses C.white")
+                local saw_bg, saw_tint, saw_bar = false, false, false
+                for _, t in ipairs(f.textures or {}) do
+                    if t.layer == "BACKGROUND" and t.all_points == f then
+                        saw_bg = true
+                        rgb_near(t.color, C.base, "A4: Overview online row uses C.base ground")
+                    elseif t.layer == "BORDER" and t.all_points == f then
+                        saw_tint = true
+                        assert(math.abs((t.color[4] or 0) - 0.30) < 0.01, "A4: Overview online row uses 30% class tint")
+                        rgb_near(t.color, blizz_shaman, "A4: Overview online Shaman tint uses Blizzard #0070DE")
+                    elseif t.layer == "ARTWORK" and t.w == 3 and t:IsShown() then
+                        saw_bar = true
+                        eq(t.color[4] or 1, 1, "A4: Overview online class_bar is 100% solid")
+                        rgb_near(t.color, blizz_shaman, "A4: Overview online Shaman class_bar uses Blizzard #0070DE")
+                    end
+                end
+                assert(saw_bg and saw_tint and saw_bar, "A4: Overview online row bg, 30% tint, and 3px class_bar inspected")
             end
-            assert(saw_tint, "A4: Overview offline row tint texture inspected")
         end
     end
-    assert(found_ov_off, "A4: Overview offline row found and checked")
+    assert(found_ov_off and found_ov_on, "A4: Overview online and offline rows found and checked")
 
     -- A5: Totems offline Shaman uses alpha 1 and C.mut color.
     rapp.handle_action("open_groups")
@@ -4138,17 +4250,27 @@ check("Pass 2C A1-A12: WCAG AAA contrast, white Groups names on class fills, off
     end
     assert(found_dim_clock, "A8: Events calendar cell chip uses LP.CODE.dim for clock")
 
-    -- A9: UI.paint_claim count uses LP.CODE.count (#e8e6e1) and -0.5u boxed label drop.
+    -- A9: Loot claim buttons use middot + standout gold count (C.dim + C.glow) with AAA contrast and 1.07x TTF fit.
     local function mk_choice_btn()
-        local b = UI.kit.make_button(api, app.view.frame, 80, 24, "", nil, function() end)
+        local b = UI.kit.make_button(api, app.view.frame, T.width.choice, 24, "", nil, function() end)
         b.receipt = b.button:CreateTexture(nil, "OVERLAY")
         return b
     end
     local claim_row = {b_need = mk_choice_btn(), b_off = mk_choice_btn(), b_pass = mk_choice_btn()}
     UI.paint_claim(claim_row, "main", false, 3, 2)
-    assert((claim_row.b_need.label.text or ""):find("|cffe8e6e13|r", 1, true), "A9: Need count uses LP.CODE.count: " .. tostring(claim_row.b_need.label.text))
-    assert((claim_row.b_off.label.text or ""):find("|cffe8e6e12|r", 1, true), "A9: Offspec count uses LP.CODE.count: " .. tostring(claim_row.b_off.label.text))
+    eq(claim_row.b_need.label.text, "Need|cffc4c0b7 · |r|cffffb65c3|r", "A9: Need count uses middot + C.glow")
+    eq(claim_row.b_off.label.text, "Offspec|cffc4c0b7 · |r|cffffb65c2|r", "A9: Offspec count uses middot + C.glow")
+    eq(claim_row.b_pass.label.text, "Pass", "A9: Pass keeps plain label with no count")
     eq(claim_row.b_need.label.point[5], -0.5, "A9: paint_claim preserves -0.5u boxed label drop")
+    UI.paint_claim(claim_row, "offspec", true, 0, 0)
+    eq(claim_row.b_need.label.text, "Need", "A9: zero Need count hides numeral and middot")
+    eq(claim_row.b_off.label.text, "Offspec", "A9: zero Offspec count hides numeral and middot")
+    assert(wcag_contrast(C.dim, C.sel) >= 8.34 and wcag_contrast(C.dim, C.control) >= 8.72, "A9: middot C.dim clears >= 8.34:1 AAA on C.sel and C.control")
+    assert(wcag_contrast(C.glow, C.sel) >= 8.73 and wcag_contrast(C.glow, C.control) >= 9.12, "A9: numeral C.glow clears >= 8.73:1 AAA on C.sel and C.control")
+    local offspec12_w = measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Offspec · 12", T.type.action.size) * 1.07
+    assert(offspec12_w + 16 <= T.width.choice,
+        string.format("A9: 'Offspec · 12' (%.2fu at 1.07x) + 16u receipt checkmark = %.2fu exceeds T.width.choice (%du)",
+            offspec12_w, offspec12_w + 16, T.width.choice))
 
     -- A10 & A12: Cooldowns gear icon uses C.mut (>= 3:1) and own_next state uses C.ink bold.
     local cd = rapp.raid_tools.cooldowns
@@ -4329,75 +4451,6 @@ check("Pass 2C D1-D8: 1.07x live-width fit checks across Recap, Events, Orders, 
     assert(not pull_notice:find("Check problems", 1, true), "D5: Old 'Check problems' copy removed")
 
     -- D6: All 6 Market columns fit headers and wide-price fixtures at real TTF 1.07x scale with zero overlap.
-    local ttf_cache = {}
-    local function measure_ttf_width(font_file, text, size)
-        local font = ttf_cache[font_file]
-        if not font then
-            local f = assert(io.open("addon/TigerQuartermaster/Media/" .. font_file, "rb"), "open " .. font_file)
-            local data = f:read("*a")
-            f:close()
-            local function u16(o) local a, b = data:byte(o, o + 1); return a * 256 + b end
-            local function u32(o) local a, b, c, d = data:byte(o, o + 3); return ((a * 256 + b) * 256 + c) * 256 + d end
-            local tables = {}
-            for i = 0, u16(5) - 1 do
-                local off = 13 + i * 16
-                tables[data:sub(off, off + 3)] = u32(off + 8) + 1
-            end
-            local upem = u16(tables.head + 18)
-            local num_hmetrics = u16(tables.hhea + 34)
-            local cmap_off = tables.cmap
-            local sub_off
-            for i = 0, u16(cmap_off + 2) - 1 do
-                local rec = cmap_off + 4 + i * 8
-                local plat = u16(rec)
-                local off = cmap_off + u32(rec + 4)
-                if u16(off) == 4 and (plat == 3 or plat == 0) then sub_off = off; break end
-            end
-            assert(sub_off, "TTF cmap format 4 table present in " .. font_file)
-            local seg_count = u16(sub_off + 6) / 2
-            local end_off = sub_off + 14
-            local start_off = end_off + seg_count * 2 + 2
-            local delta_off = start_off + seg_count * 2
-            local range_off = delta_off + seg_count * 2
-            local hmtx_off = tables.hmtx
-            local last_adv = u16(hmtx_off + (num_hmetrics - 1) * 4)
-            local function gid(cp)
-                for i = 0, seg_count - 1 do
-                    if cp <= u16(end_off + i * 2) then
-                        local sc = u16(start_off + i * 2)
-                        if cp < sc then return 0 end
-                        local ro = u16(range_off + i * 2)
-                        local d = u16(delta_off + i * 2)
-                        if ro == 0 then return (cp + d) % 65536 end
-                        local g = u16(range_off + i * 2 + ro + (cp - sc) * 2)
-                        return g == 0 and 0 or (g + d) % 65536
-                    end
-                end
-                return 0
-            end
-            font = function(str, pt)
-                local plain = tostring(str or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
-                local total, i = 0, 1
-                while i <= #plain do
-                    local b = plain:byte(i)
-                    local cp = b
-                    if b >= 192 and b < 224 then
-                        cp = (b - 192) * 64 + (plain:byte(i + 1) - 128); i = i + 2
-                    elseif b >= 224 and b < 240 then
-                        cp = ((b - 224) * 64 + (plain:byte(i + 1) - 128)) * 64 + (plain:byte(i + 2) - 128); i = i + 3
-                    else
-                        i = i + 1
-                    end
-                    local g = gid(cp)
-                    total = total + (g < num_hmetrics and u16(hmtx_off + g * 4) or last_adv)
-                end
-                return total * pt / upem
-            end
-            ttf_cache[font_file] = font
-        end
-        return font(text, size)
-    end
-
     local prev_item_count = api.GetItemCount
     api.GetItemCount = function(id) return id == 13444 and 999 or 0 end
     api.TigerQuartermasterMarketData = {
@@ -4516,5 +4569,120 @@ check("Pass 2C D1-D8: 1.07x live-width fit checks across Recap, Events, Orders, 
     assert((cslot.tag.text or ""):find("+4", 1, true), "D8: Catalog Worn by compacts with '+4', got " .. tostring(cslot.tag.text))
     assert_fits_107(cslot.tag, cslot.tag.w, "D8: Catalog Worn by tag")
     assert_fits_107(cslot.body, cslot.body.w, "D8: Catalog subtitle")
+end)
+
+check("Live Forever feedback: Blizzard RAID_CLASS_COLORS override + fallback on Overview/Groups and gold claim counts on hub collect rows", function()
+    local blizz = {
+        WARRIOR = {198 / 255, 155 / 255, 109 / 255},
+        PALADIN = {244 / 255, 140 / 255, 186 / 255},
+        HUNTER  = {170 / 255, 211 / 255, 114 / 255},
+        ROGUE   = {255 / 255, 244 / 255, 104 / 255},
+        PRIEST  = {1, 1, 1},
+        SHAMAN  = {0, 112 / 255, 222 / 255},
+        MAGE    = {63 / 255, 199 / 255, 235 / 255},
+        WARLOCK = {135 / 255, 136 / 255, 238 / 255},
+        DRUID   = {255 / 255, 124 / 255, 10 / 255},
+    }
+    local custom_shaman = {r = 0.12, g = 0.52, b = 0.96}
+    local roster = {
+        {name = "Oak", class = "SHAMAN", rank = 2, subgroup = 1, online = true, is_ml = true, zone = "MC"},
+        {name = "Alder", class = "PRIEST", rank = 0, subgroup = 1, online = true, zone = "MC"},
+        {name = "Birch", class = "WARRIOR", rank = 0, subgroup = 1, online = false, zone = "Offline"},
+    }
+    local h = H.craft({now = start + 120, player = "Oak", player_class = "SHAMAN", in_raid = true, data = H.data(), roster = roster})
+    h.api.GetRaidRosterInfo = function(i)
+        local r = roster[i]
+        if not r then return nil end
+        return r.name, r.rank, r.subgroup, 60, r.class, r.class, r.zone, r.online, false, nil, r.is_ml
+    end
+    h:ready()
+    local app, UI = h.ns.app, h.ns.UI
+    local K, C = UI.kit, UI.kit.C
+    assert(type(K.raid_class_color) == "function", "K.raid_class_color exposed on UI.kit")
+
+    -- Fallback exact Blizzard colors when api.RAID_CLASS_COLORS is absent.
+    for cls, want in pairs(blizz) do
+        rgb_near(K.raid_class_color({}, cls), want, "Blizzard fallback for " .. cls)
+    end
+    -- Live api.RAID_CLASS_COLORS override propagates to both Groups and Overview.
+    h.api.RAID_CLASS_COLORS = {SHAMAN = custom_shaman}
+    rgb_near(K.raid_class_color(h.api, "SHAMAN"), {0.12, 0.52, 0.96}, "live RAID_CLASS_COLORS override")
+
+    app.handle_action("open_groups")
+    local gp = app.raid_tools.groups
+    local oak_grp, birch_grp
+    for _, r in ipairs(gp.boxes[1].rows) do
+        if r._member and r._member.name == "Oak" then oak_grp = r end
+        if r._member and r._member.name == "Birch" then birch_grp = r end
+    end
+    assert(oak_grp and birch_grp, "Groups rows rendered")
+    rgb_near(oak_grp.bg.color, C.base, "Groups online cell uses C.base")
+    rgb_near(oak_grp.tint.color, {0.12, 0.52, 0.96}, "Groups online cell tint uses live RAID_CLASS_COLORS")
+    assert(math.abs((oak_grp.tint.color[4] or 0) - 0.30) < 0.01, "Groups online cell tint alpha = 0.30")
+    assert(oak_grp.class_bar and oak_grp.class_bar:IsShown(), "Groups online cell shows class_bar")
+    rgb_near(oak_grp.class_bar.color, {0.12, 0.52, 0.96}, "Groups online class_bar uses live RAID_CLASS_COLORS")
+    eq(oak_grp.class_bar.w, 3, "Groups class_bar width = 3")
+    assert(not (birch_grp.class_bar and birch_grp.class_bar:IsShown()), "Groups offline cell hides class_bar")
+
+    app.open_route("overview", "raid")
+    local ov = app.raid_tools.overview
+    local saw_ov_live = false
+    for _, f in ipairs(h.api.frames) do
+        if f.kind == "Frame" and f:IsVisible() and f.parent == ov.panel and f.fonts and f.fonts[1] and (f.fonts[1].text or ""):find("Oak", 1, true) then
+            local tint_ok, bar_ok, role_ok = false, false, false
+            for _, t in ipairs(f.textures or {}) do
+                if t.layer == "BORDER" and t.all_points == f then
+                    rgb_near(t.color, {0.12, 0.52, 0.96}, "Overview online tint uses live RAID_CLASS_COLORS")
+                    assert(math.abs((t.color[4] or 0) - 0.30) < 0.01, "Overview online tint alpha = 0.30")
+                    tint_ok = true
+                elseif t.layer == "ARTWORK" and t.w == 3 and t:IsShown() then
+                    rgb_near(t.color, {0.12, 0.52, 0.96}, "Overview online class_bar uses live RAID_CLASS_COLORS")
+                    bar_ok = true
+                elseif t.layer == "ARTWORK" and t.w == 14 and t.point and t.point[1] == "LEFT" then
+                    assert((t.point[4] or 0) >= 8, "Overview role icon clears 3px left class_bar")
+                    role_ok = true
+                end
+            end
+            assert(tint_ok and bar_ok and role_ok, "Overview live override tint, class_bar, and role inset verified")
+            saw_ov_live = true
+        end
+    end
+    assert(saw_ov_live, "Overview live RAID_CLASS_COLORS row found")
+
+    -- Loot master hub collect rows render middot + gold counts; non-claim tabs keep C.count (#e8e6e1).
+    app.state.role = "deciding"
+    app.handle_action("open_loot")
+    app.view:render(app.state, {
+        now = h.api.time(),
+        claim_summary = {
+            status = "open",
+            remaining_sec = 25,
+            waiting_for = 2,
+            items = {
+                {slot_key = "b:1", item_id = 42, name = "Band of Accuria", quality = 4, main_count = 3, offspec_count = 2},
+                {slot_key = "b:2", item_id = 43, name = "Choker of the Fire Lord", quality = 4, main_count = 0, offspec_count = 0},
+            },
+        },
+    })
+    local saw_need3, saw_off2, saw_plain_need, saw_plain_off = false, false, false, false
+    for _, f in ipairs(h.api.frames) do
+        if f.kind == "Button" and f:IsVisible() and f.fonts and f.fonts[1] then
+            local txt = f.fonts[1].text or ""
+            if txt == "Need|cffc4c0b7 · |r|cffffb65c3|r" then saw_need3 = true end
+            if txt == "Offspec|cffc4c0b7 · |r|cffffb65c2|r" then saw_off2 = true end
+            if txt == "Need" then saw_plain_need = true end
+            if txt == "Offspec" then saw_plain_off = true end
+        end
+    end
+    assert(saw_need3 and saw_off2, "Loot hub collect row renders gold middot counts on Need and Offspec")
+    assert(saw_plain_need and saw_plain_off, "Loot hub collect row omits count and middot when count is 0")
+    -- Non-claim LP.counted labels (e.g. Professions) stay on LP.CODE.count (#e8e6e1), never gold #ffb65c.
+    app.handle_action("open_crafts")
+    for _, f in ipairs(h.api.frames) do
+        if f.kind == "Button" and f:IsVisible() and f.fonts and f.fonts[1] then
+            local txt = f.fonts[1].text or ""
+            assert(not txt:find("|cffffb65c", 1, true), "Non-claim Professions button must not use claim gold count: " .. txt)
+        end
+    end
 end)
 assert(failed == 0, failed .. " companion regressions")
