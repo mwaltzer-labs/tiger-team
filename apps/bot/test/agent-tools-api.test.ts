@@ -3446,13 +3446,23 @@ test("dual-mode raid_schedule, raid_roster, and guild_runs record officer privac
 
   Object.assign(stack.env, { EVENT_OBJECT: eventsNs });
 
-  stack.database.prepare(
-    "INSERT INTO raids (id, title, starts_at, ends_at, instance, size, held_until) VALUES (9301, 'Public Karazhan Night', '2026-12-28T01:30:00Z', '2026-12-28T03:30:00Z', 'Karazhan', 10, NULL)",
-  ).run();
+  const nowMs = Date.parse(stack.now);
+  const isoAfterHours = (hours: number) => new Date(nowMs + hours * 3_600_000).toISOString();
+  const publicStart = isoAfterHours(24);
+  const publicEnd = isoAfterHours(26);
+  const heldUntil = isoAfterHours(48);
+  const heldStart = isoAfterHours(72);
+  const heldEnd = isoAfterHours(74);
+  const draftStart = isoAfterHours(240);
+  const draftEnd = isoAfterHours(241);
 
   stack.database.prepare(
-    "INSERT INTO raids (id, title, starts_at, ends_at, instance, size, held_until) VALUES (9302, 'Secret Obsidian Council Operation', '2026-12-30T01:30:00Z', '2026-12-30T03:30:00Z', 'Gruul', 25, '2026-12-29T00:00:00Z')",
-  ).run();
+    "INSERT INTO raids (id, title, starts_at, ends_at, instance, size, held_until) VALUES (9301, 'Public Karazhan Night', ?, ?, 'Karazhan', 10, NULL)",
+  ).run(publicStart, publicEnd);
+
+  stack.database.prepare(
+    "INSERT INTO raids (id, title, starts_at, ends_at, instance, size, held_until) VALUES (9302, 'Secret Obsidian Council Operation', ?, ?, 'Gruul', 25, ?)",
+  ).run(heldStart, heldEnd, heldUntil);
 
   stack.database.prepare("UPDATE members SET display_name = 'Starweaver' WHERE id = ?").run(MEMBER);
   stack.database.prepare("UPDATE characters SET first_name = 'Starweaver', last_name = '' WHERE member_id = ? AND is_main = 1").run(MEMBER);
@@ -3469,12 +3479,12 @@ test("dual-mode raid_schedule, raid_roster, and guild_runs record officer privac
   const draftId = "0123456789abcdef";
 
   stack.database.prepare(
-    "INSERT INTO event_index (id, channel_id, starts_at, status, created_at, ends_at, publish_at, indexed_version, work_due_at) VALUES (?, ?, '2027-01-10T01:00:00Z', 'draft', ?, '2027-01-10T02:00:00Z', NULL, 1, 0)",
-  ).run(draftId, generalChannel, stack.now);
+    "INSERT INTO event_index (id, channel_id, starts_at, status, created_at, ends_at, publish_at, indexed_version, work_due_at) VALUES (?, ?, ?, 'draft', ?, ?, NULL, 1, 0)",
+  ).run(draftId, generalChannel, draftStart, stack.now, draftEnd);
 
   await eventsNs.getByName(draftId).create(
     draftId,
-    decodeEventInput({ kind: "general", status: "draft", title: "Secret Council Summit Meeting", description: "Private officer draft", startsAt: "2027-01-10T01:00:00Z", endsAt: "2027-01-10T02:00:00Z", timeZone: "America/Chicago", channelId: generalChannel, options: [{ id: "yes", label: "Yes", capacity: null }], capacity: null }),
+    decodeEventInput({ kind: "general", status: "draft", title: "Secret Council Summit Meeting", description: "Private officer draft", startsAt: draftStart, endsAt: draftEnd, timeZone: "America/Chicago", channelId: generalChannel, options: [{ id: "yes", label: "Yes", capacity: null }], capacity: null }),
     OFFICER,
     stack.now,
   );
