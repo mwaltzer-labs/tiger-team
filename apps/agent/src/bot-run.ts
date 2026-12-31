@@ -40,7 +40,11 @@ const MODEL_STREAM_TIMEOUT_MS = 120_000;
 
 const FINAL_ROUND_RESERVE_MS = MODEL_STREAM_TIMEOUT_MS;
 
-const runIdentity = ({ toolApi, budget, ...stable }: BotRunRequest): string => JSON.stringify({ ...stable, rounds: budget?.modelRounds, calls: budget?.toolCalls, toolApiUrl: toolApi?.url });
+const runIdentity = ({ toolApi, budget, ...stable }: BotRunRequest): string => JSON.stringify({ ...stable, rounds: budget?.modelRounds, toolApiUrl: toolApi?.url });
+
+const sameToolLimit = (saved: BotRunRequest, next: BotRunRequest): boolean =>
+  saved.budget?.toolCalls === next.budget?.toolCalls
+  || (saved.budget?.toolCalls !== undefined && next.budget?.toolCalls === undefined);
 
 const budgetOf = (request: BotRunRequest): BotRunBudget => request.budget ?? DEFAULT_BUDGET;
 
@@ -462,7 +466,7 @@ export abstract class BotRun extends DurableObject<Env> {
       const saved = await this.loadRequest();
 
       if (saved) {
-        const compatible = runIdentity(saved) === runIdentity(request);
+        const compatible = runIdentity(saved) === runIdentity(request) && sameToolLimit(saved, request);
 
         return compatible ? saved : null;
       }

@@ -452,6 +452,8 @@ test("every registered telemetry event accepts its allowlisted attributes and wr
     { message: "schedule_state_failed", attributes: { stage: "write" }, expected: { stage: "write" } },
     { message: "bot_run_done", attributes: { duration_ms: 2500, attempts: 1 }, expected: { duration_ms: 2500, attempts: 1 } },
     { message: "agent_run_finished", attributes: { outcome: "budget", limit: "time", duration_ms: 12000, rounds: 3, tool_calls: 4 }, expected: { outcome: "budget", limit: "time", duration_ms: 12000, rounds: 3, tool_calls: 4 } },
+    { message: "agent_run_finished", attributes: { outcome: "reply", duration_ms: 12000, rounds: 3, tool_calls: 10_001 }, expected: { outcome: "reply", duration_ms: 12000, rounds: 3, tool_calls: 10_001 } },
+    { message: "agent_run_finished", attributes: { outcome: "reply", duration_ms: 12000, rounds: 3, tool_calls: -1 }, expected: { outcome: "reply", duration_ms: 12000, rounds: 3 } },
     { message: "model_fallback_selected", attributes: { code: "http_503", duration_ms: 180 }, expected: { code: "http_503", duration_ms: 180 } },
     { message: "model_fallback_refused", attributes: { code: "http_429", duration_ms: 90 }, expected: { code: "http_429", duration_ms: 90 } },
     { message: "model_fallback_stream_failed", attributes: { code: "stream_oversize", duration_ms: 410 }, expected: { code: "stream_oversize", duration_ms: 410 } },

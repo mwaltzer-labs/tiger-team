@@ -1129,6 +1129,61 @@ test("BotRun executes more than 256 tool calls when budget.toolCalls is omitted 
     assert.equal(legacy.usage?.outcome, "budget");
     assert.equal(apiCallsByTag.get("legacy"), 200);
     assert.equal(legacyNoticeSeen, true);
+
+    assert.equal(decodeReceipt(await call("start", {
+      requestId: "legacy-run",
+      actorId: "member-1",
+      system: "Use the raid tool.",
+      prompt: "legacy-rolling-run",
+      mode: "agent",
+      codemode: false,
+      reportUsage: true,
+      budget: { modelRounds: 160, elapsedMs: 840_000 },
+      toolApi: { url: "http://legacy.bot.test/agent-tools", token: "run-token-legacy" },
+      tools: [tool],
+    })).status, "accepted", "new bot retrying a legacy run without toolCalls must not conflict during rolling deploy");
+
+    const legacyRetried = await waitDone("legacy-run");
+    assert.deepEqual(legacyRetried, legacy);
+
+    assert.equal(decodeReceipt(await call("start", {
+      requestId: "legacy-run",
+      actorId: "member-1",
+      system: "Use the raid tool.",
+      prompt: "legacy-rolling-run",
+      mode: "agent",
+      codemode: false,
+      reportUsage: true,
+      budget: { modelRounds: 160, toolCalls: 100, elapsedMs: 840_000 },
+      toolApi: { url: "http://legacy.bot.test/agent-tools", token: "run-token-legacy" },
+      tools: [tool],
+    })).status, "conflict", "explicitly changing toolCalls still conflicts");
+
+    assert.equal(decodeReceipt(await call("start", {
+      requestId: "legacy-run",
+      actorId: "member-1",
+      system: "Use the raid tool.",
+      prompt: "legacy-rolling-run",
+      mode: "agent",
+      codemode: false,
+      reportUsage: true,
+      budget: { modelRounds: 40, elapsedMs: 840_000 },
+      toolApi: { url: "http://legacy.bot.test/agent-tools", token: "run-token-legacy" },
+      tools: [tool],
+    })).status, "conflict", "changing modelRounds still conflicts");
+
+    assert.equal(decodeReceipt(await call("start", {
+      requestId: "uncapped-run",
+      actorId: "member-1",
+      system: "Use the raid tool.",
+      prompt: "uncapped-default-run",
+      mode: "agent",
+      codemode: false,
+      reportUsage: true,
+      budget: { modelRounds: 160, toolCalls: 200, elapsedMs: 60_000 },
+      toolApi: { url: "http://uncapped.bot.test/agent-tools", token: "run-token-uncapped" },
+      tools: [tool],
+    })).status, "conflict", "adding a toolCalls cap to an uncapped run still conflicts");
   } finally {
     await runtime.dispose();
     await rm(directory, { recursive: true, force: true });

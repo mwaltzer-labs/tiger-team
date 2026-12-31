@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import { nonNegativeInt } from "./schema.ts";
 
 export class ReportedStepError extends Error {}
 
@@ -274,7 +275,7 @@ const countSmall = boundedInt(0, 1_000);
 
 const countAttempts = boundedInt(0, 100);
 
-const countToolCalls = boundedInt(0, 10_000);
+const countToolCalls = nonNegativeInt;
 
 const fingerprintPart = Schema.Union([telemetryArea, telemetryStep, failureCodeValue]);
 
