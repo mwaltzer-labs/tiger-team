@@ -42,7 +42,7 @@ for _, spec in ipairs({
         string.format("expected a %d x %d 32-bit RGBA TGA: %s", w, h, spec[1]))
 end
 local icons = {}
-for _, name in ipairs({"gear", "lock", "unlock", "loot", "standings", "history", "passport", "records", "overview", "strategy", "checks", "groups", "recap", "professions", "workorders", "events", "directory", "guide", "settings", "timer", "pullcheck", "clear", "move", "resize", "land"}) do
+for _, name in ipairs({"gear", "lock", "unlock", "loot", "standings", "history", "passport", "records", "overview", "strategy", "checks", "groups", "recap", "professions", "workorders", "events", "directory", "guide", "settings", "timer", "pullcheck", "clear", "move", "resize", "land", "close"}) do
     local file = assert(io.open(root .. "/Media/" .. name .. ".tga", "rb"), "missing icon: " .. name)
     local data = file:read("*a")
     file:close()

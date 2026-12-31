@@ -131,3 +131,125 @@ test("the poll saves the article text with the item", async t => {
 
   assert.equal(at.database.prepare("SELECT content FROM patchbot_items WHERE id = '1'").get()?.["content"], "Full text of the story.");
 });
+
+test("re-polling refreshes title, summary, and content on existing posted and skipped items across all sources without changing delivery state or re-posting", async t => {
+  const at = patchbotFixture();
+  t.after(() => at.close());
+
+  const initAt = "2026-10-03T20:00:00.000Z";
+  const createdPosted = "2026-10-03T19:30:00.000Z";
+  const createdSkipped = "2026-10-03T18:30:00.000Z";
+
+  at.database.prepare("UPDATE patchbot_state SET initialized_at = ?, backfilled_at = ? WHERE id = 1").run(initAt, initAt);
+  at.database.prepare("UPDATE patchbot_sources SET initialized_at = ? WHERE source IN ('icy-veins', 'foreverchanges')").run(initAt);
+
+  const seed = at.database.prepare(`
+    INSERT INTO patchbot_items (id, title, summary, content, url, published_at, state, result_ref, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  seed.run("101", "Old Wowhead posted", "Old summary.", "", "https://www.wowhead.com/news=101/old", "2026-10-03T21:00:00.000Z", "posted", "300000000000000010:9001", createdPosted);
+  seed.run("102", "Old Wowhead skipped", "Old skipped summary.", "", "https://www.wowhead.com/news=102/old", "2026-10-03T19:00:00.000Z", "skipped", null, createdSkipped);
+  seed.run("icy-201", "Old Icy posted", "Old icy summary.", "", "https://www.icy-veins.com/wow-forever/news/old-201/", "2026-10-03T21:05:00.000Z", "posted", "300000000000000010:9002", createdPosted);
+  seed.run("icy-202", "Old Icy skipped", "Old icy skipped.", "", "https://www.icy-veins.com/wow-forever/news/old-202/", "2026-10-02T19:00:00.000Z", "skipped", null, createdSkipped);
+  seed.run("fc-hotfix-2026-10-03", "Old Changes posted", "Old changes summary.", "", "https://foreverchanges.pro/patch-notes#hotfix-2026-10-03", "2026-10-03T12:00:00.000Z", "posted", "300000000000000010:9003", createdPosted);
+  seed.run("fc-hotfix-2026-10-02", "Old Changes skipped", "Old changes skipped.", "", "https://foreverchanges.pro/patch-notes#hotfix-2026-10-02", "2026-10-02T12:00:00.000Z", "skipped", null, createdSkipped);
+
+  const wowheadPosted = feedItem(101, "Forever", "2026-10-03T22:10:00Z", "Updated Wowhead posted")
+    .replace("<p>News &amp; updates.</p>", "<p>Updated Wowhead summary.</p>")
+    .replace("</item>", "<content:encoded><![CDATA[<h2>Raid Tuning</h2><ul><li>Boss health reduced.</li></ul>]]></content:encoded></item>");
+
+  const wowheadSkipped = feedItem(102, "Forever", "2026-10-03T22:15:00Z", "Updated Wowhead skipped")
+    .replace("<p>News &amp; updates.</p>", "<p>Updated skipped summary.</p>")
+    .replace("</item>", "<content:encoded><![CDATA[<p>Richer skipped body.</p>]]></content:encoded></item>");
+
+  const icyPosted = {
+    ...icyPost(201, [2910], "2026-10-03T22:10:00", "new-slug-201"),
+    title: { rendered: "Updated Icy posted" },
+    excerpt: { rendered: "<p>Updated icy summary.</p>" },
+    content: { rendered: "<h2>Class Notes</h2><p>Full icy body.</p>" },
+  };
+
+  const icySkipped = {
+    ...icyPost(202, [2910], "2026-10-03T22:15:00", "new-slug-202"),
+    title: { rendered: "Updated Icy skipped" },
+    excerpt: { rendered: "<p>Updated icy skipped summary.</p>" },
+    content: { rendered: "<p>Richer icy skipped body.</p>" },
+  };
+
+  await at.setFeed(feed(wowheadPosted, wowheadSkipped), 200, "wowhead");
+  await at.setFeed(icyList(icyPosted, icySkipped), 200, "icy-veins");
+  await at.setFeed(changesPage(
+    changesEntry("hotfix-2026-10-03", "2026-10-03", "Hotfix", "Updated hotfix details."),
+    changesEntry("hotfix-2026-10-02", "2026-10-02", "Hotfix", "Updated skipped hotfix details."),
+  ), 200, "foreverchanges");
+
+  await run(at.env, runPatchbot(at.env, "2026-10-03T22:20:00.000Z", withDiscordGlobalLimit(at.transport, createDiscordGlobalLimit())));
+
+  assert.equal(at.posts().length, 0, "re-polling existing posted and skipped items must post zero Discord messages");
+
+  const readRow = (id: string) => ({ ...at.database.prepare(
+    "SELECT title, summary, content, url, published_at, state, result_ref, created_at FROM patchbot_items WHERE id = ?",
+  ).get(id) });
+
+  assert.deepEqual(readRow("101"), {
+    title: "Updated Wowhead posted",
+    summary: "Updated Wowhead summary.",
+    content: "## Raid Tuning\n\n- Boss health reduced.",
+    url: "https://www.wowhead.com/news=101/old",
+    published_at: "2026-10-03T21:00:00.000Z",
+    state: "posted",
+    result_ref: "300000000000000010:9001",
+    created_at: createdPosted,
+  });
+  assert.deepEqual(readRow("102"), {
+    title: "Updated Wowhead skipped",
+    summary: "Updated skipped summary.",
+    content: "Richer skipped body.",
+    url: "https://www.wowhead.com/news=102/old",
+    published_at: "2026-10-03T19:00:00.000Z",
+    state: "skipped",
+    result_ref: null,
+    created_at: createdSkipped,
+  });
+  assert.deepEqual(readRow("icy-201"), {
+    title: "Updated Icy posted",
+    summary: "Updated icy summary.",
+    content: "## Class Notes\n\nFull icy body.",
+    url: "https://www.icy-veins.com/wow-forever/news/old-201/",
+    published_at: "2026-10-03T21:05:00.000Z",
+    state: "posted",
+    result_ref: "300000000000000010:9002",
+    created_at: createdPosted,
+  });
+  assert.deepEqual(readRow("icy-202"), {
+    title: "Updated Icy skipped",
+    summary: "Updated icy skipped summary.",
+    content: "Richer icy skipped body.",
+    url: "https://www.icy-veins.com/wow-forever/news/old-202/",
+    published_at: "2026-10-02T19:00:00.000Z",
+    state: "skipped",
+    result_ref: null,
+    created_at: createdSkipped,
+  });
+  assert.deepEqual(readRow("fc-hotfix-2026-10-03"), {
+    title: "ForeverChanges: Hotfix, October 3, 2026",
+    summary: "Updated hotfix details. talents",
+    content: "Updated hotfix details. talents\n\n- Line",
+    url: "https://foreverchanges.pro/patch-notes#hotfix-2026-10-03",
+    published_at: "2026-10-03T12:00:00.000Z",
+    state: "posted",
+    result_ref: "300000000000000010:9003",
+    created_at: createdPosted,
+  });
+  assert.deepEqual(readRow("fc-hotfix-2026-10-02"), {
+    title: "ForeverChanges: Hotfix, October 3, 2026",
+    summary: "Updated skipped hotfix details. talents",
+    content: "Updated skipped hotfix details. talents\n\n- Line",
+    url: "https://foreverchanges.pro/patch-notes#hotfix-2026-10-02",
+    published_at: "2026-10-02T12:00:00.000Z",
+    state: "skipped",
+    result_ref: null,
+    created_at: createdSkipped,
+  });
+});

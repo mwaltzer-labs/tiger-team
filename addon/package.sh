@@ -147,7 +147,7 @@ for lib in LibStub/LibStub CallbackHandler-1.0/CallbackHandler-1.0 LibDataBroker
     cp "addon/TigerQuartermaster/Libs/$lib.lua" "$folder/Libs/$lib.lua"
 done
 cp addon/TigerQuartermaster/Libs/README.md "$folder/Libs/README.md"
-for icon in fade crest crest256 bar grain glow caret gear lock unlock loot standings history passport records overview strategy checks groups recap professions workorders events directory guide settings timer pullcheck clear move resize land tank healer dps shadow cut alchemy blacksmithing enchanting engineering herbalism leatherworking mining skinning tailoring cooking first_aid fishing ready fix none look info lead assist; do
+for icon in fade crest crest256 bar grain glow caret gear lock unlock loot standings history passport records overview strategy checks groups recap professions workorders events directory guide settings timer pullcheck clear move resize land close tank healer dps shadow cut alchemy blacksmithing enchanting engineering herbalism leatherworking mining skinning tailoring cooking first_aid fishing ready fix none look info lead assist; do
     cp "addon/TigerQuartermaster/Media/$icon.tga" "$folder/Media/"
 done
 cp addon/TigerQuartermaster/Media/*.ttf addon/TigerQuartermaster/Media/OFL.txt addon/TigerQuartermaster/Media/Fonts.txt addon/TigerQuartermaster/Media/Icons.txt "$folder/Media/"

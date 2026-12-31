@@ -118,6 +118,7 @@ function Main.install(api, name)
 
     local sync_active
     local start_addon
+    local persist_active_flight
 
     local function sync_saved_db()
         if app.run_mode == "live" and app.live_state then
@@ -411,7 +412,10 @@ function Main.install(api, name)
         if mode ~= "live" then
             if app.stop_flight_poll then app.stop_flight_poll() end
             app.pending_flight = nil
-            if app.active_flight then app.active_flight.check_failed = true end
+            if app.active_flight then
+                app.active_flight.check_failed = true
+                if persist_active_flight then persist_active_flight(app.active_flight) end
+            end
             if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
                 app.flight_timer_bar:hide()
             end
@@ -3429,30 +3433,82 @@ function Main.install(api, name)
             end)
         end, function()
             guard_call("ui_callback", nil, function()
-                if app.active_flight then app.active_flight.early_landing = true end
+                if app.active_flight and not app.active_flight.early_landing then
+                    app.active_flight.early_landing = true
+                    persist_active_flight(app.active_flight)
+                end
                 if app.pending_flight then app.pending_flight.early_landing = true end
                 if app.sync_flight_ui then app.sync_flight_ui() end
             end)
         end)
     end
 
+    local function current_flight_char_key()
+        local key = Client.craft_player(api)
+        if type(key) == "string" and key ~= "" then return key end
+        local name = Client.player_name(api)
+        if type(name) == "string" and name ~= "" then return Rule.lower_trim(name) end
+        return nil
+    end
+
+    persist_active_flight = function(flight)
+        if offline_demo_active() or app.run_mode ~= "live" or not app.live_state or not app.live_state.db then return end
+        local db = app.live_state.db
+        if not flight then
+            if db.active_flight ~= nil then
+                db.active_flight = nil
+                sync_saved_db()
+            end
+            return
+        end
+        local ckey = current_flight_char_key()
+        if not ckey then return end
+        local started_at = flight.started_at
+        if type(started_at) ~= "number" or started_at < 0 then
+            started_at = (type(db.active_flight) == "table" and type(db.active_flight.started_at) == "number" and db.active_flight.started_at >= 0)
+                and db.active_flight.started_at or 0
+        end
+        local cleaned = Store.clean_active_flight({
+            char_key = ckey,
+            key = flight.key,
+            origin = flight.origin,
+            dest = flight.dest,
+            duration = flight.duration,
+            speed_mult = flight.speed_mult or 1.0,
+            started_at = started_at,
+            started_epoch = flight.started_epoch or Client.now(api),
+            early_landing = flight.early_landing == true,
+            unknown_start = flight.unknown_start == true,
+            check_failed = flight.check_failed == true,
+        })
+        if cleaned then
+            db.active_flight = cleaned
+            sync_saved_db()
+        end
+    end
+
     function app.sync_flight_state()
         if not ensure_state() then return false, false end
         local now_up = Client.uptime(api)
+        local now_epoch = Client.now(api)
         local on_taxi, taxi_ok = Client.on_taxi(api)
         if not taxi_ok then
             if app.pending_flight and (now_up < app.pending_flight.clicked_at or (now_up - app.pending_flight.clicked_at) >= 10) then
                 app.pending_flight = nil
             end
-            if app.active_flight then
+            if app.active_flight and not app.active_flight.check_failed then
                 app.active_flight.check_failed = true
+                persist_active_flight(app.active_flight)
             end
             return false, false
         end
         if on_taxi then
             app.taxi_map = nil
             if app.active_flight then
-                app.active_flight.check_failed = nil
+                if app.active_flight.check_failed then
+                    app.active_flight.check_failed = nil
+                    persist_active_flight(app.active_flight)
+                end
             else
                 local p = app.pending_flight
                 app.pending_flight = nil
@@ -3469,19 +3525,67 @@ function Main.install(api, name)
                         legs = p.legs,
                         speed_mult = speed_mult,
                         started_at = now_up,
+                        started_epoch = now_epoch,
                         duration = dur,
                         duration_source = dur_src,
                         faction = faction,
                         unknown_start = false,
                         early_landing = p.early_landing == true,
                     }
+                    persist_active_flight(app.active_flight)
                 else
-                    app.active_flight = {
-                        started_at = now_up,
-                        faction = Client.player_faction(api),
-                        unknown_start = true,
-                        early_landing = false,
-                    }
+                    local live_db = not offline_demo_active() and app.run_mode == "live" and app.live_state and app.live_state.db or nil
+                    local saved = live_db and Store.clean_active_flight(live_db.active_flight) or nil
+                    local ckey = saved and current_flight_char_key() or nil
+                    local restored = nil
+                    if saved and ckey and saved.char_key == ckey then
+                        local up_elapsed = now_up - saved.started_at
+                        local epoch_elapsed = now_epoch - saved.started_epoch
+                        local max_age = math.max((saved.duration or 900) + 120, 1200)
+                        if up_elapsed >= 0 and up_elapsed <= max_age and math.abs(up_elapsed - epoch_elapsed) <= 15 then
+                            restored = {
+                                origin = saved.origin,
+                                dest = saved.dest,
+                                key = saved.key,
+                                speed_mult = saved.speed_mult,
+                                started_at = saved.started_at,
+                                started_epoch = saved.started_epoch,
+                                duration = saved.duration,
+                                faction = Client.player_faction(api),
+                                unknown_start = saved.unknown_start == true,
+                                early_landing = saved.early_landing == true,
+                                check_failed = saved.check_failed == true or nil,
+                            }
+                        elseif epoch_elapsed >= 0 and epoch_elapsed <= max_age then
+                            restored = {
+                                origin = saved.origin,
+                                dest = saved.dest,
+                                key = saved.key,
+                                speed_mult = saved.speed_mult,
+                                started_at = now_up - epoch_elapsed,
+                                started_epoch = saved.started_epoch,
+                                duration = saved.duration,
+                                faction = Client.player_faction(api),
+                                unknown_start = true,
+                                early_landing = saved.early_landing == true,
+                            }
+                        end
+                    end
+                    if restored then
+                        app.active_flight = restored
+                        persist_active_flight(restored)
+                    else
+                        if live_db and live_db.active_flight ~= nil then
+                            persist_active_flight(nil)
+                        end
+                        app.active_flight = {
+                            started_at = now_up,
+                            started_epoch = now_epoch,
+                            faction = Client.player_faction(api),
+                            unknown_start = true,
+                            early_landing = false,
+                        }
+                    end
                 end
             end
             return true, true
@@ -3500,6 +3604,7 @@ function Main.install(api, name)
                 end
             end
         end
+        persist_active_flight(nil)
         if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
             app.flight_timer_bar:hide()
         end
@@ -3586,6 +3691,7 @@ function Main.install(api, name)
                         if not f or f.early_landing or offline_demo_active() or app.run_mode ~= "live" then return end
                         if Client.request_early_landing(api) then
                             f.early_landing = true
+                            persist_active_flight(f)
                             app.sync_flight_ui()
                         end
                     end,
@@ -5001,7 +5107,9 @@ function Main.install(api, name)
                 -- Wait for refresh_craft_roster below so talent scans only run after guild confirmation.
                 app.talents_due = true
                 app.ensure_taxi_hooks()
-                if Client.on_taxi(api) then app.on_flight_event(false) end
+                if Client.on_taxi(api) or (app.live_state and app.live_state.db and app.live_state.db.active_flight ~= nil) then
+                    app.on_flight_event(false)
+                end
                 gear_changed()
                 app.news_due = Client.now(api) + 3
                 if update_version and not session.hello_first_at then

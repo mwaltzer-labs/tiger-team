@@ -3983,4 +3983,82 @@ test("flight_base_times validates 5..2200, normalizes speed_mult, uses directed 
     equal(src2, "learned")
 end)
 
+test("clean_active_flight validates local-only saved flight state and survives Store.init", function()
+    local fresh = assert(Store.init(nil, nil))
+    equal(fresh.db.active_flight, nil)
+    equal(Store.clean_active_flight(nil), nil)
+    equal(Store.clean_active_flight("corrupt"), nil)
+    equal(Store.clean_active_flight({}), nil)
+
+    local nan = 0 / 0
+    local valid = Store.clean_active_flight({
+        char_key = "oak-forever",
+        key = "Undercity, Tirisfal>Hammerfall, Arathi",
+        origin = "Undercity, Tirisfal",
+        dest = "Hammerfall, Arathi",
+        duration = 249,
+        speed_mult = 1.2,
+        started_at = 8000.5,
+        started_epoch = 1795651700,
+        early_landing = true,
+        unknown_start = false,
+        check_failed = false,
+    })
+    assert(type(valid) == "table", "valid active_flight accepted")
+    equal(valid.char_key, "oak-forever")
+    equal(valid.key, "Undercity, Tirisfal>Hammerfall, Arathi")
+    equal(valid.origin, "Undercity, Tirisfal")
+    equal(valid.dest, "Hammerfall, Arathi")
+    equal(valid.duration, 249)
+    equal(valid.speed_mult, 1.2)
+    equal(valid.started_at, 8000.5)
+    equal(valid.started_epoch, 1795651700)
+    equal(valid.early_landing, true)
+    equal(valid.unknown_start, false)
+    equal(valid.check_failed, false)
+
+    -- Persists across Store.init while corrupt optional fields sanitize cleanly.
+    fresh.db.active_flight = valid
+    local reloaded = assert(Store.init(fresh.db, nil))
+    assert(type(reloaded.db.active_flight) == "table", "active_flight preserved across Store.init")
+    equal(reloaded.db.active_flight.char_key, "oak-forever")
+    equal(reloaded.db.active_flight.duration, 249)
+    equal(reloaded.db.active_flight.early_landing, true)
+
+    -- Reject missing/bad required fields.
+    equal(Store.clean_active_flight({char_key = "", speed_mult = 1, started_at = 1, started_epoch = 100}), nil)
+    equal(Store.clean_active_flight({char_key = string.rep("a", 81), speed_mult = 1, started_at = 1, started_epoch = 100}), nil)
+    equal(Store.clean_active_flight({char_key = "oak-forever", speed_mult = 0, started_at = 1, started_epoch = 100}), nil)
+    equal(Store.clean_active_flight({char_key = "oak-forever", speed_mult = nan, started_at = 1, started_epoch = 100}), nil)
+    equal(Store.clean_active_flight({char_key = "oak-forever", speed_mult = 1, started_at = -1, started_epoch = 100}), nil)
+    equal(Store.clean_active_flight({char_key = "oak-forever", speed_mult = 1, started_at = math.huge, started_epoch = 100}), nil)
+    equal(Store.clean_active_flight({char_key = "oak-forever", speed_mult = 1, started_at = 1, started_epoch = 0}), nil)
+    equal(Store.clean_active_flight({char_key = "oak-forever", speed_mult = 1, started_at = 1, started_epoch = nan}), nil)
+
+    -- Minimal record with bad optional fields keeps valid core and drops bad optionals.
+    local minimal = Store.clean_active_flight({
+        char_key = "oak-forever",
+        key = "no-separator",
+        origin = string.rep("x", 81),
+        dest = "",
+        duration = -5,
+        speed_mult = 1.0,
+        started_at = 0,
+        started_epoch = 1795651700,
+    })
+    assert(type(minimal) == "table", "minimal record valid")
+    equal(minimal.key, nil)
+    equal(minimal.origin, nil)
+    equal(minimal.dest, nil)
+    equal(minimal.duration, nil)
+    equal(minimal.early_landing, false)
+    equal(minimal.unknown_start, false)
+    equal(minimal.check_failed, false)
+
+    -- Corrupt db.active_flight is dropped on Store.init.
+    reloaded.db.active_flight = {char_key = "oak-forever", speed_mult = -1, started_at = 1, started_epoch = 100}
+    local sanitized = assert(Store.init(reloaded.db, nil))
+    equal(sanitized.db.active_flight, nil)
+end)
+
 print(string.format("%d store tests passed", count))

@@ -824,17 +824,17 @@ local function boot(opts)
         end
         error("button not found: " .. substring)
     end
-    -- The close controls under a frame: buttons with the packaged fix (x) icon texture, or the text fallback sign.
+    -- The close controls under a frame: buttons with the packaged close (x) icon texture, or the text fallback sign.
     function h:close_buttons(root_frame)
         local out = {}
         for _, f in ipairs(api.frames) do
             if f.kind == "Button" and is_effectively_visible(f) and (not root_frame or is_descendant(f, root_frame)) then
-                local has_fix, sign = false, false
+                local has_close, sign = false, false
                 for _, tex in ipairs(f.textures or {}) do
-                    if tex.texture == "Interface\\AddOns\\TigerQuartermaster\\Media\\fix" then has_fix = true; break end
+                    if tex.texture == "Interface\\AddOns\\TigerQuartermaster\\Media\\close" then has_close = true; break end
                 end
                 for _, fs in ipairs(f.fonts or {}) do if fs.text == "\195\151" then sign = true; break end end
-                if has_fix or sign then out[#out + 1] = f end
+                if has_close or sign then out[#out + 1] = f end
             end
         end
         return out
@@ -10601,6 +10601,70 @@ test("Edit stays available to a lead in combat, Done locks all frames once, and 
     h:command("demo off")
 end)
 
+test("Strategy header at minimum width 240 keeps filter chip >= 4u left of Edit and stationary on hover", function()
+    local h = boot({in_raid = false, player = "Brindle"})
+    h.api.GetTime = h.api.time
+    h:ready()
+    h:command("demo")
+    local app = h.ns.app
+    local view, frame = app.strategy_view, app.strategy_view.frame
+    local item = strategy_item({"Brindle stands at {star}", "Tanks swap at 3 stacks"})
+    item.boss = "Majordomo Executus"
+    view:open(item)
+    view:set_locked(true)
+    view:set_filter("mine")
+    frame:SetWidth(240)
+
+    local function find_title()
+        for _, fs in ipairs(frame.fonts or {}) do
+            if type(fs.text) == "string" and (fs.text:find("Majordomo", 1, true) or fs.text:find("Strategy", 1, true)) then
+                return fs
+            end
+        end
+    end
+
+    frame.mouse_over = false
+    view:update_controls()
+    local title_fs = assert(find_title(), "strategy title font string exists")
+    local rest_chip = assert(button_with(h, "My lines", frame), "My lines chip shown at rest")
+
+    for _, w in ipairs({240, 248, 256, 260, 280, 320, 420}) do
+        frame:SetWidth(w)
+        frame.mouse_over = false
+        view:update_controls()
+        local cx_rest, cw_rest, tw_rest = rest_chip.point[4], rest_chip.width, title_fs.w
+
+        frame.mouse_over = true
+        view:update_controls()
+        local edit = assert(button_with(h, "Edit", frame), "Edit shown on hover at width " .. w)
+        equal(rest_chip.point[4], cx_rest, "filter chip x stays stationary on hover at width " .. w)
+        equal(rest_chip.width, cw_rest, "filter chip width stays stationary on hover at width " .. w)
+        equal(title_fs.w, tw_rest, "title width stays stationary on hover at width " .. w)
+
+        local edit_left = w + edit.point[4] - edit.width
+        local chip_right = rest_chip.point[4] + rest_chip.width
+        local title_right = 10 + title_fs.w
+        assert(chip_right <= edit_left - 4, string.format(
+            "width %d: chip right (%d) must clear Edit left (%d) by >= 4u", w, chip_right, edit_left))
+        assert(title_right <= rest_chip.point[4] - 4, string.format(
+            "width %d: title right (%d) must clear chip left (%d) by >= 4u", w, title_right, rest_chip.point[4]))
+        if w >= 280 then
+            equal(rest_chip.width, 82, "wider width " .. w .. " preserves standard 82u chip width")
+        end
+    end
+
+    -- Minimum width 240 unlocked: title clears Done button by >= 4u.
+    frame:SetWidth(240)
+    view:set_locked(false)
+    view:update_controls()
+    local done = assert(button_with(h, "Done", frame), "Done shown when unlocked at width 240")
+    local done_left = 240 + done.point[4] - done.width
+    assert(26 + title_fs.w <= done_left - 4, string.format(
+        "unlocked width 240: title right (%d) must clear Done left (%d) by >= 4u", 26 + title_fs.w, done_left))
+
+    h:command("demo off")
+end)
+
 test("the editor has a tool bar that adds, moves and deletes lines and keeps the cursor on the line", function()
     local h = boot({in_raid = false, player = "Brindle"})
     h.api.GetTime = h.api.time
@@ -11989,7 +12053,7 @@ test("the empty recap is one card of 84 px; one pull brings the list back", func
     assert(after:find("Pulls", 1, true) and after:find("Bandalar", 1, true), after)
 end)
 
-test("close controls and header icon buttons use Media\\fix and Carved Stone framed boxes", function()
+test("close controls and header icon buttons use Media\\close and Carved Stone framed boxes", function()
     local h = boot({in_raid = false, player = "Brindle"})
     h.api.GetTime = h.api.time
     h:ready()
@@ -12013,7 +12077,7 @@ test("close controls and header icon buttons use Media\\fix and Carved Stone fra
         return n
     end
     local function check_boxed_close(button, expect_icon_sz, label)
-        local icon = assert(find_tex(button, function(t) return t.texture == "Interface\\AddOns\\TigerQuartermaster\\Media\\fix" end), label .. ": uses Media\\fix icon")
+        local icon = assert(find_tex(button, function(t) return t.texture == "Interface\\AddOns\\TigerQuartermaster\\Media\\close" end), label .. ": uses Media\\close icon")
         equal(icon.layer, "OVERLAY", label .. ": icon on OVERLAY")
         equal(icon.w, expect_icon_sz, label .. ": icon width")
         equal(icon.h, expect_icon_sz, label .. ": icon height")
@@ -12079,13 +12143,13 @@ test("close controls and header icon buttons use Media\\fix and Carved Stone fra
     view.gear.button.scripts.OnLeave(view.gear.button)
     equal(view.gear.icon.vertex[1], C.mut[1], "strategy gear icon muted on leave")
 
-    -- Embedded History search clear button uses flat = true (Media\fix 10x10 with no double-border).
+    -- Embedded History search clear button uses flat = true (Media\close 10x10 with no double-border).
     h.ns.app.handle_action("open_history")
     local clear_btn = assert(h.ns.app.view.history_page and h.ns.app.view.history_page.clear, "history search clear exists")
     equal(clear_btn.button.width, 16); equal(clear_btn.button.height, 16)
     equal(clear_btn.bg, nil, "flat clear button has no bg")
     equal(clear_btn.border, nil, "flat clear button has no border")
-    equal(clear_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\fix")
+    equal(clear_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\close")
     equal(clear_btn.glyph.icon.w, 10); equal(clear_btn.glyph.icon.h, 10)
 
     h:command("demo")
@@ -12103,12 +12167,12 @@ test("close controls and header icon buttons use Media\\fix and Carved Stone fra
     end
     h.ns.app.handle_action("demo_exit")
 
-    -- Clients without Line objects still render the crisp Media\fix icon texture.
+    -- Clients without Line objects still render the crisp Media\close icon texture.
     local plain = boot({in_raid = false, player = "Brindle", no_lines = true})
     plain:ready()
     plain:command("")
     local plain_close = plain:close_buttons(plain:main_frame())[1]
-    assert(plain_close, "no_lines client still renders Media\\fix close button")
+    assert(plain_close, "no_lines client still renders Media\\close close button")
     check_boxed_close(plain_close, 12, "no_lines hub")
 
     -- Without CreateTexture, draw_close_glyph falls back cleanly to the multiplication sign.

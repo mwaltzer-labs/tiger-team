@@ -15,6 +15,7 @@ first_aid=bandage
 fishing=fish
 ready=check
 fix=x
+close=x
 none=circle-question-mark
 look=triangle-alert
 info=info

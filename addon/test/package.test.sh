@@ -54,7 +54,7 @@ done
 for lib in LibStub/LibStub CallbackHandler-1.0/CallbackHandler-1.0 LibDataBroker-1.1/LibDataBroker-1.1 LibDBIcon-1.0/LibDBIcon-1.0; do
     cmp "addon/TigerQuartermaster/Libs/$lib.lua" "$folder/Libs/$lib.lua"
 done
-[ "$(unzip -Z -1 "$stage/first/$name" | wc -l | tr -d ' ')" = 105 ]
+[ "$(unzip -Z -1 "$stage/first/$name" | wc -l | tr -d ' ')" = 106 ]
 if grep -RFn '@INTERFACE@' "$folder"; then
     printf '%s\n' 'A template token reached the installable package.' >&2
     exit 1

@@ -11292,8 +11292,8 @@ check("Visual Polish: Carved Stone boxed close/header buttons and zero middots a
 
     app.open_route("overview")
     local v = app.view
-    assert(v.close_btn and v.close_btn.bg and v.close_btn.border and v.close_btn.glyph.icon, "hub close_btn is boxed with Media\\fix icon")
-    eq(v.close_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\fix")
+    assert(v.close_btn and v.close_btn.bg and v.close_btn.border and v.close_btn.glyph.icon, "hub close_btn is boxed with Media\\close icon")
+    eq(v.close_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\close")
     eq(v.close_btn.glyph.icon.w, 12); eq(v.close_btn.glyph.icon.h, 12)
     eq(count_edges(v.close_btn.button, C.controlEdge), 4, "hub close_btn has 4 C.controlEdge edges")
     assert(v.header_cfg_btn and v.header_cfg_btn.bg and v.header_cfg_btn.border and v.header_cfg_btn.icon, "hub header_cfg_btn is boxed with settings icon")
@@ -11313,7 +11313,7 @@ check("Visual Polish: Carved Stone boxed close/header buttons and zero middots a
         eq(ctrl.button.width, 20); eq(ctrl.button.height, 20)
         eq(count_edges(ctrl.button, C.controlEdge), 4, "Strategy header button has 4 C.controlEdge edges")
     end
-    eq(sv.close.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\fix")
+    eq(sv.close.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\close")
     eq(sv.close.glyph.icon.w, 10); eq(sv.close.glyph.icon.h, 10)
     sv.frame:Hide()
 
@@ -11451,7 +11451,7 @@ check("Visual Polish: Carved Stone boxed close/header buttons and zero middots a
     local freader = assert(app.flight_news_reader)
     assert(freader.close_btn and freader.close_btn.bg and freader.close_btn.border, "WoW News reader close_btn is boxed")
     eq(freader.close_btn.button.width, 20); eq(freader.close_btn.button.height, 20)
-    eq(freader.close_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\fix")
+    eq(freader.close_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\close")
     eq(freader.close_btn.glyph.icon.w, 10); eq(freader.close_btn.glyph.icon.h, 10)
     assert_no_middot(freader.frame, "Standalone WoW News reader")
     freader:hide()
@@ -11564,5 +11564,277 @@ check("Visual Polish: Carved Stone boxed close/header buttons and zero middots a
     assert_no_middot(s.desk.frame, "Profile Character locked mismatch")
     assert(not page(s, "Passport"):find(MIDDOT, 1, true), "Profile Character locked plain text has zero middots")
     eq(s.desk.slots[1].row.title, "Spec locked: Demonology")
+end)
+
+check("Fix 1: Media/close.tga and Media/land.tga have pure-white RGB pixels and close controls hit exact WCAG contrast", function()
+    local tga_header = string.char(0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 32, 0, 32, 40)
+    local function read_tga(name)
+        local path = "addon/TigerQuartermaster/Media/" .. name
+        local f = assert(io.open(path, "rb"), "missing icon file: " .. path)
+        local data = f:read("*a")
+        f:close()
+        eq(#data, 4114, name .. " size must be 4114 bytes")
+        eq(data:sub(1, 18), tga_header, name .. " must have 32x32 uncompressed BGRA TGA header")
+        return data
+    end
+
+    local close_data = read_tga("close.tga")
+    local land_data = read_tga("land.tga")
+    local fix_data = read_tga("fix.tga")
+
+    local close_vis, land_vis = 0, 0
+    for i = 19, #close_data, 4 do
+        local cb, cg, cr_px, ca = close_data:byte(i, i + 3)
+        local fb, fg, fr_px, fa = fix_data:byte(i, i + 3)
+        eq(ca, fa, "close.tga copies exact alpha channel of fix.tga at byte " .. i)
+        if ca > 0 then
+            close_vis = close_vis + 1
+            eq(cr_px, 255, "close.tga visible pixel R must be 255")
+            eq(cg, 255, "close.tga visible pixel G must be 255")
+            eq(cb, 255, "close.tga visible pixel B must be 255")
+        else
+            eq(cr_px, 0, "close.tga transparent pixel R must be 0")
+            eq(cg, 0, "close.tga transparent pixel G must be 0")
+            eq(cb, 0, "close.tga transparent pixel B must be 0")
+        end
+        if fa > 0 then
+            -- fix.tga must stay untouched with its coral-red raid warning tint.
+            eq(fr_px, 255, "fix.tga visible pixel R stays 255")
+            eq(fg, 150, "fix.tga visible pixel G stays 150")
+            eq(fb, 135, "fix.tga visible pixel B stays 135")
+        end
+        local lb, lg, lr_px, la = land_data:byte(i, i + 3)
+        if la > 0 then
+            land_vis = land_vis + 1
+            eq(lr_px, 255, "land.tga visible pixel R must be 255")
+            eq(lg, 255, "land.tga visible pixel G must be 255")
+            eq(lb, 255, "land.tga visible pixel B must be 255")
+        end
+    end
+    assert(close_vis > 0 and land_vis > 0, "both close.tga and land.tga have visible pixels")
+
+    local UI = h.ns.UI
+    local C = UI.kit.tokens.color
+    local function srgb(x) return x <= 0.03928 and x / 12.92 or ((x + 0.055) / 1.055) ^ 2.4 end
+    local function lum(c) return 0.2126 * srgb(c[1]) + 0.7152 * srgb(c[2]) + 0.0722 * srgb(c[3]) end
+    local function contrast(a, b)
+        local l1, l2 = lum(a), lum(b)
+        if l1 < l2 then l1, l2 = l2, l1 end
+        return (l1 + 0.05) / (l2 + 0.05)
+    end
+    local close_btn = UI.kit.make_close_button(api, api.UIParent, 24, function() end, "Close")
+    eq(close_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\close")
+    local rest_rgb = {C.mut[1], C.mut[2], C.mut[3]}
+    local hover_rgb = {C.ink[1], C.ink[2], C.ink[3]}
+    assert(contrast(rest_rgb, C.control) >= 7.6, "pure-white close.tga with C.mut achieves >= 7.6:1 rest contrast")
+    assert(contrast(hover_rgb, C.control) >= 12.7, "pure-white close.tga with C.ink achieves >= 12.7:1 hover contrast")
+end)
+
+check("Fix 3: active_flight persists across mid-flight /reload, handles uptime reset, isolates characters/expiry, and clears on landing", function()
+    local function boot_flight_session(opts)
+        local now_up = opts.now_up or 8000
+        local now_epoch = opts.now_epoch or (start + 500)
+        local on_taxi = opts.on_taxi == true
+        local timers, hooked = {}, {}
+        local slots = {
+            [1] = {name = "Undercity, Tirisfal", kind = "CURRENT"},
+            [2] = {name = "Hammerfall, Arathi", kind = "REACHABLE"},
+        }
+        local hh, aapi, ss = boot(opts.officer ~= false, opts.saved, function(a)
+            a.GetTime = function() return now_up end
+            a.time = function() return now_epoch end
+            a.UnitOnTaxi = function() return on_taxi end
+            a.UnitFactionGroup = function() return "Horde" end
+            a.C_Timer = {After = function(delay, fn) timers[#timers + 1] = {delay = delay, fn = fn} end}
+            a.NumTaxiNodes = function() return #slots end
+            a.TaxiNodeGetType = function(i) return slots[i] and slots[i].kind or nil end
+            a.TaxiNodeName = function(i) return slots[i] and slots[i].name or nil end
+            a.C_Traits = {
+                GetConfigIDBySystemID = function() return 42 end,
+                GetNodeInfo = function(cid, nid) return (cid == 42 and nid == 110300) and {activeRank = 1} or nil end,
+            }
+            a.TakeTaxiNode = function(slot) if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end end
+            a.TaxiRequestEarlyLanding = function() if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end end
+            a.hooksecurefunc = function(fn_name, cb) hooked[fn_name] = cb end
+            a.TigerQuartermasterNewsData = {news = {}}
+        end)
+        local ctl = {
+            set_time = function(up, ep) now_up, now_epoch = up, ep end,
+            set_taxi = function(v) on_taxi = v end,
+            timers = timers,
+        }
+        return hh, aapi, ss, ctl
+    end
+
+    -- 1. Mid-flight /reload restores exact origin > dest, remaining countdown, progress bar + mount badge, and Stopping... state.
+    local h1, api1, s1, c1 = boot_flight_session({now_up = 8000, now_epoch = start + 500, on_taxi = false})
+    h1:fire("TAXIMAP_OPENED")
+    api1.TakeTaxiNode(2)
+    c1.set_time(8001, start + 501)
+    c1.set_taxi(true)
+    h1:fire("PLAYER_CONTROL_LOST")
+    assert(s1.db.active_flight ~= nil, "boarding persists db.active_flight")
+    eq(s1.db.active_flight.origin, "Undercity, Tirisfal")
+    eq(s1.db.active_flight.dest, "Hammerfall, Arathi")
+    eq(s1.db.active_flight.started_at, 8001)
+    eq(s1.db.active_flight.started_epoch, start + 501)
+    local expected_dur = s1.db.active_flight.duration
+    assert(type(expected_dur) == "number" and expected_dur > 0, "seeded duration persisted")
+
+    -- Click Land early before /reload.
+    h1.ns.app.flight_timer_bar.land_btn.button.scripts.OnClick(h1.ns.app.flight_timer_bar.land_btn.button)
+    eq(s1.db.active_flight.early_landing, true, "early_landing persisted to db.active_flight")
+
+    -- Simulate /reload: PLAYER_LOGOUT followed by fresh session boot 45s later in same OS session.
+    h1:fire("PLAYER_LOGOUT")
+    assert(api1.TigerQuartermasterDB.active_flight ~= nil, "PLAYER_LOGOUT retains db.active_flight for /reload")
+
+    local h2, _, s2, c2 = boot_flight_session({
+        saved = api1.TigerQuartermasterDB,
+        now_up = 8046,
+        now_epoch = start + 546,
+        on_taxi = true,
+    })
+    h2:fire("PLAYER_ENTERING_WORLD")
+    local af2 = assert(h2.ns.app.active_flight, "mid-flight /reload restores app.active_flight")
+    eq(af2.origin, "Undercity, Tirisfal")
+    eq(af2.dest, "Hammerfall, Arathi")
+    eq(af2.started_at, 8001)
+    eq(af2.duration, expected_dur)
+    eq(af2.unknown_start, false)
+    eq(af2.early_landing, true)
+    local fbar2 = assert(h2.ns.app.flight_timer_bar, "Flight Timer bar shown after mid-flight /reload")
+    assert(fbar2:is_shown(), "Flight Timer bar visible after mid-flight /reload")
+    eq(fbar2.origin_fs.text, "Undercity")
+    eq(fbar2.dest_fs.text, "Hammerfall")
+    local rem2 = expected_dur - 45
+    eq(fbar2.timer_fs.text, string.format("%d:%02d", math.floor(rem2 / 60), rem2 % 60), "countdown resumes from exact remaining time")
+    assert(fbar2.badge:IsShown(), "mount badge restored on mid-flight /reload")
+    assert(fbar2.bar and fbar2.bar.ratio and math.abs(fbar2.bar.ratio - (45 / expected_dur)) < 0.01, "progress bar ratio restored")
+    eq(fbar2.land_btn._stopping, true, "Stopping... state restored after /reload")
+
+    -- Landing clears db.active_flight (and early_landing skips learning duration).
+    c2.set_time(8120, start + 620)
+    c2.set_taxi(false)
+    h2:fire("PLAYER_CONTROL_GAINED")
+    eq(h2.ns.app.active_flight, nil, "landing clears app.active_flight")
+    eq(s2.db.active_flight, nil, "landing clears db.active_flight")
+
+    -- 2. Same-session /reload without early landing still learns true duration on landing.
+    local h3, api3, s3, c3 = boot_flight_session({now_up = 9000, now_epoch = start + 1000, on_taxi = false})
+    h3:fire("TAXIMAP_OPENED")
+    api3.TakeTaxiNode(2)
+    c3.set_time(9001, start + 1001)
+    c3.set_taxi(true)
+    h3:fire("PLAYER_CONTROL_LOST")
+    h3:fire("PLAYER_LOGOUT")
+
+    local h4, _, s4, c4 = boot_flight_session({
+        saved = api3.TigerQuartermasterDB,
+        now_up = 9041,
+        now_epoch = start + 1041,
+        on_taxi = true,
+    })
+    h4:fire("PLAYER_ENTERING_WORLD")
+    eq(h4.ns.app.active_flight.unknown_start, false, "same-session /reload keeps unknown_start false")
+    c4.set_time(9201, start + 1201)
+    c4.set_taxi(false)
+    h4:fire("PLAYER_CONTROL_GAINED")
+    eq(s4.db.flight_base_times["Undercity, Tirisfal>Hammerfall, Arathi"], 240, "same-session /reload still learns exact base duration (200 * 1.2 = 240)")
+    eq(s4.db.active_flight, nil, "landing after learned reload clears db.active_flight")
+
+    -- 3. Relog with GetTime() reset restores route/countdown/bar/badge via epoch, sets unknown_start = true, and does NOT pollute flight_base_times.
+    local h5, api5, _, c5 = boot_flight_session({now_up = 5000, now_epoch = start + 2000, on_taxi = false})
+    h5:fire("TAXIMAP_OPENED")
+    api5.TakeTaxiNode(2)
+    c5.set_time(5001, start + 2001)
+    c5.set_taxi(true)
+    h5:fire("PLAYER_CONTROL_LOST")
+    h5:fire("PLAYER_LOGOUT")
+
+    local h6, _, s6, c6 = boot_flight_session({
+        saved = api5.TigerQuartermasterDB,
+        now_up = 12,
+        now_epoch = start + 2051,
+        on_taxi = true,
+    })
+    h6:fire("PLAYER_ENTERING_WORLD")
+    local af6 = assert(h6.ns.app.active_flight, "relog with uptime reset restores active_flight")
+    eq(af6.origin, "Undercity, Tirisfal")
+    eq(af6.dest, "Hammerfall, Arathi")
+    eq(af6.unknown_start, true, "uptime reset marks unknown_start true")
+    local fbar6 = assert(h6.ns.app.flight_timer_bar)
+    eq(fbar6.origin_fs.text, "Undercity")
+    eq(fbar6.dest_fs.text, "Hammerfall")
+    local rem6 = af6.duration - 50
+    eq(fbar6.timer_fs.text, string.format("%d:%02d", math.floor(rem6 / 60), rem6 % 60), "uptime-reset countdown uses epoch_elapsed")
+    assert(fbar6.badge:IsShown(), "uptime-reset still shows mount badge")
+    c6.set_time(162, start + 2201)
+    c6.set_taxi(false)
+    h6:fire("PLAYER_CONTROL_GAINED")
+    assert(not s6.db.flight_base_times or s6.db.flight_base_times["Undercity, Tirisfal>Hammerfall, Arathi"] == nil,
+        "uptime-reset landing must not pollute flight_base_times")
+    eq(s6.db.active_flight, nil, "uptime-reset landing clears db.active_flight")
+
+    -- 4. Different character does NOT restore another character's route and clears db.active_flight.
+    local h7, api7, _, c7 = boot_flight_session({officer = true, now_up = 6000, now_epoch = start + 3000, on_taxi = false})
+    h7:fire("TAXIMAP_OPENED")
+    api7.TakeTaxiNode(2)
+    c7.set_time(6001, start + 3001)
+    c7.set_taxi(true)
+    h7:fire("PLAYER_CONTROL_LOST")
+    h7:fire("PLAYER_LOGOUT")
+
+    local h8, _, s8 = boot_flight_session({
+        officer = false, -- Alder instead of Oak
+        saved = api7.TigerQuartermasterDB,
+        now_up = 6020,
+        now_epoch = start + 3020,
+        on_taxi = true,
+    })
+    h8:fire("PLAYER_ENTERING_WORLD")
+    eq(h8.ns.app.active_flight.origin, nil, "different character does not restore Oak's origin")
+    eq(h8.ns.app.active_flight.unknown_start, true)
+    eq(h8.ns.app.flight_timer_bar.dest_fs.text, "On a flight path")
+    eq(s8.db.active_flight, nil, "wrong-character fallback clears db.active_flight")
+
+    -- 5. Expired saved flight does NOT restore route and clears db.active_flight.
+    local h9, api9, _, c9 = boot_flight_session({now_up = 7000, now_epoch = start + 4000, on_taxi = false})
+    h9:fire("TAXIMAP_OPENED")
+    api9.TakeTaxiNode(2)
+    c9.set_time(7001, start + 4001)
+    c9.set_taxi(true)
+    h9:fire("PLAYER_CONTROL_LOST")
+    h9:fire("PLAYER_LOGOUT")
+
+    local h10, _, s10 = boot_flight_session({
+        saved = api9.TigerQuartermasterDB,
+        now_up = 8500,
+        now_epoch = start + 5500, -- 1499s > max_age (1200)
+        on_taxi = true,
+    })
+    h10:fire("PLAYER_ENTERING_WORLD")
+    eq(h10.ns.app.active_flight.origin, nil, "expired saved flight does not restore origin")
+    eq(h10.ns.app.flight_timer_bar.dest_fs.text, "On a flight path")
+    eq(s10.db.active_flight, nil, "expired saved flight clears db.active_flight")
+
+    -- 6. Logging in on the ground with a leftover db.active_flight clears db.active_flight.
+    local h11, api11, _, c11 = boot_flight_session({now_up = 7500, now_epoch = start + 6000, on_taxi = false})
+    h11:fire("TAXIMAP_OPENED")
+    api11.TakeTaxiNode(2)
+    c11.set_time(7501, start + 6001)
+    c11.set_taxi(true)
+    h11:fire("PLAYER_CONTROL_LOST")
+    h11:fire("PLAYER_LOGOUT")
+
+    local h12, _, s12 = boot_flight_session({
+        saved = api11.TigerQuartermasterDB,
+        now_up = 7600,
+        now_epoch = start + 6100,
+        on_taxi = false,
+    })
+    h12:fire("PLAYER_ENTERING_WORLD")
+    eq(h12.ns.app.active_flight, nil, "non-taxi login leaves app.active_flight nil")
+    eq(s12.db.active_flight, nil, "non-taxi login clears stale db.active_flight")
 end)
 assert(failed == 0, failed .. " companion regressions")

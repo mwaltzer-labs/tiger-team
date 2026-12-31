@@ -3923,10 +3923,19 @@ in News or in the standalone WoW News reader and pruned to current feed IDs),
 `db.flight_base_times` (a map of `{ ["Origin>Destination"] = base_seconds }`,
 integer `5..2200`, bounded to at most 200 entries with deterministic
 lexicographical pruning, learned from completed normal flight paths without
-early landing or mid-flight reload and normalized to base flight speed by
-multiplying elapsed seconds by the active flight speed multiplier), and legacy
+early landing or mid-flight uptime reset and normalized to base flight speed by
+multiplying elapsed seconds by the active flight speed multiplier), legacy
 `db.flight_times` (integer `5..1800`, bounded to at most 200 entries, kept
-readable as fallback when `db.flight_base_times` has no entry for that route).
+readable as fallback when `db.flight_base_times` has no entry for that route),
+and `db.active_flight` (optional in-flight state persisted across `/reload`,
+validated by `Store.clean_active_flight` with required `char_key`,
+`speed_mult`, `started_at`, `started_epoch`, optional `key`/`origin`/`dest`/
+`duration`, and boolean `early_landing`/`unknown_start`/`check_failed`;
+cleared on landing, non-taxi login, wrong-character or expired fallback, and
+`/qm reset`; same-session `/reload` restores exact `started_at` and still
+learns the route duration on landing, while a client restart with reset uptime
+restores via `started_epoch` with `unknown_start = true` so wall-clock jitter
+never enters `db.flight_base_times`).
 
 ### `GET` and `POST /api/addon/lockouts`
 

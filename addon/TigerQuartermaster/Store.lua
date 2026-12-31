@@ -1728,6 +1728,35 @@ function Store.save_flight_base_time(db, key, elapsed, speed_mult)
     return true
 end
 
+local function valid_flight_label(value)
+    return type(value) == "string" and value ~= "" and #value <= 80
+end
+
+function Store.clean_active_flight(raw)
+    if type(raw) ~= "table" then return nil end
+    if not valid_flight_label(raw.char_key) then return nil end
+    if not finite_number(raw.started_at) or raw.started_at < 0 then return nil end
+    if not finite_number(raw.started_epoch) or raw.started_epoch <= 0 then return nil end
+    if not finite_number(raw.speed_mult) or raw.speed_mult <= 0 or raw.speed_mult > 10 then return nil end
+    local duration
+    if finite_number(raw.duration) and raw.duration > 0 and raw.duration <= 7200 then
+        duration = raw.duration
+    end
+    return {
+        char_key = raw.char_key,
+        key = valid_flight_key(raw.key) and raw.key or nil,
+        origin = valid_flight_label(raw.origin) and raw.origin or nil,
+        dest = valid_flight_label(raw.dest) and raw.dest or nil,
+        duration = duration,
+        speed_mult = raw.speed_mult,
+        started_at = raw.started_at,
+        started_epoch = raw.started_epoch,
+        early_landing = raw.early_landing == true,
+        unknown_start = raw.unknown_start == true,
+        check_failed = raw.check_failed == true,
+    }
+end
+
 -- Classic / Forever Azeroth directed direct-hop flight durations (seconds) used as fallback before local learning.
 -- Format: {a, b, a_to_b_sec [, b_to_a_sec]} (when 4th field is omitted, edge is symmetric; false omits reverse).
 local FLIGHT_SEED = {
@@ -2079,6 +2108,7 @@ function Store.init(saved_db, raw_data, opts)
     end
     db.flight_times = Store.clean_flight_times(db.flight_times)
     db.flight_base_times = Store.clean_flight_base_times(db.flight_base_times)
+    db.active_flight = Store.clean_active_flight(db.active_flight)
     -- Clear upload permission until a complete Tiger Team roster is confirmed this session.
     db.guild_sync = nil
     Store.clean_diagnostics(db)

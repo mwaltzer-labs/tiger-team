@@ -1238,12 +1238,12 @@ function set_check(check, on)
 end
 
 
--- The sign of a close control: the packaged Lucide x icon (Media\fix.tga), centered inside the button.
+-- The sign of a close control: the packaged pure-white Lucide x icon (Media\close.tga), centered inside the button.
 -- Falls back to the multiplication sign only if icon textures are unavailable.
 local CLOSE_REST = C.mut
 local CLOSE_HOVER = C.ink
 local CLOSE_SIGN = "\195\151"
-local CLOSE_ICON_PATH = UI.MEDIA .. "fix"
+local CLOSE_ICON_PATH = UI.MEDIA .. "close"
 local function draw_close_glyph(api, frame, size)
     local glyph = {}
     local icon_size = (size or 20) >= 24 and 12 or 10
@@ -12979,7 +12979,7 @@ function UI.create_flight_timer_bar(api, callbacks)
                 st.last_flight = flight
                 st.last_sec = nil
                 st.last_badge_x = nil
-                local has_route = not flight.unknown_start and type(flight.origin) == "string" and flight.origin ~= ""
+                local has_route = type(flight.origin) == "string" and flight.origin ~= ""
                     and type(flight.dest) == "string" and flight.dest ~= ""
                 Client.method(dest_fs, "ClearAllPoints")
                 if has_route then
@@ -13822,8 +13822,9 @@ function UI.create_strategy(api, prefs, source, send)
         local over = Client.method(frame, "IsMouseOver") == true or menu_open
         local moving = not self.locked
         local on_lock = moving or over
-        local can_edit = not moving and over and self.selected ~= nil
+        local has_edit_slot = not moving and self.selected ~= nil
             and source.can_edit ~= nil and source.can_edit() == true
+        local can_edit = over and has_edit_slot
         local on_close = not moving and over
         local on_gear = moving or over
         local on_chip = not moving and (over or self.filter ~= "all")
@@ -13832,7 +13833,7 @@ function UI.create_strategy(api, prefs, source, send)
         local plain_title = (Client.method(title, "GetText") or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
         local st = self._ctrl_state
         if st and st.w == width and st.moving == moving and st.l == on_lock and st.c == on_close
-            and st.g == on_gear and st.e == can_edit and st.ch == on_chip
+            and st.g == on_gear and st.he == has_edit_slot and st.e == can_edit and st.ch == on_chip
             and st.gr == on_grip and st.t == plain_title
         then
             return
@@ -13855,8 +13856,8 @@ function UI.create_strategy(api, prefs, source, send)
             end
         end
         if not st then st = {}; self._ctrl_state = st end
-        st.w, st.moving, st.l, st.c, st.g, st.e, st.ch, st.gr, st.t =
-            width, moving, on_lock, on_close, on_gear, can_edit, on_chip, on_grip, plain_title
+        st.w, st.moving, st.l, st.c, st.g, st.he, st.e, st.ch, st.gr, st.t =
+            width, moving, on_lock, on_close, on_gear, has_edit_slot, can_edit, on_chip, on_grip, plain_title
         local function place_right(control, rx, on)
             if on then
                 local was = Client.method(control.button, "IsShown") == true
@@ -13881,18 +13882,36 @@ function UI.create_strategy(api, prefs, source, send)
         place_right(edit, -76, can_edit)
         -- Reserve full right-hand hover chrome width so title and filter chip stay completely stationary on hover.
         local title_x = moving and 26 or 10
-        local right_reserved = 128
-        local chip_w = 82
-        local max_title_w = math.max(40, width - title_x - right_reserved - (on_chip and (chip_w + 14) or 8))
+        local right_reserved = moving and 128 or (has_edit_slot and 116 or 76)
+        local avail = math.max(24, width - title_x - right_reserved)
         local measured_title = Client.method(title, "GetUnboundedStringWidth") or Client.method(title, "GetStringWidth")
         if not measured_title or measured_title <= 0 then measured_title = #plain_title * 8 end
-        local title_w = math.max(24, math.min(math.ceil(measured_title) + 2, max_title_w))
+        local raw_title_w = math.max(24, math.ceil(measured_title) + 2)
+        local title_w, chip_w, chip_gap
+        if on_chip then
+            chip_gap = avail >= 132 and 10 or 6
+            local budget = math.max(36, avail - chip_gap)
+            local min_chip_w = math.min(64, math.floor(budget * 0.58))
+            local max_title_w = math.max(24, budget - 82)
+            if raw_title_w <= max_title_w then
+                title_w = raw_title_w
+                chip_w = 82
+            else
+                local target_title_w = math.min(raw_title_w, math.max(max_title_w, math.min(40, budget - min_chip_w)))
+                title_w = math.max(24, math.min(target_title_w, budget - min_chip_w))
+                chip_w = math.max(min_chip_w, math.min(82, budget - title_w))
+            end
+        else
+            title_w = math.min(raw_title_w, avail)
+        end
         Client.method(title, "SetWidth", title_w)
         if on_chip then
             local was = Client.method(chip.button, "IsShown") == true
+            Client.method(chip.button, "SetWidth", chip_w)
+            Client.method(chip.label, "SetWidth", math.max(16, chip_w - 24))
             Client.method(chip.button, "Show")
             Client.method(chip.button, "ClearAllPoints")
-            Client.method(chip.button, "SetPoint", "TOPLEFT", frame, "TOPLEFT", title_x + title_w + 10, -4)
+            Client.method(chip.button, "SetPoint", "TOPLEFT", frame, "TOPLEFT", title_x + title_w + chip_gap, -4)
             if not moving and not was then
                 Client.play_fade_in(api, chip.button, 0.08)
             else

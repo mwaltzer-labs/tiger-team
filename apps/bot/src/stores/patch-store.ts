@@ -47,9 +47,16 @@ export interface ClaimPatchPollLeaseInput {
 }
 
 const INSERT_WOWHEAD_ITEM_SQL = `
-      INSERT OR IGNORE INTO patchbot_items (id, title, summary, content, url, published_at, state, created_at)
+      INSERT INTO patchbot_items (id, title, summary, content, url, published_at, state, created_at)
       SELECT ?, ?, ?, ?, ?, ?, CASE WHEN initialized_at IS NULL OR ? <= initialized_at THEN 'skipped' ELSE 'pending' END, ?
       FROM patchbot_state WHERE id = 1
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        summary = excluded.summary,
+        content = excluded.content
+      WHERE patchbot_items.title != excluded.title
+        OR patchbot_items.summary != excluded.summary
+        OR patchbot_items.content != excluded.content
     `;
 
 const BACKFILL_WOWHEAD_ITEMS_SQL = `
@@ -67,9 +74,16 @@ const MARK_WOWHEAD_SUCCESS_SQL = `
     `;
 
 const INSERT_SOURCE_ITEM_SQL = `
-      INSERT OR IGNORE INTO patchbot_items (id, title, summary, content, url, published_at, state, created_at)
+      INSERT INTO patchbot_items (id, title, summary, content, url, published_at, state, created_at)
       SELECT ?, ?, ?, ?, ?, ?, CASE WHEN initialized_at IS NULL OR substr(?, 1, 10) < substr(initialized_at, 1, 10) THEN 'skipped' ELSE 'pending' END, ?
       FROM patchbot_sources WHERE source = ?
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        summary = excluded.summary,
+        content = excluded.content
+      WHERE patchbot_items.title != excluded.title
+        OR patchbot_items.summary != excluded.summary
+        OR patchbot_items.content != excluded.content
     `;
 
 const MARK_SOURCE_SUCCESS_SQL = "UPDATE patchbot_sources SET initialized_at = COALESCE(initialized_at, ?), last_success_at = ? WHERE source = ?";
