@@ -7170,10 +7170,11 @@ check("Flight paths Settings toggles, compact 56u timer-only mode, drag-save fli
     eq(fbar.news_btn.label.text, "WoW News (9+)", ">9 unread displays WoW News (9+)")
     assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "WoW News (9+)", T.type.action.size) * 1.07 <= 112 - 12,
         "WoW News (9+) fits 112u button at 1.07x shipped TTF width")
-    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Land early", T.type.action.size) * 1.07 <= 90 - 12,
-        "Land early fits 90u button at 1.07x shipped TTF width")
-    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Stopping...", T.type.action.size) * 1.07 <= 90 - 12,
-        "Stopping... fits 90u button at 1.07x shipped TTF width")
+    eq(fbar.land_btn.button.width, 24, "Land early square icon button width is 24u")
+    eq(fbar.land_btn.button.height, 24, "Land early square icon button height is 24u")
+    eq(fbar.land_btn.label.text, "", "Land early square icon button uses empty label text")
+    assert(fbar.land_btn.icon and type(fbar.land_btn.icon.texture) == "string" and fbar.land_btn.icon.texture:sub(-10) == "Media\\land",
+        "Land early square icon button mounts Media\\land icon")
 
     -- Toggle Show Land early button OFF -> hides Land early immediately while keeping 94u for WoW News.
     api.TigerQuartermasterDB = nil
@@ -9764,12 +9765,19 @@ check("Live polish: Bank previews local guild_bank_scan immediately, receipt exp
     s.news_selected_id = nil
 end)
 
-check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Stopping..., syncs external clicks, protects learned times, and resets next flight", function()
+check("Flight strip Land early icon button calls TaxiRequestEarlyLanding, dims to Stopping... tooltip, syncs external clicks, protects learned times, and resets next flight", function()
     local h, api, s = boot_measured()
     local app = h.ns.app
     local Client = h.ns.ClientAdapter
     local UI = h.ns.UI
     local T = UI.kit.tokens
+    local C = T.color
+    local function eq_rgb(actual, expected, msg)
+        assert(type(actual) == "table", msg .. " (missing vertex color)")
+        assert(math.abs(actual[1] - expected[1]) < 0.01
+            and math.abs(actual[2] - expected[2]) < 0.01
+            and math.abs(actual[3] - expected[3]) < 0.01, msg)
+    end
 
     local now_up = 2000
     local on_taxi = false
@@ -9828,23 +9836,22 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     local btn = assert(fbar.land_btn, "land_btn created on Flight Timer bar")
     assert(s.desk == nil or s.desk.flight_land_btn == nil, "full Hub never creates flight_land_btn")
     assert(btn.button:IsShown(), "land_btn shown while flying with TaxiRequestEarlyLanding")
-    eq(btn.button.width, 90, "land_btn width is 90u")
+    eq(btn.button.width, 24, "land_btn width is 24u")
     eq(btn.button.height, 24, "land_btn height is 24u")
-    eq(btn.label.text, "Land early", "initial label is Land early")
-    eq(btn.label.font_size, T.type.action.size, "label uses T.type.action size")
-    eq(btn.label.weight, T.type.action.weight, "label uses T.type.action weight")
+    eq(btn.label.text, "", "land_btn uses empty label text")
+    assert(btn.icon, "land_btn mounts land icon")
+    eq(btn.icon.w, 14, "land_btn icon width is 14u")
+    eq(btn.icon.h, 14, "land_btn icon height is 14u")
+    eq(btn.icon.point[1], "CENTER", "land_btn icon centered in 24x24 button")
+    assert(type(btn.icon.texture) == "string" and btn.icon.texture:sub(-10) == "Media\\land",
+        "land_btn icon texture ends with Media\\land")
+    eq_rgb(btn.icon.vertex, C.brand, "land_btn icon tinted C.brand at takeoff")
     assert(btn.button.enabled ~= false, "land_btn enabled at takeoff")
     assert((btn.button.alpha or 1) == 1, "land_btn alpha is 1 at takeoff")
     assert(btn.button.motion_while_disabled == true, "SetMotionScriptsWhileDisabled(true) enabled")
     eq(btn.button.point[1], "TOPRIGHT", "land_btn anchored TOPRIGHT")
     eq(btn.button.point[4], -14, "land_btn right inset is -14u")
     eq(btn.button.point[5], -58, "land_btn sits on bottom action row y = -58")
-
-    -- Verify 1.07x shipped TTF fit inside 90u button for both labels.
-    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Land early", T.type.action.size) * 1.07 <= 90 - 12,
-        "Land early fits 90u button with padding at 1.07x shipped TTF width")
-    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Stopping...", T.type.action.size) * 1.07 <= 90 - 12,
-        "Stopping... fits 90u button with padding at 1.07x shipped TTF width")
 
     -- Hover tooltip before clicking.
     btn.button.scripts.OnEnter(btn.button)
@@ -9854,14 +9861,16 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     btn.button.scripts.OnLeave(btn.button)
     assert(not tip_state.shown, "OnLeave hides Land early tooltip")
 
-    -- Clicking Land early calls TaxiRequestEarlyLanding, sets early_landing, disables, dims to 0.45, changes label.
+    -- Clicking Land early calls TaxiRequestEarlyLanding, sets early_landing, disables, dims to 0.45, tints icon C.mut, and refreshes tooltip.
     btn.button.scripts.OnEnter(btn.button)
     btn.button.scripts.OnClick(btn.button)
     eq(early_calls, 1, "clicking Land early calls TaxiRequestEarlyLanding once")
     assert(app.active_flight and app.active_flight.early_landing == true, "active_flight.early_landing marked true")
     assert(btn.button.enabled == false, "land_btn disabled after click")
     assert(math.abs((btn.button.alpha or 1) - 0.45) < 0.01, "land_btn dimmed to 0.45")
-    eq(btn.label.text, "Stopping...", "label switches to Stopping...")
+    eq(btn.label.text, "", "land_btn keeps empty label text while stopping")
+    eq_rgb(btn.icon.vertex, C.mut, "land_btn icon switches to C.mut while stopping")
+    eq(tip_state.title, "Stopping...", "hovered tooltip title refreshes to Stopping...")
     eq(tip_state.lines[1] and tip_state.lines[1].left, "Landing at the next stop.", "hovered tooltip refreshes to stopping copy")
 
     -- Second click while stopping is a no-op; hovering while disabled still shows stopping tooltip.
@@ -9871,6 +9880,7 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     assert(not tip_state.shown, "OnLeave hides tooltip")
     btn.button.scripts.OnEnter(btn.button)
     assert(tip_state.shown, "disabled button hover still shows tooltip")
+    eq(tip_state.title, "Stopping...", "disabled hover title shows Stopping...")
     eq(tip_state.lines[1] and tip_state.lines[1].left, "Landing at the next stop.", "disabled hover explains stopping state")
 
     -- Early landing hides Flight Timer bar and button and preserves learned 95s flight_base_times.
@@ -9881,7 +9891,7 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     assert(not tip_state.shown, "landing hides owned tooltip")
     eq(s.db.flight_base_times[route_key], 95, "early landing click preserves learned flight_base_times")
 
-    -- Next new flight resets button to enabled, alpha 1, label Land early; external TaxiRequestEarlyLanding syncs immediately.
+    -- Next new flight resets button to enabled, alpha 1, C.brand icon tint, and Land early tooltip; external TaxiRequestEarlyLanding syncs immediately.
     h:fire("TAXIMAP_OPENED")
     api.TakeTaxiNode(2)
     now_up = now_up + 1
@@ -9890,8 +9900,10 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     assert(btn.button:IsShown(), "land_btn shown again on next flight")
     assert(btn.button.enabled == true, "land_btn re-enabled on next flight")
     assert(math.abs((btn.button.alpha or 0) - 1) < 0.01, "land_btn alpha restored to 1")
-    eq(btn.label.text, "Land early", "label reset to Land early on next flight")
+    eq(btn.label.text, "", "land_btn keeps empty label text on next flight")
+    eq_rgb(btn.icon.vertex, C.brand, "land_btn icon tint restored to C.brand on next flight")
     btn.button.scripts.OnEnter(btn.button)
+    eq(tip_state.title, "Land early", "tooltip title reset to Land early on next flight")
     eq(tip_state.lines[1] and tip_state.lines[1].left, "Come down at the next stop on the way.", "tooltip body reset on next flight")
 
     -- External click (e.g. Blizzard / Naowh button) invokes TaxiRequestEarlyLanding directly.
@@ -9899,7 +9911,9 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     eq(early_calls, 2, "external TaxiRequestEarlyLanding recorded")
     assert(btn.button.enabled == false, "external TaxiRequestEarlyLanding immediately disables land_btn")
     assert(math.abs((btn.button.alpha or 1) - 0.45) < 0.01, "external TaxiRequestEarlyLanding dims land_btn")
-    eq(btn.label.text, "Stopping...", "external TaxiRequestEarlyLanding switches label to Stopping...")
+    eq(btn.label.text, "", "external TaxiRequestEarlyLanding keeps empty label text")
+    eq_rgb(btn.icon.vertex, C.mut, "external TaxiRequestEarlyLanding switches icon tint to C.mut")
+    eq(tip_state.title, "Stopping...", "external click updates active tooltip title to Stopping...")
     eq(tip_state.lines[1] and tip_state.lines[1].left, "Landing at the next stop.", "external click updates active tooltip")
     now_up = now_up + 20
     on_taxi = false

@@ -1505,12 +1505,20 @@ check("Decoupled Flight Timer bar, fallback banner, standalone reader, and Gener
     assert(fbar.news_btn.button.width == 112 and fbar.news_btn.button.height == 24, "WoW News button is 112x24")
     assert(fbar.news_btn.button.point[4] == 14 and fbar.news_btn.button.point[5] == -58, "WoW News button anchored TOPLEFT (14, -58)")
     assert(fbar.news_btn.primary == true, "WoW News button highlighted primary when unread > 0")
+    assert(ratio(C.brand, C.control) >= 3.0, "Land early icon C.brand meets WCAG non-text contrast on C.control")
     local land_btn = assert(fbar.land_btn, "flight timer bar builds land_btn")
     assert(land_btn.button:IsShown(), "Land early button visible while flying")
-    assert(land_btn.button.width == 90 and land_btn.button.height == 24, "Land early button is 90x24")
+    assert(land_btn.button.width == 24 and land_btn.button.height == 24, "Land early button is 24x24 square icon button")
     assert(land_btn.button.point[4] == -14 and land_btn.button.point[5] == -58, "Land early button anchored TOPRIGHT (-14, -58)")
-    assert(land_btn.label.point[1] == "CENTER" and land_btn.label.point[5] == UI.label_drop(land_btn.label, true),
-        "Land early label vertically centered with boxed actionDrop")
+    assert(land_btn.label.text == "", "Land early square icon button has empty label text")
+    assert(land_btn.icon and land_btn.icon.w == 14 and land_btn.icon.h == 14, "Land early mounts 14x14 icon")
+    assert(land_btn.icon.point[1] == "CENTER", "Land early icon centered inside 24x24 button")
+    assert(type(land_btn.icon.texture) == "string" and land_btn.icon.texture:sub(-10) == "Media\\land",
+        "Land early icon uses Media\\land texture")
+    assert(land_btn.icon.vertex and math.abs(land_btn.icon.vertex[1] - C.brand[1]) < 0.01
+        and math.abs(land_btn.icon.vertex[2] - C.brand[2]) < 0.01
+        and math.abs(land_btn.icon.vertex[3] - C.brand[3]) < 0.01, "Land early icon tinted C.brand when ready")
+    assert(math.abs(land_btn.bg._qm_bg_r - C.control[1]) < 0.01, "Land early button uses C.control fill")
     for side, edge in pairs(land_btn.border) do
         assert(edge._snap == true and edge._bias == 0, "Land early border pixel-snapped on " .. side)
         assert(math.abs(edge._qm_bg_r - C.controlEdge[1]) < 0.01, "Land early border uses C.controlEdge on " .. side)

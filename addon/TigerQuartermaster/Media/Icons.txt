@@ -22,6 +22,7 @@ lead=crown
 assist=star
 passport=user-round
 directory=contact
+land=arrow-down-to-line
 
 ISC License
 

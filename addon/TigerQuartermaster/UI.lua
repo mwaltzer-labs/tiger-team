@@ -12746,16 +12746,22 @@ function UI.create_flight_timer_bar(api, callbacks)
         end)
         Client.method(news_btn.button, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -58)
 
-        local land_btn = make_button(api, frame, 90, UI.PAGE.ACTION_H, "Land early", "GameFontNormalSmall", function()
+        local land_btn = make_button(api, frame, UI.PAGE.ACTION_H, UI.PAGE.ACTION_H, "", "GameFontNormalSmall", function()
             if callbacks.on_land_early then callbacks.on_land_early() end
         end)
+        style_choice_button(land_btn, "action", false)
+        land_btn.icon = make_icon(land_btn.button, "land", 14)
+        if land_btn.icon then
+            Client.method(land_btn.icon, "SetVertexColor", unpack(C.brand))
+        end
         Client.method(land_btn.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -pad, -58)
         Client.method(land_btn.button, "SetMotionScriptsWhileDisabled", true)
         local function show_land_tip(owner)
+            local title = land_btn._stopping and "Stopping..." or "Land early"
             local body = land_btn._stopping
                 and "Landing at the next stop."
                 or "Come down at the next stop on the way."
-            Client.info_tooltip(api, owner, "Land early", {
+            Client.info_tooltip(api, owner, title, {
                 {left = body, color = C.dim, wrap = true},
             })
         end
@@ -12875,7 +12881,9 @@ function UI.create_flight_timer_bar(api, callbacks)
                     Client.method(land_btn.button, "Show")
                     Client.method(land_btn.button, want_stop and "Disable" or "Enable")
                     Client.method(land_btn.button, "SetAlpha", want_stop and 0.45 or 1)
-                    Client.method(land_btn.label, "SetText", want_stop and "Stopping..." or "Land early")
+                    if land_btn.icon then
+                        Client.method(land_btn.icon, "SetVertexColor", unpack(want_stop and C.mut or C.brand))
+                    end
                     if Client.tooltip_owned(api, land_btn.button) then
                         show_land_tip(land_btn.button)
                     end
