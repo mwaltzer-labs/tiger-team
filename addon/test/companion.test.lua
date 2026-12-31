@@ -1441,7 +1441,8 @@ check("Opus #2, #3, #5, #7, #8-#16 and #26-#36: layout, contrast, quality, empty
     open_folded(h, "Passport")
     local pm_slot = s.desk.slots[2]
     assert((pm_slot.att_bar:GetFrameLevel() or 0) > (pm_slot.cards[1].frame:GetFrameLevel() or 0), "Attendance bars render above card")
-    assert(pm_slot.cards[2].diff.w >= 254, "Missing enchants uses full inner card width")
+    assert(pm_slot.cards[2].slot_labels and pm_slot.cards[2].slot_labels[1] and pm_slot.cards[2].slot_labels[1].w == 72, "Missing enchants uses 72u left slot column")
+    assert(pm_slot.cards[2].diff.w >= 170 and (pm_slot.cards[2].diff.point[4] + pm_slot.cards[2].diff.w) >= 264, "Missing enchants two-column row spans full inner card width")
     assert(pm_slot.cards[2].extra:IsShown(), "All 4 missing enchants shown")
     local ptxt = page(s, "Passport")
     contains(ptxt, "Credited")
@@ -1803,10 +1804,23 @@ check("Opus R2 #7: Hero gap matches between 1-digit and multi-digit figures", fu
     assert(math.abs(gap1 - gap2) <= 1.0, "1-digit vs multi-digit hero gap matches (" .. tostring(gap1) .. " vs " .. tostring(gap2) .. ")")
 end)
 
-check("Opus R2 #8: Passport 7 enchants keep per-item quality colors, uniform spacing, and >= 10u card margin", function()
+check("Opus R2 #8: Passport 7 enchants use readable two-column + quality-pip layout, AAA text tones, 5u gap, and >= 12u card margin", function()
     local h, _, s = boot_measured()
     local K = h.ns.UI.kit
+    local C = K.tokens.color
     local q3, q5 = K.quality_color(3), K.quality_color(5)
+    local function lum(rgb)
+        local function ch(c) return c <= 0.04045 and (c / 12.92) or (((c + 0.055) / 1.055) ^ 2.4) end
+        return 0.2126 * ch(rgb[1]) + 0.7152 * ch(rgb[2]) + 0.0722 * ch(rgb[3])
+    end
+    local function cr(a, b)
+        local l1, l2 = lum(a), lum(b)
+        if l1 < l2 then l1, l2 = l2, l1 end
+        return (l1 + 0.05) / (l2 + 0.05)
+    end
+    local function same_rgb(a, b, msg)
+        assert(math.abs(a[1] - b[1]) < 0.01 and math.abs(a[2] - b[2]) < 0.01 and math.abs(a[3] - b[3]) < 0.01, msg)
+    end
     s.ledger.you_profile.missing_enchants = {
         {slot = 1, item_id = 43},
         {slot = 5, item_id = 48},
@@ -1817,26 +1831,58 @@ check("Opus R2 #8: Passport 7 enchants keep per-item quality colors, uniform spa
         {slot = 15, item_id = 47},
     }
     open_folded(h, "Passport")
+    local lcard = s.desk.slots[2].cards[1]
     local rcard = s.desk.slots[2].cards[2]
-    local enchant_fs = {rcard.diff, rcard.credit, rcard.extra}
+    local item_fs = {rcard.diff, rcard.credit, rcard.extra}
     for _, extra_fs in ipairs(rcard.more or {}) do
-        if extra_fs:IsShown() then enchant_fs[#enchant_fs + 1] = extra_fs end
+        if extra_fs:IsShown() then item_fs[#item_fs + 1] = extra_fs end
     end
-    eq(#enchant_fs, 7, "all 7 missing enchants render as individual colored lines")
-    eq(enchant_fs[3].color[1], q3[1], "item 3 keeps Rare color")
-    eq(enchant_fs[4].color[1], q5[1], "item 4 Thunderfury keeps Legendary orange color")
-    eq(enchant_fs[4].color[2], q5[2], "item 4 Thunderfury green channel matches Legendary")
-    local step12 = (-enchant_fs[2].point[5]) - (-enchant_fs[1].point[5])
-    eq(step12, 16, "single-line step 1->2 is 16u")
-    eq((-enchant_fs[3].point[5]) - (-enchant_fs[2].point[5]), step12, "uniform spacing lines 2->3")
-    eq((-enchant_fs[4].point[5]) - (-enchant_fs[3].point[5]), step12, "uniform spacing lines 3->4")
-    eq((-enchant_fs[5].point[5]) - (-enchant_fs[4].point[5]), 30, "wrapped 2-line Thunderfury step 4->5 is 30u (2*14 + 2)")
-    eq((-enchant_fs[6].point[5]) - (-enchant_fs[5].point[5]), step12, "uniform spacing lines 5->6")
-    eq((-enchant_fs[7].point[5]) - (-enchant_fs[6].point[5]), step12, "uniform spacing lines 6->7")
-    local last_fs = enchant_fs[7]
+    eq(#item_fs, 7, "all 7 missing enchants render item names")
+    assert(rcard.slot_labels and rcard.pips, "cards[2] pools slot_labels and quality pips")
+    local expected_slots = {"Head", "Chest", "Legs", "Main hand", "Feet", "Hands", "Back"}
+    for i = 1, 7 do
+        local sfs = rcard.slot_labels[i]
+        local pip = rcard.pips[i]
+        local ifs = item_fs[i]
+        assert(sfs and sfs:IsShown(), "slot label " .. i .. " shown")
+        eq(sfs.text, expected_slots[i], "slot label " .. i .. " omits trailing colon")
+        eq(sfs.w, 72, "slot label " .. i .. " width is 72u")
+        eq(sfs.weight, 600, "slot label " .. i .. " uses SemiBold weight")
+        same_rgb(sfs.color, C.ink, "slot label " .. i .. " uses C.ink")
+        assert(cr(sfs.color, C.panel) >= 7.0, "slot label " .. i .. " meets WCAG AAA on C.panel")
+        assert(sfs:GetUnboundedStringWidth() * 1.07 <= 72, "slot label " .. i .. " fits 72u at 1.07x mock width")
+        assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", sfs.text, 11) * 1.07 <= 72, "slot label " .. i .. " fits 72u at 1.07x shipped TTF width")
+        assert(pip and pip:IsShown(), "quality pip " .. i .. " shown")
+        assert(pip.point[4] >= sfs.point[4] + 72 and pip.point[4] + pip.w <= ifs.point[4], "quality pip " .. i .. " sits cleanly between slot and item")
+        assert(not (ifs.text or ""):find(":", 1, true), "item name " .. i .. " omits slot prefix")
+        same_rgb(ifs.color, C.dim, "item name " .. i .. " uses high-contrast C.dim")
+        assert(cr(ifs.color, C.panel) >= 7.0, "item name " .. i .. " meets WCAG AAA on C.panel")
+    end
+    same_rgb(rcard.pips[3].color, q3, "item 3 pip keeps Rare color")
+    same_rgb(rcard.pips[4].color, q5, "item 4 Thunderfury pip keeps Legendary orange color")
+    local step12 = (-item_fs[2].point[5]) - (-item_fs[1].point[5])
+    eq(step12, 19, "single-line step 1->2 is 19u (14 + 5)")
+    eq((-item_fs[3].point[5]) - (-item_fs[2].point[5]), step12, "uniform spacing lines 2->3")
+    eq((-item_fs[4].point[5]) - (-item_fs[3].point[5]), step12, "uniform spacing lines 3->4")
+    eq((-item_fs[5].point[5]) - (-item_fs[4].point[5]), 33, "wrapped 2-line Thunderfury step 4->5 is 33u (2*14 + 5)")
+    eq((-item_fs[6].point[5]) - (-item_fs[5].point[5]), step12, "uniform spacing lines 5->6")
+    eq((-item_fs[7].point[5]) - (-item_fs[6].point[5]), step12, "uniform spacing lines 6->7")
+    eq(lcard.frame.height, rcard.frame.height, "Attendance and Enchants missing cards share exact height")
+    local last_fs = item_fs[7]
     local last_bottom = (-last_fs.point[5]) + last_fs:GetStringHeight()
     local card_margin = rcard.frame.height - last_bottom
-    assert(card_margin >= 10, "Passport card bottom margin >= 10u with 7 enchants + wrapped Thunderfury, got " .. tostring(card_margin))
+    assert(card_margin >= 12, "Passport card bottom margin >= 12u with 7 enchants + wrapped Thunderfury, got " .. tostring(card_margin))
+
+    -- Pooled zero-allocation rerender and clean empty-state reset.
+    local pooled_labels, pooled_pips = #rcard.slot_labels, #rcard.pips
+    s.desk.render()
+    eq(#rcard.slot_labels, pooled_labels, "rerender allocates zero new slot labels")
+    eq(#rcard.pips, pooled_pips, "rerender allocates zero new quality pips")
+    s.ledger.you_profile.missing_enchants = {}
+    s.desk.render()
+    eq(rcard.diff.text, "All slots enchanted", "empty enchants restores All slots enchanted")
+    for i = 1, pooled_labels do assert(not rcard.slot_labels[i]:IsShown(), "slot label " .. i .. " hides when all enchanted") end
+    for i = 1, pooled_pips do assert(not rcard.pips[i]:IsShown(), "quality pip " .. i .. " hides when all enchanted") end
 end)
 
 check("Opus R2 #9: Work Orders footer status and waiting share one baseline without desk_bar", function()
@@ -7985,5 +8031,232 @@ check("Review #4: Market All pins Disenchant column header and counts only scrol
     eq(desk.slots[2].row.title, "Disenchant value", "Armor and Weapon header stays pinned after scroll")
     eq(desk.slots[3].row.title, "Disenchant · Rare 22-23", "row 2 moves to first scrollable slot")
     eq(desk.status.text, string.format("2 to %d of 20", 1 + desk.shown_data), "status stays out of 20 after scroll")
+end)
+
+check("UX Polish #1: Profile -> Character title-cases specs and hides unknown Active spec", function()
+    local h, api, s = boot_measured()
+    s.ledger.you_profile = {
+        character = "Oak", character_id = 42, version = "v2",
+        spec = "affliction", active_spec = nil, differs_from_me = false,
+        missing_enchants = {},
+    }
+    open_folded(h, "Passport")
+    eq(s.desk.slots[1].hero.text, "Affliction", "lowercase spec title-cased in hero figure")
+    eq(s.desk.slots[1].body.text, "Oak", "unknown nil active_spec shows character name only without Active spec ?")
+    local p_nil = page(s, "Passport")
+    assert(not p_nil:find("Active spec", 1, true), "plain text omits Active spec when nil")
+
+    s.ledger.you_profile.spec = "feral_dps"
+    s.ledger.you_profile.active_spec = ""
+    s.desk.render()
+    eq(s.desk.slots[1].hero.text, "Feral Dps", "underscore slug spec title-cased")
+    eq(s.desk.slots[1].body.text, "Oak", "empty active_spec shows character name only")
+
+    s.ledger.you_profile.spec = "beast-mastery"
+    s.ledger.you_profile.active_spec = "marksmanship"
+    s.desk.render()
+    eq(s.desk.slots[1].hero.text, "Beast Mastery", "hyphen slug spec title-cased")
+    eq(s.desk.slots[1].body.text, "Oak · Active spec Marksmanship", "present active_spec renders formatted Active spec label")
+
+    s.ledger.you_profile.spec = nil
+    s.ledger.you_profile.active_spec = nil
+    s.desk.render()
+    eq(s.desk.slots[1].hero.text, "?", "nil spec falls back to ?")
+    eq(s.desk.slots[1].body.text, "Oak", "nil spec + nil active_spec still hides Active spec ?")
+
+    -- Mismatch alert formats both specs while keeping raw wire spec payload intact.
+    s.ledger.you_profile.spec = "feral_dps"
+    s.ledger.you_profile.active_spec = "beast-mastery"
+    s.ledger.you_profile.differs_from_me = true
+    assert(h.ns.Calendar.load({schema = 1, revision = "r0", seq = 1, generated_at = api.time(), events = {}, viewer = {can_create = {"raid"}}}))
+    s.desk.render()
+    eq(s.desk.slots[1].title.text, "You play Beast Mastery. Your profile says Feral Dps.", "mismatch alert headline title-cases both specs")
+    eq(s.desk.slots[1].btn1.label.text, "Use Beast Mastery", "mismatch CTA title-cases active spec")
+    s.desk.slots[1].btn1.button.scripts.OnClick(s.desk.slots[1].btn1.button)
+    eq(s.db.ledger.queue[#s.db.ledger.queue].spec, "beast-mastery", "wire payload preserves raw active_spec slug")
+
+    s.db.ledger = nil
+    assert(h.ns.Calendar.load({schema = 1, revision = "r1", seq = 2, generated_at = api.time(), events = {{
+        id = "1000000000000099", version = 1, kind = "raid", title = "MC", status = "published",
+        starts_at = api.time() + 600, ends_at = api.time() + 7200, day = "2026-12-30", capacity = 40,
+        options = {{id = "dps", label = "DPS", allowed = true, confirmed_count = 10, waiting_count = 0, capacity = 25, confirmed = {}, waiting = {}}},
+    }}, viewer = {can_create = {"raid"}}}))
+    s.desk.render()
+    eq(s.desk.slots[1].title.text, "You play Beast Mastery. Your profile says Feral Dps.", "locked mismatch alert headline title-cases both specs")
+    eq(s.desk.slots[1].row.title, "Spec locked · Beast Mastery", "locked mismatch row title title-cases active spec")
+end)
+
+check("UX Polish #3 & #4: Bank location dropdown filter, secondary Sync vault button, 4-column semantic table, 1.07x TTF fit, and scrollbar clearance", function()
+    local h, api, s = boot_measured()
+    local UI = h.ns.UI
+    local K = UI.kit
+    local C, T = K.tokens.color, K.tokens
+    local stocked = 0
+    local orig_stock = s.stock
+    s.stock = function(self) stocked = stocked + 1; return orig_stock(self) end
+
+    local guild_reagents = {}
+    for i = 1, 20 do guild_reagents[i] = {item_id = 7000 + i, count = i * 10} end
+    api.GetItemInfo = function(id)
+        if id == 7001 then return "Greater Nature Protection Potion", "|Hitem:7001|h[Greater Nature Protection Potion]|h", 2, 60, 60, "Consumable", "Potion", 1, "", 134800 end
+        if id == 7101 then return "Flask of Supreme Power", "|Hitem:7101|h[Flask of Supreme Power]|h", 3, 60, 60, "Consumable", "Flask", 1, "", 134821 end
+        if id == 7102 then return "Dark Rune", "|Hitem:7102|h[Dark Rune]|h", 1, 60, 60, "Consumable", "Other", 1, "", 136192 end
+        local n = string.format("Vault Reagent %02d", (tonumber(id) or 7000) - 7000)
+        return n, "|Hitem:" .. tostring(id) .. "|h[" .. n .. "]|h", 1, 60, 60, "Trade Goods", "", 1, "", 134400
+    end
+    api.TigerQuartermasterGuildBankData = {banks = {
+        {character = "Guild Bank", reagents = guild_reagents},
+        {character = "BankAlt", reagents = {{item_id = 7102, count = 100000}}},
+    }}
+    s.db.local_inventory = {
+        ["Nix Daemon"] = {
+            bags = {[7101] = 5},
+            bank = {[7102] = 18},
+        },
+        ["Bartholomewx"] = {
+            bags = {[7001] = 3},
+        },
+    }
+    s.bank_query = nil
+    s.bank_source = nil
+    open_folded(h, "Bank")
+
+    -- Officer controls row: search + dropdown + secondary Sync vault button side by side with zero overlap.
+    local ctrl = s.desk.slots[1]
+    assert(ctrl.search and ctrl.search:IsShown(), "Bank officer controls show search")
+    assert(ctrl.btn4.button:IsShown() and ctrl.btn4.caret and ctrl.btn4.caret:IsShown(), "Bank officer controls show location dropdown with caret")
+    assert(ctrl.btn1.button:IsShown(), "Bank officer controls show action button")
+    eq(ctrl.btn4.label.text, "All locations", "default location filter label is All locations")
+    eq(ctrl.btn1.label.text, "Sync vault", "officer button renamed to Sync vault")
+    assert(not ctrl.btn1.primary, "Sync vault button uses quiet secondary style, not primary orange")
+    rgb_near(ctrl.btn1.bg.color, C.control, "Sync vault uses secondary C.control fill")
+    rgb_near(ctrl.btn1.label.color, C.ink, "Sync vault uses secondary C.ink text")
+    local s_right = ctrl.search.point[4] + ctrl.search.width
+    local d_left, d_right = ctrl.btn4.button.point[4], ctrl.btn4.button.point[4] + ctrl.btn4.button.width
+    local b_left, b_right = ctrl.btn1.button.point[4], ctrl.btn1.button.point[4] + ctrl.btn1.button.width
+    assert(s_right + 4 <= d_left, string.format("search right (%d) clears dropdown left (%d)", s_right, d_left))
+    assert(d_right + 4 <= b_left, string.format("dropdown right (%d) clears Sync vault left (%d)", d_right, b_left))
+    assert(b_right <= UI.PAGE.W, string.format("Sync vault right (%d) fits inside UI.PAGE.W (%d)", b_right, UI.PAGE.W))
+    assert(ctrl.btn1.label:GetUnboundedStringWidth() * 1.07 <= ctrl.btn1.label.w, "Sync vault fits button at 1.07x mock width")
+    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", ctrl.btn1.label.text, T.type.action.size) * 1.07 <= ctrl.btn1.label.w, "Sync vault fits button at 1.07x shipped TTF width")
+    for _, opt_lbl in ipairs({"All locations", "Guild bank", "Bags", "Personal bank"}) do
+        assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", opt_lbl, T.type.action.size) * 1.07 <= ctrl.btn4.label.w,
+            opt_lbl .. " fits dropdown label width at 1.07x shipped TTF width")
+    end
+
+    -- Clicking Sync vault still calls s:stock().
+    ctrl.btn1.button.scripts.OnClick(ctrl.btn1.button)
+    eq(stocked, 1, "Sync vault invokes s:stock()")
+
+    -- 4-column section header and semantic data rows.
+    local hdr = s.desk.slots[2]
+    eq(hdr.row.meta.kind, "section", "slot 2 holds pinned 4-column header")
+    eq(hdr.cols[1].text, "Item"); eq(hdr.cols[1].point[4], 28); eq(hdr.cols[1].w, 246)
+    eq(hdr.cols[2].text, "Location"); eq(hdr.cols[2].point[4], 280); eq(hdr.cols[2].w, 84)
+    eq(hdr.cols[3].text, "Character"); eq(hdr.cols[3].point[4], 370); eq(hdr.cols[3].w, 128)
+    eq(hdr.cols[4].text, "Count"); eq(hdr.cols[4].point[4], 502); eq(hdr.cols[4].w, 50)
+    assert(502 + 50 <= 554, "Count right edge <= 554 clears 4u scrollbar at 558 by >= 4.0u")
+    assert(s.desk.scrollbar and s.desk.scrollbar.track:IsShown(), "overflow Bank shows 4u scrollbar")
+    local sb_left = UI.PAGE.W - 2 - s.desk.scrollbar.track.width
+    assert(sb_left - (hdr.cols[4].point[4] + hdr.cols[4].w) >= 4.0, "Count column clears scrollbar left by >= 4.0u")
+
+    -- Verify semantic Location tones, Character tones, and 1.07x TTF fit across all 3 location kinds.
+    local saw_guild_shared, saw_guild_alt, saw_bags, saw_bank = false, false, false, false
+    for idx = 3, #s.desk.slots do
+        local sl = s.desk.slots[idx]
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "table_row" then
+            local loc_fs, char_fs, cnt_fs = sl.cols[2], sl.cols[3], sl.cols[4]
+            assert(loc_fs:GetUnboundedStringWidth() * 1.07 <= loc_fs.w, "Location fits at 1.07x: " .. tostring(loc_fs.text))
+            assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", loc_fs.text, T.type.body.size) * 1.07 <= loc_fs.w, "Location fits at 1.07x shipped TTF: " .. tostring(loc_fs.text))
+            assert(char_fs:GetUnboundedStringWidth() * 1.07 <= char_fs.w, "Character fits at 1.07x: " .. tostring(char_fs.text))
+            assert(measure_ttf_width("QuartermasterSans-Regular.ttf", char_fs.text, T.type.body.size) * 1.07 <= char_fs.w, "Character fits at 1.07x shipped TTF: " .. tostring(char_fs.text))
+            assert(cnt_fs:GetUnboundedStringWidth() * 1.07 <= cnt_fs.w, "Count fits at 1.07x: " .. tostring(cnt_fs.text))
+            assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", cnt_fs.text, T.type.body.size) * 1.07 <= cnt_fs.w, "Count fits at 1.07x shipped TTF: " .. tostring(cnt_fs.text))
+            eq(loc_fs.weight, 600, "Location column uses SemiBold")
+            eq(cnt_fs.weight, 600, "Count column uses SemiBold")
+            rgb_near(cnt_fs.color, C.ink, "Count uses C.ink")
+            assert(wcag_contrast(loc_fs.color, C.panel) >= 7.0, "Location tone meets WCAG AAA on C.panel: " .. tostring(loc_fs.text))
+            if loc_fs.text == "Guild bank" then
+                rgb_near(loc_fs.color, C.accent, "Guild bank uses warm orange accent/brand tone")
+                rgb_near(char_fs.color, C.mut, "Guild bank Character uses C.mut")
+                if char_fs.text == "Shared" then saw_guild_shared = true end
+                if char_fs.text == "BankAlt" then saw_guild_alt = true end
+            elseif loc_fs.text == "Bags" then
+                rgb_near(loc_fs.color, C.ok, "Bags uses C.ok green")
+                rgb_near(char_fs.color, C.dim, "Bags Character uses C.dim")
+                saw_bags = true
+            elseif loc_fs.text == "Bank" then
+                rgb_near(loc_fs.color, C.info, "Bank uses C.info sky blue")
+                rgb_near(char_fs.color, C.dim, "Bank Character uses C.dim")
+                saw_bank = true
+            end
+        end
+    end
+    assert(saw_guild_shared and saw_guild_alt and saw_bags and saw_bank, "saw Guild bank (Shared + alt), Bags, and Bank rows")
+
+    -- Scroll down, start an active scrollbar drag, then switch filter via dropdown menu.
+    s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
+    assert(s.desk.offset > 0, "scrolled to page 2 before filtering")
+    local sb = s.desk.scrollbar
+    api.GetCursorPosition = function() return 560, 350 end
+    sb.track.GetEffectiveScale = function() return 1 end
+    sb.track.GetTop = function() return 400 end
+    sb.track.scripts.OnMouseDown(sb.track, "LeftButton")
+    assert(sb.dragging == true, "scrollbar drag active before location filter switch")
+
+    local function pick_menu_option(label)
+        ctrl.btn4.button.scripts.OnClick(ctrl.btn4.button)
+        local menu = UI.menu(api)
+        assert(menu.frame:IsShown(), "dropdown menu opened for " .. label)
+        for _, child in ipairs(menu.frame.children or {}) do
+            if child.kind == "Button" and child:IsShown() and child.fonts[1] and child.fonts[1].text == label then
+                child.scripts.OnClick(child)
+                return
+            end
+        end
+        error("dropdown option not found: " .. label)
+    end
+
+    pick_menu_option("Bags")
+    eq(s.bank_source, "bags", "selecting Bags updates s.bank_source")
+    eq(ctrl.btn4.label.text, "Bags", "dropdown label updates to Bags")
+    eq(s.desk.offset, 0, "location filter resets offset to 0")
+    eq(#(s.desk._page_stack or {}), 0, "location filter clears _page_stack")
+    assert(sb.dragging == false and sb.track.scripts.OnUpdate == nil, "location filter stops active scrollbar drag")
+    eq(#s.desk.data_rows, 2, "Bags filter returns only 2 local bags rows")
+    for _, r in ipairs(s.desk.data_rows) do eq(r.meta.cols[2].text, "Bags", "every filtered Bags row has Location = Bags") end
+
+    pick_menu_option("Personal bank")
+    eq(s.bank_source, "bank", "selecting Personal bank updates s.bank_source")
+    eq(ctrl.btn4.label.text, "Personal bank", "dropdown label updates to Personal bank")
+    assert(ctrl.btn4.label:GetUnboundedStringWidth() * 1.07 <= ctrl.btn4.label.w, "Personal bank fits dropdown at 1.07x TTF width")
+    eq(#s.desk.data_rows, 1, "Personal bank filter returns only 1 local bank row")
+    eq(s.desk.data_rows[1].meta.cols[2].text, "Bank", "Personal bank row shows Location = Bank")
+
+    pick_menu_option("Guild bank")
+    eq(s.bank_source, "guild", "selecting Guild bank updates s.bank_source")
+    eq(#s.desk.data_rows, 21, "Guild bank filter returns only 21 shared guild bank rows")
+
+    -- Active filter with zero items shows clear filter empty state.
+    s.db.local_inventory = {}
+    pick_menu_option("Personal bank")
+    eq(s.desk.slots[2].title.text, "No items match this filter.", "empty active filter shows filter-specific title")
+    eq(s.desk.slots[2].body.text, "Try another location or search term.", "empty active filter shows helpful hint")
+
+    pick_menu_option("All locations")
+    assert(s.bank_source == nil, "All locations clears s.bank_source")
+    eq(#s.desk.data_rows, 21, "All locations restores guild bank rows")
+
+    -- Non-officer Bank hides Sync vault and expands search + dropdown cleanly across UI.PAGE.W.
+    local hn, apin, sn = boot(false)
+    apin.TigerQuartermasterGuildBankData = {banks = {{character = "Guild Bank", reagents = {{item_id = 7001, count = 4}}}}}
+    open_folded(hn, "Bank")
+    local nctrl = sn.desk.slots[1]
+    assert(nctrl.search:IsShown() and nctrl.btn4.button:IsShown(), "non-officer Bank shows search and location dropdown")
+    assert(not nctrl.btn1.button:IsShown(), "non-officer Bank hides Sync vault button")
+    local no_s_right = nctrl.search.point[4] + nctrl.search.width
+    local no_d_left, no_d_right = nctrl.btn4.button.point[4], nctrl.btn4.button.point[4] + nctrl.btn4.button.width
+    assert(no_s_right + 4 <= no_d_left, "non-officer search clears dropdown")
+    assert(no_d_right <= UI.PAGE.W, "non-officer dropdown fits UI.PAGE.W")
 end)
 assert(failed == 0, failed .. " companion regressions")

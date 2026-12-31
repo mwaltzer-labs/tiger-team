@@ -12,6 +12,16 @@ local function cap_word(str)
     return str:sub(1, 1):upper() .. str:sub(2)
 end
 
+local function format_spec(str)
+    if type(str) ~= "string" then return value(nil) end
+    local parts = {}
+    for word in str:gmatch("[^%s_%-]+") do
+        parts[#parts + 1] = word:sub(1, 1):upper() .. word:sub(2):lower()
+    end
+    if #parts == 0 then return value(nil) end
+    return table.concat(parts, " ")
+end
+
 local function money(copper)
     local ui = ns.UI
     if ui and ui.format_money then return ui.format_money(copper) end
@@ -363,9 +373,30 @@ function Pages.Market(s, add)
     end
 end
 
+local BANK_SOURCE_LABELS = {
+    all = "All locations",
+    guild = "Guild bank",
+    bags = "Bags",
+    bank = "Personal bank",
+}
+
 function Pages.Bank(s, add)
     local query = s.bank_query or ""
     local q_low = query:lower()
+    local source_filter = s.bank_source or "all"
+    local function reset_bank_scroll()
+        if s.desk then
+            if s.desk.stop_drag then s.desk:stop_drag() end
+            s.desk.offset = 0
+            s.desk._page_stack = {}
+            s.desk._page_key = nil
+        end
+    end
+    local function set_source(next_src)
+        s.bank_source = next_src ~= "all" and next_src or nil
+        reset_bank_scroll()
+        if s.desk and s.desk.render then s.desk.render() end
+    end
     add("Search", query ~= "" and query or "Search guild stock and your characters", nil, nil, false, nil, {
         kind = "controls",
         pinned = true,
@@ -374,12 +405,24 @@ function Pages.Bank(s, add)
             value = query,
             on_change = function(text)
                 s.bank_query = text ~= "" and text or nil
-                if s.desk then s.desk.offset = 0 end
+                reset_bank_scroll()
+            end,
+        },
+        dropdown = {
+            label = BANK_SOURCE_LABELS[source_filter] or BANK_SOURCE_LABELS.all,
+            width = 134,
+            items = function()
+                return {
+                    {text = BANK_SOURCE_LABELS.all, active = source_filter == "all", action = function() set_source("all") end},
+                    {text = BANK_SOURCE_LABELS.guild, active = source_filter == "guild", action = function() set_source("guild") end},
+                    {text = BANK_SOURCE_LABELS.bags, active = source_filter == "bags", action = function() set_source("bags") end},
+                    {text = BANK_SOURCE_LABELS.bank, active = source_filter == "bank", action = function() set_source("bank") end},
+                }
             end,
         },
         button = s.officer and {
-            label = "Send stock",
-            primary = true,
+            label = "Sync vault",
+            primary = false,
             action = function() return s:stock() end,
         } or nil,
     })
@@ -389,56 +432,88 @@ function Pages.Bank(s, add)
     local items = {}
     local has_shared = false
     for _, bank in ipairs((s.api.TigerQuartermasterGuildBankData or {}).banks or {}) do
-        local where = bank.character == "Guild Bank" and "Guild bank" or ("Guild bank · " .. tostring(bank.character or ""))
-        local where_low = where:lower()
+        local raw_char = type(bank.character) == "string" and bank.character or ""
+        local char_label = (raw_char == "" or raw_char == "Guild Bank") and "Shared" or raw_char
+        local char_low = char_label:lower()
+        local raw_low = raw_char:lower()
         for _, r in ipairs(bank.reagents or {}) do
             has_shared = true
-            local name, quality = item_info(s.api, r.item_id)
-            if q_low == "" or tostring(r.item_id) == q_low or name:lower():find(q_low, 1, true)
-                or where_low:find(q_low, 1, true) then
-                items[#items + 1] = {item_id = r.item_id, name = name, quality = quality,
-                    where = where, count = r.count}
+            if source_filter == "all" or source_filter == "guild" then
+                local name, quality = item_info(s.api, r.item_id)
+                if q_low == "" or tostring(r.item_id) == q_low or name:lower():find(q_low, 1, true)
+                    or ("guild bank"):find(q_low, 1, true) or char_low:find(q_low, 1, true)
+                    or (raw_low ~= "" and raw_low:find(q_low, 1, true)) then
+                    items[#items + 1] = {
+                        item_id = r.item_id,
+                        name = name,
+                        quality = quality,
+                        loc = "Guild bank",
+                        loc_tone = "brand",
+                        char = char_label,
+                        char_tone = "mut",
+                        count = r.count,
+                    }
+                end
             end
         end
     end
     for character, locations in pairs(s.db.local_inventory or {}) do
+        local char_low = character:lower()
         for location, counts in pairs(locations) do
-            for id, count in pairs(counts) do
-                local name, quality = item_info(s.api, id)
-                if q_low == "" or tostring(id) == q_low or name:lower():find(q_low, 1, true)
-                    or character:lower():find(q_low, 1, true) then
-                    items[#items + 1] = {item_id = id, name = name, quality = quality,
-                        where = character .. ", " .. location, count = count}
+            local loc_key = tostring(location or ""):lower()
+            if source_filter == "all" or source_filter == loc_key then
+                local loc_label = loc_key == "bags" and "Bags" or loc_key == "bank" and "Bank" or cap_word(loc_key)
+                local loc_tone = loc_key == "bags" and "ok" or loc_key == "bank" and "info" or "dim"
+                for id, count in pairs(counts) do
+                    local name, quality = item_info(s.api, id)
+                    if q_low == "" or tostring(id) == q_low or name:lower():find(q_low, 1, true)
+                        or char_low:find(q_low, 1, true) or loc_key:find(q_low, 1, true) then
+                        items[#items + 1] = {
+                            item_id = id,
+                            name = name,
+                            quality = quality,
+                            loc = loc_label,
+                            loc_tone = loc_tone,
+                            char = character,
+                            char_tone = "dim",
+                            count = count,
+                        }
+                    end
                 end
             end
         end
     end
     table.sort(items, function(a, b)
         if a.name ~= b.name then return a.name < b.name end
-        return a.where < b.where
+        if a.loc ~= b.loc then return a.loc < b.loc end
+        return a.char < b.char
     end)
     if #items > 0 then
-        add("Item", "Where   Count", nil, nil, false, nil, {
+        add("Item", "Location   Character   Count", nil, nil, false, nil, {
             kind = "section",
             pinned = true,
             cols = {
-                {text = "Item", x = 28, w = 280, align = "LEFT"},
-                {text = "Where", x = 316, w = 180, align = "LEFT"},
-                {text = "Count", x = 500, w = 52, align = "RIGHT"},
+                {text = "Item", x = 28, w = 246, align = "LEFT"},
+                {text = "Location", x = 280, w = 84, align = "LEFT"},
+                {text = "Character", x = 370, w = 128, align = "LEFT"},
+                {text = "Count", x = 502, w = 50, align = "RIGHT"},
             },
         })
         for _, it in ipairs(items) do
-            add(it.name, it.where .. "   ×" .. tostring(it.count), nil, nil, false, nil, {
+            add(it.name, it.loc .. "   " .. it.char .. "   ×" .. tostring(it.count), nil, nil, false, nil, {
                 kind = "table_row",
                 item_id = it.item_id,
                 quality = it.quality,
                 cols = {
-                    {text = it.name, x = 28, w = 280, align = "LEFT", quality = it.quality, bold = true},
-                    {text = it.where, x = 316, w = 180, align = "LEFT", tone = "dim"},
-                    {text = tostring(it.count), x = 500, w = 52, align = "RIGHT", tone = "ink", bold = true},
+                    {text = it.name, x = 28, w = 246, align = "LEFT", quality = it.quality, bold = true},
+                    {text = it.loc, x = 280, w = 84, align = "LEFT", tone = it.loc_tone, bold = true},
+                    {text = it.char, x = 370, w = 128, align = "LEFT", tone = it.char_tone},
+                    {text = tostring(it.count), x = 502, w = 50, align = "RIGHT", tone = "ink", bold = true},
                 },
             })
         end
+    elseif source_filter ~= "all" then
+        add("No items match this filter.", "Try another location or search term.", nil, nil, false, nil, {kind = "empty_row"})
     elseif q_low ~= "" then
         add("No items match your search.", "Try another item name or character.", nil, nil, false, nil, {kind = "empty_row"})
     elseif not has_shared then
@@ -626,16 +701,19 @@ function Pages.Passport(s, add)
         return
     end
     receipt(s.db, "ledger", add)
-    if p.differs_from_me and p.active_spec then
+    local spec_txt = format_spec(p.spec)
+    local has_active = type(p.active_spec) == "string" and p.active_spec:find("[^%s_%-]") ~= nil
+    local active_txt = has_active and format_spec(p.active_spec) or nil
+    if p.differs_from_me and active_txt then
         if locked(s.api) then
-            add("Spec locked · " .. p.active_spec, "Specs lock 30 minutes before the raid.", nil, nil, true, nil, {
+            add("Spec locked · " .. active_txt, "Specs lock 30 minutes before the raid.", nil, nil, true, nil, {
                 kind = "passport_alert",
-                headline = "You play " .. p.active_spec .. ". Your profile says " .. value(p.spec) .. ".",
+                headline = "You play " .. active_txt .. ". Your profile says " .. spec_txt .. ".",
                 sub = "Specs lock 30 minutes before the raid.",
             })
         else
-            add("Use " .. p.active_spec,
-                "You play " .. p.active_spec .. ". Your profile says " .. value(p.spec) .. ". Specs lock 30 minutes before the raid.",
+            add("Use " .. active_txt,
+                "You play " .. active_txt .. ". Your profile says " .. spec_txt .. ". Specs lock 30 minutes before the raid.",
                 "Update spec",
                 function()
                     if not locked(s.api) and s.ledger.you_profile == p then
@@ -644,17 +722,19 @@ function Pages.Passport(s, add)
                     return nil, "Spec not changed. If specs are not locked yet, click Refresh and try again."
                 end, true, nil, {
                     kind = "passport_alert",
-                    headline = "You play " .. p.active_spec .. ". Your profile says " .. value(p.spec) .. ".",
+                    headline = "You play " .. active_txt .. ". Your profile says " .. spec_txt .. ".",
                     sub = "Specs lock 30 minutes before the raid.",
-                    cta = "Use " .. p.active_spec,
+                    cta = "Use " .. active_txt,
                     primary = true,
                 })
         end
     else
-        add(p.character .. " · " .. value(p.spec), "Active spec · " .. value(p.active_spec), nil, nil, false, nil, {
+        local plain_sub = active_txt and ("Active spec · " .. active_txt) or ""
+        local hero_label = active_txt and (p.character .. " · Active spec " .. active_txt) or p.character
+        add(p.character .. " · " .. spec_txt, plain_sub, nil, nil, false, nil, {
             kind = "hero",
-            figure = value(p.spec),
-            label = p.character .. " · Active spec " .. value(p.active_spec),
+            figure = spec_txt,
+            label = hero_label,
         })
     end
 

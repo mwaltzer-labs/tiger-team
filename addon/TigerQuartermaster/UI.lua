@@ -32,6 +32,7 @@ local T = {
         -- An event name in a narrow day of the calendar.
         event = {size = 11, line = 14, weight = 500, face = "GameFontHighlight"},
         small = {size = 11, line = 14, weight = 400, face = "GameFontHighlightSmall"},
+        smallBold = {size = 11, line = 14, weight = 600, face = "GameFontHighlightSmall"},
         action = {size = 12, line = 16, weight = 600, face = "GameFontHighlight"},
         drop = -1,
         actionDrop = -0.5,

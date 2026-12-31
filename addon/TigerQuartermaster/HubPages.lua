@@ -4,6 +4,8 @@ local K, call = UI.kit, Client.method
 local C, T = K.tokens.color, K.tokens
 local PRICE_X = {21, 208, 240, 272, 335, 398, 442}
 local PRICE_W = {184, 29, 29, 60, 60, 41, 112}
+local ENCHANT = {slot_w = 72, pip_x = 84, pip_w = 4, pip_h = 10, item_off = 84, gap = 5}
+local MENU_TOGGLED = {}
 
 local ICONS = {
     Closeout = "checks", Bench = "groups", Summons = "timer", Duties = "strategy", Autopsy = "recap", Survival = "recap",
@@ -205,13 +207,13 @@ local function passport_metrics_card_height(m)
     local list = (m and m.enchants) or {}
     if #list == 0 then return 110 end
     local inner_w = math.floor((UI.PAGE.W - 8) / 2) - 20
+    local item_w = math.max(80, inner_w - ENCHANT.item_off)
     local ly = 52
     for i = 1, #list do
-        local line_txt = (list[i].slot or "") .. ": " .. (list[i].name or "")
-        local lh = math.max(14, wrap_lines(line_txt, inner_w, 5.4) * 14)
-        ly = ly + lh + 2
+        local lh = math.max(14, wrap_lines(list[i].name or "", item_w, 5.4) * 14)
+        ly = ly + lh + ENCHANT.gap
     end
-    return math.max(110, (ly - 2) + 14)
+    return math.max(110, (ly - ENCHANT.gap) + 14)
 end
 
 local function news_badge_text(m)
@@ -614,16 +616,34 @@ local function create_slot(api, parent, width, run_action)
         call(cextra, "SetPoint", "TOPLEFT", cf, "TOPLEFT", 10, -84)
         call(cextra, "SetWidth", 160)
         call(cextra, "Hide")
-        local cmore = {}
+        local cmore, cslot_labels, cpips = {}, nil, nil
         if i == 2 then
+            cslot_labels, cpips = {}, {}
             for mi = 1, 10 do
                 local mfs = K.make_font(api, cf, "GameFontHighlightSmall", "LEFT")
                 call(mfs, "SetWidth", 160)
                 call(mfs, "Hide")
                 cmore[mi] = mfs
             end
+            for ei = 1, 13 do
+                local sfs = K.make_font(api, cf, "GameFontHighlightSmall", "LEFT")
+                Client.apply_font(sfs, T.type.smallBold, false, true)
+                call(sfs, "SetWidth", ENCHANT.slot_w)
+                call(sfs, "SetWordWrap", false)
+                call(sfs, "Hide")
+                cslot_labels[ei] = sfs
+                local pip = Client.safe_color_texture(cf, "ARTWORK", unpack(C.track))
+                if pip then
+                    call(pip, "SetSize", ENCHANT.pip_w, ENCHANT.pip_h)
+                    if type(pip.SetSnapToPixelGrid) == "function" then call(pip, "SetSnapToPixelGrid", true) end
+                    if type(pip.SetTexelSnappingBias) == "function" then call(pip, "SetTexelSnappingBias", 0) end
+                    call(pip, "Hide")
+                end
+                cpips[ei] = pip
+            end
         end
-        slot.cards[i] = {frame = cf, label = clbl, rank = crank, diff = cdiff, credit = ccred, extra = cextra, more = cmore, _d_layout = true}
+        slot.cards[i] = {frame = cf, label = clbl, rank = crank, diff = cdiff, credit = ccred, extra = cextra,
+            more = cmore, slot_labels = cslot_labels, pips = cpips, _d_layout = true}
     end
     -- Parent attendance progress segments to card[1] above its opaque panel background.
     local att_bar = Client.create_frame(api, "Frame", nil, slot.cards[1].frame)
@@ -891,6 +911,18 @@ local function reset_slot(slot)
                     reset_fs(c.more[mi], T.type.small, false, "LEFT", C.dim)
                     call(c.more[mi], "SetWidth", 160)
                 end
+                for si = 1, #(c.slot_labels or {}) do
+                    reset_fs(c.slot_labels[si], T.type.smallBold, false, "LEFT", C.ink)
+                    call(c.slot_labels[si], "SetWidth", ENCHANT.slot_w)
+                end
+                for pi = 1, #(c.pips or {}) do
+                    local pip = c.pips[pi]
+                    if pip then
+                        call(pip, "Hide")
+                        call(pip, "ClearAllPoints")
+                        K.set_bg_color(pip, unpack(C.track))
+                    end
+                end
             end
         end
     end
@@ -977,7 +1009,10 @@ local function paint_slot(api, slot, row, width, desk_render)
             K.set_caret_color(btn.caret, Client.channels(C.mut))
             call(btn.caret, "Show")
         end
-        return act
+        return function()
+            if act then act() end
+            return MENU_TOGGLED
+        end
     end
 
     if k == "hero" then
@@ -1062,12 +1097,26 @@ local function paint_slot(api, slot, row, width, desk_render)
         K.set_bg_color(slot.bg, unpack(C.base))
         call(slot.div, "Hide")
         local x = 0
+        local btn_w = m.button and (m.button.width or 104) or 0
+        local drop_w = m.dropdown and (m.dropdown.width or 134) or 0
         if m.search and slot.search then
             slot._d_search = true
-            local sw = (m.filters or m.dropdown or m.button) and 204 or width
+            local sw
+            if m.filters then
+                sw = 204
+            elseif m.dropdown and m.button then
+                sw = math.max(120, width - drop_w - 8 - btn_w - 8)
+            elseif m.dropdown then
+                sw = math.max(120, width - drop_w - 8)
+            elseif m.button then
+                sw = math.max(120, width - btn_w - 8)
+            else
+                sw = width
+            end
             call(slot.search, "ClearAllPoints")
             call(slot.search, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", x, -4)
             call(slot.search, "SetSize", sw, 24)
+            call(slot.search_hint, "SetWidth", math.max(80, sw - 16))
             call(slot.search_hint, "SetText", m.search.placeholder or "Search")
             slot._syncing_search = true
             if (call(slot.search, "GetText") or "") ~= (m.search.value or "") then
@@ -1106,13 +1155,14 @@ local function paint_slot(api, slot, row, width, desk_render)
             end
         end
         if m.dropdown then
-            local bw = math.max(96, width - x)
-            slot._act4 = place_dropdown(slot.btn4, width - bw, 4, bw, m.dropdown.label, function()
-                UI.menu(api):toggle(slot.btn4.button, m.dropdown.items(), 160)
+            local dw = m.button and drop_w or math.max(96, width - x)
+            local dx = m.button and (width - btn_w - 8 - dw) or (width - dw)
+            slot._act4 = place_dropdown(slot.btn4, dx, 4, dw, m.dropdown.label, function()
+                UI.menu(api):toggle(slot.btn4.button, m.dropdown.items(), math.max(160, dw))
             end)
-        elseif m.button then
-            local bw = 104
-            slot._act1 = place_btn(slot.btn1, width - bw, 4, bw, m.button.label, m.button.action, m.button.primary, false)
+        end
+        if m.button and not m.filters then
+            slot._act1 = place_btn(slot.btn1, width - btn_w, 4, btn_w, m.button.label, m.button.action, m.button.primary == true, false)
         end
 
     elseif k == "swap_bar" then
@@ -1705,7 +1755,42 @@ local function paint_slot(api, slot, row, width, desk_render)
         else
             call(right.credit, "Hide")
             call(right.extra, "Hide")
+            local item_w = math.max(80, inner_w - ENCHANT.item_off)
+            right.slot_labels = right.slot_labels or {}
+            right.pips = right.pips or {}
             for i = 1, #list do
+                local sfs = right.slot_labels[i]
+                if not sfs then
+                    sfs = K.make_font(api, right.frame, "GameFontHighlightSmall", "LEFT")
+                    right.slot_labels[i] = sfs
+                end
+                call(sfs, "ClearAllPoints")
+                call(sfs, "SetPoint", "TOPLEFT", right.frame, "TOPLEFT", 10, -ly)
+                call(sfs, "SetWidth", ENCHANT.slot_w)
+                call(sfs, "SetWordWrap", false)
+                Client.apply_font(sfs, T.type.smallBold, false, true)
+                call(sfs, "SetText", list[i].slot or "")
+                Client.safe_text_color(sfs, unpack(C.ink))
+                call(sfs, "Show")
+
+                local pip = right.pips[i]
+                if not pip then
+                    pip = Client.safe_color_texture(right.frame, "ARTWORK", unpack(C.track))
+                    if pip then
+                        call(pip, "SetSize", ENCHANT.pip_w, ENCHANT.pip_h)
+                        if type(pip.SetSnapToPixelGrid) == "function" then call(pip, "SetSnapToPixelGrid", true) end
+                        if type(pip.SetTexelSnappingBias) == "function" then call(pip, "SetTexelSnappingBias", 0) end
+                    end
+                    right.pips[i] = pip
+                end
+                if pip then
+                    call(pip, "ClearAllPoints")
+                    call(pip, "SetPoint", "TOPLEFT", right.frame, "TOPLEFT", ENCHANT.pip_x, -(ly + 2))
+                    call(pip, "SetSize", ENCHANT.pip_w, ENCHANT.pip_h)
+                    K.set_bg_color(pip, unpack(K.quality_color(list[i].quality or 4)))
+                    call(pip, "Show")
+                end
+
                 local fs
                 if i == 1 then fs = right.diff
                 elseif i == 2 then fs = right.credit
@@ -1719,21 +1804,22 @@ local function paint_slot(api, slot, row, width, desk_render)
                         right.more[mi] = fs
                     end
                 end
-                local line_txt = (list[i].slot or "") .. ": " .. (list[i].name or "")
+                local item_txt = list[i].name or ""
                 call(fs, "ClearAllPoints")
-                call(fs, "SetPoint", "TOPLEFT", right.frame, "TOPLEFT", 10, -ly)
-                call(fs, "SetWidth", inner_w)
+                call(fs, "SetPoint", "TOPLEFT", right.frame, "TOPLEFT", 10 + ENCHANT.item_off, -ly)
+                call(fs, "SetWidth", item_w)
                 call(fs, "SetWordWrap", true)
-                call(fs, "SetText", line_txt)
-                Client.safe_text_color(fs, unpack(K.quality_color(list[i].quality or 4)))
+                Client.apply_font(fs, T.type.small, false, true)
+                call(fs, "SetText", item_txt)
+                Client.safe_text_color(fs, unpack(C.dim))
                 call(fs, "Show")
-                local raw_h = measure_wrapped_height(fs, line_txt, inner_w, 14, 5.4)
+                local raw_h = measure_wrapped_height(fs, item_txt, item_w, 14, 5.4)
                 local line_count = math.max(1, math.ceil(raw_h / 14))
                 local item_h = line_count * 14
-                ly = ly + item_h + 2
+                ly = ly + item_h + ENCHANT.gap
             end
         end
-        local card_h = math.max(110, (ly - 2) + 14)
+        local card_h = math.max(110, (#list > 0 and (ly - ENCHANT.gap) or ly) + 14)
         call(right.frame, "SetSize", cw, card_h)
         call(right.frame, "Show")
         call(slot.frame, "SetSize", width, card_h + 8)
@@ -2075,18 +2161,19 @@ local function measure_row_height(vp, idx, row, width)
             local ly = 68
             if #list > 0 then
                 local inner_w = math.floor((width - 8) / 2) - 20
+                local item_w = math.max(80, inner_w - ENCHANT.item_off)
                 Client.apply_font(ms.body, T.type.small, false, true)
-                call(ms.body, "SetWidth", inner_w)
+                call(ms.body, "SetWidth", item_w)
                 call(ms.body, "SetWordWrap", true)
                 ly = 52
                 for i = 1, #list do
-                    local line_txt = (list[i].slot or "") .. ": " .. (list[i].name or "")
-                    call(ms.body, "SetText", line_txt)
-                    local raw_h = measure_wrapped_height(ms.body, line_txt, inner_w, 14, 5.4)
-                    ly = ly + math.max(1, math.ceil(raw_h / 14)) * 14 + 2
+                    local item_txt = list[i].name or ""
+                    call(ms.body, "SetText", item_txt)
+                    local raw_h = measure_wrapped_height(ms.body, item_txt, item_w, 14, 5.4)
+                    ly = ly + math.max(1, math.ceil(raw_h / 14)) * 14 + ENCHANT.gap
                 end
             end
-            h = math.max(110, (ly - 2) + 14) + 8
+            h = math.max(110, (#list > 0 and (ly - ENCHANT.gap) or ly) + 14) + 8
         end
     end
     h = h or row_height(row)
@@ -2533,7 +2620,8 @@ local function mount(s, hub, hub_view)
 
     local function run_action(fn)
         if not fn or not s:live() or Client.reload_blocked(api) then return end
-        local _, note = fn()
+        local res, note = fn()
+        if res == MENU_TOGGLED then return end
         desk.note = note
         if s:live() and call(frame, "IsShown") then desk.render() end
     end

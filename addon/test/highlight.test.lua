@@ -1524,5 +1524,57 @@ check("Flight-path news banner and General Settings card keep pixel-snapped bord
     assert(sp:IsShown(), "Settings panel visible")
 end)
 
+check("UX Polish: Bank 4-column overflow clears 4u scrollbar and Passport enchants pip + AAA layout stay crisp", function()
+    local h, api, s = make_rich_desk(true)
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local C = UI.kit.tokens.color
+    local function lum(rgb)
+        local function ch(c) return c <= 0.04045 and (c / 12.92) or (((c + 0.055) / 1.055) ^ 2.4) end
+        return 0.2126 * ch(rgb[1]) + 0.7152 * ch(rgb[2]) + 0.0722 * ch(rgb[3])
+    end
+    local function ratio(a, b)
+        local l1, l2 = lum(a), lum(b)
+        if l1 < l2 then l1, l2 = l2, l1 end
+        return (l1 + 0.05) / (l2 + 0.05)
+    end
+
+    -- Overflow Bank with Guild bank + Bags + Bank entries.
+    local reagents = {}
+    for i = 1, 24 do reagents[i] = {item_id = 4000 + i, count = i * 5} end
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Guild Bank", reagents = reagents}}}
+    s.db.local_inventory = {Oak = {bags = {[4001] = 4}, bank = {[4002] = 9}}}
+    local bank_hit = UI.ROUTE_BY_VIEW.Bank
+    app.handle_action("open_route", bank_hit.page, bank_hit.tab.key)
+
+    local ctrl = s.desk.slots[1]
+    assert(ctrl.search:IsShown() and ctrl.btn4.button:IsShown() and ctrl.btn1.button:IsShown(), "Bank officer controls show search, dropdown, Sync vault")
+    assert(ctrl.search.point[4] + ctrl.search.width + 4 <= ctrl.btn4.button.point[4], "Bank search clears dropdown")
+    assert(ctrl.btn4.button.point[4] + ctrl.btn4.button.width + 4 <= ctrl.btn1.button.point[4], "Bank dropdown clears Sync vault")
+    assert(ctrl.btn1.button.point[4] + ctrl.btn1.button.width <= UI.PAGE.W, "Bank controls fit UI.PAGE.W")
+
+    local sb = assert(s.desk.scrollbar)
+    assert(sb.track:IsShown(), "overflow Bank shows 4u scrollbar")
+    local sb_left = UI.PAGE.W - 2 - sb.track.width
+    local hdr = s.desk.slots[2]
+    assert(hdr.cols[4]:IsShown() and hdr.cols[4].text == "Count", "Bank section header shows 4th column Count")
+    assert(sb_left - (hdr.cols[4].point[4] + hdr.cols[4].w) >= 4.0, "Bank 4th column clears scrollbar by >= 4.0u")
+    local row1 = s.desk.slots[3]
+    assert(row1.frame.width <= 554, "Bank overflow row frame width <= 554")
+    assert(sb_left - (row1.cols[4].point[4] + row1.cols[4].w) >= 4.0, "Bank row Count clears scrollbar by >= 4.0u")
+    assert(ratio(C.accent, C.panel) >= 7.0 and ratio(C.ok, C.panel) >= 7.0 and ratio(C.info, C.panel) >= 7.0, "Bank Location tones meet WCAG AAA on C.panel")
+
+    -- Passport Enchants missing two-column + pixel-snapped quality pip check.
+    local pass_hit = UI.ROUTE_BY_VIEW.Passport
+    app.handle_action("open_route", pass_hit.page, pass_hit.tab.key)
+    local pm = s.desk.slots[2]
+    local lcard, rcard = pm.cards[1], pm.cards[2]
+    assert(lcard.frame.height == rcard.frame.height, "Passport Attendance and Enchants missing cards equal height")
+    assert(rcard.slot_labels and rcard.slot_labels[1]:IsShown(), "Passport enchant slot label shown")
+    assert(rcard.pips and rcard.pips[1]:IsShown(), "Passport enchant quality pip shown")
+    assert(rcard.pips[1]._snap == true and rcard.pips[1]._bias == 0, "Passport quality pip is pixel-snapped")
+    assert(ratio(rcard.slot_labels[1].color, C.panel) >= 7.0 and ratio(rcard.diff.color, C.panel) >= 7.0, "Passport enchant columns meet WCAG AAA on C.panel")
+end)
+
 assert(failures == 0, failures .. " highlight checks failed")
 print("highlight tests: ok")
