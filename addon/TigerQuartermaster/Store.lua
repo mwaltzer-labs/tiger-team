@@ -27,6 +27,9 @@ Store.GIVEN_DEDUP_SECONDS = 5
 Store.CLAIM_WINDOW_SECONDS = 30
 Store.ITEM_INFO_WAIT_SECONDS = 1.5
 Store.OUTBOX_RETENTION_SECONDS = 30 * 86400 -- Rule 24: keep acked events for 30 days after acknowledgement.
+Store.MAX_FLIGHT_TIMES = 200
+Store.MIN_FLIGHT_SECONDS = 5
+Store.MAX_FLIGHT_SECONDS = 1800
 
 local ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -1640,6 +1643,53 @@ local function record_chain_pass(db, key)
     prune_chain_passes(db, key)
 end
 
+local function valid_flight_key(key)
+    if type(key) ~= "string" or key == "" or #key > 160 then return false end
+    local sep = key:find(">", 1, true)
+    return sep ~= nil and sep > 1 and sep < #key
+end
+
+local function valid_flight_seconds(value)
+    return finite_number(value) and value == math.floor(value)
+        and value >= Store.MIN_FLIGHT_SECONDS and value <= Store.MAX_FLIGHT_SECONDS
+end
+
+function Store.clean_flight_times(raw, keep_key)
+    if type(raw) ~= "table" then return nil end
+    local keys, vals = {}, {}
+    for k, v in pairs(raw) do
+        if valid_flight_key(k) and valid_flight_seconds(v) then
+            keys[#keys + 1] = k
+            vals[k] = v
+        end
+    end
+    if #keys == 0 then return nil end
+    if #keys <= Store.MAX_FLIGHT_TIMES then return vals end
+    table.sort(keys)
+    local kept, n = {}, 0
+    if keep_key and vals[keep_key] ~= nil then
+        kept[keep_key] = vals[keep_key]
+        n = 1
+    end
+    for i = #keys, 1, -1 do
+        if n >= Store.MAX_FLIGHT_TIMES then break end
+        local k = keys[i]
+        if kept[k] == nil then
+            kept[k] = vals[k]
+            n = n + 1
+        end
+    end
+    return kept
+end
+
+function Store.save_flight_time(db, key, seconds)
+    if type(db) ~= "table" or not valid_flight_key(key) or not valid_flight_seconds(seconds) then return false end
+    local map = type(db.flight_times) == "table" and db.flight_times or {}
+    map[key] = seconds
+    db.flight_times = Store.clean_flight_times(map, key)
+    return true
+end
+
 function Store.init(saved_db, raw_data, opts)
     opts = opts or {}
     local db
@@ -1718,6 +1768,7 @@ function Store.init(saved_db, raw_data, opts)
     else
         db.news_read = nil
     end
+    db.flight_times = Store.clean_flight_times(db.flight_times)
     -- Clear upload permission until a complete Tiger Team roster is confirmed this session.
     db.guild_sync = nil
     Store.clean_diagnostics(db)

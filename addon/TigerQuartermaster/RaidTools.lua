@@ -2458,10 +2458,34 @@ end
 function RaidTools.recap_empty_card(input)
     local card = {key = "recap_empty", title = "No pulls yet tonight", height = 84, lines = {"The recap starts by itself at the first boss pull.",
         muted("It saves each pull on this PC.")}, actions = {}}
-    if input.lead then card.actions = {{key = "choose_boss", label = "Choose a boss", primary = true, menu = true}}
-    elseif input.strategy_on and input.has_strategies then card.actions = {{key = "open_strategy", label = "Read the strategy"}} end
-    if input.can_demo then card.actions[#card.actions + 1] = {key = "demo_recap", label = "Preview sample recap", primary = #card.actions == 0} end
+    if input.offer_auto_log then
+        card.actions[#card.actions + 1] = {
+            key = "enable_auto_log",
+            label = "Auto-log",
+            primary = true,
+            tip = "Turns on the combat log in raid zones, so the fight recap is complete.",
+        }
+    end
+    if input.lead then
+        card.actions[#card.actions + 1] = {key = "choose_boss", label = "Choose a boss", primary = #card.actions == 0, menu = true}
+    elseif input.strategy_on and input.has_strategies then
+        card.actions[#card.actions + 1] = {key = "open_strategy", label = "Read the strategy"}
+    end
+    if input.can_demo and #card.actions < 2 then
+        card.actions[#card.actions + 1] = {key = "demo_recap", label = "Preview sample recap", primary = #card.actions == 0}
+    end
     return RaidTools.layout_cards({card}, card.height)[1]
+end
+
+function RaidTools.prune_unlogged_pulls(api, list)
+    if type(list) ~= "table" then return end
+    local recap_data = type(api) == "table" and api.TigerQuartermasterRecapData or nil
+    for i = #list, 1, -1 do
+        local p = list[i]
+        if type(p) == "table" and p.log_on == false and not RaidTools.match_recap(p, recap_data) then
+            table.remove(list, i)
+        end
+    end
 end
 
 ----------------------------------------------------------------------------------------------
@@ -10597,7 +10621,9 @@ function RaidTools.install(api, ctx)
     end
     local function pulls()
         if ctx.demo() then return rt:demo_pull_list() end
-        return recap_store().pulls
+        local list = recap_store().pulls
+        RaidTools.prune_unlogged_pulls(api, list)
+        return list
     end
     local function pull_by_id(id)
         for _, p in ipairs(pulls()) do if p.id == id then return p end end
@@ -10676,6 +10702,7 @@ function RaidTools.install(api, ctx)
     end
     local function start_pull(boss, encounter_id, difficulty)
         if ctx.demo() then return end
+        if Client.combat_logging(api) ~= true then return end
         local store = recap_store()
         local t = now()
         local date, date_label = Client.date_stamp(api)
@@ -12349,6 +12376,12 @@ function RaidTools.install(api, ctx)
         show_screen = function(action) if ctx.show_filter then ctx.show_filter(action.filter) end end,
         open_strategy = function() if rt.open_tab then rt.open_tab("strategy") end end,
         demo_recap = function() if ctx.open_recap_demo then ctx.open_recap_demo() end end,
+        enable_auto_log = function()
+            prefs().auto_combat_log = true
+            rt:update_logging()
+            ctx.message("Auto combat log is on for raid zones.")
+            rt:render_recap()
+        end,
     }
     CARD_ACTIONS.change_boss = CARD_ACTIONS.choose_boss
     function rt.card_action(_, action, frame)
@@ -12374,7 +12407,13 @@ function RaidTools.install(api, ctx)
         return "Last pull check by the raid lead: " .. (own.clock or "") .. SEP .. (own.result.fix == 0 and "Checks pass" or count_text(own.result.fix, "problem", "problems"))
     end
     local function recap_empty()
-        return RaidTools.recap_empty_card({lead = ctx.demo() or (info().in_raid == true and is_lead() == true), strategy_on = ctx.enabled("strategy"), has_strategies = has_strategies(), can_demo = not ctx.demo() and ctx.open_recap_demo ~= nil})
+        return RaidTools.recap_empty_card({
+            lead = ctx.demo() or (info().in_raid == true and is_lead() == true),
+            strategy_on = ctx.enabled("strategy"),
+            has_strategies = has_strategies(),
+            can_demo = not ctx.demo() and ctx.open_recap_demo ~= nil,
+            offer_auto_log = not ctx.demo() and prefs().auto_combat_log ~= true and Client.combat_logging(api) ~= true,
+        })
     end
     -- Set below. Declared here so the Move button reaches it (a later "local" is not seen by this code).
     local lock_all
@@ -14046,7 +14085,9 @@ function RaidTools.install(api, ctx)
     -- It was a wipe. It ends at the last thing that was saved in it.
     function rt:close_old_pulls()
         if ctx.demo() then return end
-        for _, p in ipairs(recap_store().pulls) do
+        local list = recap_store().pulls
+        RaidTools.prune_unlogged_pulls(api, list)
+        for _, p in ipairs(list) do
             if p ~= self.live_pull and p.result ~= "kill" and p.result ~= "wipe" then
                 p.result = "wipe"
                 p.duration = RaidTools.last_event_secs(p)

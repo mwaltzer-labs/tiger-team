@@ -387,7 +387,7 @@ Recap module on. Each field is bounded and an old pull may lack any of them.
 | `deaths[].debuffs`, `cast`, `boss_pct` | The last harmful auras (at most 3, without Weakened Soul, Forbearance and Recently Bandaged), the boss cast, and the boss health at the death. The cast and the boss health need a boss unit that was read. |
 | `deaths[].ready`, `divint` | `ready`: the survival check of that player (see `API-EVIDENCE.md`). Send only `R1|d|<key>|<secs>`. Read the optional readiness flag from older clients for a lead only. Keep new checks local. `divint`: a Divine Intervention, which is no death. |
 | `raid_size`, `wipe_called` | The raid size at the pull, and the time when 90% of the raid was dead in a wipe. `death_stages` uses them: `early` (before the raid fell, at least the first 3), `fall` (from the first 10 s with `max(4, 20% of the raid)` deaths) and `after` (after the wipe call). |
-| `started_at`, `log_on` | The start time of the pull (unix seconds) and the state of the combat log at the pull. They match a pull to `RecapData.lua`. |
+| `started_at`, `log_on` | The start time of the pull (unix seconds) and the state of the combat log at the pull. Encounters with combat logging off are not recorded. Legacy saved pulls with `log_on == false` and no matched Layer 2 entry in `RecapData.lua` are pruned on load and hidden from Recap views. |
 | `result`, `duration` | A pull starts at `ENCOUNTER_START` and ends at `ENCOUNTER_END`. The game can skip `ENCOUNTER_END` for a client that left the instance as a ghost after a wipe. So a pull with no result ends as a wipe when the next `ENCOUNTER_START` comes, when the player leaves the raid instance (a pull that started in one), and at addon load. A pull that ends this way has `duration` = the time of its last saved event (death, aggro, cooldown or mana read), so it does not grow. These ends post no chat line, except the one at the zone change, which posts the lead line once. The Recap shows `Live` only for the pull that is open now. |
 
 ### Full log: `RecapData.lua`
@@ -407,7 +407,7 @@ A tool that reads `WoWCombatLog.txt` can write `RecapData.lua`. The game loads i
 The log has no roles. The role icons come from the deaths of the pull and the roster. The addon matches an entry to a saved pull by the encounter key, a start time less than 15 s away, and a death of the first-death player less than 3 s from that death in the pull (any death of that player in the log).
 
 A log adds detail to the summary and the death rows, and adds the sections VS BEST PULL, DAMAGE TAKEN, STOPS, HEAVIEST HITS, HEALING and DAMAGE. The Recap shows **Reload for full log** for a pull with the combat log on and no matching entry.
-A pull with no log detail shows one muted line in its detail: `No combat log for this pull. Turn on auto-logging.` when `log_on` is false (the **Enable auto-logging** button is in the band), `Log detail loads on reload, after the uploader app runs.` when `log_on` is true, and `No match in the log. Check that the uploader app runs.` after a reload that found no entry.
+A pull with no log detail shows one muted line in its detail: `Log detail loads on reload, after the uploader app runs.` when `log_on` is true, and `No match in the log. Check that the uploader app runs.` after a reload that found no entry. When Recap has no logged pulls and combat logging and auto-logging are off, the empty state card shows a one-click **Auto-log** button.
 
 The uploader app and the installer write `RecapData.lua` while the log grows. The game starts a new `WoWCombatLog-*.txt` each time combat logging turns on, so one night can have several files. The tool reads every log that was written less than 12 hours before the newest one (at most 4), keeps one tail for each file, and merges the pulls. It reads no file whose name does not start with `WoWCombatLog`.
 
@@ -3909,11 +3909,14 @@ The addon prefers `blocks`, falls back to `content` (parsing `## `, `### `,
 and `- ` lines when present) and then `summary`, and hides **Copy link** when
 `url` is missing or not an `https://` address.
 
-The addon keeps two local-only preferences for the flight-path news prompt
-(never uploaded): `ui.flight_news` (boolean, default `true`; `false` disables
-the prompt) and `db.news_read` (a map of `{ [article_id] = true }`, updated
-when a player opens an article in News or in the standalone flight-path news
-reader and pruned to current feed IDs).
+The addon keeps three local-only tables for flight-path news (never uploaded):
+`ui.flight_news` (boolean, default `true`; `false` disables the prompt),
+`db.news_read` (a map of `{ [article_id] = true }`, updated and persisted when
+a player opens an article in News or in the standalone flight-path news reader
+and pruned to current feed IDs), and `db.flight_times` (a map of
+`{ ["Origin>Destination"] = seconds }`, integer `5..1800`, bounded to at most
+200 entries with deterministic lexicographical pruning, learned from completed
+normal flight paths without early landing or mid-flight reload).
 
 ### `GET` and `POST /api/addon/lockouts`
 

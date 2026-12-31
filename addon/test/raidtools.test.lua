@@ -315,6 +315,7 @@ local function make_client(name, opts)
     c.api = {
         GetInventoryItemDurability = function() return 100, 100 end,
         GetTime = function() return c.clock end,
+        LoggingCombat = function() return opts.logging ~= false end,
         UnitName = function(u)
             if u == nil or u == "player" then return name end
             local d = c.units[u]
@@ -362,6 +363,7 @@ local function make_client(name, opts)
             InChatMessagingLockdown = function() return c.opts.lockdown == true end,
         },
     }
+    for k, v in pairs(opts.api_extra or {}) do c.api[k] = v end
     local ctx = {
         prefs = function() return c.prefs end,
         enabled = function(n) return c.enabled[n] ~= false end,
@@ -3920,11 +3922,50 @@ test("controller: a pull saves its start time and the combat log state for the m
     equal(bee.rt.live_pull.started_at, 1765000000)
     equal(bee.rt.live_pull.log_on, true)
     finish(bee, false)
+    local no_clock = recap_client("Bee")
+    no_clock.api.LoggingCombat = function() return true end
+    start(no_clock)
+    equal(no_clock.rt.live_pull.started_at, nil, "a client with no clock saves no start time")
+    equal(no_clock.rt.live_pull.log_on, true)
+    finish(no_clock, false)
+end)
+
+test("controller: ENCOUNTER_START with combat logging off creates zero pulls and leaves handlers safe", function()
     local off = recap_client("Bee")
+    off.api.LoggingCombat = function() return false end
     start(off)
-    equal(off.rt.live_pull.started_at, nil, "a client with no clock saves no start time")
-    equal(off.rt.live_pull.log_on, false)
+    equal(off.rt.live_pull, nil, "no live_pull when LoggingCombat() is false")
+    equal(off.rt.live, nil, "no live table when LoggingCombat() is false")
+    equal(#pulls_of(off), 0, "zero pulls recorded when combat log is off")
+    step(off, 5)
+    off.rt:on_event("PLAYER_DEAD")
     finish(off, false)
+    equal(#pulls_of(off), 0, "ENCOUNTER_END after unlogged encounter keeps zero pulls")
+    -- Nil LoggingCombat also skips recording cleanly.
+    local absent = recap_client("Bee")
+    absent.api.LoggingCombat = nil
+    start(absent)
+    equal(absent.rt.live_pull, nil)
+    equal(#pulls_of(absent), 0)
+    finish(absent, true)
+    equal(#pulls_of(absent), 0)
+end)
+
+test("controller: legacy saved pulls with log_on == false and no Layer 2 log are pruned on load while matched logs stay", function()
+    local matched_pull = {id = 1, number = 1, boss = "Onyxia", key = "1084:9", started_at = 5000, result = "wipe", duration = 60, log_on = false, deaths = {}, bres = {}}
+    local unlogged_pull = {id = 2, number = 2, boss = "Hogger", key = "1085:1", started_at = 6000, result = "kill", duration = 20, log_on = false, deaths = {}, bres = {}}
+    local logged_pull = {id = 3, number = 3, boss = "Lucifron", key = "663:9", started_at = 7000, result = "kill", duration = 90, log_on = true, deaths = {}, bres = {}}
+    local c = recap_client("Lead", {
+        prefs = {recap = {next = 4, pulls = {matched_pull, unlogged_pull, logged_pull}}},
+        api_extra = {TigerQuartermasterRecapData = {schema = 1, pulls = {{encounter_id = 1084, difficulty = 9, started_at = 5002, deaths = {}}}}},
+    })
+    local kept = pulls_of(c)
+    equal(#kept, 2, "unlogged pull without Layer 2 pruned; matched and logged pulls preserved")
+    equal(kept[1].id, 1, "pull with matched Layer 2 log stays")
+    equal(kept[2].id, 3, "pull with log_on == true stays")
+    local empty_card = RaidTools.recap_empty_card({lead = false, strategy_on = false, offer_auto_log = true})
+    equal(empty_card.actions[1].key, "enable_auto_log", "empty Recap card offers one-click Auto-log when combat log is off")
+    equal(empty_card.actions[1].label, "Auto-log")
 end)
 
 -- ----- Planned raid groups
@@ -6016,6 +6057,7 @@ test("controller: live pull polling handles a nil roster list without crashing o
     local prefs = {recap = {pulls = {}, next = 1}}
     local api = {
         GetTime = function() return clock end,
+        LoggingCombat = function() return true end,
         UnitName = function() return "Lead" end,
         UnitClass = function() return "Warrior", "WARRIOR" end,
     }

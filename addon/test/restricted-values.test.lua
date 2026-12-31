@@ -5,6 +5,7 @@ for name in ([[
     GetNumSavedInstances GetSavedInstanceInfo GetSavedInstanceEncounterInfo RequestRaidInfo
     GetContainerNumSlots GetContainerItemInfo GetContainerItemID GetSendMailItem GetInboxHeaderInfo
     GetNumGuildBankTabs GetGuildBankTabInfo GetGuildBankItemInfo GetGuildBankItemLink QueryGuildBankTab GetCurrentGuildBankTab UnitOnTaxi
+    NumTaxiNodes TaxiNodeGetType TaxiNodeName TakeTaxiNode TaxiRequestEarlyLanding
     SetSendMailCOD GetTradeTargetItemLink GetTradeTargetItemInfo LoadAddOn Logout TargetUnit
     UnitGUID UnitName UnitFullName GetNumGroupMembers GetRaidRosterInfo GetMasterLootCandidate
     GetItemInfo GetNumLootItems GetLootSourceInfo GetLootSlotInfo GetLootSlotLink GetLootMethod
@@ -130,4 +131,14 @@ api.GetGuildBankItemLink = function() return "Hidden" end
 assert(client.guild_bank_counts(api) == nil, "hidden guild bank link rejected")
 api.UnitOnTaxi = function() return 17 end
 assert(client.on_taxi(api) == false, "hidden UnitOnTaxi rejected")
+api.NumTaxiNodes = function() return 17 end
+api.TaxiNodeGetType = function() return "REACHABLE" end
+api.TaxiNodeName = function() return "Kargath, Badlands" end
+assert(client.taxi_map_snapshot(api) == nil, "hidden NumTaxiNodes rejected")
+api.NumTaxiNodes = function() return 2 end
+api.TaxiNodeGetType = function(i) return i == 1 and "CURRENT" or "Hidden" end
+api.TaxiNodeName = function(i) return i == 1 and "Kargath, Badlands" or "Hidden" end
+local snap = assert(client.taxi_map_snapshot(api), "taxi snapshot returns accessible nodes")
+assert(snap.origin == "Kargath, Badlands", "accessible CURRENT node recorded")
+assert(snap.nodes[2] == nil, "hidden taxi node dropped")
 print("Restricted game API checks passed")

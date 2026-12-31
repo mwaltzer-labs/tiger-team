@@ -1281,6 +1281,7 @@ function Pages.News(s, add)
         end
         if selected then
             Pages.mark_news_read(s.db, s.news_selected_id, list)
+            if type(s.app) == "table" and type(s.app.sync_saved_db) == "function" then s.app.sync_saved_db() end
             local mine = is_mine(selected)
             local date_text = format_news_date(selected.published_at)
             local url = valid_news_url(selected.url)
@@ -1346,9 +1347,11 @@ function Pages.News(s, add)
         local mine = is_mine(n)
         local date_text = format_news_date(n.published_at)
         local aid = news_article_id(n, idx)
+        local is_read = type(s.db) == "table" and type(s.db.news_read) == "table" and s.db.news_read[aid] == true
         local open_action = function()
             s.news_selected_id = aid
             Pages.mark_news_read(s.db, aid, list)
+            if type(s.app) == "table" and type(s.app.sync_saved_db) == "function" then s.app.sync_saved_db() end
             if s.desk then
                 s.desk.offset = 0
                 if s.desk.input_bar then Client.method(s.desk.input_bar, "Hide") end
@@ -1361,6 +1364,7 @@ function Pages.News(s, add)
             summary = n.summary or "",
             date = date_text,
             mine = mine,
+            read = is_read,
         })
     end
 end

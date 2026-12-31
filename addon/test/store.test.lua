@@ -3747,4 +3747,73 @@ test("flight_news defaults to true, persists false, and news_read survives reloa
     equal(sanitized.db.news_read, nil)
 end)
 
+test("flight_times validates 5..1800 integers, drops bad entries, and deterministically caps at 200", function()
+    local fresh = assert(Store.init(nil, nil))
+    equal(fresh.db.flight_times, nil)
+
+    fresh.db.flight_times = {
+        ["Kargath, Badlands>Flame Crest, Burning Steppes"] = 95,
+        ["A>B"] = 5,
+        ["C>D"] = 1800,
+        ["TooShort>Dest"] = 4,
+        ["TooLong>Dest"] = 1801,
+        ["Float>Dest"] = 12.5,
+        ["StringVal>Dest"] = "60",
+        ["NoSeparator"] = 60,
+        [">OnlyDest"] = 60,
+        ["OnlyOrigin>"] = 60,
+        [""] = 60,
+    }
+    local reloaded = assert(Store.init(fresh.db, nil))
+    equal(reloaded.db.flight_times["Kargath, Badlands>Flame Crest, Burning Steppes"], 95)
+    equal(reloaded.db.flight_times["A>B"], 5)
+    equal(reloaded.db.flight_times["C>D"], 1800)
+    equal(reloaded.db.flight_times["TooShort>Dest"], nil)
+    equal(reloaded.db.flight_times["TooLong>Dest"], nil)
+    equal(reloaded.db.flight_times["Float>Dest"], nil)
+    equal(reloaded.db.flight_times["StringVal>Dest"], nil)
+    equal(reloaded.db.flight_times["NoSeparator"], nil)
+    equal(reloaded.db.flight_times[">OnlyDest"], nil)
+    equal(reloaded.db.flight_times["OnlyOrigin>"], nil)
+    equal(reloaded.db.flight_times[""], nil)
+
+    -- Over-capacity map (205 valid entries) caps deterministically at 200.
+    local big = {}
+    for i = 1, 205 do
+        big[string.format("Route%03d>Dest", i)] = 30 + (i % 100)
+    end
+    reloaded.db.flight_times = big
+    local capped1 = assert(Store.init(reloaded.db, nil))
+    local n1 = 0
+    for _ in pairs(capped1.db.flight_times) do n1 = n1 + 1 end
+    equal(n1, 200)
+    equal(capped1.db.flight_times["Route001>Dest"], nil)
+    equal(capped1.db.flight_times["Route006>Dest"], 36)
+    equal(capped1.db.flight_times["Route205>Dest"], 35)
+
+    -- Reloading again produces the exact same 200 entries.
+    local capped2 = assert(Store.init(capped1.db, nil))
+    local n2 = 0
+    for k, v in pairs(capped2.db.flight_times) do
+        n2 = n2 + 1
+        equal(capped1.db.flight_times[k], v)
+    end
+    equal(n2, 200)
+
+    -- Saving a new route preserves it even when its key sorts first, keeping count at 200.
+    assert(Store.save_flight_time(capped2.db, "000Alpha>Omega", 77))
+    equal(capped2.db.flight_times["000Alpha>Omega"], 77)
+    local n3 = 0
+    for _ in pairs(capped2.db.flight_times) do n3 = n3 + 1 end
+    equal(n3, 200)
+    equal(Store.save_flight_time(capped2.db, "000Alpha>Omega", 4), false)
+    equal(Store.save_flight_time(capped2.db, "000Alpha>Omega", 1801), false)
+    equal(capped2.db.flight_times["000Alpha>Omega"], 77)
+
+    -- Corrupt non-table flight_times is cleared cleanly.
+    capped2.db.flight_times = "corrupt"
+    local clean = assert(Store.init(capped2.db, nil))
+    equal(clean.db.flight_times, nil)
+end)
+
 print(string.format("%d store tests passed", count))

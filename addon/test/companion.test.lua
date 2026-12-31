@@ -3655,7 +3655,7 @@ end)
 
 check("Opus #4: Autopsy empty state says No wipe report yet even when Recap has pulls", function()
     local h, api, s = boot_measured()
-    api.TigerQuartermasterDB.ui.recap = {pulls = {{id = 1, number = 1, boss = "Lucifron", clock = "20:00", result = "wipe", duration = 60, log_on = false, deaths = {}, bres = {}}}, next = 2}
+    api.TigerQuartermasterDB.ui.recap = {pulls = {{id = 1, number = 1, boss = "Lucifron", clock = "20:00", result = "wipe", duration = 60, log_on = true, deaths = {}, bres = {}}}, next = 2}
     api.TigerQuartermasterRecapData = nil
     open_folded(h, "Autopsy")
     assert(s.desk.empty_card.frame:IsShown(), "Autopsy shows empty state when no synced wipe report exists")
@@ -5030,7 +5030,10 @@ check("Recap pull header stands in three rows with no overlap in every log state
         for i, role in ipairs({"tank", "healer", "damager"}) do p.deaths[i] = {name = "Zed" .. i, secs = i, role = role} end
         return p
     end
-    local pulls = {pull(1, true), pull(2, false), pull(3, nil)}
+    local pulls = {pull(1, true), pull(2, true), pull(3, nil)}
+    pulls[2].key = "1084:9"
+    pulls[2].started_at = 5000
+    api.TigerQuartermasterRecapData = {schema = 1, pulls = {{encounter_id = 1084, difficulty = 9, started_at = 5000, deaths = {}}}}
     api.TigerQuartermasterDB.ui.recap = {pulls = pulls, next = 4}
     local app = h.ns.app
     app.handle_action("open_recap")
@@ -5108,7 +5111,7 @@ check("Recap pull header stands in three rows with no overlap in every log state
         end
         add("strip", rect(need(strip, "strip")))
         add("legend", rect(need(legend, "legend")))
-        local status = font_with("Combat log was off") or font_with("No full log for this pull")
+        local status = font_with("Full log loaded") or font_with("No full log for this pull")
         if status then add("reload status", rect(status, status.w, 14)) end
         local line = add("divider", rect(head_line, 398, 1))
 
@@ -5138,7 +5141,7 @@ check("Recap pull header stands in three rows with no overlap in every log state
     end
 
     eq(check_state("log on", 1, "Reload for full log", true), 106, "the title stops before Reload")
-    eq(check_state("log off", 2, "Auto-log", true), 186, "the title stops before Auto-log")
+    eq(check_state("full log loaded", 2, nil, true), 260, "full log loaded gives title the free width before strategy")
     eq(check_state("no log data", 3, nil, true), 260, "with one button the title has the free width")
     eq(check_state("strategy off, log on", 1, "Reload for full log", false), 226, "the title uses the room of the hidden button")
     eq(check_state("strategy off, no log data", 3, nil, false), 380, "with no button the title has the full row")
@@ -6455,15 +6458,21 @@ check("Flight-path WoW news prompt: taxi detection, delayed C_Timer, Read news, 
     pending_timers[2].fn()
     local banner = assert(app.flight_news_banner, "pooled flight banner created on taxi")
     assert(banner:is_shown(), "flight banner visible when on taxi with unread news")
-    eq(banner.title_fs.text, "On a flight path — read the latest WoW news?")
-    assert(banner.sub_fs.text:find("2 unread", 1, true), "subtitle reports 2 unread articles")
+    eq(banner.frame.height, 104, "flight banner height is 104u with 14u padding")
+    eq(banner.frame.point[5], -150, "flight banner sits at y = -150 clear of top icons")
+    eq(banner.title_fs.text, "WoW News")
+    eq(banner.unread_fs.text, "2 unread", "top-right badge reports 2 unread articles")
+    assert(not banner.sub_fs.text:find("2 unread", 1, true), "headline row omits redundant unread prefix")
+    assert(banner.sub_fs.text:find("This Forgotten WoW Forever Enchant", 1, true), "headline row shows top unread article title")
     assert(not banner.frame.scripts or not banner.frame.scripts.OnUpdate, "banner has zero OnUpdate script")
 
-    -- 1.07x real TTF width check on title, subtitle, and both action buttons.
+    -- 1.07x real TTF width check on title, unread badge, subtitle, and both action buttons.
     local title_w107 = measure_ttf_width("QuartermasterSans-SemiBold.ttf", banner.title_fs.text, T.type.body.size) * 1.07
-    assert(title_w107 <= 356, string.format("flight title 1.07x width %.1f exceeds 356", title_w107))
+    assert(title_w107 <= 220, string.format("flight title 1.07x width %.1f exceeds 220", title_w107))
+    local unread_w107 = measure_ttf_width("QuartermasterSans-Regular.ttf", banner.unread_fs.text, T.type.small.size) * 1.07
+    assert(unread_w107 <= 116, string.format("flight unread badge 1.07x width %.1f exceeds 116", unread_w107))
     local sub_w107 = measure_ttf_width("QuartermasterSans-Regular.ttf", banner.sub_fs.text, T.type.small.size) * 1.07
-    assert(sub_w107 <= 356, string.format("flight subtitle 1.07x width %.1f exceeds 356", sub_w107))
+    assert(sub_w107 <= 352, string.format("flight subtitle 1.07x width %.1f exceeds 352", sub_w107))
     local read_w107 = measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Read news", T.type.action.size) * 1.07
     local not_now_w107 = measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Not now", T.type.action.size) * 1.07
     assert(read_w107 <= 96 - 12, "Read news fits 96u button at 1.07x TTF")
@@ -6555,8 +6564,9 @@ check("Flight-path WoW news prompt: taxi detection, delayed C_Timer, Read news, 
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
     assert(banner:is_shown(), "new unread article re-enables flight prompt")
-    assert(banner.sub_fs.text:find("1 unread", 1, true) and banner.sub_fs.text:find("Brand New Raid Tuning Live", 1, true),
-        "subtitle names 1 unread and the fresh headline")
+    eq(banner.unread_fs.text, "1 unread", "badge names 1 unread")
+    assert(banner.sub_fs.text:find("Brand New Raid Tuning Live", 1, true),
+        "headline names the fresh article without unread prefix")
 
     local frames_before_reopen = #api.frames
     banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
@@ -6891,5 +6901,218 @@ check("Pending flight timer does not suppress the next flight prompt", function(
     on_taxi = true
     timers[#timers].fn()
     assert(app.flight_news_banner and app.flight_news_banner:is_shown(), "latest flight timer shows news banner cleanly")
+end)
+
+check("Flight timer strip attached only to standalone News reader, learns/counts down routes, handles early landing and mid-flight reload, and clears OnUpdate", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local C = UI.kit.tokens.color
+    local Client = h.ns.ClientAdapter
+
+    local now_up = 1000
+    local on_taxi = false
+    local hook_counts = {TakeTaxiNode = 0, TaxiRequestEarlyLanding = 0}
+    local hooked = {}
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.NumTaxiNodes = function() return 4 end
+    api.TaxiNodeGetType = function(i)
+        return ({[1] = "CURRENT", [2] = "REACHABLE", [3] = "DISTANT", [4] = "NONE"})[i]
+    end
+    api.TaxiNodeName = function(i)
+        return ({[1] = "Kargath, Badlands", [2] = "Flame Crest, Burning Steppes", [3] = "Light's Hope Chapel, Eastern Plaguelands", [4] = "Unknown"})[i]
+    end
+    api.TakeTaxiNode = function(slot)
+        if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end
+    end
+    api.TaxiRequestEarlyLanding = function()
+        if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end
+    end
+    api.hooksecurefunc = function(fn_name, cb)
+        hook_counts[fn_name] = (hook_counts[fn_name] or 0) + 1
+        hooked[fn_name] = cb
+    end
+    api.TigerQuartermasterNewsData = {
+        news = {
+            {id = "ft-1", title = "Flight Timer News Article", summary = "Summary one.", content = ("Paragraph text for flight reading. "):rep(25), published_at = "2026-12-29T18:00:00Z", classes = {}},
+            {id = "ft-2", title = "Second Article Without Date", summary = "Summary two.", content = "Short body.", classes = {}},
+        },
+    }
+
+    -- Open taxi map twice: hooks installed once only (no double-hook).
+    h:fire("TAXIMAP_OPENED")
+    h:fire("TAXIMAP_OPENED")
+    eq(hook_counts.TakeTaxiNode, 1, "TakeTaxiNode hooked once")
+    eq(hook_counts.TaxiRequestEarlyLanding, 1, "TaxiRequestEarlyLanding hooked once")
+
+    -- Invalid / CURRENT / DISTANT / NONE clicks are ignored.
+    api.TakeTaxiNode(1)
+    assert(app.pending_flight == nil, "CURRENT node ignored")
+    api.TakeTaxiNode(3)
+    assert(app.pending_flight == nil, "DISTANT node ignored")
+    api.TakeTaxiNode(4)
+    assert(app.pending_flight == nil, "NONE node ignored")
+
+    -- Failed TakeTaxiNode (e.g. not enough copper -> UnitOnTaxi stays false) never starts timer or corrupts flight_times.
+    api.TakeTaxiNode(2)
+    assert(app.pending_flight ~= nil, "valid REACHABLE node sets pending_flight")
+    h:fire("TAXIMAP_CLOSED")
+    assert(app.active_flight == nil, "failed TakeTaxiNode without UnitOnTaxi does not start active_flight")
+    now_up = now_up + 20
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    eq(s.db.flight_times, nil, "failed click never writes flight_times")
+
+    -- Real takeoff: TakeTaxiNode(2) followed by UnitOnTaxi=true promotes pending to active_flight.
+    api.TakeTaxiNode(2)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    local banner = assert(app.flight_news_banner, "banner shown on flight")
+    banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
+    local reader = assert(app.flight_news_reader, "standalone reader opened")
+    assert(reader:is_shown(), "standalone reader visible")
+    assert(reader.flight_strip and reader.flight_strip:IsShown(), "flight strip shown on standalone reader")
+    eq(reader.flight_origin_fs.text, "Kargath", "short origin strips zone")
+    eq(reader.flight_dest_fs.text, "Flame Crest", "short destination strips zone")
+    eq(reader.flight_timer_fs.text, "0:00", "learning route starts elapsed at 0:00")
+    eq(reader.flight_timer_fs.color[1], C.mut[1], "learning elapsed uses C.mut")
+    assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate, "throttled OnUpdate attached while flying")
+    assert(reader.body_h < UI.FLIGHT_NEWS_READER_HEIGHT - UI.HEAD_H - 8 - 44, "body_h reduced when flight strip shown")
+
+    -- Hub Directory -> News NEVER gets a flight strip!
+    open_folded(h, "News")
+    assert(s.desk.flight_strip == nil, "Hub desk never mounts a flight timer strip")
+    app.view:hide()
+
+    -- Tick forward 95 seconds while flying; verify elapsed updates cleanly.
+    now_up = now_up + 95
+    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
+    eq(reader.flight_timer_fs.text, "1:35", "elapsed updates to 1:35")
+
+    -- Normal landing: hides flight strip, restores full body_h, keeps standalone reader open, clears OnUpdate, saves 95s!
+    local full_body_h = UI.FLIGHT_NEWS_READER_HEIGHT - (UI.HEAD_H + 8) - 44
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    assert(reader:is_shown(), "standalone reader stays open on landing")
+    assert(not reader.flight_strip:IsShown(), "flight strip hidden on landing")
+    eq(reader.body_h, full_body_h, "full body_h restored on landing")
+    assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "OnUpdate cleared immediately on landing")
+    local route_key = "Kargath, Badlands>Flame Crest, Burning Steppes"
+    eq(s.db.flight_times[route_key], 95, "normal landing saves learned flight duration")
+    eq(api.TigerQuartermasterDB.flight_times[route_key], 95, "flight_times persisted via sync_saved_db")
+
+    -- Second flight on same route: shows known countdown in C.brand + progress bar growing 0 -> 1 + clamps at 0:00.
+    reader:hide()
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    app.open_flight_news_reader()
+    assert(reader.flight_strip:IsShown(), "flight strip shown on second flight")
+    eq(reader.flight_timer_fs.text, "1:35", "known route starts countdown at 1:35")
+    eq(reader.flight_timer_fs.color[1], C.brand[1], "known countdown uses C.brand")
+    now_up = now_up + 45
+    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
+    eq(reader.flight_timer_fs.text, "0:50", "countdown reaches 0:50 after 45s")
+    assert(reader.flight_bar.ratio > 0.45 and reader.flight_bar.ratio < 0.50, "progress bar ratio tracks elapsed/duration")
+    now_up = now_up + 60
+    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
+    eq(reader.flight_timer_fs.text, "0:00", "countdown clamps at 0:00 when elapsed exceeds estimate")
+    eq(reader.flight_bar.ratio, 1, "progress bar clamps at 1.0")
+
+    -- Early landing request prevents overwriting saved route duration!
+    api.TaxiRequestEarlyLanding()
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    eq(s.db.flight_times[route_key], 95, "early landing does not overwrite saved full duration")
+
+    -- Combat auto-hide clears OnUpdate immediately.
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    app.open_flight_news_reader()
+    assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate, "OnUpdate active before combat")
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(not reader:is_shown(), "combat hides standalone reader")
+    assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "combat auto-hide clears OnUpdate")
+    api.mock.in_combat = false
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+
+    -- Mid-flight reload (UnitOnTaxi=true without TakeTaxiNode) shows "On a flight path" and never overwrites flight_times.
+    now_up = now_up + 30
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    app.open_flight_news_reader()
+    assert(reader.flight_strip:IsShown(), "flight strip shown for unknown-start mid-flight")
+    eq(reader.flight_dest_fs.text, "On a flight path", "unknown-start flight shows On a flight path")
+    eq(reader.flight_timer_fs.color[1], C.mut[1], "unknown-start elapsed uses C.mut")
+    now_up = now_up + 12
+    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
+    eq(reader.flight_timer_fs.text, "0:12", "unknown-start elapsed ticks cleanly")
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    eq(s.db.flight_times[route_key], 95, "unknown-start landing leaves saved flight_times untouched")
+    reader:hide()
+    assert(Client.uptime(api) == now_up, "Client.uptime reads GetTime")
+end)
+
+check("News read vs unread visual indicators render cleanly and persist db.news_read in both Hub and standalone reader", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local C = h.ns.UI.kit.tokens.color
+    api.TigerQuartermasterNewsData = {
+        news = {
+            {id = "ru-1", title = "Unread Raid Tuning Notes", summary = "First summary.", content = "Body one.", published_at = "2026-12-29T18:00:00Z", classes = {}},
+            {id = "ru-2", title = "Article Without Publish Date", summary = "Second summary.", content = "Body two.", classes = {}},
+        },
+    }
+
+    -- Open Hub Directory -> News: both cards start unread with brand dot + C.ink headline clear of dot.
+    open_folded(h, "News")
+    local c1, c2 = s.desk.slots[1], s.desk.slots[2]
+    assert(c1.unread_dot and c1.unread_dot:IsShown(), "unread card 1 shows brand indicator dot")
+    assert(c1.title.point[4] >= 24, "unread headline offset clear of indicator dot")
+    eq(c1.title.color[1], C.ink[1], "unread headline uses bright C.ink")
+    eq(c1.tag.text, "Dec 29", "unread card 1 shows date tag")
+    assert(c1.title.point[4] + c1.title.w <= c1.tag.point[4] - 4, "unread headline clears date tag")
+
+    -- Click card 1 in Hub Directory -> News: marks read AND syncs api.TigerQuartermasterDB.
+    api.TigerQuartermasterDB = nil
+    c1.card_btn.scripts.OnClick(c1.card_btn)
+    assert(api.TigerQuartermasterDB and api.TigerQuartermasterDB.news_read["ru-1"] == true, "Hub news card click persists db.news_read via sync_saved_db")
+
+    -- Go back to list: card 1 is now Read (no dot, C.mut headline, C.dim "Read · Dec 29"), card 2 still unread.
+    local frames_before = #api.frames
+    s.desk.slots[1].btn1.button.scripts.OnClick(s.desk.slots[1].btn1.button)
+    eq(#api.frames, frames_before, "toggling read state allocates zero frames")
+    assert(not s.desk.slots[1].unread_dot:IsShown(), "read card 1 hides unread dot")
+    eq(s.desk.slots[1].title.point[4], 12, "read headline returns to left edge 12")
+    eq(s.desk.slots[1].title.color[1], C.mut[1], "read headline softens to C.mut")
+    eq(s.desk.slots[1].body.color[1], C.dim[1], "read summary stays C.dim")
+    eq(s.desk.slots[1].tag.text, "Read · Dec 29", "read card 1 renders Read · Dec 29")
+    eq(s.desk.slots[1].tag.color[1], C.dim[1], "read meta tag uses C.dim")
+    assert(s.desk.slots[1].title.point[4] + s.desk.slots[1].title.w <= s.desk.slots[1].tag.point[4] - 4, "read headline clears Read · Dec 29 tag")
+    assert(s.desk.slots[2].unread_dot:IsShown(), "card 2 remains unread")
+    app.view:hide()
+
+    -- Standalone reader: clicking card 2 (no date) persists via sync_saved_db and renders "Read" in C.dim.
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader)
+    reader.slots[1].btn1.button.scripts.OnClick(reader.slots[1].btn1.button)
+    api.TigerQuartermasterDB = nil
+    reader.slots[2].card_btn.scripts.OnClick(reader.slots[2].card_btn)
+    assert(api.TigerQuartermasterDB and api.TigerQuartermasterDB.news_read["ru-2"] == true, "standalone reader card click persists db.news_read via sync_saved_db")
+    reader.slots[1].btn1.button.scripts.OnClick(reader.slots[1].btn1.button)
+    assert(not reader.slots[2].unread_dot:IsShown(), "read card 2 hides unread dot in standalone reader")
+    eq(reader.slots[2].tag.text, "Read", "read card without date shows Read")
+    eq(reader.slots[2].tag.color[1], C.dim[1], "read card without date uses C.dim")
+    reader:hide()
 end)
 assert(failed == 0, failed .. " companion regressions")

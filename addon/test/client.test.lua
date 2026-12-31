@@ -10841,6 +10841,7 @@ test("a failed UNIT_AURA registration keeps the normal debuff poll", function()
         {name = "Lead", rank = 2, class = "WARRIOR", online = true},
     }})
     h.api.GetTime = h.api.time
+    h.api.LoggingCombat = function() return true end
     h.api.UnitHealth = function() return 500 end
     h.api.UnitHealthMax = function() return 1000 end
     local reads = 0
@@ -10872,6 +10873,7 @@ test("a live pull reads the debuffs of an injured player again only after UNIT_A
     }
     local h = boot({in_raid = true, player = "Lead", roster = roster})
     h.api.GetTime = h.api.time
+    h.api.LoggingCombat = function() return true end
     local hp, dead, debuffs, reads = {raid1 = 1000, raid2 = 500, raid3 = 1000}, {}, {raid2 = {{name = "Mortal Strike", applications = 1}}}, {}
     h.api.UnitHealth = function(u) return hp[u] end
     h.api.UnitHealthMax = function() return 1000 end
@@ -10958,6 +10960,7 @@ test("a live pull reads the debuffs of the own player again only after UNIT_AURA
     }
     local h = boot({in_raid = true, player = "Lead", roster = roster})
     h.api.GetTime = h.api.time
+    h.api.LoggingCombat = function() return true end
     local hp, debuffs, reads = {raid1 = 500, raid2 = 1000}, {raid1 = {{name = "Mortal Strike", applications = 1}}}, {}
     h.api.UnitHealth = function(u) return hp[u] end
     h.api.UnitHealthMax = function() return 1000 end
@@ -10994,6 +10997,7 @@ test("a live pull drops the debuffs of a player who went offline, so a quick rec
     }
     local h = boot({in_raid = true, player = "Lead", roster = roster})
     h.api.GetTime = h.api.time
+    h.api.LoggingCombat = function() return true end
     local hp, dead, debuffs = {raid1 = 1000, raid2 = 500}, {}, {raid2 = {{name = "Mortal Strike", applications = 1}}}
     h.api.UnitHealth = function(u) return hp[u] end
     h.api.UnitHealthMax = function() return 1000 end
@@ -14014,6 +14018,7 @@ test("recap: a pull notice opens the Recap at that pull; the list has date heade
         {name = "Blair Oak", rank = 0, class = "ROGUE", online = true},
     }})
     h.api.GetTime = h.api.time
+    h.api.LoggingCombat = function() return true end
     h:ready()
     local base_date = h.api.date
     h.api.date = function(fmt)
@@ -14147,7 +14152,7 @@ end
 local function band_pulls()
     return {{id = 1, number = 1, boss = "Bandalar", clock = "20:00", result = "wipe", duration = 100, boss_pct = 30, deaths = {}, bres = {},
             key = "1084:9", started_at = 5000, log_on = true},
-        {id = 2, number = 2, boss = "Bandalar", clock = "20:10", result = "kill", duration = 90, deaths = {}, bres = {}, log_on = false}}
+        {id = 2, number = 2, boss = "Bandalar", clock = "20:10", result = "kill", duration = 90, deaths = {}, bres = {}}}
 end
 
 test("recap filters stay above a long pull list and reset its scroll position", function()
@@ -14193,8 +14198,7 @@ test("recap band: Reload for full log shows for a pull with the combat log on, s
     h.api.ReloadUI = function() reloads = reloads + 1 end
     local view = rt.recap
     equal(view.pick, 2)
-    assert(h:visible_text(panel):find("Combat log was off", 1, true), "the combat log was off for the pull that shows")
-    assert(h:visible_text(panel):find("No combat log for this pull. Turn on auto-logging.", 1, true), "the detail says why there is no log")
+    assert(h:visible_text(panel):find("No full log for this pull", 1, true), "legacy pull with unknown log state shows no full log")
     assert(not button_with(h, "Reload for full log", panel), "no button for a pull with no log")
     h:click_matching("#1", panel)
     equal(view.pick, 1)
@@ -15120,6 +15124,7 @@ test("pull check and ready check buttons re-enable after timers expire, and hidd
     assert(not rc_text:find("Ready check...", 1, true), rc_text)
 
     -- Hidden recap skips ticker renders during an encounter, then renders when shown again.
+    h.api.LoggingCombat = function() return true end
     h.ns.app.handle_action("open_recap")
     local renders = 0
     local orig_render = rt.recap.render
@@ -23289,6 +23294,64 @@ test("guild bank session waits for all tabs and flight timer generation handles 
     on_taxi = true
     timers[#timers].fn()
     assert(app.flight_news_banner and app.flight_news_banner:is_shown(), "latest flight timer shows banner")
+end)
+
+test("recap skips encounters with combat log off, prunes legacy unlogged pulls, and keeps one-click Auto-log on empty state", function()
+    local logging = false
+    local h = boot({
+        in_raid = true,
+        player = "Alder Stone",
+        roster = {
+            {name = "Alder Stone", rank = 2, class = "WARRIOR", online = true},
+            {name = "Blair Oak", rank = 0, class = "ROGUE", online = true},
+        },
+        saved = {
+            schema = 2,
+            install_id = "recapclean0161test",
+            next_seq = 1,
+            acked_seq = 0,
+            outbox = {},
+            ui = {
+                auto_combat_log = false,
+                recap = {
+                    next = 3,
+                    pulls = {
+                        {id = 1, number = 1, boss = "VanCleef", clock = "19:00", result = "kill", duration = 40, log_on = false, deaths = {}, bres = {}},
+                        {id = 2, number = 2, boss = "Hogger", clock = "19:05", result = "kill", duration = 20, log_on = false, deaths = {}, bres = {}},
+                    },
+                },
+            },
+        },
+    })
+    h.api.GetTime = h.api.time
+    h.api.LoggingCombat = function(v)
+        if v ~= nil then logging = v == true end
+        return logging
+    end
+    h:ready()
+    local rt = h.ns.app.raid_tools
+    equal(#h.api.TigerQuartermasterDB.ui.recap.pulls, 0, "legacy log_on == false pulls pruned on load")
+
+    -- Encounter with LoggingCombat() == false creates zero pulls.
+    rt:on_event("ENCOUNTER_START", 1084, "Onyxia", 9, 40)
+    equal(rt.live_pull, nil, "no live_pull when combat log is off")
+    rt:on_event("ENCOUNTER_END", 1084, "Onyxia", 9, 40, 1)
+    equal(#h.api.TigerQuartermasterDB.ui.recap.pulls, 0, "unlogged encounter adds zero pulls")
+
+    -- Empty Recap shows clean empty state with one-click Auto-log button.
+    h.ns.app.handle_action("open_recap")
+    local panel = h.ns.app.view.recap_panel
+    local auto_btn = assert(button_with(h, "Auto-log", panel), "empty Recap offers one-click Auto-log when combat log is off")
+    auto_btn.scripts.OnClick(auto_btn)
+    equal(h.api.TigerQuartermasterDB.ui.auto_combat_log, true, "clicking Auto-log enables auto_combat_log")
+    assert(not button_with(h, "Auto-log", panel), "Auto-log button hides once enabled")
+
+    -- Encounter with LoggingCombat() == true records normally.
+    logging = true
+    rt:on_event("ENCOUNTER_START", 1084, "Onyxia", 9, 40)
+    assert(rt.live_pull ~= nil and rt.live_pull.log_on == true, "logged encounter records pull")
+    rt:on_event("ENCOUNTER_END", 1084, "Onyxia", 9, 40, 1)
+    equal(#h.api.TigerQuartermasterDB.ui.recap.pulls, 1, "logged encounter saved to Recap")
 end)
 
 if selected then assert(count == 1, "Expected one client test named " .. selected) end

@@ -84,6 +84,9 @@ function Main.install(api, name)
         flight_news_reader = nil,
         flight_prompted = false,
         flight_seq = 0,
+        taxi_map = nil,
+        pending_flight = nil,
+        active_flight = nil,
         minimap = nil,
         receiver = SyncBus.new_receiver(),
         -- Version data of this game session. /qm reset and the demo never touch it.
@@ -121,6 +124,7 @@ function Main.install(api, name)
             api.TigerQuartermasterDB = app.live_state.db
         end
     end
+    app.sync_saved_db = sync_saved_db
 
     -- Error reports keep evidence, not text: a kind, a site, a trigger, source lines and a few general facts.
     -- The saved details hold fixed words and numbers only (Store.record_diagnostic).
@@ -3346,11 +3350,107 @@ function Main.install(api, name)
         return guard_call(context, trigger, fn)
     end
 
+    function app.ensure_taxi_hooks()
+        Client.hook_taxi(api, function(slot)
+            guard_call("ui_callback", nil, function()
+                if offline_demo_active() or app.run_mode ~= "live" then return end
+                if type(slot) ~= "number" or slot ~= math.floor(slot) or slot < 1 then return end
+                local snap = app.taxi_map
+                local origin = snap and snap.origin or nil
+                local node = snap and snap.nodes and snap.nodes[slot] or nil
+                local dest = node and node.name or nil
+                local kind = node and node.kind or nil
+                if not dest or not kind then
+                    local live_name, live_kind = Client.taxi_node_info(api, slot)
+                    dest = dest or live_name
+                    kind = kind or live_kind
+                end
+                if not origin then
+                    local fresh = Client.taxi_map_snapshot(api)
+                    if fresh then
+                        app.taxi_map = fresh
+                        origin = fresh.origin
+                        if not dest and fresh.nodes[slot] then
+                            dest = fresh.nodes[slot].name
+                            kind = kind or fresh.nodes[slot].kind
+                        end
+                    end
+                end
+                if not origin or origin == "" or not dest or dest == "" or origin == dest then return end
+                if kind == "CURRENT" or kind == "NONE" or kind == "DISTANT" then return end
+                if kind ~= nil and kind ~= "REACHABLE" then return end
+                if kind == nil and type(api.TaxiNodeGetType) == "function" then return end
+                app.pending_flight = {
+                    origin = origin,
+                    dest = dest,
+                    key = origin .. ">" .. dest,
+                    clicked_at = Client.uptime(api),
+                }
+            end)
+        end, function()
+            guard_call("ui_callback", nil, function()
+                if app.active_flight then app.active_flight.early_landing = true end
+            end)
+        end)
+    end
+
+    function app.sync_flight_state()
+        if not ensure_state() then return end
+        local now_up = Client.uptime(api)
+        if Client.on_taxi(api) then
+            if not app.active_flight then
+                local p = app.pending_flight
+                app.pending_flight = nil
+                if p and type(p.clicked_at) == "number" and now_up >= p.clicked_at and (now_up - p.clicked_at) <= 12 then
+                    local ft = app.live_state and app.live_state.db and app.live_state.db.flight_times
+                    local dur = type(ft) == "table" and ft[p.key] or nil
+                    app.active_flight = {
+                        origin = p.origin,
+                        dest = p.dest,
+                        key = p.key,
+                        started_at = now_up,
+                        duration = dur,
+                        unknown_start = false,
+                        early_landing = false,
+                    }
+                else
+                    app.active_flight = {
+                        started_at = now_up,
+                        unknown_start = true,
+                        early_landing = false,
+                    }
+                end
+            end
+            if app.flight_news_reader and app.flight_news_reader.sync_flight then
+                app.flight_news_reader:sync_flight(app.active_flight)
+            end
+            return
+        end
+        if app.pending_flight and (now_up < app.pending_flight.clicked_at or (now_up - app.pending_flight.clicked_at) > 12) then
+            app.pending_flight = nil
+        end
+        if app.active_flight then
+            local flight = app.active_flight
+            app.active_flight = nil
+            if flight.key and not flight.unknown_start and not flight.early_landing
+                and not offline_demo_active() and app.run_mode == "live" and app.live_state then
+                local elapsed = math.floor((now_up - flight.started_at) + 0.5)
+                if Store.save_flight_time(app.live_state.db, flight.key, elapsed) then
+                    sync_saved_db()
+                end
+            end
+        end
+        if app.flight_news_reader and app.flight_news_reader.sync_flight then
+            app.flight_news_reader:sync_flight(nil)
+        end
+    end
+
     function app.open_flight_news_reader()
         if not ensure_state() then return end
         if offline_demo_active() or app.run_mode ~= "live" then return end
         if Client.in_combat(api) or fight_active() then return end
         if not Client.capabilities(api).ui then return end
+        app.sync_flight_state()
         if app.flight_news_banner and app.flight_news_banner:is_shown() then
             app.flight_news_banner:hide()
         end
@@ -3360,7 +3460,7 @@ function Main.install(api, name)
             first_id = aid
         end
         if app.guild_ops and app.guild_ops.open_flight_news then
-            local reader, reader_err = app.guild_ops:open_flight_news(first_id)
+            local reader, reader_err = app.guild_ops:open_flight_news(first_id, app.active_flight)
             if not reader then
                 if reader_err then report_once("news_popup", "PLAYER_CONTROL_LOST", reader_err) end
                 return
@@ -3372,6 +3472,7 @@ function Main.install(api, name)
 
     function app.check_flight_news()
         if not ensure_state() then return end
+        app.sync_flight_state()
         if not Client.on_taxi(api) then
             app.flight_prompted = false
             if app.flight_news_banner and app.flight_news_banner:is_shown() then
@@ -4560,6 +4661,12 @@ function Main.install(api, name)
                 or event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
                 return
             end
+            if event == "TAXIMAP_OPENED" then
+                app.ensure_taxi_hooks()
+                local snap = Client.taxi_map_snapshot(api)
+                if snap then app.taxi_map = snap end
+                return
+            end
             if event == "PLAYER_CONTROL_LOST" or event == "TAXIMAP_CLOSED" then
                 app.on_flight_event(true)
                 return
@@ -4575,6 +4682,8 @@ function Main.install(api, name)
             if event == "PLAYER_ENTERING_WORLD" then
                 -- Wait for refresh_craft_roster below so talent scans only run after guild confirmation.
                 app.talents_due = true
+                app.ensure_taxi_hooks()
+                if Client.on_taxi(api) then app.sync_flight_state() end
                 gear_changed()
                 app.news_due = Client.now(api) + 3
                 if update_version and not session.hello_first_at then

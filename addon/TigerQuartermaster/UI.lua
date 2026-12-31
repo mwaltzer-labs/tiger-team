@@ -174,10 +174,11 @@ UI.CLAIM_RETRY_NAME = "TigerQuartermasterClaimRetry"
 UI.UPDATE_POPUP_NAME = "TigerQuartermasterUpdatePopup"
 UI.FLIGHT_NEWS_NAME = "TigerQuartermasterFlightNewsBanner"
 UI.FLIGHT_NEWS_WIDTH = 380
-UI.FLIGHT_NEWS_HEIGHT = 78
+UI.FLIGHT_NEWS_HEIGHT = 104
 UI.FLIGHT_NEWS_READER_NAME = "TigerQuartermasterFlightNewsReader"
 UI.FLIGHT_NEWS_READER_WIDTH = T.width.content + 28
 UI.FLIGHT_NEWS_READER_HEIGHT = 560
+UI.FLIGHT_STRIP_HEIGHT = 44
 UI.WIDTH = T.width.hub
 -- A page starts at the top of the hub. Its tabs take the header row and end on the carved rule; HEAD_RIGHT px at the
 -- right stay free for the settings icon and the close button. A page without tabs shows its title there and starts at TITLED.
@@ -12489,31 +12490,47 @@ function UI.create_flight_news_banner(api, on_read, on_dismiss)
     if not frame then return nil, "flight_news_unavailable" end
 
     local ok, built = Client.xcall(function()
-        local w, h, pad = UI.FLIGHT_NEWS_WIDTH, UI.FLIGHT_NEWS_HEIGHT, 12
+        local w, h, pad = UI.FLIGHT_NEWS_WIDTH, UI.FLIGHT_NEWS_HEIGHT, 14
         local inner_w = w - (pad * 2)
 
         Client.method(frame, "SetSize", w, h)
         -- Stay below DIALOG so loot claims and claim retry always sit above this prompt.
         Client.method(frame, "SetFrameStrata", "HIGH")
         Client.method(frame, "EnableMouse", true)
-        Client.method(frame, "SetPoint", "TOP", api.UIParent, "TOP", 0, -110)
+        Client.method(frame, "SetPoint", "TOP", api.UIParent, "TOP", 0, -150)
 
         local bg = Client.safe_color_texture(frame, "BACKGROUND", unpack(C.panel))
         if bg then Client.method(bg, "SetAllPoints", frame) end
-        local border = add_border(frame, Client.channels(C.brand, 1))
+        local border = add_border(frame, Client.channels(C.bevel, 1))
+        local accent_stripe = Client.safe_color_texture(frame, "ARTWORK", unpack(C.brand))
+        if accent_stripe then
+            Client.method(accent_stripe, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 1, -1)
+            Client.method(accent_stripe, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", 1, 1)
+            Client.method(accent_stripe, "SetWidth", 3)
+            if type(accent_stripe.SetSnapToPixelGrid) == "function" then Client.method(accent_stripe, "SetSnapToPixelGrid", true) end
+            if type(accent_stripe.SetTexelSnappingBias) == "function" then Client.method(accent_stripe, "SetTexelSnappingBias", 0) end
+        end
 
         local title_fs = make_font(api, frame, "GameFontHighlight", "LEFT")
         Client.apply_font(title_fs, T.type.body, true)
-        Client.method(title_fs, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -8)
-        Client.method(title_fs, "SetWidth", inner_w)
+        Client.method(title_fs, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -pad)
+        Client.method(title_fs, "SetWidth", 220)
         Client.method(title_fs, "SetWordWrap", false)
         Client.method(title_fs, "SetMaxLines", 1)
-        Client.method(title_fs, "SetText", "On a flight path — read the latest WoW news?")
+        Client.method(title_fs, "SetText", "WoW News")
         Client.safe_text_color(title_fs, unpack(C.ink))
+
+        local unread_fs = make_font(api, frame, "GameFontHighlightSmall", "RIGHT")
+        Client.apply_font(unread_fs, T.type.small)
+        Client.method(unread_fs, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -pad, -(pad + 1))
+        Client.method(unread_fs, "SetWidth", 116)
+        Client.method(unread_fs, "SetWordWrap", false)
+        Client.method(unread_fs, "SetMaxLines", 1)
+        Client.safe_text_color(unread_fs, unpack(C.brand))
 
         local sub_fs = make_font(api, frame, "GameFontHighlightSmall", "LEFT")
         Client.apply_font(sub_fs, T.type.small)
-        Client.method(sub_fs, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -26)
+        Client.method(sub_fs, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -38)
         Client.method(sub_fs, "SetWidth", inner_w)
         Client.method(sub_fs, "SetWordWrap", false)
         Client.method(sub_fs, "SetMaxLines", 1)
@@ -12522,7 +12539,7 @@ function UI.create_flight_news_banner(api, on_read, on_dismiss)
         local read_btn = make_button(api, frame, 96, UI.PAGE.ACTION_H, "Read news", "GameFontNormal", function()
             if on_read then on_read() end
         end)
-        Client.method(read_btn.button, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -pad, 8)
+        Client.method(read_btn.button, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -pad, pad)
         UI.set_primary(read_btn)
 
         local dismiss_btn = make_button(api, frame, 84, UI.PAGE.ACTION_H, "Not now", "GameFontNormalSmall", function()
@@ -12537,7 +12554,9 @@ function UI.create_flight_news_banner(api, on_read, on_dismiss)
             frame = frame,
             bg = bg,
             border = border,
+            accent_stripe = accent_stripe,
             title_fs = title_fs,
+            unread_fs = unread_fs,
             sub_fs = sub_fs,
             read_btn = read_btn,
             dismiss_btn = dismiss_btn,
@@ -12547,8 +12566,8 @@ function UI.create_flight_news_banner(api, on_read, on_dismiss)
         function view:hide() Client.method(frame, "Hide") end
         function view:is_shown() return Client.method(frame, "IsShown") == true end
         function view:render(unread, headline)
-            local prefix = tostring(unread or 0) .. " unread"
-            local line = (type(headline) == "string" and headline ~= "") and (prefix .. " · " .. headline) or prefix
+            Client.method(unread_fs, "SetText", tostring(unread or 0) .. " unread")
+            local line = (type(headline) == "string" and headline ~= "") and headline or ""
             fit_banner_subtitle(sub_fs, line, inner_w)
         end
 
@@ -12568,8 +12587,11 @@ function UI.create_flight_news_reader(api, on_close)
 
     local ok, built = Client.xcall(function()
         local w, h, pad = UI.FLIGHT_NEWS_READER_WIDTH, UI.FLIGHT_NEWS_READER_HEIGHT, 14
+        local strip_h = UI.FLIGHT_STRIP_HEIGHT
         local body_top = UI.HEAD_H + 8
         local body_h = h - body_top - 44
+        local body_top_flight = UI.HEAD_H + strip_h + 8
+        local body_h_flight = h - body_top_flight - 44
 
         Client.method(frame, "SetSize", w, h)
         -- Stay below DIALOG so loot claims and claim retry always sit above this reader.
@@ -12579,6 +12601,54 @@ function UI.create_flight_news_reader(api, on_close)
 
         local title_fs, close_btn = UI.make_head(api, frame, "WoW News", on_close)
         if frame.qmBorder then set_border_color(frame.qmBorder, unpack(C.bevel)) end
+
+        local flight_strip = Client.create_frame(api, "Frame", nil, frame)
+        Client.method(flight_strip, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 1, -UI.HEAD_H)
+        Client.method(flight_strip, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -1, -UI.HEAD_H)
+        Client.method(flight_strip, "SetHeight", strip_h)
+        local flight_bg = Client.safe_color_texture(flight_strip, "BACKGROUND", unpack(C.rail))
+        if flight_bg then Client.method(flight_bg, "SetAllPoints", flight_strip) end
+        local flight_line = make_line(flight_strip, "bottom", 1, C.line, "BORDER")
+
+        local flight_timer_fs = make_font(api, flight_strip, "GameFontHighlight", "RIGHT")
+        Client.apply_font(flight_timer_fs, T.type.body, true)
+        Client.method(flight_timer_fs, "SetPoint", "TOPRIGHT", flight_strip, "TOPRIGHT", -(pad - 1), -8)
+        Client.method(flight_timer_fs, "SetWidth", 56)
+        Client.method(flight_timer_fs, "SetWordWrap", false)
+        Client.method(flight_timer_fs, "SetMaxLines", 1)
+        Client.safe_text_color(flight_timer_fs, unpack(C.mut))
+
+        local flight_origin_fs = make_font(api, flight_strip, "GameFontHighlight", "LEFT")
+        Client.apply_font(flight_origin_fs, T.type.body)
+        Client.method(flight_origin_fs, "SetPoint", "TOPLEFT", flight_strip, "TOPLEFT", pad - 1, -8)
+        Client.method(flight_origin_fs, "SetWordWrap", false)
+        Client.method(flight_origin_fs, "SetMaxLines", 1)
+        Client.safe_text_color(flight_origin_fs, unpack(C.mut))
+
+        local flight_arrow_fs = make_font(api, flight_strip, "GameFontHighlight", "LEFT")
+        Client.apply_font(flight_arrow_fs, T.type.body)
+        Client.method(flight_arrow_fs, "SetPoint", "LEFT", flight_origin_fs, "RIGHT", 0, 0)
+        Client.method(flight_arrow_fs, "SetWordWrap", false)
+        Client.method(flight_arrow_fs, "SetMaxLines", 1)
+        Client.method(flight_arrow_fs, "SetText", " > ")
+        Client.safe_text_color(flight_arrow_fs, unpack(C.dim))
+
+        local flight_dest_fs = make_font(api, flight_strip, "GameFontHighlight", "LEFT")
+        Client.apply_font(flight_dest_fs, T.type.body, true)
+        Client.method(flight_dest_fs, "SetPoint", "LEFT", flight_arrow_fs, "RIGHT", 0, 0)
+        Client.method(flight_dest_fs, "SetPoint", "RIGHT", flight_timer_fs, "LEFT", -8, 0)
+        Client.method(flight_dest_fs, "SetWordWrap", false)
+        Client.method(flight_dest_fs, "SetMaxLines", 1)
+        Client.safe_text_color(flight_dest_fs, unpack(C.ink))
+
+        local flight_bar = UI.make_bar(api, flight_strip, UI.PAGE.W, 5, {track = C.lift})
+        if flight_bar then
+            flight_bar:set_color(unpack(C.brand))
+            Client.method(flight_bar.frame, "SetPoint", "TOPLEFT", flight_strip, "TOPLEFT", pad - 1, -30)
+            flight_bar:set_fill_shown(false)
+            flight_bar:set_ratio(0)
+        end
+        Client.method(flight_strip, "Hide")
 
         local body = Client.create_frame(api, "Frame", nil, frame)
         Client.method(body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -body_top)
@@ -12604,12 +12674,23 @@ function UI.create_flight_news_reader(api, on_close)
             border = frame.qmBorder,
             title_fs = title_fs,
             close_btn = close_btn,
+            flight_strip = flight_strip,
+            flight_bg = flight_bg,
+            flight_line = flight_line,
+            flight_origin_fs = flight_origin_fs,
+            flight_arrow_fs = flight_arrow_fs,
+            flight_dest_fs = flight_dest_fs,
+            flight_timer_fs = flight_timer_fs,
+            flight_bar = flight_bar,
             body = body,
             status = status,
             prev_btn = prev_btn,
             next_btn = next_btn,
             width = UI.PAGE.W,
+            body_top = body_top,
             body_h = body_h,
+            body_top_flight = body_top_flight,
+            body_h_flight = body_h_flight,
             pad = pad,
         }
     end)

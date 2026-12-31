@@ -1448,17 +1448,25 @@ check("Flight-path news banner and General Settings card keep pixel-snapped bord
         return (l1 + 0.05) / (l2 + 0.05)
     end
     assert(ratio(C.ink, C.panel) >= 7.0, "flight banner title meets WCAG AAA contrast")
-    assert(ratio(C.mut, C.panel) >= 7.0, "flight banner subtitle meets WCAG AAA contrast")
+    assert(ratio(C.mut, C.panel) >= 7.0, "flight banner headline meets WCAG AAA contrast")
+    assert(ratio(C.brand, C.panel) >= 4.5, "flight banner unread badge meets WCAG AA contrast")
+    assert(ratio(C.brand, C.rail) >= 7.0, "flight timer countdown meets WCAG AAA contrast on C.rail")
+    assert(ratio(C.dim, C.panel) >= 4.5, "read news summary/meta meets WCAG AA contrast on C.panel")
 
     api.UnitOnTaxi = function() return true end
     h:fire("PLAYER_CONTROL_LOST")
     local banner = assert(app.flight_news_banner, "flight banner created on taxi")
     assert(banner:is_shown(), "flight banner shown on taxi")
-    assert(banner.frame.width == 380 and banner.frame.height == 78, "flight banner dimensions 380x78")
+    assert(banner.frame.width == 380 and banner.frame.height == 104, "flight banner dimensions 380x104")
+    assert(banner.frame.point[5] == -150, "flight banner anchored at y = -150")
     assert(banner.frame.strata == "HIGH", "flight banner sits on HIGH strata below DIALOG loot claims")
     assert(not banner.frame.scripts or not banner.frame.scripts.OnUpdate, "flight banner has zero OnUpdate scripts")
+    assert(banner.accent_stripe and banner.accent_stripe.w == 3, "flight banner has 3px C.brand left accent stripe")
+    assert(banner.unread_fs and banner.unread_fs.text:find("unread", 1, true), "flight banner shows right-aligned unread count")
+    assert(banner.read_btn.button.point[4] == -14 and banner.read_btn.button.point[5] == 14, "flight banner buttons have 14u bottom-right clearance")
     for side, edge in pairs(banner.border) do
         assert(edge._snap == true and edge._bias == 0, "flight banner border pixel-snapped on " .. side)
+        assert(math.abs(edge._qm_bg_r - C.bevel[1]) < 0.01, "flight banner border uses C.bevel on " .. side)
     end
 
     -- Clicking Read news opens standalone WoW News reader without opening the full Hub.
@@ -1470,12 +1478,15 @@ check("Flight-path news banner and General Settings card keep pixel-snapped bord
     assert(reader.frame.width == UI.FLIGHT_NEWS_READER_WIDTH and reader.frame.height == UI.FLIGHT_NEWS_READER_HEIGHT,
         "standalone reader dimensions match UI constants")
     assert(reader.frame.strata == "HIGH", "standalone reader sits on HIGH strata below DIALOG loot claims")
-    assert(not reader.frame.scripts or not reader.frame.scripts.OnUpdate, "standalone reader has zero OnUpdate scripts")
+    assert(not reader.frame.scripts or not reader.frame.scripts.OnUpdate, "standalone reader outer frame has zero OnUpdate scripts")
+    assert(reader.flight_strip and reader.flight_strip:IsShown(), "standalone reader shows flight timer strip while on taxi")
+    assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate, "flight strip runs throttled OnUpdate while flying")
     assert(ratio(C.accent, C.panel) >= 7.0, "news_h2 accent meets WCAG AAA on C.panel")
     for side, edge in pairs(reader.border) do
         assert(edge._snap == true and edge._bias == 0, "standalone reader border pixel-snapped on " .. side)
     end
     reader:hide()
+    assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "OnHide clears flight strip OnUpdate")
 
     -- Check General Settings card renders Offer news on flight paths and retires Use as guild bank cleanly.
     h:command("settings")

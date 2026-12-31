@@ -526,6 +526,10 @@ function Client.monotonic(api)
     end
 end
 
+function Client.uptime(api)
+    return Client.monotonic(api) or Client.now(api)
+end
+
 -- True when the game shows a 24-hour clock (the "timeMgrUseMilitaryTime" setting). A client without the setting gets 24 h.
 function Client.use_24h(api)
     if type(api.GetCVar) ~= "function" then return true end
@@ -4037,6 +4041,75 @@ function Client.on_taxi(api)
     return value == true or value == 1
 end
 
+function Client.taxi_map_snapshot(api)
+    if type(api.NumTaxiNodes) ~= "function" or type(api.TaxiNodeGetType) ~= "function"
+        or type(api.TaxiNodeName) ~= "function" then
+        return nil
+    end
+    local ok_n, count = pcall(api.NumTaxiNodes)
+    if not ok_n or not readable_number(api, count) then return nil end
+    count = math.floor(count)
+    if count < 0 or count > 200 then return nil end
+    local origin, nodes = nil, {}
+    for i = 1, count do
+        local ok_k, kind = pcall(api.TaxiNodeGetType, i)
+        local ok_name, node_name = pcall(api.TaxiNodeName, i)
+        if ok_k and readable_string(api, kind) and ok_name and readable_string(api, node_name) and node_name ~= "" then
+            nodes[i] = {name = node_name, kind = kind}
+            if kind == "CURRENT" and not origin then origin = node_name end
+        end
+    end
+    return {origin = origin, nodes = nodes}
+end
+
+function Client.taxi_node_info(api, slot)
+    if not readable_number(api, slot) then return nil, nil end
+    slot = math.floor(slot)
+    if slot < 1 or slot > 200 then return nil, nil end
+    local name, kind = nil, nil
+    if type(api.TaxiNodeName) == "function" then
+        local ok_n, raw_name = pcall(api.TaxiNodeName, slot)
+        if ok_n and readable_string(api, raw_name) and raw_name ~= "" then name = raw_name end
+    end
+    if type(api.TaxiNodeGetType) == "function" then
+        local ok_k, raw_kind = pcall(api.TaxiNodeGetType, slot)
+        if ok_k and readable_string(api, raw_kind) and raw_kind ~= "" then kind = raw_kind end
+    end
+    return name, kind
+end
+
+local taxi_hooks = setmetatable({}, {__mode = "k"})
+
+function Client.hook_taxi(api, on_take, on_early_landing)
+    if type(api) ~= "table" then return false, false end
+    local rec = taxi_hooks[api]
+    if not rec then
+        rec = {hooked_take = false, hooked_early = false}
+        taxi_hooks[api] = rec
+    end
+    rec.on_take = on_take
+    rec.on_early = on_early_landing
+    if type(api.hooksecurefunc) == "function" then
+        if not rec.hooked_take and type(api.TakeTaxiNode) == "function" then
+            local ok = pcall(api.hooksecurefunc, "TakeTaxiNode", function(slot)
+                if Client.is_active(api) and rec.on_take and readable_number(api, slot) then
+                    rec.on_take(slot)
+                end
+            end)
+            if ok then rec.hooked_take = true end
+        end
+        if not rec.hooked_early and type(api.TaxiRequestEarlyLanding) == "function" then
+            local ok = pcall(api.hooksecurefunc, "TaxiRequestEarlyLanding", function()
+                if Client.is_active(api) and rec.on_early then
+                    rec.on_early()
+                end
+            end)
+            if ok then rec.hooked_early = true end
+        end
+    end
+    return rec.hooked_take, rec.hooked_early
+end
+
 function Client.after(api, seconds, fn)
     if type(api.C_Timer) == "table" and type(api.C_Timer.After) == "function" then
         return pcall(api.C_Timer.After, seconds, fn) == true
@@ -4135,7 +4208,7 @@ local WATCHED_EVENTS = {
     "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "UPDATE_INSTANCE_INFO",
     "GUILDBANKFRAME_OPENED", "GUILDBANKFRAME_CLOSED", "GUILDBANKBAGSLOTS_CHANGED", "GUILDBANK_UPDATE_TABS",
     "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
-    "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "TAXIMAP_CLOSED",
+    "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "TAXIMAP_OPENED", "TAXIMAP_CLOSED",
     "BOSS_KILL", "ENCOUNTER_START", "ENCOUNTER_END",
     "ADDON_LOADED",
     "PLAYER_LOGIN",

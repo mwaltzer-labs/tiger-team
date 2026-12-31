@@ -216,6 +216,9 @@ end
 
 local function news_badge_text(m)
     local date = type(m and m.date) == "string" and m.date or ""
+    if m and m.read then
+        return date ~= "" and ("Read · " .. date) or "Read"
+    end
     if m and m.mine and date ~= "" then return "Your class · " .. date end
     if m and m.mine then return "Your class" end
     return date
@@ -261,6 +264,8 @@ end
 
 local function news_card_layout(row, width, title_fs, body_fs, tag_fs)
     local m = row and row.meta or {}
+    local is_read = m.read == true
+    local title_x = is_read and 12 or 26
     local badge = news_badge_text(m)
     local tag_w = 0
     if badge ~= "" then
@@ -271,7 +276,7 @@ local function news_card_layout(row, width, title_fs, body_fs, tag_fs)
             tag_w = math.min(144, math.max(46, math.ceil(#badge * 6.2) + 4))
         end
     end
-    local title_w = tag_w > 0 and math.max(120, width - 24 - tag_w - 8) or (width - 24)
+    local title_w = tag_w > 0 and math.max(120, width - title_x - 12 - tag_w - 8) or (width - title_x - 12)
     local headline = truncate_for_lines(m.headline or (row and row.title) or "", title_w, 8.0, 2)
     local summary = m.summary or (row and row.text) or ""
     local title_lines
@@ -303,7 +308,7 @@ local function news_card_layout(row, width, title_fs, body_fs, tag_fs)
     local card_h = math.max(summary_h > 0 and 68 or 52, content_h + 24)
     local top_y = math.max(10, math.floor((card_h - content_h) / 2 + 2))
     local body_y = top_y + title_h + 4
-    return card_h, top_y, body_y, title_w, tag_w, badge, headline, summary
+    return card_h, top_y, body_y, title_x, title_w, tag_w, badge, headline, summary
 end
 
 local function news_head_layout(row, width, title_fs, body_fs)
@@ -489,7 +494,7 @@ local function create_slot(api, parent, width, run_action)
         _width = width, _base_level = base_level, _clean = false,
         _d_title = true, _d_body = true, _d_hero = true, _d_status = true,
         _d_right = true, _d_tag = true, _d_step = true, _d_icons = true,
-        _d_bar = true, _d_btns = true, _d_card_btn = true, _d_search = true, _d_cols = true,
+        _d_bar = true, _d_btns = true, _d_card_btn = true, _d_unread = true, _d_search = true, _d_cols = true,
         _d_sub_cols = true, _d_pips = true, _d_att = true, _d_seats = true,
         _d_cards = true, _d_nodes = true, _d_resist = true, _d_frame = true,
         title = fs("GameFontNormal", "LEFT"),
@@ -501,6 +506,7 @@ local function create_slot(api, parent, width, run_action)
         step_fs = fs("GameFontNormal", "CENTER"),
         icon = Client.safe_icon_texture(f, "ARTWORK"),
         check_icon = K.make_icon(f, "ready", 14),
+        unread_dot = Client.safe_color_texture(f, "ARTWORK", unpack(C.brand)),
         bar = UI.make_bar(api, f, 200, 12),
         btn1 = make_btn(api, f, 96, 24, "", function()
             if slot._act1 then run_action(slot._act1) end
@@ -547,6 +553,10 @@ local function create_slot(api, parent, width, run_action)
     end
     Client.apply_font(slot.hero, T.type.figure)
     Client.apply_font(slot.status_word, T.type.figure)
+    if slot.unread_dot then
+        call(slot.unread_dot, "SetSize", 6, 6)
+        call(slot.unread_dot, "Hide")
+    end
     call(slot.bar.frame, "SetFrameLevel", base_level + 1)
     for i = 1, 7 do
         slot.cols[i] = fs("GameFontHighlight", "LEFT")
@@ -785,6 +795,13 @@ local function reset_slot(slot)
         if slot.card_btn then
             slot.card_btn.qmAction = nil
             call(slot.card_btn, "Hide")
+        end
+    end
+    if slot._d_unread then
+        slot._d_unread = false
+        if slot.unread_dot then
+            call(slot.unread_dot, "Hide")
+            call(slot.unread_dot, "ClearAllPoints")
         end
     end
     if slot._d_search then
@@ -1797,23 +1814,30 @@ local function paint_slot(api, slot, row, width, desk_render)
         end
 
     elseif k == "news_card" then
+        local is_read = m.read == true
         if m.mine then K.set_bg_color(slot.bg, unpack(C.sel)) end
         K.set_border_color(slot.border, unpack(C.stroke))
         call(slot.div, "Hide")
-        local card_h, top_y, body_y, title_w, tag_w, badge, headline, summary = news_card_layout(
+        local card_h, top_y, body_y, title_x, title_w, tag_w, badge, headline, summary = news_card_layout(
             row, width, slot.title, slot.body, slot.tag
         )
         call(slot.frame, "SetSize", width, card_h)
-        place(slot.title, 12, top_y, title_w)
+        if not is_read and slot.unread_dot then
+            slot._d_unread = true
+            call(slot.unread_dot, "ClearAllPoints")
+            call(slot.unread_dot, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", 12, -(top_y + 7))
+            call(slot.unread_dot, "Show")
+        end
+        place(slot.title, title_x, top_y, title_w)
         Client.apply_font(slot.title, T.type.title, false, true)
         call(slot.title, "SetWordWrap", true)
         call(slot.title, "SetMaxLines", 2)
         call(slot.title, "SetText", headline)
-        Client.safe_text_color(slot.title, unpack(C.ink))
+        Client.safe_text_color(slot.title, unpack(is_read and C.mut or C.ink))
         if badge ~= "" and tag_w > 0 then
             place(slot.tag, width - 12 - tag_w, top_y + 2, tag_w)
             call(slot.tag, "SetText", badge)
-            Client.safe_text_color(slot.tag, unpack(m.mine and C.ink or C.mut))
+            Client.safe_text_color(slot.tag, unpack(is_read and C.dim or (m.mine and C.ink or C.mut)))
         end
         if summary ~= "" then
             place(slot.body, 12, body_y, width - 24)
@@ -2447,6 +2471,12 @@ function Ops:hub(v, open)
     return true
 end
 
+local function short_hub_name(name)
+    if type(name) ~= "string" then return "" end
+    local short = name:match("^([^,]+)") or name
+    return (short:gsub("%s+$", ""))
+end
+
 local function mount_flight_news_reader(s)
     local api = s.api
     local reader
@@ -2455,7 +2485,7 @@ local function mount_flight_news_reader(s)
     end)
     if not shell then return nil, err end
 
-    local frame, width, body_h = shell.frame, shell.width, shell.body_h
+    local frame, width = shell.frame, shell.width
     local list_area = Client.create_frame(api, "Frame", nil, shell.body)
     call(list_area, "SetAllPoints", shell.body)
     local empty_card = K.make_empty_state(api, list_area, width, 160)
@@ -2467,11 +2497,17 @@ local function mount_flight_news_reader(s)
         border = shell.border,
         title_fs = shell.title_fs,
         close_btn = shell.close_btn,
+        flight_strip = shell.flight_strip,
+        flight_origin_fs = shell.flight_origin_fs,
+        flight_arrow_fs = shell.flight_arrow_fs,
+        flight_dest_fs = shell.flight_dest_fs,
+        flight_timer_fs = shell.flight_timer_fs,
+        flight_bar = shell.flight_bar,
         status = shell.status,
         prev_btn = shell.prev_btn,
         next_btn = shell.next_btn,
         empty_card = empty_card,
-        body_h = body_h,
+        body_h = shell.body_h,
         offset = 0,
         rows = {},
         slots = {},
@@ -2479,6 +2515,58 @@ local function mount_flight_news_reader(s)
         _measured_h = {},
         _page_stack = {},
     }
+
+    local flight_state = {
+        active = nil,
+        last_flight = nil,
+        last_sec = nil,
+        strip_shown = false,
+        tick_active = false,
+        tick_acc = 0,
+    }
+
+    local function stop_flight_tick()
+        flight_state.tick_active = false
+        flight_state.tick_acc = 0
+        call(shell.flight_strip, "SetScript", "OnUpdate", nil)
+    end
+
+    local function update_flight_display()
+        local f = flight_state.active
+        if not f then return end
+        local elapsed_s = math.max(0, Client.uptime(api) - (f.started_at or 0))
+        local dur = f.duration
+        if dur and dur > 0 then
+            local rem = math.max(0, math.ceil(dur - elapsed_s))
+            if shell.flight_bar then
+                shell.flight_bar:set_ratio(math.min(1, elapsed_s / dur))
+            end
+            if rem ~= flight_state.last_sec then
+                flight_state.last_sec = rem
+                call(shell.flight_timer_fs, "SetText", string.format("%d:%02d", math.floor(rem / 60), rem % 60))
+            end
+        else
+            local sec = math.floor(elapsed_s)
+            if sec ~= flight_state.last_sec then
+                flight_state.last_sec = sec
+                call(shell.flight_timer_fs, "SetText", string.format("%d:%02d", math.floor(sec / 60), sec % 60))
+            end
+        end
+    end
+
+    local function on_flight_tick(_, elapsed)
+        flight_state.tick_acc = flight_state.tick_acc + (elapsed or 0)
+        if flight_state.tick_acc < 0.1 then return end
+        flight_state.tick_acc = 0
+        if call(frame, "IsShown") ~= true or not Client.on_taxi(api) or not flight_state.active then
+            stop_flight_tick()
+            if not Client.on_taxi(api) and s.app and s.app.check_flight_news then
+                s.app.check_flight_news()
+            end
+            return
+        end
+        update_flight_display()
+    end
 
     local ctx = {
         api = api,
@@ -2551,13 +2639,20 @@ local function mount_flight_news_reader(s)
         ensure_slot(i)
     end
 
-    call(shell.prev_btn.button, "SetScript", "OnClick", function() page_step_paged(reader, -1, body_h) end)
-    call(shell.next_btn.button, "SetScript", "OnClick", function() page_step_paged(reader, 1, body_h) end)
+    call(shell.prev_btn.button, "SetScript", "OnClick", function()
+        local input_open = call(input_bar, "IsShown") == true
+        page_step_paged(reader, -1, reader.body_h - (input_open and 64 or 0))
+    end)
+    call(shell.next_btn.button, "SetScript", "OnClick", function()
+        local input_open = call(input_bar, "IsShown") == true
+        page_step_paged(reader, 1, reader.body_h - (input_open and 64 or 0))
+    end)
     call(frame, "EnableMouseWheel", true)
     call(frame, "SetScript", "OnMouseWheel", function(_, delta)
         scroll_paged(reader, delta > 0 and -1 or 1)
     end)
     call(frame, "HookScript", "OnHide", function()
+        stop_flight_tick()
         call(input_bar, "Hide")
     end)
 
@@ -2566,6 +2661,81 @@ local function mount_flight_news_reader(s)
             title = title, text = text, caption = caption, action = action,
             highlight = highlight, target = target, meta = meta,
         }
+    end
+
+    function reader:sync_flight(flight)
+        local want = flight ~= nil and call(frame, "IsShown") == true and Client.on_taxi(api) == true
+        if want then
+            local layout_changed = false
+            flight_state.active = flight
+            if not flight_state.strip_shown then
+                flight_state.strip_shown = true
+                call(shell.flight_strip, "Show")
+                call(shell.body, "ClearAllPoints")
+                call(shell.body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", shell.pad, -shell.body_top_flight)
+                call(shell.body, "SetSize", width, shell.body_h_flight)
+                reader.body_h = shell.body_h_flight
+                reader._page_key, reader._measured_h, reader._page_stack = nil, {}, {}
+                layout_changed = true
+            end
+            if flight ~= flight_state.last_flight then
+                flight_state.last_flight = flight
+                flight_state.last_sec = nil
+                local has_route = not flight.unknown_start and type(flight.origin) == "string" and flight.origin ~= ""
+                    and type(flight.dest) == "string" and flight.dest ~= ""
+                call(shell.flight_dest_fs, "ClearAllPoints")
+                if has_route then
+                    local short_o = short_hub_name(flight.origin)
+                    local short_d = short_hub_name(flight.dest)
+                    call(shell.flight_origin_fs, "SetText", short_o)
+                    local ow = measure_width(shell.flight_origin_fs, short_o, 6.5)
+                    call(shell.flight_origin_fs, "SetWidth", math.min(220, math.max(12, ow + 2)))
+                    call(shell.flight_origin_fs, "Show")
+                    call(shell.flight_arrow_fs, "Show")
+                    call(shell.flight_dest_fs, "SetPoint", "LEFT", shell.flight_arrow_fs, "RIGHT", 0, 0)
+                    call(shell.flight_dest_fs, "SetPoint", "RIGHT", shell.flight_timer_fs, "LEFT", -8, 0)
+                    call(shell.flight_dest_fs, "SetText", short_d)
+                else
+                    call(shell.flight_origin_fs, "Hide")
+                    call(shell.flight_arrow_fs, "Hide")
+                    call(shell.flight_dest_fs, "SetPoint", "TOPLEFT", shell.flight_strip, "TOPLEFT", shell.pad - 1, -8)
+                    call(shell.flight_dest_fs, "SetWidth", width - 64)
+                    call(shell.flight_dest_fs, "SetText", "On a flight path")
+                end
+                local has_dur = type(flight.duration) == "number" and flight.duration > 0
+                Client.safe_text_color(shell.flight_timer_fs, unpack(has_dur and C.brand or C.mut))
+                if shell.flight_bar then
+                    shell.flight_bar:set_fill_shown(has_dur)
+                    if not has_dur then shell.flight_bar:set_ratio(0) end
+                end
+            end
+            update_flight_display()
+            if not flight_state.tick_active then
+                flight_state.tick_active = true
+                flight_state.tick_acc = 0
+                call(shell.flight_strip, "SetScript", "OnUpdate", on_flight_tick)
+            end
+            if layout_changed and not reader._rendering then
+                reader.render()
+            end
+            return
+        end
+        stop_flight_tick()
+        flight_state.active = nil
+        flight_state.last_flight = nil
+        flight_state.last_sec = nil
+        if flight_state.strip_shown then
+            flight_state.strip_shown = false
+            call(shell.flight_strip, "Hide")
+            call(shell.body, "ClearAllPoints")
+            call(shell.body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", shell.pad, -shell.body_top)
+            call(shell.body, "SetSize", width, shell.body_h)
+            reader.body_h = shell.body_h
+            reader._page_key, reader._measured_h, reader._page_stack = nil, {}, {}
+            if call(frame, "IsShown") == true and not reader._rendering then
+                reader.render()
+            end
+        end
     end
 
     function reader.render()
@@ -2579,7 +2749,7 @@ local function mount_flight_news_reader(s)
         end
 
         local input_open = call(input_bar, "IsShown") == true
-        local avail_h = body_h - (input_open and 64 or 0)
+        local avail_h = reader.body_h - (input_open and 64 or 0)
         if #reader.rows == 0 then
             for _, slot in ipairs(reader.slots) do reset_slot(slot); call(slot.frame, "Hide") end
             local spec = EMPTY_SPEC.News
@@ -2596,14 +2766,20 @@ local function mount_flight_news_reader(s)
     end
 
     function reader:show() call(frame, "Show") end
-    function reader:hide() call(frame, "Hide") end
+    function reader:hide()
+        stop_flight_tick()
+        call(frame, "Hide")
+    end
     function reader:is_shown() return call(frame, "IsShown") == true end
-    function reader:open(article_id)
+    function reader:open(article_id, flight)
         ctx.news_selected_id = article_id
         reader.offset, reader.note = 0, nil
         reader._page_key, reader._measured_h, reader._page_stack = nil, {}, {}
         call(input_bar, "Hide")
         call(frame, "Show")
+        reader._rendering = true
+        reader:sync_flight(flight)
+        reader._rendering = nil
         reader.render()
         return true
     end
@@ -2611,14 +2787,14 @@ local function mount_flight_news_reader(s)
     return reader
 end
 
-function Ops:open_flight_news(article_id)
+function Ops:open_flight_news(article_id, flight)
     if not self:live() then return nil end
     if not self.flight_reader then
         local built, err = mount_flight_news_reader(self)
         if not built then return nil, err end
         self.flight_reader = built
     end
-    self.flight_reader:open(article_id)
+    self.flight_reader:open(article_id, flight)
     return self.flight_reader
 end
 
