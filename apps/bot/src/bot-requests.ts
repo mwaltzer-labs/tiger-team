@@ -1,4 +1,5 @@
 import { dieOnLeaseStop } from "./lease-stop.ts";
+import { findLeaseLost } from "./capabilities/lease.ts";
 import * as Match from "effect/Match";
 import { sha256Hex } from "@tiger/core/crypto";
 import * as Cause from "effect/Cause";
@@ -747,7 +748,7 @@ export function failPersistentRequest<R>(env: RequestEnv, transport: DiscordFetc
     if (failed === null) return;
 
     yield* finishRequest(env, transport, failed, owner).pipe(Effect.catch(error => {
-      if (failed.conversation_text === null) return Effect.fail(error);
+      if (failed.conversation_text === null || findLeaseLost(error) !== null) return Effect.fail(error);
 
       return Effect.gen(function* () {
         yield* requests.discardUndelivered(id);

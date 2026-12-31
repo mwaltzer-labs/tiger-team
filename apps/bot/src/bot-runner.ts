@@ -300,6 +300,7 @@ const failRun = Effect.fnUntraced(function* (job: Pick<JobRecord, "id"> & { read
 
   const ended = Effect.gen(function* () {
     yield* Effect.addFinalizer(() => recoverEffectVoid("bot_runner_recovery", "release_failure_lease", store.releaseLease(runId, claim)));
+    yield* holdLease(runId, claim);
     const run = yield* store.readRun(runId);
 
     if (run === null) return yield* new RunRecordMissing();

@@ -10,6 +10,8 @@ import { D1Failed } from "../src/stores/d1.ts";
 import { run } from "./run-effect.ts";
 import { LeaseLost } from "../src/capabilities/lease.ts";
 import { DEFAULT_RUN_BUDGET } from "../src/bot-run-state.ts";
+import { failBotRun } from "../src/bot-runner.ts";
+import { RUN_JOB_KIND, runJobId } from "../src/stores/run-store.ts";
 import { PrivacyLedger } from "../src/privacy-ledger.ts";
 import { NOW, OFFICER, loopFixture, type LoopFixture } from "./bot-loop-fixture.ts";
 import { fakeClock } from "./fake-clock.ts";
@@ -229,6 +231,65 @@ for (const { channel, seconds, reply, outcome } of [
     assert.match(control.posts[0]?.content ?? "", reply);
   });
 }
+
+const failedJob = { id: runJobId(REQUEST), kind: RUN_JOB_KIND, payload: JSON.stringify({ message_id: REQUEST }) };
+
+const failRun = (f: LoopFixture, transport: typeof fetch) => run(f.env, failBotRun(f.env, limited(transport), failedJob));
+
+async function startFailedRun(f: LoopFixture) {
+  await start(f, OFFICER_CHAT, ["read"], "officer");
+  f.database.prepare("INSERT INTO bot_runs (run_id, owner, conversation_key, state, budget, loop, created_at) VALUES (?, 'runner', ?, 'queued', ?, 'agent', ?)")
+    .run(REQUEST, `${OFFICER_CHAT}:${OFFICER}`, JSON.stringify(DEFAULT_RUN_BUDGET), NOW);
+}
+
+const savedAnswer = (f: LoopFixture) => f.database.prepare("SELECT conversation_text FROM bot_requests WHERE message_id = ?").get(REQUEST)?.["conversation_text"];
+
+test("a failed run keeps its lease while two 28-second limits pass, then posts the saved answer", async t => {
+  const f = loopFixture();
+  t.after(f.close);
+  await startFailedRun(f);
+  const clock = fakeClock(t);
+  const control: Control = { failReads: () => false, posts: [] };
+  const working = guild(f, control);
+  const started = Date.now();
+  let limits = 2;
+
+  const transport: typeof fetch = async (input, init) => {
+    if (limits > 0 && new URL(new Request(input, init).url).pathname.endsWith(`/guilds/${f.env.DISCORD_GUILD_ID}/roles`)) {
+      limits -= 1;
+
+      return Response.json({ retry_after: 28 }, { status: 429 });
+    }
+
+    return working(input, init);
+  };
+
+  await clock.run(() => failRun(f, transport));
+
+  assert.ok(Date.now() - started >= 56_000);
+  assert.deepEqual(control.posts.map(post => post.channel), [OFFICER_CHAT]);
+  assert.ok(control.posts[0]?.content.endsWith(ANSWER));
+  assert.equal(savedAnswer(f), ANSWER);
+});
+
+test("a failed run that loses its lease before the post keeps the saved answer for the new worker", async t => {
+  const f = loopFixture();
+  t.after(f.close);
+  await startFailedRun(f);
+  const control: Control = { failReads: () => false, posts: [] };
+  const working = guild(f, control);
+
+  const transport: typeof fetch = async (input, init) => {
+    f.database.prepare("UPDATE bot_runs SET lease_owner = 'other-worker', lease_until = ? WHERE run_id = ?").run(new Date(Date.now() + 40_000).toISOString(), REQUEST);
+
+    return working(input, init);
+  };
+
+  await failRun(f, transport);
+
+  assert.equal(control.posts.length, 0);
+  assert.equal(savedAnswer(f), ANSWER);
+});
 
 test("the strict audience reader throws on a Discord HTTP failure, a thread lookup failure and a lost lease", async t => {
   const f = loopFixture();
