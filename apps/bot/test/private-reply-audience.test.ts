@@ -242,9 +242,7 @@ async function startFailedRun(f: LoopFixture) {
     .run(REQUEST, `${OFFICER_CHAT}:${OFFICER}`, JSON.stringify(DEFAULT_RUN_BUDGET), NOW);
 }
 
-const savedAnswer = (f: LoopFixture) => f.database.prepare("SELECT conversation_text FROM bot_requests WHERE message_id = ?").get(REQUEST)?.["conversation_text"];
-
-test("a failed run keeps its lease while two 28-second limits pass, then posts the saved answer", async t => {
+test("the failure reply of a run does not wait out a 28-second limit, because its lease is not renewed", async t => {
   const f = loopFixture();
   t.after(f.close);
   await startFailedRun(f);
@@ -252,11 +250,11 @@ test("a failed run keeps its lease while two 28-second limits pass, then posts t
   const control: Control = { failReads: () => false, posts: [] };
   const working = guild(f, control);
   const started = Date.now();
-  let limits = 2;
+  let reads = 0;
 
   const transport: typeof fetch = async (input, init) => {
-    if (limits > 0 && new URL(new Request(input, init).url).pathname.endsWith(`/guilds/${f.env.DISCORD_GUILD_ID}/roles`)) {
-      limits -= 1;
+    if (new URL(new Request(input, init).url).pathname.endsWith(`/guilds/${f.env.DISCORD_GUILD_ID}/roles`)) {
+      reads += 1;
 
       return Response.json({ retry_after: 28 }, { status: 429 });
     }
@@ -266,29 +264,9 @@ test("a failed run keeps its lease while two 28-second limits pass, then posts t
 
   await clock.run(() => failRun(f, transport));
 
-  assert.ok(Date.now() - started >= 56_000);
-  assert.deepEqual(control.posts.map(post => post.channel), [OFFICER_CHAT]);
-  assert.ok(control.posts[0]?.content.endsWith(ANSWER));
-  assert.equal(savedAnswer(f), ANSWER);
-});
-
-test("a failed run that loses its lease before the post keeps the saved answer for the new worker", async t => {
-  const f = loopFixture();
-  t.after(f.close);
-  await startFailedRun(f);
-  const control: Control = { failReads: () => false, posts: [] };
-  const working = guild(f, control);
-
-  const transport: typeof fetch = async (input, init) => {
-    f.database.prepare("UPDATE bot_runs SET lease_owner = 'other-worker', lease_until = ? WHERE run_id = ?").run(new Date(Date.now() + 40_000).toISOString(), REQUEST);
-
-    return working(input, init);
-  };
-
-  await failRun(f, transport);
-
-  assert.equal(control.posts.length, 0);
-  assert.equal(savedAnswer(f), ANSWER);
+  assert.equal(reads, 1);
+  assert.ok(Date.now() - started < 28_000);
+  assert.ok(control.posts.every(post => !post.content.includes(ANSWER)), "no private text while the audience is unknown");
 });
 
 test("the strict audience reader throws on a Discord HTTP failure, a thread lookup failure and a lost lease", async t => {

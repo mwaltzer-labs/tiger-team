@@ -1,5 +1,4 @@
 import { dieOnLeaseStop } from "./lease-stop.ts";
-import { findLeaseLost } from "./capabilities/lease.ts";
 import * as Match from "effect/Match";
 import { sha256Hex } from "@tiger/core/crypto";
 import * as Cause from "effect/Cause";
@@ -373,7 +372,7 @@ const FAILED_TEXT = "That request did not go through. Ask the GM to check it.";
 
 const audienceFailed = (cause: Error): D1Failed => cause instanceof D1Failed ? cause : new D1Failed({ operation: "bot-requests.readAudience", cause });
 
-function finishRequest<R>(env: RequestEnv, transport: DiscordFetch<R>, row: RequestRecord, owner: string | undefined): Effect.Effect<void, D1Failed, BotStores | R> {
+function finishRequest<R>(env: RequestEnv, transport: DiscordFetch<R>, row: RequestRecord, owner: string | undefined, limits: "wait" | "fail"): Effect.Effect<void, D1Failed, BotStores | R> {
   return Effect.gen(function* () {
     const requests = yield* RequestStore;
 
@@ -400,7 +399,7 @@ function finishRequest<R>(env: RequestEnv, transport: DiscordFetch<R>, row: Requ
 
         if (ledger.readPrivacyClass() === "officer") {
           const readAudience = dieOnLeaseStop(resolveChannelAudienceStrict(env, transport, row.channel_id)).pipe(Effect.mapError(audienceFailed));
-          const audience = yield* waitOutActionLimits(readAudience, yield* actionDeadline);
+          const audience = yield* limits === "wait" ? waitOutActionLimits(readAudience, yield* actionDeadline) : readAudience;
 
           if (!audienceAllowsPrivacy(audience, "officer")) {
             const note = "I can't post that here because not everyone in this channel can see those records. Ask me in a DM or an officers-only channel.";
@@ -726,7 +725,7 @@ export function runPersistentRequest(env: RequestEnv, transport: DiscordFetch<Bo
         current = updated;
       }
 
-      yield* finishRequest(env, transport, current, control.owner);
+      yield* finishRequest(env, transport, current, control.owner, "wait");
 
       return "done" as const;
     });
@@ -747,14 +746,14 @@ export function failPersistentRequest<R>(env: RequestEnv, transport: DiscordFetc
 
     if (failed === null) return;
 
-    yield* finishRequest(env, transport, failed, owner).pipe(Effect.catch(error => {
-      if (failed.conversation_text === null || findLeaseLost(error) !== null) return Effect.fail(error);
+    yield* finishRequest(env, transport, failed, owner, "fail").pipe(Effect.catch(error => {
+      if (failed.conversation_text === null) return Effect.fail(error);
 
       return Effect.gen(function* () {
         yield* requests.discardUndelivered(id);
         const dropped = yield* requests.readById(id);
 
-        if (dropped !== null) yield* finishRequest(env, transport, dropped, owner);
+        if (dropped !== null) yield* finishRequest(env, transport, dropped, owner, "fail");
       });
     }));
   });
