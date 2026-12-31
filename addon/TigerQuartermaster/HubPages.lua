@@ -528,6 +528,8 @@ local function news_body_layout(row, width, body_fs)
     local m = row and row.meta or {}
     local inner_w = width - 24
     local para = m.text or (row and row.text) or ""
+    local top_pad = m.cont and 0 or 6
+    local bottom_pad = m.more and 0 or 8
     local body_h
     if body_fs then
         Client.apply_font(body_fs, T.type.body, false, true)
@@ -539,7 +541,7 @@ local function news_body_layout(row, width, body_fs)
     else
         body_h = wrap_lines(para, inner_w, 6.0) * 16
     end
-    return math.max(28, 6 + body_h + 8), para
+    return math.max((m.cont or m.more) and 16 or 28, top_pad + body_h + bottom_pad), para, top_pad
 end
 
 local function row_height(row)
@@ -2231,9 +2233,9 @@ local function paint_slot(api, slot, row, width, desk_render)
         K.set_bg_color(slot.bg, unpack(C.panel))
         K.set_border_color(slot.border, Client.channels(C.black, 0))
         call(slot.div, "Hide")
-        local body_h, para = news_body_layout(row, width, slot.body)
+        local body_h, para, top_pad = news_body_layout(row, width, slot.body)
         call(slot.frame, "SetSize", width, body_h)
-        place(slot.body, 12, 6, width - 24)
+        place(slot.body, 12, top_pad, width - 24)
         Client.apply_font(slot.body, T.type.body, false, true)
         call(slot.body, "SetWordWrap", true)
         call(slot.body, "SetText", para)

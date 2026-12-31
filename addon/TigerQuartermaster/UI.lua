@@ -7649,7 +7649,7 @@ function UI.create_main(api, ui_prefs, on_action)
 
         local header_section = make_font(api, frame, "GameFontNormalLarge", "LEFT")
         Client.method(header_section, "SetPoint", "LEFT", frame, "TOPLEFT", content_x, -20)
-        Client.apply_font(header_section, T.type.display)
+        Client.apply_font(header_section, T.type.section)
         Client.method(header_section, "SetWidth", 220)
         Client.method(header_section, "SetText", "Drops")
         Client.safe_text_color(header_section, unpack(C.ink))

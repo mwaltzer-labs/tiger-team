@@ -6020,7 +6020,7 @@ check("Review #2: News article paragraphs and 6-card list never overflow BODY_H 
         id = "repro-wow",
         title = "Patch note",
         summary = "Short summary.",
-        content = repro_body,
+        content = repro_body .. "\n\n" .. repro_body,
         url = "https://example.org/repro",
         published_at = "2026-12-29T18:30:00Z",
         classes = {"warlock"},
@@ -9520,5 +9520,84 @@ check("Astra Review Medium #7: Market tooltips preserve exact copper and show ne
     eq(assert(find_line("Craft saves")).left, "Craft saves 5s", "silver savings reconciles cleanly")
 
     s.market_mode = nil
+end)
+
+check("Live polish: Bank previews local guild_bank_scan immediately, receipt explains reload upload, and History header uses SemiBold section font", function()
+    local h, api, s = boot_measured()
+    local UI = h.ns.UI
+    local T = UI.kit.tokens
+
+    -- 1. History header_section uses T.type.section (QuartermasterSans-SemiBold 12pt), not 24pt condensed display.
+    open_folded(h, "Bank")
+    h.ns.app.handle_action("open_history")
+    local header_fs
+    for _, fs in ipairs(h.ns.app.view.frame.fonts or {}) do
+        if fs.point and fs.point[4] == UI.PAGE.X and fs.point[5] == -20 then header_fs = fs; break end
+    end
+    assert(header_fs, "header_section exists")
+    eq(header_fs.text, "History", "History header shows History")
+    eq(header_fs.weight, T.type.section.weight, "History header uses SemiBold weight 600, not condensed Bold 700")
+    eq(header_fs.font_size, T.type.section.size, "History header uses 12pt section size matching other page headers")
+
+    -- 2. Bank shows fresh local guild_bank_scan immediately when GuildBankData is empty or upload is pending,
+    --    and receipt explains that /reload or logout uploads pending items when last_result is nil.
+    s.officer = true
+    api.TigerQuartermasterGuildBankData = {banks = {}}
+    s.db.local_inventory = {}
+    s.db.guild_bank_scan = {counts = {[42] = 19}, at = 1700000100}
+    local bid = h.ns.Courier.binding(s.db)
+    s.db.guild_bank = {binding_id = bid, queue = {{id = "gb1", op = "stock"}}, last_result = nil}
+    s.bank_source = "guild"
+    open_folded(h, "Bank")
+
+    local notice_row, item_row
+    for _, r in ipairs(s.desk.rows or {}) do
+        if r.meta and r.meta.kind == "notice" then notice_row = r end
+        if r.meta and r.meta.kind == "table_row" and r.meta.item_id == 42 then item_row = r end
+    end
+    assert(notice_row, "pending guild_bank queue shows notice row")
+    assert(notice_row.text:find("Reload or log out", 1, true), "pending receipt explains reload/logout upload instead of Last reply · None: " .. tostring(notice_row.text))
+    assert(item_row, "local guild_bank_scan previews scanned vault item immediately under Guild bank")
+    eq(item_row.meta.cols[2].text, "Guild bank", "previewed vault row uses Guild bank location")
+    eq(item_row.meta.cols[4].text, "19", "previewed vault row shows scanned count")
+
+    -- No double-counting when server GuildBankData already has Guild Bank and no upload is pending.
+    s.db.guild_bank = {binding_id = bid, queue = {}, last_result = "ok"}
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Guild Bank", reagents = {{item_id = 42, count = 25}}}}}
+    s.desk.render()
+    local matches = {}
+    for _, r in ipairs(s.desk.rows or {}) do
+        if r.meta and r.meta.kind == "table_row" and r.meta.item_id == 42 then matches[#matches + 1] = r end
+    end
+    eq(#matches, 1, "synced server GuildBankData is not double-counted with older local scan")
+    eq(matches[1].meta.cols[4].text, "25", "synced server count takes precedence when queue is empty")
+
+    s.bank_source = nil
+
+    -- 3. Normal 355-char News paragraph stays unbroken (no mid-sentence gap), and >480-char paragraphs set cont/more with 0u seam.
+    local p355 = "The December 16 patch notes stated that Crushing Brambles would deal 10% less damage. After the changes, players reported the ability hit even harder following the adjustment. Combat log comparisons shared by the community reportedly showed its damage increasing from 1,203 to 1,624 per tick, a rise of approximately 35%. The original patch notes said,"
+    local p700 = p355 .. " " .. p355
+    api.TigerQuartermasterNewsData = {
+        news = {{
+            id = "nythus-wrap",
+            title = "Nythus Hotfix",
+            summary = "Summary",
+            published_at = "2026-12-30T10:00:00.000Z",
+            blocks = {{kind = "p", text = p355}, {kind = "p", text = p700}},
+        }},
+    }
+    open_folded(h, "News")
+    s.news_selected_id = "nythus-wrap"
+    s.desk.render()
+    local body_rows = {}
+    for _, r in ipairs(s.desk.rows or {}) do
+        if r.meta and r.meta.kind == "news_body" then body_rows[#body_rows + 1] = r end
+    end
+    eq(body_rows[1].meta.text, p355, "355-char paragraph stays intact as one single news_body row")
+    assert(not body_rows[1].meta.cont and not body_rows[1].meta.more, "unsplit paragraph has no cont/more flags")
+    assert(#body_rows >= 3, "700-char paragraph splits into continuation rows")
+    assert(body_rows[2].meta.more == true and not body_rows[2].meta.cont, "first chunk of split paragraph marks more=true")
+    assert(body_rows[3].meta.cont == true, "continuation chunk of split paragraph marks cont=true")
+    s.news_selected_id = nil
 end)
 assert(failed == 0, failed .. " companion regressions")

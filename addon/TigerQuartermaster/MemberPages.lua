@@ -110,7 +110,9 @@ end
 local function receipt(db, key, add, pinned)
     local q = db[key]
     if q and q.binding_id == Courier.binding(db) and q.queue and #q.queue > 0 then
-        add(#q.queue .. " not sent yet", "Last reply · " .. (q.last_result or "None"), nil, nil, false, nil,
+        local sub = q.last_result and ("Last reply · " .. q.last_result)
+            or "Reload or log out so the Tiger app can upload."
+        add(#q.queue .. " not sent yet", sub, nil, nil, false, nil,
             pinned and {kind = "notice", pinned = true} or {kind = "notice"})
     end
 end
@@ -501,7 +503,31 @@ function Pages.Bank(s, add)
         if not list then list = {}; holdings[id] = list end
         list[#list + 1] = entry
     end
-    for _, bank in ipairs((s.api.TigerQuartermasterGuildBankData or {}).banks or {}) do
+    local raw_banks = (s.api.TigerQuartermasterGuildBankData or {}).banks or {}
+    local gb_q = type(s.db) == "table" and s.db.guild_bank or nil
+    local gb_pending = gb_q and gb_q.binding_id == Courier.binding(s.db) and gb_q.queue and #gb_q.queue > 0
+    local local_scan = type(s.db) == "table" and type(s.db.guild_bank_scan) == "table"
+        and type(s.db.guild_bank_scan.counts) == "table" and s.db.guild_bank_scan or nil
+    local shared_banks = {}
+    if local_scan and (#raw_banks == 0 or gb_pending) then
+        local scan_reagents = {}
+        for id, cnt in pairs(local_scan.counts) do
+            local n = tonumber(cnt) or 0
+            if n > 0 then scan_reagents[#scan_reagents + 1] = {item_id = id, count = n} end
+        end
+        if #scan_reagents > 0 then
+            shared_banks[#shared_banks + 1] = {character = "Guild Bank", reagents = scan_reagents}
+        end
+        for _, bank in ipairs(raw_banks) do
+            local raw_char = type(bank.character) == "string" and bank.character or ""
+            if raw_char ~= "" and raw_char ~= "Guild Bank" then
+                shared_banks[#shared_banks + 1] = bank
+            end
+        end
+    else
+        shared_banks = raw_banks
+    end
+    for _, bank in ipairs(shared_banks) do
         local raw_char = type(bank.character) == "string" and bank.character or ""
         local char_label = (raw_char == "" or raw_char == "Guild Bank") and "Shared" or raw_char
         local char_low = char_label:lower()
@@ -1494,8 +1520,9 @@ local function append_news_block(out, kind, text)
             out[#out + 1] = {kind = "news_bullet", text = chunk, cont = ci > 1}
         end
     else
-        for _, chunk in ipairs(split_news_segment(clean)) do
-            out[#out + 1] = {kind = "news_body", text = chunk}
+        local chunks = split_news_segment(clean, 480)
+        for ci, chunk in ipairs(chunks) do
+            out[#out + 1] = {kind = "news_body", text = chunk, cont = ci > 1, more = ci < #chunks}
         end
     end
 end
