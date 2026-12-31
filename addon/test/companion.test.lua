@@ -9600,4 +9600,316 @@ check("Live polish: Bank previews local guild_bank_scan immediately, receipt exp
     assert(body_rows[3].meta.cont == true, "continuation chunk of split paragraph marks cont=true")
     s.news_selected_id = nil
 end)
+
+check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Stopping..., syncs external clicks, protects learned times, and resets next flight", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local Client = h.ns.ClientAdapter
+    local UI = h.ns.UI
+    local T = UI.kit.tokens
+
+    local now_up = 2000
+    local on_taxi = false
+    local early_calls = 0
+    local hooked = {}
+    local tip_state = {owner = nil, title = nil, lines = {}, shown = false}
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.NumTaxiNodes = function() return 2 end
+    api.TaxiNodeGetType = function(i) return i == 1 and "CURRENT" or "REACHABLE" end
+    api.TaxiNodeName = function(i)
+        return i == 1 and "Kargath, Badlands" or "Flame Crest, Burning Steppes"
+    end
+    api.TakeTaxiNode = function(slot)
+        if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end
+    end
+    api.TaxiRequestEarlyLanding = function()
+        early_calls = early_calls + 1
+        if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end
+    end
+    api.hooksecurefunc = function(fn_name, cb)
+        hooked[fn_name] = cb
+    end
+    api.GameTooltip = {
+        SetOwner = function(_, owner) tip_state.owner = owner; tip_state.shown = false; tip_state.title = nil; tip_state.lines = {} end,
+        GetOwner = function() return tip_state.owner end,
+        IsOwned = function(_, owner) return tip_state.shown and tip_state.owner == owner end,
+        IsShown = function() return tip_state.shown end,
+        SetText = function(_, title) tip_state.title = title; tip_state.lines = {} end,
+        AddLine = function(_, left, r, g, b, wrap) tip_state.lines[#tip_state.lines + 1] = {left = left, r = r, g = g, b = b, wrap = wrap} end,
+        Show = function() tip_state.shown = true end,
+        Hide = function() tip_state.shown = false; tip_state.owner = nil end,
+    }
+    api.TigerQuartermasterNewsData = {
+        news = {
+            {id = "le-1", title = "Flight Path Notes", summary = "Summary.", content = "Body text.", published_at = "2026-12-30T12:00:00Z", classes = {}},
+        },
+    }
+
+    assert(Client.can_request_early_landing(api), "Client.can_request_early_landing detects TaxiRequestEarlyLanding")
+    assert(not Client.can_request_early_landing({}), "Client.can_request_early_landing false when API absent")
+    assert(not Client.request_early_landing({}), "Client.request_early_landing returns false when API absent")
+    assert(not Client.request_early_landing({TaxiRequestEarlyLanding = function() error("boom") end}),
+        "Client.request_early_landing returns false on protected call failure")
+
+    -- Seed a known learned duration so we can verify early landing never overwrites it.
+    local route_key = "Kargath, Badlands>Flame Crest, Burning Steppes"
+    s.db.flight_base_times = {[route_key] = 95}
+
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader, "standalone flight reader open")
+    local btn = assert(reader.flight_land_btn, "flight_land_btn created on standalone reader")
+    assert(s.desk == nil or s.desk.flight_land_btn == nil, "full Hub never creates flight_land_btn")
+    assert(btn.button:IsShown(), "flight_land_btn shown while flying with TaxiRequestEarlyLanding")
+    eq(btn.button.width, 82, "flight_land_btn width is 82u")
+    eq(btn.button.height, 20, "flight_land_btn height is 20u")
+    eq(btn.label.text, "Land early", "initial label is Land early")
+    eq(btn.label.font_size, T.type.smallBold.size, "label uses T.type.smallBold size")
+    eq(btn.label.weight, T.type.smallBold.weight, "label uses T.type.smallBold weight")
+    assert(btn.button.enabled ~= false, "flight_land_btn enabled at takeoff")
+    assert((btn.button.alpha or 1) == 1, "flight_land_btn alpha is 1 at takeoff")
+    assert(btn.button.motion_while_disabled == true, "SetMotionScriptsWhileDisabled(true) enabled")
+    eq(btn.button.point[1], "RIGHT", "flight_land_btn anchored RIGHT")
+    eq(btn.button.point[2], reader.flight_timer_fs, "flight_land_btn anchored to flight_timer_fs")
+    eq(btn.button.point[3], "LEFT", "flight_land_btn anchored to flight_timer_fs LEFT")
+    eq(btn.button.point[4], -10, "flight_land_btn gap is -10u")
+    eq(reader.flight_dest_fs.point[1], "RIGHT", "flight_dest_fs anchored RIGHT")
+    eq(reader.flight_dest_fs.point[2], btn.button, "flight_dest_fs RIGHT anchored to flight_land_btn when shown")
+    eq(reader.flight_dest_fs.point[4], -8, "flight_dest_fs right gap is -8u")
+
+    -- Verify 1.07x shipped TTF fit inside 82u button for both labels.
+    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Land early", T.type.smallBold.size) * 1.07 <= 82 - 12,
+        "Land early fits 82u button with padding at 1.07x shipped TTF width")
+    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Stopping...", T.type.smallBold.size) * 1.07 <= 82 - 12,
+        "Stopping... fits 82u button with padding at 1.07x shipped TTF width")
+
+    -- Hover tooltip before clicking.
+    btn.button.scripts.OnEnter(btn.button)
+    assert(tip_state.shown, "hover shows Land early tooltip")
+    eq(tip_state.title, "Land early", "tooltip title is Land early")
+    eq(tip_state.lines[1] and tip_state.lines[1].left, "Come down at the next stop on the way.", "pre-click tooltip body")
+    btn.button.scripts.OnLeave(btn.button)
+    assert(not tip_state.shown, "OnLeave hides Land early tooltip")
+
+    -- Clicking Land early calls TaxiRequestEarlyLanding, sets early_landing, disables, dims to 0.45, changes label.
+    btn.button.scripts.OnEnter(btn.button)
+    btn.button.scripts.OnClick(btn.button)
+    eq(early_calls, 1, "clicking Land early calls TaxiRequestEarlyLanding once")
+    assert(app.active_flight and app.active_flight.early_landing == true, "active_flight.early_landing marked true")
+    assert(btn.button.enabled == false, "flight_land_btn disabled after click")
+    assert(math.abs((btn.button.alpha or 1) - 0.45) < 0.01, "flight_land_btn dimmed to 0.45")
+    eq(btn.label.text, "Stopping...", "label switches to Stopping...")
+    eq(tip_state.lines[1] and tip_state.lines[1].left, "Landing at the next stop.", "hovered tooltip refreshes to stopping copy")
+
+    -- Second click while stopping is a no-op; hovering while disabled still shows stopping tooltip.
+    btn.button.scripts.OnClick(btn.button)
+    eq(early_calls, 1, "repeated click while stopping does not call TaxiRequestEarlyLanding again")
+    btn.button.scripts.OnLeave(btn.button)
+    assert(not tip_state.shown, "OnLeave hides tooltip")
+    btn.button.scripts.OnEnter(btn.button)
+    assert(tip_state.shown, "disabled button hover still shows tooltip")
+    eq(tip_state.lines[1] and tip_state.lines[1].left, "Landing at the next stop.", "disabled hover explains stopping state")
+
+    -- Early landing hides strip and button and preserves learned 95s flight_base_times.
+    now_up = now_up + 30
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    assert(not btn.button:IsShown(), "flight_land_btn hidden on landing")
+    assert(not tip_state.shown, "landing hides owned tooltip")
+    eq(s.db.flight_base_times[route_key], 95, "early landing click preserves learned flight_base_times")
+
+    -- Next new flight resets button to enabled, alpha 1, label Land early; external TaxiRequestEarlyLanding syncs immediately.
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(btn.button:IsShown(), "flight_land_btn shown again on next flight")
+    assert(btn.button.enabled == true, "flight_land_btn re-enabled on next flight")
+    assert(math.abs((btn.button.alpha or 0) - 1) < 0.01, "flight_land_btn alpha restored to 1")
+    eq(btn.label.text, "Land early", "label reset to Land early on next flight")
+    btn.button.scripts.OnEnter(btn.button)
+    eq(tip_state.lines[1] and tip_state.lines[1].left, "Come down at the next stop on the way.", "tooltip body reset on next flight")
+
+    -- External click (e.g. Blizzard / Naowh button) invokes TaxiRequestEarlyLanding directly.
+    api.TaxiRequestEarlyLanding()
+    eq(early_calls, 2, "external TaxiRequestEarlyLanding recorded")
+    assert(btn.button.enabled == false, "external TaxiRequestEarlyLanding immediately disables flight_land_btn")
+    assert(math.abs((btn.button.alpha or 1) - 0.45) < 0.01, "external TaxiRequestEarlyLanding dims flight_land_btn")
+    eq(btn.label.text, "Stopping...", "external TaxiRequestEarlyLanding switches label to Stopping...")
+    eq(tip_state.lines[1] and tip_state.lines[1].left, "Landing at the next stop.", "external click updates active tooltip")
+    now_up = now_up + 20
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    eq(s.db.flight_base_times[route_key], 95, "external early landing preserves learned flight_base_times")
+
+    -- When TaxiRequestEarlyLanding is unavailable, button stays hidden and flight_dest_fs anchors to flight_timer_fs.
+    api.TaxiRequestEarlyLanding = nil
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(not btn.button:IsShown(), "flight_land_btn hidden when TaxiRequestEarlyLanding absent")
+    eq(reader.flight_dest_fs.point[2], reader.flight_timer_fs, "flight_dest_fs anchors to flight_timer_fs when button hidden")
+    eq(reader.flight_dest_fs.point[4], -8, "flight_dest_fs keeps -8u gap before timer when button hidden")
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    reader:hide()
+end)
+
+check("Lockouts share automatically by default with dedup, reset clearing, and opt-out withdrawal", function()
+    local h, api, s = boot(true)
+    local app = h.ns.app
+    local db = s.db
+    local base_now = api.time()
+
+    -- Fresh linked character defaults to sharing ON.
+    assert(db.share_locks == nil and db.share_locks_fp == nil, "fresh save starts with nil share_locks tables")
+    assert(s:lockouts_shared() == true, "fresh linked character defaults lockouts_shared() to true")
+
+    local settings_txt, settings_actions = page(s, "Settings")
+    contains(settings_txt, "Share lockouts with guild Oak")
+    assert(settings_actions["On"] ~= nil, "MemberPages.Settings shows On by default for Share lockouts with guild")
+
+    -- Hub Settings -> General shows On by default for Share lockouts with guild.
+    local function find_share_locks_btn()
+        for _, f in ipairs(api.frames) do
+            if f.kind == "Button" and f:IsVisible() and f.fonts and f.fonts[1]
+                and f.fonts[1].text == "Share lockouts with guild" then
+                return f
+            end
+        end
+    end
+    h:command("settings")
+    local general_locks_btn = assert(find_share_locks_btn(), "Share lockouts with guild toggle rendered in Settings -> General")
+    eq(general_locks_btn.fonts[2].text, "On", "Settings -> General shows On by default when linked")
+
+    -- Empty Lockouts page CTA reflects already-shared default state.
+    api.TigerQuartermasterLockoutData = {lockouts = {}}
+    open_folded(h, "Lockouts")
+    eq(s.desk.empty_card.cta.label.text, "Check lockouts", "Lockouts empty CTA says Check lockouts when shared by default")
+
+    -- 1. Zero lockouts on first login: UPDATE_INSTANCE_INFO does NOT queue an empty upload or spam notice.
+    local saved_locks = {}
+    api.GetNumSavedInstances = function() return #saved_locks end
+    api.GetSavedInstanceInfo = function(i)
+        local l = saved_locks[i]
+        return l.name, l.id, l.reset, 1, l.locked, false, nil, true, l.size, nil, #l.bosses
+    end
+    api.GetSavedInstanceEncounterInfo = function(i, j)
+        local b = saved_locks[i].bosses[j]
+        return b.name, j, b.dead
+    end
+
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    assert(db.lockouts == nil or #(db.lockouts.queue or {}) == 0,
+        "first login with zero lockouts does not queue an empty upload")
+
+    -- 2. Active lockout appears: automatic UPDATE_INSTANCE_INFO shares without toggling anything!
+    -- Choose reset so (now + reset) sits on an exact 60s boundary (like WoW weekly reset timestamps).
+    local reset_base = 3600 - (api.time() % 60)
+    saved_locks = {
+        {name = "Barrow Deeps", id = 42, reset = reset_base, locked = true, size = 20,
+            bosses = {{name = "Bear", dead = true}, {name = "Wolf", dead = false}}},
+    }
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    assert(db.lockouts and #db.lockouts.queue == 1, "active lockout automatically queued on UPDATE_INSTANCE_INFO")
+    eq(db.lockouts.queue[1].shared, true, "auto-queued lockout has shared=true")
+    eq(db.lockouts.queue[1].lockouts[1].instance_name, "Barrow Deeps", "auto-queued lockout instance matches")
+    eq(db.lockouts.queue[1].lockouts[1].killed_bosses[1], "Bear", "auto-queued lockout killed boss matches")
+    assert(type(db.share_locks_fp) == "table" and type(db.share_locks_fp["Oak"]) == "string",
+        "fingerprint stored per character+binding in db.share_locks_fp")
+
+    -- Preserve another character's explicit opt-out while pruning stale bindings.
+    db.share_locks["Birch"] = false
+    db.share_locks["StaleChar"] = "old_binding_value"
+    db.share_locks_fp["StaleChar"] = "old_binding_value|stale"
+
+    -- 3. Repeat UPDATE_INSTANCE_INFO with unchanged lockouts and +/-2s reset_at jitter does NOT queue duplicates.
+    db.lockouts.queue = {}
+    for _, jitter in ipairs({-2, -1, 1, 2}) do
+        saved_locks[1].reset = (base_now + reset_base + jitter) - api.time()
+        h:fire("UPDATE_INSTANCE_INFO")
+        api.advance_time(1)
+        s:tick(api.time())
+        eq(#db.lockouts.queue, 0, "unchanged lockouts with jitter " .. jitter .. "s do not re-queue")
+    end
+
+    -- 4. Killing another boss changes fingerprint and queues updated lockouts.
+    saved_locks[1].bosses[2].dead = true
+    saved_locks[1].reset = (base_now + reset_base) - api.time()
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 1, "new boss kill queues updated lockouts")
+    eq(#db.lockouts.queue[1].lockouts[1].killed_bosses, 2, "updated lockouts include second killed boss")
+    eq(db.share_locks["Birch"], false, "other character opt-out preserved during pruning")
+    eq(db.share_locks["StaleChar"], nil, "stale binding entry pruned from share_locks")
+    eq(db.share_locks_fp["StaleChar"], nil, "stale binding entry pruned from share_locks_fp")
+
+    -- 5. Weekly reset clears previously-shared lockouts -> queues cleared list once, then dedups empty scans.
+    db.lockouts.queue = {}
+    saved_locks = {}
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 1, "weekly reset clearing previously shared lockouts queues update")
+    eq(db.lockouts.queue[1].shared, true, "weekly reset cleared update keeps shared=true")
+    eq(#db.lockouts.queue[1].lockouts, 0, "weekly reset cleared update sends empty lockouts")
+
+    db.lockouts.queue = {}
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 0, "subsequent empty scan after weekly reset is deduplicated")
+
+    -- 6. Toggling Off in Settings withdraws lockouts, persists false opt-out, clears fp, suppresses auto-upload.
+    saved_locks = {
+        {name = "Onyxia's Lair", id = 77, reset = 3600, locked = true, size = 40,
+            bosses = {{name = "Onyxia", dead = true}}},
+    }
+    h:command("settings")
+    general_locks_btn = assert(find_share_locks_btn(), "Share lockouts button visible in Settings")
+    general_locks_btn.scripts.OnClick(general_locks_btn)
+    eq(db.share_locks["Oak"], false, "opt-out persists db.share_locks[me] = false")
+    assert(db.share_locks_fp == nil or db.share_locks_fp["Oak"] == nil, "opt-out clears db.share_locks_fp[me]")
+    assert(s:lockouts_shared() == false, "lockouts_shared() false after opt-out")
+    eq(general_locks_btn.fonts[2].text, "Off", "Settings -> General shows Off after opt-out")
+    eq(#db.lockouts.queue, 1, "opt-out queues withdrawal")
+    eq(db.lockouts.queue[1].shared, false, "withdrawal sends shared=false")
+    eq(#db.lockouts.queue[1].lockouts, 0, "withdrawal sends empty lockouts")
+
+    -- Empty Lockouts CTA reverts to Share my lockouts when opted out.
+    open_folded(h, "Lockouts")
+    eq(s.desk.empty_card.cta.label.text, "Share my lockouts", "Lockouts empty CTA says Share my lockouts when opted out")
+
+    -- Future automatic UPDATE_INSTANCE_INFO stays suppressed while opted out.
+    db.lockouts.queue = {}
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 0, "auto UPDATE_INSTANCE_INFO suppressed while opted out")
+
+    -- 7. Toggling back On re-enables sharing, pushes current lockouts, and restores fp.
+    h:command("settings")
+    general_locks_btn = assert(find_share_locks_btn(), "Share lockouts button visible in Settings for re-enable")
+    general_locks_btn.scripts.OnClick(general_locks_btn)
+    assert(s:lockouts_shared() == true, "lockouts_shared() true after toggling back On")
+    eq(general_locks_btn.fonts[2].text, "On", "Settings -> General shows On after re-enabling")
+    eq(#db.lockouts.queue, 1, "re-enabling pushes current lockouts")
+    eq(db.lockouts.queue[1].shared, true, "re-enabling sends shared=true")
+    eq(db.lockouts.queue[1].lockouts[1].instance_name, "Onyxia's Lair", "re-enabling sends current active lockouts")
+    assert(type(db.share_locks_fp) == "table" and type(db.share_locks_fp["Oak"]) == "string",
+        "re-enabling records updated fingerprint")
+end)
 assert(failed == 0, failed .. " companion regressions")

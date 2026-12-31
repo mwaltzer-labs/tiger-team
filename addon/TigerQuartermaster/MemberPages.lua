@@ -138,7 +138,7 @@ end
 
 function Pages.Settings(s, add)
     local db = s.db
-    local share = Courier.binding(db) and (db.share_locks or {})[s.me] == Courier.binding(db)
+    local share = s:lockouts_shared()
     add("Share lockouts with guild", s.me, share and "On" or "Off", function() return s:locks(not share) end)
     add("Announce loot wins in guild chat", "Only the active loot master sends a message.", db.guild_wins == false and "Off" or "On",
         function() db.guild_wins = db.guild_wins == false end)

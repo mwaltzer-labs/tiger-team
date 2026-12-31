@@ -442,6 +442,7 @@ local function make_env(opts)
         function frame:Enable() self.enabled = true end
         function frame:Disable() self.enabled = false end
         function frame:IsEnabled() return self.enabled end
+        function frame:SetMotionScriptsWhileDisabled(v) self.motion_while_disabled = v == true end
         function frame:RegisterForClicks(ev) assert(ev == "LeftButtonUp" or ev == "anyUp", ev); self.click_event = ev end
         if not opts.no_lines then
             function frame:CreateLine(_, layer)

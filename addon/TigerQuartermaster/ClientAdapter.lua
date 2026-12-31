@@ -4306,6 +4306,16 @@ function Client.hook_taxi(api, on_take, on_early_landing)
     return rec.hooked_take, rec.hooked_early
 end
 
+function Client.can_request_early_landing(api)
+    return type(api) == "table" and type(api.TaxiRequestEarlyLanding) == "function"
+end
+
+function Client.request_early_landing(api)
+    if not Client.can_request_early_landing(api) then return false end
+    local ok = pcall(api.TaxiRequestEarlyLanding)
+    return ok == true
+end
+
 function Client.after(api, seconds, fn)
     if type(api.C_Timer) == "table" and type(api.C_Timer.After) == "function" then
         return pcall(api.C_Timer.After, seconds, fn) == true

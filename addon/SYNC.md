@@ -3936,6 +3936,16 @@ GET returns `lockouts` with one row per shared instance, including the
 confirmed `character_name`, class and role. Expired entries and characters
 that lose confirmation stay out of the reply.
 
+Linked characters share active raid lockouts by default (opt-out) when
+`UPDATE_INSTANCE_INFO` runs. The addon keeps two local-only tables for this
+state (never uploaded): `db.share_locks` (`{ [character] = false }` persists an
+explicit opt-out, while `nil` or the active binding ID means shared) and
+`db.share_locks_fp` (per-character dedup fingerprint tagged with the active
+binding ID and `reset_at` rounded to the nearest 60 seconds, bounded to at most
+64 characters). Automatic scans skip unchanged lists and initial empty lists,
+push a cleared list when previously shared lockouts reset, and stop while opted
+out.
+
 ### `GET /api/addon/sync-bundle?seq=0`
 
 Start at zero. Save the returned `seq` and replace only the keys present

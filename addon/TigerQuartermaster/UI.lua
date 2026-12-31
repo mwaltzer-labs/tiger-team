@@ -12651,6 +12651,25 @@ function UI.create_flight_news_reader(api, on_close)
         Client.method(flight_timer_fs, "SetMaxLines", 1)
         Client.safe_text_color(flight_timer_fs, unpack(C.mut))
 
+        local flight_land_btn = make_button(api, flight_strip, 82, 20, "Land early", "GameFontNormalSmall", nil)
+        Client.apply_font(flight_land_btn.label, T.type.smallBold)
+        Client.method(flight_land_btn.button, "SetPoint", "RIGHT", flight_timer_fs, "LEFT", -10, 0)
+        Client.method(flight_land_btn.button, "SetMotionScriptsWhileDisabled", true)
+        local function show_flight_land_tip(owner)
+            local body = flight_land_btn._stopping
+                and "Landing at the next stop."
+                or "Come down at the next stop on the way."
+            Client.info_tooltip(api, owner, "Land early", {
+                {left = body, color = C.dim, wrap = true},
+            })
+        end
+        flight_land_btn.show_tip = show_flight_land_tip
+        Client.method(flight_land_btn.button, "SetScript", "OnEnter", show_flight_land_tip)
+        Client.method(flight_land_btn.button, "SetScript", "OnLeave", function()
+            Client.hide_item_tooltip(api)
+        end)
+        Client.method(flight_land_btn.button, "Hide")
+
         local flight_origin_fs = make_font(api, flight_strip, "GameFontHighlight", "LEFT")
         Client.apply_font(flight_origin_fs, T.type.body)
         Client.method(flight_origin_fs, "SetPoint", "TOPLEFT", flight_strip, "TOPLEFT", pad - 1, -10)
@@ -12731,6 +12750,7 @@ function UI.create_flight_news_reader(api, on_close)
             flight_arrow_fs = flight_arrow_fs,
             flight_dest_fs = flight_dest_fs,
             flight_timer_fs = flight_timer_fs,
+            flight_land_btn = flight_land_btn,
             flight_bar = flight_bar,
             flight_badge = flight_badge,
             flight_badge_border = flight_badge_border,

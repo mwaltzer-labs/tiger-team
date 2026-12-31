@@ -7,6 +7,7 @@ Ops.WIN_RECEIPT_TTL = 7 * 86400
 Ops.MAX_LOCAL_INVENTORY = 16
 Ops.LOCAL_INVENTORY_TTL = 30 * 86400
 Ops.STANDBY_TTL = 7 * 86400
+Ops.MAX_SHARE_LOCKS = 64
 ns.GuildOps = Ops
 
 local function receipt_winner(entry)
@@ -294,26 +295,117 @@ function Ops:push(domain, row)
     return ok, err or "Saved. Log out or reload to send it."
 end
 
+local function lockouts_fingerprint(locks)
+    if type(locks) ~= "table" or #locks == 0 then return "" end
+    local entries = {}
+    for i = 1, #locks do
+        local lock = locks[i]
+        local kills = {}
+        for j = 1, #(lock.killed_bosses or {}) do
+            kills[j] = tostring(lock.killed_bosses[j] or "")
+        end
+        table.sort(kills)
+        local reset_bucket = type(lock.reset_at) == "number" and math.floor((lock.reset_at + 30) / 60) or 0
+        entries[i] = table.concat({
+            tostring(lock.instance_name or ""),
+            tostring(lock.lockout_id or ""),
+            tostring(lock.max_players or ""),
+            tostring(reset_bucket),
+            table.concat(kills, "\31"),
+        }, "\30")
+    end
+    table.sort(entries)
+    return table.concat(entries, "\29")
+end
+
+local function prune_char_map(tbl, keep_me, max_count)
+    local keys = {}
+    for k in pairs(tbl) do keys[#keys + 1] = k end
+    if #keys <= max_count then return end
+    table.sort(keys)
+    local remaining = #keys
+    for i = 1, #keys do
+        if remaining <= max_count then break end
+        local k = keys[i]
+        if k ~= keep_me then
+            tbl[k] = nil
+            remaining = remaining - 1
+        end
+    end
+end
+
+local function prune_share_locks(db, binding, keep_me)
+    if type(db.share_locks) == "table" then
+        for char, v in pairs(db.share_locks) do
+            if type(char) ~= "string" or char == "" or (v ~= false and (not binding or v ~= binding)) then
+                db.share_locks[char] = nil
+            end
+        end
+        prune_char_map(db.share_locks, keep_me, Ops.MAX_SHARE_LOCKS)
+    end
+    if type(db.share_locks_fp) == "table" then
+        local prefix = binding and (binding .. "|") or nil
+        for char, v in pairs(db.share_locks_fp) do
+            local opted_out = type(db.share_locks) == "table" and db.share_locks[char] == false
+            if type(char) ~= "string" or char == "" or opted_out or type(v) ~= "string"
+                or not prefix or v:sub(1, #prefix) ~= prefix then
+                db.share_locks_fp[char] = nil
+            end
+        end
+        prune_char_map(db.share_locks_fp, keep_me, Ops.MAX_SHARE_LOCKS)
+        if next(db.share_locks_fp) == nil then db.share_locks_fp = nil end
+    end
+end
+
+function Ops:lockouts_shared()
+    if Courier.binding(self.db) == nil then return false end
+    local me = self.me
+    if not me or me == "" then me = Client.player_name(self.api) end
+    if not me or me == "" then return false end
+    local prefs = type(self.db.share_locks) == "table" and self.db.share_locks or nil
+    return not prefs or prefs[me] ~= false
+end
+
 function Ops:locks(share)
-    if share == nil and not self.db.share_locks then return end
-    if not self:roster() then return nil, "Wait for the guild roster." end
     local db = self.db
-    db.share_locks = db.share_locks or {}
-    if share == nil and (not Courier.binding(db) or db.share_locks[self.me] ~= Courier.binding(db)) then return end
+    if share == nil and Courier.binding(db) == nil then return end
+    if not self:roster() then return nil, "Wait for the guild roster." end
+    local binding = Courier.binding(db)
+    if share == nil and not self:lockouts_shared() then return end
     local locks = {}
+    local tagged_fp
     if share ~= false then
         locks = Client.instance_locks(self.api, Client.now(self.api))
         if not locks then return nil, "Your lockouts are still loading. Try again." end
+        if binding then
+            local fp = lockouts_fingerprint(locks)
+            local prefix = binding .. "|"
+            tagged_fp = prefix .. fp
+            if share == nil then
+                local prev = type(db.share_locks_fp) == "table" and db.share_locks_fp[self.me] or nil
+                if prev == tagged_fp then return end
+                if fp == "" then
+                    local had_prev_locks = type(prev) == "string"
+                        and prev:sub(1, #prefix) == prefix and #prev > #prefix
+                    if not had_prev_locks then return end
+                end
+            end
+        end
     end
     local ok, err = self:push("lockouts", {character_name = self.me, realm = self.realm, shared = share ~= false, lockouts = locks})
     if ok then
-        local binding = Courier.binding(db)
-        db.share_locks[self.me] = share ~= false and binding or nil
-        if binding then
-            for char, b in pairs(db.share_locks) do
-                if b ~= binding then db.share_locks[char] = nil end
+        if type(db.share_locks) ~= "table" then db.share_locks = {} end
+        if share == false then
+            db.share_locks[self.me] = false
+            if type(db.share_locks_fp) == "table" then db.share_locks_fp[self.me] = nil end
+        else
+            db.share_locks[self.me] = binding
+            if tagged_fp then
+                if type(db.share_locks_fp) ~= "table" then db.share_locks_fp = {} end
+                db.share_locks_fp[self.me] = tagged_fp
             end
         end
+        prune_share_locks(db, binding, self.me)
     end
     return ok, err
 end

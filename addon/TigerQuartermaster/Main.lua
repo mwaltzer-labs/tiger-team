@@ -1705,8 +1705,7 @@ function Main.install(api, name)
                 recap_active = recap_active,
                 desk_guild_wins = app.live_state and app.live_state.db and app.live_state.db.guild_wins ~= false,
                 desk_share_locks = (v.settings_open and app.guild_ops and app.guild_ops:roster()
-                    and ns.Courier.binding(app.live_state.db)
-                    and (app.live_state.db.share_locks or {})[app.guild_ops.me] == ns.Courier.binding(app.live_state.db)) == true,
+                    and app.guild_ops:lockouts_shared()) == true,
             })
             v.settings_focus = nil
             if app.guild_ops then app.guild_ops:hub(v) end
@@ -3412,6 +3411,10 @@ function Main.install(api, name)
             guard_call("ui_callback", nil, function()
                 if app.active_flight then app.active_flight.early_landing = true end
                 if app.pending_flight then app.pending_flight.early_landing = true end
+                if app.flight_news_reader and app.flight_news_reader:is_shown()
+                    and app.flight_news_reader.sync_flight then
+                    app.flight_news_reader:sync_flight(app.active_flight)
+                end
             end)
         end)
     end
@@ -4320,9 +4323,7 @@ function Main.install(api, name)
                 refresh_ui()
             elseif kind == "toggle_share_locks" and not offline_demo_active() and app.guild_ops then
                 if app.guild_ops:roster() then
-                    local db = app.live_state.db
-                    local share = ns.Courier.binding(db) and (db.share_locks or {})[app.guild_ops.me] == ns.Courier.binding(db)
-                    app.guild_ops:locks(not share)
+                    app.guild_ops:locks(not app.guild_ops:lockouts_shared())
                 end
                 refresh_ui()
             elseif kind == "open_advanced" and app.view then

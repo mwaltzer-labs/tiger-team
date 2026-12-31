@@ -1476,6 +1476,7 @@ check("Flight-path news banner and General Settings card keep pixel-snapped bord
     assert(ratio(C.dim, C.panel) >= 4.5, "read news summary/meta meets WCAG AA contrast on C.panel")
 
     api.UnitOnTaxi = function() return true end
+    api.TaxiRequestEarlyLanding = function() end
     h:fire("PLAYER_CONTROL_LOST")
     local banner = assert(app.flight_news_banner, "flight banner created on taxi")
     assert(banner:is_shown(), "flight banner shown on taxi")
@@ -1510,6 +1511,22 @@ check("Flight-path news banner and General Settings card keep pixel-snapped bord
     for side, edge in pairs(reader.flight_badge_border) do
         assert(edge._snap == true and edge._bias == 0, "flight mount badge border pixel-snapped on " .. side)
     end
+    local land_btn = assert(reader.flight_land_btn, "standalone reader builds flight_land_btn")
+    assert(land_btn.button:IsShown(), "flight_land_btn visible while flying")
+    assert(land_btn.button.width == 82 and land_btn.button.height == 20, "flight_land_btn is 82x20")
+    assert(reader.flight_strip.height == 54, "flight_strip keeps 54u height")
+    assert(land_btn.label.point[1] == "CENTER" and land_btn.label.point[5] == UI.label_drop(land_btn.label, true),
+        "flight_land_btn label vertically centered with boxed actionDrop")
+    assert(ratio(C.ink, C.control) >= 7.0, "flight_land_btn label meets WCAG AAA contrast on C.control")
+    for side, edge in pairs(land_btn.border) do
+        assert(edge._snap == true and edge._bias == 0, "flight_land_btn border pixel-snapped on " .. side)
+        assert(math.abs(edge._qm_bg_r - C.controlEdge[1]) < 0.01, "flight_land_btn border uses C.controlEdge on " .. side)
+    end
+    -- Vertical clearance: timer top at -7 (16pt) or -10 (12pt) centers at -15..-16; 20u button bottom is -25..-26 (>= 4u above -30 badge top).
+    local timer_top = reader.flight_timer_fs.point[5]
+    local timer_h = reader.flight_timer_fs.font_size or 12
+    local btn_bottom = (timer_top - timer_h / 2) - (land_btn.button.height / 2)
+    assert(btn_bottom >= -26, string.format("flight_land_btn bottom %.1f leaves < 4u clearance above -30 badge top", btn_bottom))
     reader:hide()
     assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "OnHide clears flight strip OnUpdate")
 
