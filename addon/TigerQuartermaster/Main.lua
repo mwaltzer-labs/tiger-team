@@ -409,11 +409,15 @@ function Main.install(api, name)
             app.guild_ops:side(false, false)
         end
         if mode ~= "live" then
+            if app.stop_flight_poll then app.stop_flight_poll() end
+            app.pending_flight = nil
+            if app.active_flight then app.active_flight.check_failed = true end
             if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
                 app.flight_timer_bar:hide()
             end
             if app.flight_news_banner and app.flight_news_banner:is_shown() then
                 app.flight_news_banner:hide()
+                app.flight_prompted = false
             end
             if app.flight_news_reader and app.flight_news_reader:is_shown() then
                 app.flight_news_reader:hide()
@@ -2900,6 +2904,9 @@ function Main.install(api, name)
             end
             if app.view then app.view.strategy_open = false end
         end
+        if app.active_flight then
+            app.active_flight.check_failed = true
+        end
         local was_demo_exit = offline_demo_active()
         set_session("live", app.live_state)
         if was_demo_exit then
@@ -2921,6 +2928,7 @@ function Main.install(api, name)
             local members, info = read_roster()
             sync_live_roster(members, info, Client.now(api), false, true)
             refresh_ui()
+            app.on_flight_event(false)
         end
     end
 
@@ -3116,12 +3124,6 @@ function Main.install(api, name)
         app.demo_schedule = schedule
         app.demo_opened_at = ts
         app.demo_batch_id = open_res.open_msg and open_res.open_msg.batch_id or fixture.batch_id
-        if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
-            app.flight_timer_bar:hide()
-        end
-        if app.flight_news_banner and app.flight_news_banner:is_shown() then
-            app.flight_news_banner:hide()
-        end
         close_auxiliary_panels()
         if app.view then app.view:hide() end
         app.show_loot_master()

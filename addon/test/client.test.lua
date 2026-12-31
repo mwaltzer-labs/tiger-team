@@ -10210,6 +10210,37 @@ test("General keeps the alias switch inside its page and scroll area", function(
     assert(alias.parent.parent.parent.height >= bottom + 14, "scroll margin")
 end)
 
+test("Settings General page_pref and scroll child contain the entire Flight paths card (>= 280)", function()
+    local h = boot({in_raid = false})
+    h:ready()
+    h:command("settings")
+    local news_btn = assert(button_with(h, "Offer WoW news"), "Offer WoW news toggle visible on Settings General")
+    local page_pref = assert(news_btn.parent, "General page_pref frame")
+    local content = assert(page_pref.parent and page_pref.parent.parent, "Settings scroll content frame")
+    local flight_card
+    for _, f in ipairs(h.api.frames) do
+        if f.parent == page_pref and f.kind == "Frame" and f.point and f.point[5] == -146 and f.height == 134 then
+            flight_card = f
+            break
+        end
+    end
+    assert(flight_card, "Flight paths card frame located on page_pref")
+    local card_bottom = -flight_card.point[5] + flight_card.height
+    equal(card_bottom, 280, "Flight paths card ends at y = 280")
+    assert(page_pref.height >= 280, "page_pref height must be >= 280, got " .. tostring(page_pref.height))
+    assert(content.height >= 280, "General scroll content height must be >= 280, got " .. tostring(content.height))
+    local btn_bottom = -news_btn.point[5] + news_btn.height
+    assert(page_pref.height >= btn_bottom, "Offer WoW news toggle fits inside page_pref")
+    assert(content.height >= btn_bottom, "Offer WoW news toggle fits inside scroll content")
+
+    -- Switching to another Settings tab and back to General keeps scroll content >= 280.
+    local frame = h:main_frame()
+    h:click_matching("Raid Tools", frame)
+    h:click_matching("General", frame)
+    assert(page_pref.height >= 280, "page_pref height stays >= 280 after tab switch")
+    assert(content.height >= 280, "General scroll content height stays >= 280 after tab switch, got " .. tostring(content.height))
+end)
+
 test("the strategy wheel moves the viewport without building the page again", function()
     local h = boot({})
     h:ready()

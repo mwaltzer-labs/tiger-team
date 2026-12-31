@@ -10553,4 +10553,312 @@ check("Astra Review Medium #5: reset_at jitter across 30s bucket boundary (29 vs
     eq(#db.lockouts.queue, 1, "new boss kill triggers new upload")
     eq(#db.lockouts.queue[1].lockouts[1].killed_bosses, 2, "uploaded lockout records both killed bosses")
 end)
+
+check("Astra Flight Review High #1: demo off resumes Flight Timer bar, fallback banner, OnUpdate, and 0.5s polling cleanly across airborne, landed, and combat states", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+
+    local now_up = 8000
+    local on_taxi = false
+    local timers = {}
+    local hooked = {}
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.NumTaxiNodes = function() return 2 end
+    api.TaxiNodeGetType = function(i) return i == 1 and "CURRENT" or "REACHABLE" end
+    api.TaxiNodeName = function(i)
+        return i == 1 and "Kargath, Badlands" or "Flame Crest, Burning Steppes"
+    end
+    api.TakeTaxiNode = function(slot)
+        if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end
+    end
+    api.hooksecurefunc = function(fn_name, cb)
+        hooked[fn_name] = cb
+    end
+    api.C_Timer = {
+        After = function(delay, fn)
+            timers[#timers + 1] = {delay = delay, fn = fn}
+        end,
+    }
+    api.TigerQuartermasterNewsData = {
+        news = {
+            {id = "dr-1", title = "Demo Resume News", summary = "Summary.", content = "Body.", published_at = "2026-12-30T12:00:00Z", classes = {}},
+        },
+    }
+
+    local route_key = "Kargath, Badlands>Flame Crest, Burning Steppes"
+    local function board_flight()
+        h:fire("TAXIMAP_OPENED")
+        api.TakeTaxiNode(2)
+        now_up = now_up + 1
+        on_taxi = true
+        h:fire("PLAYER_CONTROL_LOST")
+    end
+
+    -- Case A: Flight Timer enabled, enter demo, let 0.5s poll tick run, exit demo while still airborne.
+    board_flight()
+    local fbar = assert(app.flight_timer_bar, "Flight Timer bar created")
+    assert(fbar:is_shown(), "Flight Timer bar shown on boarding")
+    assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate ~= nil, "Flight Timer bar OnUpdate active")
+    assert(app.flight_poll_active == true, "0.5s flight poll active on boarding")
+
+    h:command("demo")
+    assert(not fbar:is_shown(), "entering demo hides Flight Timer bar")
+    assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "entering demo clears OnUpdate")
+    local count_after_demo = #timers
+    if count_after_demo > 0 then
+        timers[count_after_demo].fn()
+    end
+    assert(app.flight_poll_active == false, "0.5s flight poll stopped during demo")
+    eq(#timers, count_after_demo, "no new flight poll timer scheduled while in demo")
+
+    now_up = now_up + 10
+    h:command("demo off")
+    assert(app.active_flight ~= nil, "active_flight preserved while still airborne")
+    assert(fbar:is_shown(), "demo off restores Flight Timer bar while still airborne")
+    assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate ~= nil, "demo off restores 60fps OnUpdate")
+    assert(app.flight_poll_active == true, "demo off restarts 0.5s flight poll")
+    assert(#timers > count_after_demo, "demo off schedules a fresh 0.5s flight poll callback")
+
+    -- Landing detected by the restarted 0.5s poll (without PLAYER_CONTROL_GAINED) clears state and saves accurate duration.
+    now_up = now_up + 70
+    on_taxi = false
+    timers[#timers].fn()
+    assert(app.active_flight == nil, "restarted 0.5s poll detects landing cleanly")
+    assert(not fbar:is_shown(), "landing via restarted poll hides Flight Timer bar")
+    assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "landing clears OnUpdate")
+    assert(app.flight_poll_active == false, "landing stops 0.5s flight poll")
+    eq(s.db.flight_base_times and s.db.flight_base_times[route_key], 80, "accurate flight duration saved after airborne demo roundtrip")
+
+    -- Case B: Already landed during demo mode (without PLAYER_CONTROL_GAINED) -> demo off clears active_flight without saving bogus duration.
+    s.db.flight_base_times = {[route_key] = 95}
+    board_flight()
+    assert(fbar:is_shown() and app.flight_poll_active == true)
+    h:command("demo")
+    local count_b = #timers
+    if count_b > 0 then timers[count_b].fn() end
+    assert(app.flight_poll_active == false)
+    on_taxi = false
+    now_up = now_up + 150
+    h:command("demo off")
+    assert(app.active_flight == nil, "demo off clears stale active_flight when already landed during demo")
+    assert(not fbar:is_shown(), "bar stays hidden when already landed during demo")
+    assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "OnUpdate stays nil when already landed")
+    assert(app.flight_poll_active == false, "flight poll stays stopped when already landed")
+    eq(#timers, count_b, "no poll timer scheduled when already landed")
+    eq(s.db.flight_base_times[route_key], 95, "demo-interrupted landing never overwrites learned duration with bogus 150s")
+
+    -- Case C: Fallback flight_news_banner (flight_timer off) hides on demo and restores on demo off while still airborne.
+    s.db.ui.flight_timer = false
+    s.db.ui.flight_news = true
+    board_flight()
+    local banner = assert(app.flight_news_banner, "fallback flight_news_banner created")
+    assert(banner:is_shown(), "fallback banner shown on flight when flight_timer is off")
+    assert(not fbar:is_shown(), "Flight Timer bar stays hidden when flight_timer is off")
+
+    h:command("demo")
+    assert(not banner:is_shown(), "entering demo hides fallback flight_news_banner")
+    assert(not fbar:is_shown(), "entering demo keeps Flight Timer bar hidden")
+    local count_c = #timers
+    if count_c > 0 then timers[count_c].fn() end
+    assert(app.flight_poll_active == false)
+
+    h:command("demo off")
+    assert(banner:is_shown(), "demo off restores fallback flight_news_banner while still airborne")
+    assert(not fbar:is_shown(), "Flight Timer bar remains hidden when flight_timer is off")
+    assert(app.flight_poll_active == true, "demo off restarts 0.5s flight poll in fallback banner mode")
+    assert(#timers > count_c, "demo off schedules poll in fallback banner mode")
+
+    -- Dismissing fallback banner before demo must NOT re-pop it on demo off, while still restarting polling.
+    banner.dismiss_btn.button.scripts.OnClick(banner.dismiss_btn.button)
+    assert(not banner:is_shown(), "Not now dismisses fallback banner")
+    h:command("demo")
+    local count_c2 = #timers
+    if count_c2 > 0 then timers[count_c2].fn() end
+    h:command("demo off")
+    assert(not banner:is_shown(), "dismissed fallback banner stays dismissed after demo off")
+    assert(app.flight_poll_active == true, "0.5s flight poll still restarts after demo off when banner was dismissed")
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+
+    -- Case D: Resuming live mode from demo while in combat keeps bar hidden until PLAYER_REGEN_ENABLED while restarting 0.5s flight poll.
+    s.db.ui.flight_timer = true
+    board_flight()
+    assert(fbar:is_shown() and app.flight_poll_active == true)
+    h:command("demo")
+    local count_d = #timers
+    if count_d > 0 then timers[count_d].fn() end
+    assert(app.flight_poll_active == false)
+
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    h:command("demo off")
+    assert(not fbar:is_shown(), "demo off in combat keeps Flight Timer bar hidden")
+    assert(not banner:is_shown(), "demo off in combat keeps fallback banner hidden")
+    assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "demo off in combat keeps OnUpdate nil")
+    assert(app.flight_poll_active == true, "demo off in combat still restarts 0.5s flight poll")
+    assert(#timers > count_d, "demo off in combat schedules fresh 0.5s poll callback")
+
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    assert(fbar:is_shown(), "PLAYER_REGEN_ENABLED restores Flight Timer bar after in-combat demo off")
+    assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate ~= nil, "PLAYER_REGEN_ENABLED restores OnUpdate")
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+end)
+
+check("Astra Flight Review Medium #2: hiding Flight Timer bar mid-drag stops movement without overwriting saved position across all hide paths", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local on_taxi = true
+    api.UnitOnTaxi = function() return on_taxi end
+
+    h:fire("PLAYER_CONTROL_LOST")
+    local fbar = assert(app.flight_timer_bar, "Flight Timer bar created")
+    assert(fbar:is_shown(), "Flight Timer bar shown on flight")
+
+    -- Establish a valid saved position via normal drag.
+    fbar.frame.point = {"TOPLEFT", api.UIParent, "TOPLEFT", 210, -120}
+    fbar.frame.scripts.OnDragStart(fbar.frame)
+    assert(fbar.frame.moving == true, "OnDragStart starts moving")
+    fbar.frame.scripts.OnDragStop(fbar.frame)
+    assert(fbar.frame.moving == false, "OnDragStop stops moving")
+    eq(s.db.ui.flight_bar_pos.point, "TOPLEFT")
+    eq(s.db.ui.flight_bar_pos.x, 210)
+    eq(s.db.ui.flight_bar_pos.y, -120)
+
+    local function assert_saved_intact(label)
+        assert(s.db.ui.flight_bar_pos ~= nil, label .. ": saved pos preserved")
+        eq(s.db.ui.flight_bar_pos.point, "TOPLEFT", label .. ": point preserved")
+        eq(s.db.ui.flight_bar_pos.rel, "TOPLEFT", label .. ": rel preserved")
+        eq(s.db.ui.flight_bar_pos.x, 210, label .. ": x preserved")
+        eq(s.db.ui.flight_bar_pos.y, -120, label .. ": y preserved")
+    end
+
+    local function start_mid_drag()
+        assert(fbar:is_shown(), "bar must be shown before starting drag")
+        fbar.frame.scripts.OnDragStart(fbar.frame)
+        assert(fbar.frame.moving == true, "bar moving during drag")
+        fbar.frame.point = {"BOTTOMRIGHT", api.UIParent, "BOTTOMRIGHT", -40, 40}
+    end
+
+    -- 1. Combat hide (PLAYER_REGEN_DISABLED -> PLAYER_REGEN_ENABLED).
+    start_mid_drag()
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(not fbar:is_shown(), "combat hides Flight Timer bar")
+    eq(fbar.frame.moving, false, "combat hide calls StopMovingOrSizing")
+    assert_saved_intact("combat hide")
+    api.mock.in_combat = false
+    h:fire("PLAYER_REGEN_ENABLED")
+    assert(fbar:is_shown(), "combat end restores Flight Timer bar")
+    eq(fbar.frame.moving, false, "bar reappears after combat with moving == false")
+    assert_saved_intact("post-combat")
+
+    -- 2. Landing hide (PLAYER_CONTROL_GAINED).
+    start_mid_drag()
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    assert(not fbar:is_shown(), "landing hides Flight Timer bar")
+    eq(fbar.frame.moving, false, "landing hide calls StopMovingOrSizing")
+    assert_saved_intact("landing hide")
+
+    -- 3. Demo mode hide (/qm demo).
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    start_mid_drag()
+    h:command("demo")
+    assert(not fbar:is_shown(), "demo hides Flight Timer bar")
+    eq(fbar.frame.moving, false, "demo hide calls StopMovingOrSizing")
+    assert_saved_intact("demo hide")
+    h:command("demo off")
+    if not fbar:is_shown() then app.sync_flight_ui() end
+
+    -- 4. Disabling flight_timer hide.
+    start_mid_drag()
+    app.handle_action("toggle_flight_timer")
+    assert(not fbar:is_shown(), "disabling timer hides Flight Timer bar")
+    eq(fbar.frame.moving, false, "disabling timer calls StopMovingOrSizing")
+    assert_saved_intact("disable timer hide")
+    app.handle_action("toggle_flight_timer")
+
+    -- 5. Direct :Hide().
+    start_mid_drag()
+    fbar.frame:Hide()
+    assert(not fbar:is_shown(), "direct :Hide() hides Flight Timer bar")
+    eq(fbar.frame.moving, false, "direct :Hide() calls StopMovingOrSizing")
+    assert_saved_intact("direct hide")
+    app.sync_flight_ui()
+
+    -- 6. Logout hide (PLAYER_LOGOUT).
+    start_mid_drag()
+    h:fire("PLAYER_LOGOUT")
+    assert(not fbar:is_shown(), "logout hides Flight Timer bar")
+    eq(fbar.frame.moving, false, "logout hide calls StopMovingOrSizing")
+    assert_saved_intact("logout hide")
+end)
+
+check("Astra Flight Review Medium #3: invalid drag coordinates (NaN, +/-inf, out-of-range) never overwrite valid saved flight_bar_pos", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    api.UnitOnTaxi = function() return true end
+
+    h:fire("PLAYER_CONTROL_LOST")
+    local fbar = assert(app.flight_timer_bar, "Flight Timer bar created")
+    assert(fbar:is_shown())
+
+    -- Save valid TOPLEFT (210, -120).
+    fbar.frame.point = {"TOPLEFT", api.UIParent, "TOPLEFT", 210, -120}
+    fbar.frame.scripts.OnDragStart(fbar.frame)
+    fbar.frame.scripts.OnDragStop(fbar.frame)
+    eq(s.db.ui.flight_bar_pos.point, "TOPLEFT")
+    eq(s.db.ui.flight_bar_pos.rel, "TOPLEFT")
+    eq(s.db.ui.flight_bar_pos.x, 210)
+    eq(s.db.ui.flight_bar_pos.y, -120)
+
+    local nan = 0 / 0
+    local bad_cases = {
+        {label = "NaN x", point = {"TOPLEFT", api.UIParent, "TOPLEFT", nan, -120}},
+        {label = "NaN y", point = {"TOPLEFT", api.UIParent, "TOPLEFT", 210, nan}},
+        {label = "+inf x", point = {"TOPLEFT", api.UIParent, "TOPLEFT", math.huge, -120}},
+        {label = "-inf x", point = {"TOPLEFT", api.UIParent, "TOPLEFT", -math.huge, -120}},
+        {label = "+inf y", point = {"TOPLEFT", api.UIParent, "TOPLEFT", 210, math.huge}},
+        {label = "-inf y", point = {"TOPLEFT", api.UIParent, "TOPLEFT", 210, -math.huge}},
+        {label = "10000.3 x", point = {"TOPLEFT", api.UIParent, "TOPLEFT", 10000.3, -120}},
+        {label = "-10000.3 x", point = {"TOPLEFT", api.UIParent, "TOPLEFT", -10000.3, -120}},
+        {label = "10000.3 y", point = {"TOPLEFT", api.UIParent, "TOPLEFT", 210, 10000.3}},
+        {label = "-10000.3 y", point = {"TOPLEFT", api.UIParent, "TOPLEFT", 210, -10000.3}},
+        {label = "invalid point", point = {"BOGUS", api.UIParent, "TOPLEFT", 50, -50}},
+        {label = "invalid rel", point = {"TOPLEFT", api.UIParent, "BOGUS", 50, -50}},
+    }
+    for _, c in ipairs(bad_cases) do
+        fbar.frame.point = c.point
+        fbar.frame.scripts.OnDragStart(fbar.frame)
+        fbar.frame.scripts.OnDragStop(fbar.frame)
+        eq(fbar.frame.moving, false, c.label .. ": OnDragStop still stops moving")
+        eq(s.db.ui.flight_bar_pos.point, "TOPLEFT", c.label .. ": preserves point")
+        eq(s.db.ui.flight_bar_pos.rel, "TOPLEFT", c.label .. ": preserves rel")
+        eq(s.db.ui.flight_bar_pos.x, 210, c.label .. ": preserves x")
+        eq(s.db.ui.flight_bar_pos.y, -120, c.label .. ": preserves y")
+    end
+
+    -- Post-snap overflow: raw x = 9999.9 is valid before snap, but step = 1.5 snaps it to 10000.5 (> 10000).
+    local orig_scale = fbar.frame.GetEffectiveScale
+    fbar.frame.GetEffectiveScale = function() return 2 / 3 end
+    fbar.frame.point = {"TOPLEFT", api.UIParent, "TOPLEFT", 9999.9, -120}
+    fbar.frame.scripts.OnDragStart(fbar.frame)
+    fbar.frame.scripts.OnDragStop(fbar.frame)
+    fbar.frame.GetEffectiveScale = orig_scale
+    eq(s.db.ui.flight_bar_pos.x, 210, "post-snap overflow > 10000 preserves saved x")
+    eq(s.db.ui.flight_bar_pos.y, -120, "post-snap overflow > 10000 preserves saved y")
+
+    -- Valid fractional drag still snaps and saves cleanly.
+    fbar.frame.point = {"BOTTOMRIGHT", api.UIParent, "BOTTOMRIGHT", -150.4, 80.2}
+    fbar.frame.scripts.OnDragStart(fbar.frame)
+    fbar.frame.scripts.OnDragStop(fbar.frame)
+    eq(s.db.ui.flight_bar_pos.point, "BOTTOMRIGHT", "valid drag saves new point")
+    eq(s.db.ui.flight_bar_pos.rel, "BOTTOMRIGHT", "valid drag saves new rel")
+    eq(s.db.ui.flight_bar_pos.x, -150, "valid fractional x snaps cleanly")
+    eq(s.db.ui.flight_bar_pos.y, 80, "valid fractional y snaps cleanly")
+end)
 assert(failed == 0, failed .. " companion regressions")

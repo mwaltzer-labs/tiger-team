@@ -2627,7 +2627,7 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     local page_adv = Client.create_frame(api, "Frame", nil, content)
     Client.method(page_main, "SetPoint", "TOPLEFT", content, "TOPLEFT", 1, -1)
     Client.method(page_main, "SetPoint", "BOTTOMRIGHT", content, "BOTTOMRIGHT", -1, 1)
-    local general_height = 204
+    local general_height = 284
     local windows_height = 472
     Client.method(page_pref, "SetPoint", "TOPLEFT", page_main, "TOPLEFT", 0, 0)
     Client.method(page_pref, "SetSize", inner_w, general_height)
@@ -12662,14 +12662,22 @@ function UI.create_flight_timer_bar(api, callbacks)
         Client.method(frame, "SetScript", "OnDragStop", function(self)
             Client.method(self, "StopMovingOrSizing")
             local p, _, rel, x, y = Client.method(self, "GetPoint")
-            if p and x and y and callbacks.on_save_pos then
-                local pos = Store.clean_frame_pos({
+            if p and x ~= nil and y ~= nil and callbacks.on_save_pos then
+                local raw = Store.clean_frame_pos({
                     point = p,
                     rel = rel or p,
-                    x = Client.snap_pixel(self, x),
-                    y = Client.snap_pixel(self, y),
+                    x = x,
+                    y = y,
                 })
-                if pos then callbacks.on_save_pos(pos) end
+                if raw then
+                    local pos = Store.clean_frame_pos({
+                        point = raw.point,
+                        rel = raw.rel,
+                        x = Client.snap_pixel(self, raw.x),
+                        y = Client.snap_pixel(self, raw.y),
+                    })
+                    if pos then callbacks.on_save_pos(pos) end
+                end
             end
         end)
 
@@ -12882,6 +12890,7 @@ function UI.create_flight_timer_bar(api, callbacks)
         end
 
         Client.method(frame, "HookScript", "OnHide", function()
+            Client.method(frame, "StopMovingOrSizing")
             stop_tick()
             if Client.tooltip_owned(api, land_btn.button) then
                 Client.hide_item_tooltip(api)
