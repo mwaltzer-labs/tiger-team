@@ -2012,7 +2012,10 @@ local function mount(s, hub, hub_view)
         local total = #data
         local cur = desk.offset or 0
         if delta > 0 and cur + (desk.shown_data or 0) >= total then return end
-        desk.offset = math.max(0, math.min(math.max(0, total - 1), cur + delta))
+        local next_off = math.max(0, math.min(math.max(0, total - 1), cur + delta))
+        if next_off == cur then return end
+        desk.offset = next_off
+        desk._page_stack = {}
         desk.note = nil
         desk.render()
     end

@@ -6205,4 +6205,78 @@ check("Review #5: Lua News paragraph splitting and headline truncation keep ever
     assert(joined:find("ézzz", 1, true), "2-byte UTF-8 sequence 'ézzz' preserved intact across paragraph split")
     assert(joined:find("🐯zzz", 1, true), "4-byte UTF-8 sequence '🐯zzz' preserved intact across paragraph split")
 end)
+
+check("Review R2 #1 & #2: Mouse wheel clears stale page stack and valid_news_url accepts IPv6, IDN, and trailing-dot FQDNs", function()
+    local h, api, s = boot_measured()
+    local items = {}
+    for i = 1, 20 do
+        items[i] = {id = "n" .. i, title = "Article " .. i, summary = "Short summary " .. i, published_at = "2026-12-29T12:00:00Z"}
+    end
+    api.TigerQuartermasterNewsData = {news = items}
+    open_folded(h, "News")
+    eq(s.desk.offset, 0, "News opens at offset 0")
+    local first_page_n = s.desk.shown_data
+    assert(first_page_n >= 4, "News page 1 shows multiple cards")
+    s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
+    eq(s.desk.offset, first_page_n, "Next advances to page 2")
+    s.desk.frame.scripts.OnMouseWheel(s.desk.frame, -1)
+    eq(s.desk.offset, first_page_n + 1, "Wheel down shifts offset by 1")
+    s.desk.prev_btn.button.scripts.OnClick(s.desk.prev_btn.button)
+    eq(s.desk.offset, 1, "Previous after wheel down lands on offset 1 without skipping item " .. (first_page_n + 1))
+
+    local reagents = {}
+    for i = 1, 40 do
+        reagents[i] = {item_id = 1000 + i, count = i}
+    end
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Vault", reagents = reagents}}}
+    open_folded(h, "Bank")
+    eq(s.desk.offset, 0, "Bank opens at offset 0")
+    s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
+    eq(s.desk.offset, 15, "Bank Next advances to row 16 (offset 15)")
+    s.desk.frame.scripts.OnMouseWheel(s.desk.frame, -1)
+    eq(s.desk.offset, 16, "Bank wheel down advances to row 17 (offset 16)")
+    s.desk.prev_btn.button.scripts.OnClick(s.desk.prev_btn.button)
+    eq(s.desk.offset, 1, "Bank Previous after wheel down lands on offset 1 (rows 2..16) without skipping row 16")
+
+    local accepted = {
+        "https://[2001:db8::1]/news",
+        "https://[2001:db8::1]:8443/news",
+        "https://café.example/news",
+        "https://example.org./news",
+    }
+    local rejected = {
+        "https://[bad]/news",
+        "https://./news",
+        "https://../news",
+        "https://?",
+        "https://user:pass@host/news",
+    }
+    local news_list = {}
+    for i, u in ipairs(accepted) do
+        news_list[#news_list + 1] = {id = "ok" .. i, title = "OK " .. i, summary = "Body", url = u, published_at = "2026-12-29T12:00:00Z"}
+    end
+    for i, u in ipairs(rejected) do
+        news_list[#news_list + 1] = {id = "bad" .. i, title = "Bad " .. i, summary = "Body", url = u, published_at = "2026-12-29T12:00:00Z"}
+    end
+    api.TigerQuartermasterNewsData = {news = news_list}
+    open_folded(h, "News")
+    for i, u in ipairs(accepted) do
+        s.news_selected_id = "ok" .. i
+        s.desk.render()
+        local copy_act
+        for _, r in ipairs(s.desk.rows) do
+            if r.meta and r.meta.kind == "news_bar" then copy_act = r.meta.copy_action end
+        end
+        assert(type(copy_act) == "function", "accepted URL shows Copy link: " .. u)
+    end
+    for i, u in ipairs(rejected) do
+        s.news_selected_id = "bad" .. i
+        s.desk.render()
+        local copy_act
+        for _, r in ipairs(s.desk.rows) do
+            if r.meta and r.meta.kind == "news_bar" then copy_act = r.meta.copy_action end
+        end
+        assert(copy_act == nil, "rejected URL hides Copy link: " .. u)
+    end
+end)
 assert(failed == 0, failed .. " companion regressions")

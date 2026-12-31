@@ -200,6 +200,9 @@ test("published news percent-encodes URL pipes, keeps valid UTF-16 on truncation
   insert.run("u5", "Empty creds link", "At host.", "Body text.", "https://@host", "2026-09-18T11:05:00Z", UPLOAD);
   insert.run("u6", "Overlong UTF-8 link", "Too many codepoints.", "Body text.", overlongUtf8Url, "2026-09-18T11:06:00Z", UPLOAD);
   insert.run("u7", "Pipe budget overflow", "Encoded exceeds 300.", "Body text.", pipeBudgetOverflow, "2026-09-18T11:07:00Z", UPLOAD);
+  insert.run("u8", "IPv6 link", "IPv6 host.", "Body text.", "https://[2001:db8::1]/news", "2026-09-18T11:08:00Z", UPLOAD);
+  insert.run("u9", "IDN link", "IDN host.", "Body text.", "https://café.example/news", "2026-09-18T11:09:00Z", UPLOAD);
+  insert.run("u10", "Trailing dot link", "FQDN host.", "Body text.", "https://example.org./news", "2026-09-18T11:10:00Z", UPLOAD);
 
   const decode = Schema.decodeUnknownSync(Schema.Struct({
     news: Schema.Array(Schema.Struct({
@@ -242,6 +245,9 @@ test("published news percent-encodes URL pipes, keeps valid UTF-16 on truncation
   assert.equal(byId.get("u5")?.url, "");
   assert.equal(byId.get("u6")?.url, "");
   assert.equal(byId.get("u7")?.url, "");
+  assert.equal(byId.get("u8")?.url, "https://[2001:db8::1]/news");
+  assert.equal(byId.get("u9")?.url, "https://café.example/news");
+  assert.equal(byId.get("u10")?.url, "https://example.org./news");
 });
 
 test("a spec change belongs to the caller and freezes at exactly thirty minutes", async t => {

@@ -1037,6 +1037,18 @@ local function valid_news_url(url)
     if not authority or authority == "" or authority:find("@", 1, true) then
         return nil
     end
+    local ipv6, v6_port = authority:match("^%[([%x:%.]+)%]:(%d+)$")
+    if not ipv6 then
+        ipv6 = authority:match("^%[([%x:%.]+)%]$")
+    end
+    if ipv6 then
+        if not ipv6:find(":", 1, true) then return nil end
+        if v6_port then
+            local pnum = tonumber(v6_port)
+            if not pnum or pnum < 1 or pnum > 65535 then return nil end
+        end
+        return normalized
+    end
     local host, port = authority:match("^([^:]+):(%d+)$")
     if not host then
         if authority:find(":", 1, true) then return nil end
@@ -1045,11 +1057,13 @@ local function valid_news_url(url)
         local pnum = tonumber(port)
         if not pnum or pnum < 1 or pnum > 65535 then return nil end
     end
-    if not host:match("^[%w%-%.]+$") or not host:find("[%w]") or host:sub(1, 1) == "." or host:sub(-1) == "." or host:find("..", 1, true) then
+    if host:sub(-1) == "." then host = host:sub(1, -2) end
+    if host == "" or host:sub(1, 1) == "." or host:find("..", 1, true) then
         return nil
     end
     for label in (host .. "."):gmatch("([^%.]*)%.") do
-        if label == "" or label:sub(1, 1) == "-" or label:sub(-1) == "-" then
+        if label == "" or label:sub(1, 1) == "-" or label:sub(-1) == "-"
+            or not label:match("^[%w_%-\128-\255]+$") or not label:find("[%w\128-\255]") then
             return nil
         end
     end
