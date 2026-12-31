@@ -2945,7 +2945,10 @@ local function mount(s, hub, hub_view)
     end
 
     function desk.render()
-        if s.app then s.app.desk_item_repaint_deferred = false end
+        if s.app then
+            s.app.desk_item_repaint_deferred = false
+            s.app.desk_render_seq = (s.app.desk_render_seq or 0) + 1
+        end
         local active = (hub_view and hub_view.sub) or desk.page
         if not active then
             call(frame, "Hide")

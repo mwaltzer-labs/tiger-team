@@ -462,7 +462,11 @@ function Ops:scan_guild_bank(auto_push)
                 self.guild_bank_last_fp = fp
                 if self.desk and self.app and self.app.view and self.app.view.sub == "Bank"
                     and Client.method(self.desk.frame, "IsVisible") then
-                    self.desk.render()
+                    if self.app.menu_open and self.app.menu_open() and self.app.defer_folded_item_repaint then
+                        self.app.defer_folded_item_repaint()
+                    else
+                        self.desk.render()
+                    end
                 end
             end
             return ok, err

@@ -9066,11 +9066,14 @@ check("Astra Review High #2: failed UnitOnTaxi error after 20s in flight with Fr
 
     -- If player lands during an error window (error -> false directly without intermediate true), never save skewed time.
     s.db.flight_base_times = nil
+    now_up = 6299
     h:fire("TAXIMAP_OPENED")
     api.TakeTaxiNode(2)
     now_up = 6300
     taxi_mode = "true"
     h:fire("PLAYER_CONTROL_LOST")
+    assert(app.active_flight and app.active_flight.key == key and not app.active_flight.unknown_start,
+        "second flight starts with valid pending route within 10s window")
     now_up = 6320
     taxi_mode = "error"
     timers[#timers].fn()
@@ -9196,6 +9199,68 @@ check("Astra Review Medium #4: GET_ITEM_INFO_RECEIVED repaint defers while Bank 
     assert(not menu.frame:IsShown(), "dropdown closed")
     eq(s.desk.slots[3].cols[1].text, "Deferred Cache Elixir", "closing dropdown flushes deferred item cache repaint")
 
+    -- Selecting Bags before a scheduled 150ms GET_ITEM_INFO_RECEIVED timer fires must not render twice.
+    local render_calls = 0
+    local orig_render = s.desk.render
+    s.desk.render = function(...)
+        render_calls = render_calls + 1
+        return orig_render(...)
+    end
+    local pre_t = #timers
+    h:fire("GET_ITEM_INFO_RECEIVED", 99992, true)
+    assert(#timers > pre_t, "150ms folded item repaint scheduled when dropdown is closed")
+    ctrl.btn4.button.scripts.OnClick(ctrl.btn4.button)
+    assert(menu.frame:IsShown(), "Bank dropdown opened for Bags selection")
+    render_calls = 0
+    local bags_btn
+    for _, child in ipairs(menu.frame.children or {}) do
+        if child.kind == "Button" and child:IsShown() and child.fonts[1] and child.fonts[1].text == "Bags" then
+            bags_btn = child; break
+        end
+    end
+    assert(bags_btn, "Bags option present in Bank location dropdown")
+    bags_btn.scripts.OnClick(bags_btn)
+    eq(render_calls, 1, "selecting Bags renders desk once")
+    timers[#timers].fn()
+    eq(render_calls, 1, "stale 150ms GET_ITEM_INFO_RECEIVED timer discards itself after Bags selection render")
+    s.desk.render = orig_render
+
+    -- Officer incomplete guild bank scan completing via GET_ITEM_INFO_RECEIVED while Bank dropdown is open must not close it.
+    s.officer = true
+    s.guild_bank_open = true
+    s.guild_bank_ready = false
+    s.guild_bank_active_tab = nil
+    s.guild_bank_last_fp = nil
+    local orig_num_tabs = api.GetNumGuildBankTabs
+    local orig_tab_info = api.GetGuildBankTabInfo
+    local orig_gb_info = api.GetGuildBankItemInfo
+    local orig_gb_link = api.GetGuildBankItemLink
+    api.GetNumGuildBankTabs = function() return 1 end
+    api.GetGuildBankTabInfo = function() return "Tab 1", 134400, true, false end
+    api.GetGuildBankItemInfo = function(_, slot)
+        if slot == 1 then return 134812, 9, false end
+        return nil
+    end
+    api.GetGuildBankItemLink = function(_, slot)
+        if slot == 1 then return "|Hitem:99992::::::::60:::::::|h[Deferred Cache Elixir]|h" end
+        return nil
+    end
+    s.guild_bank_tabs = {[1] = true}
+    s.guild_bank_loaded_tabs = {[1] = true}
+    s.guild_bank_seen_items = {[1] = true}
+    ctrl.btn4.button.scripts.OnClick(ctrl.btn4.button)
+    assert(menu.frame:IsShown(), "Bank dropdown open before guild bank completion")
+    local pre_gb_t = #timers
+    h:fire("GET_ITEM_INFO_RECEIVED", 99992, true)
+    assert(menu.frame:IsShown(), "guild bank scan completion on GET_ITEM_INFO_RECEIVED must not close open Bank dropdown")
+    if #timers > pre_gb_t then timers[#timers].fn() end
+    assert(menu.frame:IsShown(), "150ms callback after guild bank completion must not close open Bank dropdown")
+    menu:hide()
+
+    api.GetNumGuildBankTabs = orig_num_tabs
+    api.GetGuildBankTabInfo = orig_tab_info
+    api.GetGuildBankItemInfo = orig_gb_info
+    api.GetGuildBankItemLink = orig_gb_link
     api.C_Timer = orig_ct
     api.GetItemInfo = orig_info
 end)

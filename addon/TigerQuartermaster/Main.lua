@@ -3574,17 +3574,21 @@ function Main.install(api, name)
         end)
     end
 
+    function app.defer_folded_item_repaint()
+        app.desk_item_repaint_deferred = true
+        local menu = UI.menu and UI.menu(api)
+        if menu and menu.after_hide then
+            menu:after_hide(app.flush_folded_item_repaint)
+        end
+    end
+
     function app.schedule_folded_item_repaint()
         if not (app.guild_ops and app.guild_ops.desk and Client.method(app.guild_ops.desk.frame, "IsVisible") == true) then
             return
         end
         local function apply_repaint()
             if UI.menu_open and UI.menu_open(api) then
-                app.desk_item_repaint_deferred = true
-                local menu = UI.menu and UI.menu(api)
-                if menu and menu.after_hide then
-                    menu:after_hide(app.flush_folded_item_repaint)
-                end
+                app.defer_folded_item_repaint()
                 return
             end
             app.desk_item_repaint_deferred = false
@@ -3593,9 +3597,15 @@ function Main.install(api, name)
                 app.guild_ops.desk.render()
             end
         end
+        if UI.menu_open and UI.menu_open(api) then
+            app.defer_folded_item_repaint()
+            return
+        end
         if app.desk_item_repaint_pending then return end
+        local render_seq = app.desk_render_seq or 0
         local scheduled = Client.after(api, 0.15, function()
             app.desk_item_repaint_pending = false
+            if (app.desk_render_seq or 0) ~= render_seq then return end
             guard("GET_ITEM_INFO_RECEIVED", apply_repaint)
         end)
         if scheduled then
