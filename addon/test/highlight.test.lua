@@ -214,7 +214,11 @@ local function make_rich_desk(officer, setup)
         character_name = "Oak", role = "tank", instance_name = "Hyjal", lockout_id = 99,
         reset_at = aapi.time() + 3600, killed_bosses = {"Rage"},
     }}}
-    aapi.TigerQuartermasterNewsData = {news = {{title = "Class change", summary = "Updated warlock notes.", classes = {"WARLOCK"}}}}
+    aapi.TigerQuartermasterNewsData = {news = {
+        {id = "hl-u", title = "Class change", summary = "Updated warlock notes.", url = "https://example.org/news", published_at = "2026-12-30T10:00:00Z", classes = {"WARLOCK"}},
+        {id = "hl-r", title = "Older read note", summary = "Previous note.", published_at = "2026-12-28T10:00:00Z", classes = {}},
+    }}
+    ss.db.news_read = {["hl-r"] = true}
     return hh, aapi, ss
 end
 

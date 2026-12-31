@@ -30,6 +30,7 @@ Store.OUTBOX_RETENTION_SECONDS = 30 * 86400 -- Rule 24: keep acked events for 30
 Store.MAX_FLIGHT_TIMES = 200
 Store.MIN_FLIGHT_SECONDS = 5
 Store.MAX_FLIGHT_SECONDS = 1800
+Store.MAX_FLIGHT_BASE_SECONDS = 2200
 
 local ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -1649,16 +1650,16 @@ local function valid_flight_key(key)
     return sep ~= nil and sep > 1 and sep < #key
 end
 
-local function valid_flight_seconds(value)
+local function valid_flight_seconds(value, max_sec)
     return finite_number(value) and value == math.floor(value)
-        and value >= Store.MIN_FLIGHT_SECONDS and value <= Store.MAX_FLIGHT_SECONDS
+        and value >= Store.MIN_FLIGHT_SECONDS and value <= (max_sec or Store.MAX_FLIGHT_SECONDS)
 end
 
-function Store.clean_flight_times(raw, keep_key)
+function Store.clean_flight_times(raw, keep_key, max_sec)
     if type(raw) ~= "table" then return nil end
     local keys, vals = {}, {}
     for k, v in pairs(raw) do
-        if valid_flight_key(k) and valid_flight_seconds(v) then
+        if valid_flight_key(k) and valid_flight_seconds(v, max_sec) then
             keys[#keys + 1] = k
             vals[k] = v
         end
@@ -1682,6 +1683,10 @@ function Store.clean_flight_times(raw, keep_key)
     return kept
 end
 
+function Store.clean_flight_base_times(raw, keep_key)
+    return Store.clean_flight_times(raw, keep_key, Store.MAX_FLIGHT_BASE_SECONDS)
+end
+
 function Store.save_flight_time(db, key, seconds)
     if type(db) ~= "table" or not valid_flight_key(key) or not valid_flight_seconds(seconds) then return false end
     local map = type(db.flight_times) == "table" and db.flight_times or {}
@@ -1690,14 +1695,28 @@ function Store.save_flight_time(db, key, seconds)
     return true
 end
 
--- Classic Azeroth direct-hop flight durations (seconds) used as fallback before local learning.
+function Store.save_flight_base_time(db, key, elapsed, speed_mult)
+    if type(db) ~= "table" or not valid_flight_key(key) or not finite_number(elapsed) or elapsed <= 0 then
+        return false
+    end
+    local mult = (finite_number(speed_mult) and speed_mult > 0 and speed_mult <= 10) and speed_mult or 1.0
+    local base = math.floor(elapsed * mult + 0.5)
+    if not valid_flight_seconds(base, Store.MAX_FLIGHT_BASE_SECONDS) then return false end
+    local map = type(db.flight_base_times) == "table" and db.flight_base_times or {}
+    map[key] = base
+    db.flight_base_times = Store.clean_flight_base_times(map, key)
+    return true
+end
+
+-- Classic / Forever Azeroth directed direct-hop flight durations (seconds) used as fallback before local learning.
+-- Format: {a, b, a_to_b_sec [, b_to_a_sec]} (when 4th field is omitted, edge is symmetric; false omits reverse).
 local FLIGHT_SEED = {
     edges = {
         Horde = {
             -- Eastern Kingdoms
-            {"undercity", "the sepulcher", 106},
-            {"undercity", "tarren mill", 140},
-            {"undercity", "hammerfall", 260},
+            {"undercity", "the sepulcher", 106, 111},
+            {"undercity", "tarren mill", 140, 139},
+            {"undercity", "hammerfall", 299},
             {"undercity", "light's hope chapel", 261},
             {"the sepulcher", "tarren mill", 95},
             {"tarren mill", "hammerfall", 118},
@@ -1706,7 +1725,7 @@ local FLIGHT_SEED = {
             {"revantusk village", "light's hope chapel", 140},
             {"hammerfall", "kargath", 259},
             {"kargath", "thorium point", 56},
-            {"kargath", "flame crest", 68},
+            {"kargath", "flame crest", 87, 100},
             {"kargath", "stonard", 226},
             {"kargath", "grom'gol", 252},
             {"kargath", "booty bay", 297},
@@ -1718,7 +1737,7 @@ local FLIGHT_SEED = {
             {"stonard", "booty bay", 230},
             {"grom'gol", "booty bay", 79},
             -- Kalimdor
-            {"orgrimmar", "crossroads", 110},
+            {"orgrimmar", "crossroads", 110, 142},
             {"orgrimmar", "ratchet", 125},
             {"orgrimmar", "splintertree post", 89},
             {"orgrimmar", "valormok", 97},
@@ -1856,16 +1875,37 @@ function FLIGHT_SEED.graph(faction)
     local g = {}
     for i = 1, #edges do
         local e = edges[i]
-        local a, b, sec = e[1], e[2], e[3]
+        local a, b, fwd, rev = e[1], e[2], e[3], e[4]
         local ga = g[a]
         if not ga then ga = {}; g[a] = ga end
-        ga[b] = sec
+        if type(fwd) == "number" and fwd > 0 then ga[b] = fwd end
         local gb = g[b]
         if not gb then gb = {}; g[b] = gb end
-        gb[a] = sec
+        if rev == nil then
+            if type(fwd) == "number" and fwd > 0 then gb[a] = fwd end
+        elseif type(rev) == "number" and rev > 0 then
+            gb[a] = rev
+        end
     end
     FLIGHT_SEED.adj[faction] = g
     return g
+end
+
+function FLIGHT_SEED.legs_duration(faction, legs)
+    if type(legs) ~= "table" or #legs == 0 then return nil end
+    local g = FLIGHT_SEED.graph(faction)
+    if not g then return nil end
+    local total = 0
+    for i = 1, #legs do
+        local leg = legs[i]
+        if type(leg) ~= "table" then return nil end
+        local a, b = FLIGHT_SEED.norm(leg.from), FLIGHT_SEED.norm(leg.to)
+        if a == "" or b == "" or a == b then return nil end
+        local sec = g[a] and g[a][b] or nil
+        if type(sec) ~= "number" or sec <= 0 then return nil end
+        total = total + sec
+    end
+    return total > 0 and total or nil
 end
 
 function FLIGHT_SEED.shortest(faction, src, dst)
@@ -1897,27 +1937,44 @@ function FLIGHT_SEED.shortest(faction, src, dst)
     return nil
 end
 
-function Store.flight_duration(db, origin, dest, faction)
+function Store.flight_duration(db, origin, dest, faction, legs, speed_mult)
     if type(origin) ~= "string" or origin == "" or type(dest) ~= "string" or dest == "" then
         return nil, nil
     end
-    local ft = type(db) == "table" and type(db.flight_times) == "table" and db.flight_times or nil
-    if ft then
-        local learned = ft[origin .. ">" .. dest]
-        if valid_flight_seconds(learned) then
-            return learned, "learned"
+    local mult = (finite_number(speed_mult) and speed_mult > 0 and speed_mult <= 10) and speed_mult or 1.0
+    local function scale(base_sec)
+        return math.max(1, math.floor((base_sec / mult) + 0.5))
+    end
+    local key = origin .. ">" .. dest
+    if type(db) == "table" then
+        local fbt = type(db.flight_base_times) == "table" and db.flight_base_times or nil
+        if fbt and valid_flight_seconds(fbt[key], Store.MAX_FLIGHT_BASE_SECONDS) then
+            return scale(fbt[key]), "learned"
+        end
+        local ft = type(db.flight_times) == "table" and db.flight_times or nil
+        if ft and valid_flight_seconds(ft[key]) then
+            return ft[key], "learned"
+        end
+    end
+    if type(legs) == "table" and #legs > 0 then
+        if faction == "Horde" or faction == "Alliance" then
+            local sec = FLIGHT_SEED.legs_duration(faction, legs)
+            if sec and sec > 0 then return scale(sec), "seed" end
+        elseif faction == nil then
+            local sec = FLIGHT_SEED.legs_duration("Horde", legs) or FLIGHT_SEED.legs_duration("Alliance", legs)
+            if sec and sec > 0 then return scale(sec), "seed" end
         end
     end
     local o, d = FLIGHT_SEED.norm(origin), FLIGHT_SEED.norm(dest)
     if o == "" or d == "" or o == d then return nil, nil end
     if faction == "Horde" or faction == "Alliance" then
         local sec = FLIGHT_SEED.shortest(faction, o, d)
-        if sec and sec > 0 then return sec, "seed" end
+        if sec and sec > 0 then return scale(sec), "seed" end
         return nil, nil
     end
     if faction == nil then
         local sec = FLIGHT_SEED.shortest("Horde", o, d) or FLIGHT_SEED.shortest("Alliance", o, d)
-        if sec and sec > 0 then return sec, "seed" end
+        if sec and sec > 0 then return scale(sec), "seed" end
     end
     return nil, nil
 end
@@ -2001,6 +2058,7 @@ function Store.init(saved_db, raw_data, opts)
         db.news_read = nil
     end
     db.flight_times = Store.clean_flight_times(db.flight_times)
+    db.flight_base_times = Store.clean_flight_base_times(db.flight_base_times)
     -- Clear upload permission until a complete Tiger Team roster is confirmed this session.
     db.guild_sync = nil
     Store.clean_diagnostics(db)

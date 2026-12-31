@@ -1526,6 +1526,56 @@ function Client.strategy_tooltip(api, owner, label, line)
     Client.method(tip, "Show")
 end
 
+function Client.append_tooltip(api, lines)
+    local tip = api.GameTooltip
+    if type(tip) ~= "table" or type(lines) ~= "table" then return end
+    for i = 1, #lines do
+        local entry = lines[i]
+        if type(entry) == "table" then
+            local left = entry.left
+            local right = entry.right
+            local c = type(entry.color) == "table" and entry.color or nil
+            local lr, lg, lb = c and c[1] or 1, c and c[2] or 1, c and c[3] or 1
+            if right ~= nil then
+                local rc = type(entry.right_color) == "table" and entry.right_color or c
+                local rr, rg, rb = rc and rc[1] or lr, rc and rc[2] or lg, rc and rc[3] or lb
+                Client.method(tip, "AddDoubleLine", tostring(left or ""), tostring(right), lr, lg, lb, rr, rg, rb)
+            elseif left ~= nil then
+                Client.method(tip, "AddLine", tostring(left), lr, lg, lb, entry.wrap == true)
+            end
+        elseif type(entry) == "string" then
+            Client.method(tip, "AddLine", entry, 1, 1, 1, false)
+        end
+    end
+    Client.method(tip, "Show")
+end
+
+function Client.info_tooltip(api, owner, title, lines)
+    local tip = api.GameTooltip
+    if type(tip) ~= "table" or type(tip.SetOwner) ~= "function" then return end
+    Client.method(tip, "SetOwner", owner, "ANCHOR_RIGHT")
+    Client.method(tip, "SetText", tostring(title or ""), 1, 1, 1)
+    if type(lines) == "table" and #lines > 0 then
+        Client.append_tooltip(api, lines)
+    else
+        Client.method(tip, "Show")
+    end
+end
+
+function Client.tooltip_owned(api, owner)
+    local tip = type(api) == "table" and api.GameTooltip or nil
+    if type(tip) ~= "table" or not owner then return false end
+    if type(tip.IsOwned) == "function" then
+        local ok, owned = pcall(tip.IsOwned, tip, owner)
+        if ok and accessible_value(api, owned) then return owned == true end
+    end
+    if type(tip.GetOwner) == "function" then
+        local ok, cur = pcall(tip.GetOwner, tip)
+        if ok and accessible_value(api, cur) then return cur == owner end
+    end
+    return false
+end
+
 -- The game draws shaman blue too dark for small text on black, so the guild site uses a lighter one. So does the addon.
 function Client.class_color(api, class)
     if class == "SHAMAN" then return "2f8fff" end
@@ -4057,6 +4107,89 @@ function Client.player_faction(api)
     return nil
 end
 
+function Client.flight_speed_mult(api)
+    local traits = type(api) == "table" and type(api.C_Traits) == "table" and api.C_Traits or nil
+    if not traits or type(traits.GetNodeInfo) ~= "function" then return 1.0 end
+    local function node_active(cid)
+        if not readable_number(api, cid) or cid <= 0 then return false end
+        local ok, info = pcall(traits.GetNodeInfo, cid, 110300)
+        if not ok or not accessible_value(api, info) or type(info) ~= "table" then return false end
+        return readable_number(api, info.activeRank) and info.activeRank > 0
+    end
+    local seen = {}
+    local function try_cid(cid)
+        if not readable_number(api, cid) or cid <= 0 or seen[cid] then return false end
+        seen[cid] = true
+        return node_active(cid)
+    end
+    if type(traits.GetConfigIDByTreeID) == "function" then
+        local ok, cid = pcall(traits.GetConfigIDByTreeID, 1188)
+        if ok and try_cid(cid) then return 1.2 end
+    end
+    if type(traits.GetConfigIDBySystemID) == "function" then
+        local ok, cid = pcall(traits.GetConfigIDBySystemID, 1188)
+        if ok and try_cid(cid) then return 1.2 end
+        local systems = type(api.Enum) == "table" and type(api.Enum.TraitSystem) == "table" and api.Enum.TraitSystem or nil
+        if systems then
+            for _, sid in pairs(systems) do
+                if readable_number(api, sid) then
+                    local ok_s, cid_s = pcall(traits.GetConfigIDBySystemID, sid)
+                    if ok_s and try_cid(cid_s) then return 1.2 end
+                end
+            end
+        end
+    end
+    if type(traits.GetConfigsByType) == "function" and type(traits.GetConfigInfo) == "function" then
+        local cfg_types = type(api.Enum) == "table" and type(api.Enum.TraitConfigType) == "table"
+            and api.Enum.TraitConfigType or nil
+        local generic = cfg_types and readable_number(api, cfg_types.Generic) and cfg_types.Generic or 3
+        local ok_l, list = pcall(traits.GetConfigsByType, generic)
+        if ok_l and accessible_value(api, list) and type(list) == "table" then
+            for i = 1, #list do
+                local cid = list[i]
+                if readable_number(api, cid) and cid > 0 and not seen[cid] then
+                    local ok_c, cfg = pcall(traits.GetConfigInfo, cid)
+                    if ok_c and accessible_value(api, cfg) and type(cfg) == "table" and type(cfg.treeIDs) == "table" then
+                        for ti = 1, #cfg.treeIDs do
+                            if readable_number(api, cfg.treeIDs[ti]) and cfg.treeIDs[ti] == 1188 then
+                                if try_cid(cid) then return 1.2 end
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return 1.0
+end
+
+local function taxi_map_node_ids(api)
+    if type(api) ~= "table" or type(api.GetTaxiMapID) ~= "function"
+        or type(api.C_TaxiMap) ~= "table" or type(api.C_TaxiMap.GetAllTaxiNodes) ~= "function" then
+        return nil, nil
+    end
+    local ok_m, map_id = pcall(api.GetTaxiMapID)
+    if not ok_m or not readable_number(api, map_id) or map_id <= 0 then return nil, nil end
+    local ok_n, raw = pcall(api.C_TaxiMap.GetAllTaxiNodes, map_id)
+    if not ok_n or not accessible_value(api, raw) or type(raw) ~= "table" then return nil, nil end
+    local by_slot, by_name = {}, {}
+    for i = 1, #raw do
+        local entry = raw[i]
+        if accessible_value(api, entry) and type(entry) == "table"
+            and readable_number(api, entry.nodeID) and entry.nodeID > 0 then
+            local nid = math.floor(entry.nodeID)
+            if readable_number(api, entry.slotIndex) then
+                by_slot[math.floor(entry.slotIndex)] = nid
+            end
+            if readable_string(api, entry.name) and entry.name ~= "" then
+                by_name[entry.name] = nid
+            end
+        end
+    end
+    return by_slot, by_name
+end
+
 function Client.taxi_map_snapshot(api)
     if type(api.NumTaxiNodes) ~= "function" or type(api.TaxiNodeGetType) ~= "function"
         or type(api.TaxiNodeName) ~= "function" then
@@ -4066,16 +4199,18 @@ function Client.taxi_map_snapshot(api)
     if not ok_n or not readable_number(api, count) then return nil end
     count = math.floor(count)
     if count < 0 or count > 200 then return nil end
+    local by_slot, by_name = taxi_map_node_ids(api)
     local origin, nodes = nil, {}
     for i = 1, count do
         local ok_k, kind = pcall(api.TaxiNodeGetType, i)
         local ok_name, node_name = pcall(api.TaxiNodeName, i)
         if ok_k and readable_string(api, kind) and ok_name and readable_string(api, node_name) and node_name ~= "" then
-            nodes[i] = {name = node_name, kind = kind}
+            local nid = (by_slot and by_slot[i]) or (by_name and by_name[node_name]) or nil
+            nodes[i] = {name = node_name, kind = kind, node_id = nid}
             if kind == "CURRENT" and not origin then origin = node_name end
         end
     end
-    return {origin = origin, nodes = nodes}
+    return {origin = origin, nodes = nodes, node_ids_by_name = by_name}
 end
 
 function Client.taxi_node_info(api, slot)
@@ -4092,6 +4227,48 @@ function Client.taxi_node_info(api, slot)
         if ok_k and readable_string(api, raw_kind) and raw_kind ~= "" then kind = raw_kind end
     end
     return name, kind
+end
+
+function Client.taxi_route_legs(api, slot, snapshot)
+    if type(api) ~= "table" or not readable_number(api, slot) then return nil end
+    if type(api.GetNumRoutes) ~= "function" or type(api.TaxiGetNodeSlot) ~= "function" then return nil end
+    slot = math.floor(slot)
+    if slot < 1 or slot > 200 then return nil end
+    local ok_r, num_routes = pcall(api.GetNumRoutes, slot)
+    if not ok_r or not readable_number(api, num_routes) then return nil end
+    num_routes = math.floor(num_routes)
+    if num_routes < 1 or num_routes > 50 then return nil end
+    local snap_nodes = type(snapshot) == "table" and type(snapshot.nodes) == "table" and snapshot.nodes or nil
+    local by_slot, by_name
+    local function resolve_slot(s)
+        if not readable_number(api, s) then return nil, nil end
+        s = math.floor(s)
+        if s < 1 or s > 200 then return nil, nil end
+        local entry = snap_nodes and snap_nodes[s] or nil
+        if entry and type(entry.name) == "string" and entry.name ~= "" then
+            return entry.name, entry.node_id
+        end
+        local name = Client.taxi_node_info(api, s)
+        if not name or name == "" then return nil, nil end
+        if by_slot == nil and by_name == nil then
+            by_slot, by_name = taxi_map_node_ids(api)
+        end
+        local nid = (by_slot and by_slot[s]) or (by_name and by_name[name])
+            or (type(snapshot) == "table" and type(snapshot.node_ids_by_name) == "table" and snapshot.node_ids_by_name[name])
+            or nil
+        return name, nid
+    end
+    local legs = {}
+    for hop = 1, num_routes do
+        local ok_s, src_slot = pcall(api.TaxiGetNodeSlot, slot, hop, true)
+        local ok_d, dst_slot = pcall(api.TaxiGetNodeSlot, slot, hop, false)
+        if not ok_s or not ok_d then return nil end
+        local from_name, from_id = resolve_slot(src_slot)
+        local to_name, to_id = resolve_slot(dst_slot)
+        if not from_name or not to_name or from_name == to_name then return nil end
+        legs[hop] = {from = from_name, to = to_name, from_id = from_id, to_id = to_id}
+    end
+    return legs
 end
 
 local taxi_hooks = setmetatable({}, {__mode = "k"})
@@ -4206,7 +4383,7 @@ function Client.loot_tooltip(api, lookup)
     local function append(tip, id)
         if Client.reload_blocked(api) or not readable_number(api, id) or not Client.is_active(api) then return end
         local line = lookup(id)
-        if line then Client.method(tip, "AddLine", line) end
+        if line then Client.method(tip, "AddLine", line, 0.72, 0.71, 0.67) end
     end
     local processor, kinds = api.TooltipDataProcessor, (api.Enum or {}).TooltipDataType
     if processor and kinds and kinds.Item and pcall(processor.AddTooltipPostCall, kinds.Item, function(tip, data)

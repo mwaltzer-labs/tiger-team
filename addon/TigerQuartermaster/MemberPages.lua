@@ -272,6 +272,10 @@ function Pages.Market(s, add)
         },
     })
 
+    local my_bank_tbl = type(s.db) == "table" and type(s.db.local_inventory) == "table"
+        and type(s.db.local_inventory[s.me]) == "table" and type(s.db.local_inventory[s.me].bank) == "table"
+        and s.db.local_inventory[s.me].bank or nil
+
     local function emit_price(entry)
         local p = entry.p
         local has_buy = p and type(p.buyout) == "number"
@@ -298,8 +302,40 @@ function Pages.Market(s, add)
         local have_n = entry.have or 0
         local bank_n = has_bank and (bank_counts[entry.item_id] or 0) or nil
         local bank_txt = bank_n == nil and "-" or tostring(bank_n)
-        local plain = "Bags " .. tostring(have_n) .. "   Bank " .. bank_txt .. "   Buy " .. buy_txt .. "   Craft " .. craft_txt .. "   7d " .. trend_txt .. "   " .. verdict
+        local plain = "Bags " .. tostring(have_n) .. "   Guild " .. bank_txt .. "   Buy " .. buy_txt .. "   Craft " .. craft_txt .. "   7d " .. trend_txt .. "   " .. verdict
         local title = entry.boss and (entry.boss .. " · " .. entry.name) or entry.name
+        local tip = {}
+        if has_buy then
+            tip[#tip + 1] = {left = "Buy", right = money(p.buyout), tone = "mut", right_tone = "ink"}
+        end
+        if has_craft then
+            tip[#tip + 1] = {left = "Craft", right = money(p.craft_cost), tone = "mut", right_tone = "ink"}
+        end
+        if trend ~= nil then
+            tip[#tip + 1] = {left = "7 days", right = trend_txt, tone = "mut", right_tone = trend > 10 and "warn" or "ink"}
+        end
+        if craft_better then
+            tip[#tip + 1] = {left = "Craft saves " .. money(save_n), tone = "ok"}
+        elseif has_buy and (has_craft or (type(save_n) == "number" and save_n <= 0)) then
+            tip[#tip + 1] = {left = "Buy is the better price", tone = "mut"}
+        end
+        if #tip > 0 then tip[#tip + 1] = {left = " "} end
+        tip[#tip + 1] = {left = "In your bags", right = tostring(have_n), tone = "mut", right_tone = have_n > 0 and "ok" or "mut"}
+        if my_bank_tbl and entry.item_id ~= nil then
+            local my_bank_n = my_bank_tbl[entry.item_id] or 0
+            tip[#tip + 1] = {left = "In your bank", right = tostring(my_bank_n), tone = "mut", right_tone = my_bank_n > 0 and "ok" or "mut"}
+        else
+            tip[#tip + 1] = {left = "In your bank", right = "Not scanned", tone = "mut", right_tone = "mut"}
+        end
+        tip[#tip + 1] = {
+            left = "Guild bank",
+            right = bank_n == nil and "-" or tostring(bank_n),
+            tone = "mut",
+            right_tone = (type(bank_n) == "number" and bank_n > 0) and "ok" or "mut",
+        }
+        if type(entry.boss) == "string" and entry.boss ~= "" then
+            tip[#tip + 1] = {left = "For: " .. entry.boss, tone = "mut", wrap = true}
+        end
         add(title, plain, nil, nil, false, nil, {
             kind = "table_row",
             item_id = entry.item_id,
@@ -318,6 +354,7 @@ function Pages.Market(s, add)
             p_warn = trend ~= nil and trend > 10,
             p_trend = trend_txt,
             p_verdict = verdict,
+            tip = tip,
         })
     end
 
@@ -330,13 +367,13 @@ function Pages.Market(s, add)
         end
         if #shown > 0 then
             has_prices = true
-            add("Item", "Bags   Bank   Buy   Craft   7 days   Best price", nil, nil, false, nil, {
+            add("Item", "Bags   Guild   Buy   Craft   7 days   Best price", nil, nil, false, nil, {
                 kind = "section",
                 pinned = true,
                 cols = {
                     {text = "Item", x = 21, w = 184, align = "LEFT"},
                     {text = "Bags", x = 208, w = 29, align = "RIGHT"},
-                    {text = "Bank", x = 240, w = 29, align = "RIGHT"},
+                    {text = "Guild", x = 240, w = 29, align = "RIGHT"},
                     {text = "Buy", x = 272, w = 60, align = "RIGHT"},
                     {text = "Craft", x = 335, w = 60, align = "RIGHT"},
                     {text = "7 days", x = 398, w = 41, align = "RIGHT"},
@@ -430,14 +467,35 @@ function Pages.Bank(s, add)
         receipt(s.db, "guild_bank", add, true)
     end
     local items = {}
+    local holdings = {}
     local has_shared = false
+    local function add_holding(id, entry)
+        if id == nil then return end
+        local list = holdings[id]
+        if not list then list = {}; holdings[id] = list end
+        list[#list + 1] = entry
+    end
     for _, bank in ipairs((s.api.TigerQuartermasterGuildBankData or {}).banks or {}) do
         local raw_char = type(bank.character) == "string" and bank.character or ""
         local char_label = (raw_char == "" or raw_char == "Guild Bank") and "Shared" or raw_char
         local char_low = char_label:lower()
         local raw_low = raw_char:lower()
+        local g_label = char_label == "Shared" and "Guild bank" or ("Guild bank · " .. char_label)
+        local row_key = "guild:" .. char_label
         for _, r in ipairs(bank.reagents or {}) do
             has_shared = true
+            local cnt = tonumber(r.count) or 0
+            if cnt > 0 then
+                add_holding(r.item_id, {
+                    row_key = row_key,
+                    char = char_label,
+                    loc_key = "guild",
+                    label = g_label,
+                    count = cnt,
+                    is_guild = true,
+                    is_me = false,
+                })
+            end
             if source_filter == "all" or source_filter == "guild" then
                 local name, quality = item_info(s.api, r.item_id)
                 if q_low == "" or tostring(r.item_id) == q_low or name:lower():find(q_low, 1, true)
@@ -445,6 +503,7 @@ function Pages.Bank(s, add)
                     or (raw_low ~= "" and raw_low:find(q_low, 1, true)) then
                     items[#items + 1] = {
                         item_id = r.item_id,
+                        row_key = row_key,
                         name = name,
                         quality = quality,
                         loc = "Guild bank",
@@ -459,17 +518,32 @@ function Pages.Bank(s, add)
     end
     for character, locations in pairs(s.db.local_inventory or {}) do
         local char_low = character:lower()
+        local is_me = character == s.me
         for location, counts in pairs(locations) do
             local loc_key = tostring(location or ""):lower()
-            if source_filter == "all" or source_filter == loc_key then
-                local loc_label = loc_key == "bags" and "Bags" or loc_key == "bank" and "Bank" or cap_word(loc_key)
-                local loc_tone = loc_key == "bags" and "ok" or loc_key == "bank" and "info" or "dim"
-                for id, count in pairs(counts) do
+            local loc_label = loc_key == "bags" and "Bags" or loc_key == "bank" and "Bank" or cap_word(loc_key)
+            local loc_tone = loc_key == "bags" and "ok" or loc_key == "bank" and "info" or "dim"
+            local row_key = "local:" .. character .. ":" .. loc_key
+            for id, count in pairs(counts) do
+                local cnt = tonumber(count) or 0
+                if cnt > 0 then
+                    add_holding(id, {
+                        row_key = row_key,
+                        char = character,
+                        loc_key = loc_key,
+                        label = character .. " · " .. loc_label,
+                        count = cnt,
+                        is_guild = false,
+                        is_me = is_me,
+                    })
+                end
+                if source_filter == "all" or source_filter == loc_key then
                     local name, quality = item_info(s.api, id)
                     if q_low == "" or tostring(id) == q_low or name:lower():find(q_low, 1, true)
                         or char_low:find(q_low, 1, true) or loc_key:find(q_low, 1, true) then
                         items[#items + 1] = {
                             item_id = id,
+                            row_key = row_key,
                             name = name,
                             quality = quality,
                             loc = loc_label,
@@ -482,6 +556,15 @@ function Pages.Bank(s, add)
                 end
             end
         end
+    end
+    for _, list in pairs(holdings) do
+        table.sort(list, function(a, b)
+            if a.is_guild ~= b.is_guild then return not a.is_guild end
+            if a.is_me ~= b.is_me then return a.is_me end
+            if a.char ~= b.char then return a.char < b.char end
+            if a.loc_key ~= b.loc_key then return a.loc_key < b.loc_key end
+            return a.label < b.label
+        end)
     end
     table.sort(items, function(a, b)
         if a.name ~= b.name then return a.name < b.name end
@@ -500,10 +583,30 @@ function Pages.Bank(s, add)
             },
         })
         for _, it in ipairs(items) do
+            local hlist = holdings[it.item_id]
+            local tip
+            if hlist and #hlist > 0 then
+                tip = {}
+                local limit = math.min(#hlist, 8)
+                for i = 1, limit do
+                    local h = hlist[i]
+                    local t = (h.row_key == it.row_key) and "ink" or "mut"
+                    tip[#tip + 1] = {left = h.label, right = tostring(h.count), tone = t, right_tone = t}
+                end
+                if #hlist > 8 then
+                    tip[#tip + 1] = {left = "+" .. tostring(#hlist - 8) .. " more locations", tone = "mut"}
+                end
+                if #hlist >= 2 then
+                    local total = 0
+                    for i = 1, #hlist do total = total + (hlist[i].count or 0) end
+                    tip[#tip + 1] = {left = "Total", right = tostring(total), tone = "ink", right_tone = "ink"}
+                end
+            end
             add(it.name, it.loc .. "   " .. it.char .. "   ×" .. tostring(it.count), nil, nil, false, nil, {
                 kind = "table_row",
                 item_id = it.item_id,
                 quality = it.quality,
+                tip = tip,
                 cols = {
                     {text = it.name, x = 28, w = 246, align = "LEFT", quality = it.quality, bold = true},
                     {text = it.loc, x = 280, w = 84, align = "LEFT", tone = it.loc_tone, bold = true},
@@ -645,6 +748,13 @@ function Pages.Bounties(s, add)
         end or nil
         local is_primary = not primary_used
         primary_used = true
+        local btip
+        if type(run.goals) == "table" and #run.goals >= 2 then
+            btip = {}
+            for _, g in ipairs(run.goals) do
+                btip[#btip + 1] = {left = tostring(g), tone = "ink", wrap = true}
+            end
+        end
         add(run.label, table.concat(run.goals or {}, ", "), "Invite run", invite_action, false, nil, {
             kind = "bounty_card",
             run_title = run.label,
@@ -655,6 +765,7 @@ function Pages.Bounties(s, add)
             foot = online_n == 1 and "1 person in this run is online." or (online_n .. " people in this run are online."),
             primary = is_primary,
             action2 = complete_action and {caption = "Complete run", action = complete_action} or nil,
+            tip = btip,
         })
         if not (s.desk and s.desk._rendering) then
             for _, role in ipairs({"tank", "healer"}) do
@@ -906,6 +1017,21 @@ function Pages.Catalog(s, add)
             local plain = subtitle
                 .. (lore ~= "" and (" · " .. lore) or "")
                 .. (worn_txt ~= "" and (" · " .. worn_txt) or "")
+            local tip = {}
+            if row.prized then tip[#tip + 1] = {left = "Prized", tone = "brand"} end
+            if type(row.source) == "string" and row.source ~= "" and row.source ~= "Prized" then
+                tip[#tip + 1] = {left = "From: " .. row.source, tone = "mut", wrap = true}
+            end
+            local spec_limit = math.min(#row.specs, 6)
+            for si = 1, spec_limit do
+                tip[#tip + 1] = {left = row.specs[si], tone = "ink"}
+            end
+            if #row.specs > 6 then
+                tip[#tip + 1] = {left = "+" .. tostring(#row.specs - 6) .. " more", tone = "mut"}
+            end
+            if #worn > 0 then
+                tip[#tip + 1] = {left = "Worn by: " .. table.concat(worn, ", "), tone = "mut", wrap = true}
+            end
             add(row.name, plain, nil, nil, false, nil, {
                 kind = "catalog_row",
                 item_id = row.item_id,
@@ -918,6 +1044,7 @@ function Pages.Catalog(s, add)
                 lore_tone = lore:find("^0 drops") and "warn" or "dim",
                 worn = worn_txt,
                 worn_list = worn,
+                tip = #tip > 0 and tip or nil,
             })
         end
     end
@@ -1113,25 +1240,53 @@ function Pages.mark_news_read(db, aid, list)
     end
 end
 
+local function ordered_news(list, db)
+    local read = type(db) == "table" and type(db.news_read) == "table" and db.news_read or nil
+    local unread_items, read_items = {}, {}
+    for idx, item in ipairs(list or {}) do
+        if type(item) == "table" then
+            local aid = news_article_id(item, idx)
+            local is_read = read ~= nil and read[aid] == true
+            local entry = {
+                item = item,
+                id = aid,
+                orig_idx = idx,
+                ts = type(item.published_at) == "string" and item.published_at or "",
+                read = is_read,
+            }
+            if is_read then
+                read_items[#read_items + 1] = entry
+            else
+                unread_items[#unread_items + 1] = entry
+            end
+        end
+    end
+    local function cmp(a, b)
+        if a.ts ~= b.ts then return a.ts > b.ts end
+        return a.orig_idx < b.orig_idx
+    end
+    table.sort(unread_items, cmp)
+    table.sort(read_items, cmp)
+    local all = {}
+    for i = 1, #unread_items do all[#all + 1] = unread_items[i] end
+    for i = 1, #read_items do all[#all + 1] = read_items[i] end
+    return unread_items, read_items, all
+end
+
 function Pages.unread_news(api, db)
     local feed = type(api) == "table" and type(api.TigerQuartermasterNewsData) == "table" and api.TigerQuartermasterNewsData or nil
     local list = feed and type(feed.news) == "table" and feed.news or {}
     if #list == 0 then return 0, nil, nil end
-    local read = type(db) == "table" and type(db.news_read) == "table" and db.news_read or nil
-    local unread, first_headline, first_id = 0, nil, nil
-    for idx, item in ipairs(list) do
-        if type(item) == "table" then
-            local aid = news_article_id(item, idx)
-            if not (read and read[aid]) then
-                unread = unread + 1
-                if not first_id then first_id = aid end
-                if not first_headline and type(item.title) == "string" and item.title ~= "" then
-                    first_headline = item.title
-                end
-            end
+    local unread_items = ordered_news(list, db)
+    local first_headline, first_id = nil, nil
+    for i = 1, #unread_items do
+        local entry = unread_items[i]
+        if not first_id then first_id = entry.id end
+        if not first_headline and type(entry.item.title) == "string" and entry.item.title ~= "" then
+            first_headline = entry.item.title
         end
     end
-    return unread, first_headline, first_id
+    return #unread_items, first_headline, first_id
 end
 
 local function utf8_len(str)
@@ -1366,6 +1521,44 @@ local function format_news_classes(classes)
     return labels
 end
 
+local function format_news_copy_text(item)
+    if type(item) ~= "table" then return "" end
+    local parts = {}
+    if type(item.title) == "string" then
+        local t = item.title:match("^%s*(.-)%s*$")
+        if t ~= "" then parts[#parts + 1] = t end
+    end
+    local added_body = false
+    if type(item.blocks) == "table" and #item.blocks > 0 then
+        for _, blk in ipairs(item.blocks) do
+            if type(blk) == "table" and type(blk.text) == "string" then
+                local clean = blk.text:match("^%s*(.-)%s*$")
+                if clean ~= "" then
+                    added_body = true
+                    parts[#parts + 1] = blk.kind == "li" and ("- " .. clean) or clean
+                end
+            end
+        end
+    end
+    if not added_body then
+        local raw_body = (type(item.content) == "string" and item.content ~= "") and item.content
+            or (type(item.summary) == "string" and item.summary or "")
+        for raw in (raw_body .. "\n"):gmatch("([^\n]*)\n") do
+            local line = raw:match("^%s*(.-)%s*$")
+            if line ~= "" and line ~= "##" and line ~= "###" and line ~= "-" then
+                local h3 = line:match("^###%s+(.+)$")
+                local h2 = not h3 and line:match("^##%s+(.+)$") or nil
+                local li = not h3 and not h2 and line:match("^%-%s+(.+)$") or nil
+                if h3 then parts[#parts + 1] = h3
+                elseif h2 then parts[#parts + 1] = h2
+                elseif li then parts[#parts + 1] = "- " .. li
+                else parts[#parts + 1] = line end
+            end
+        end
+    end
+    return table.concat(parts, "\n\n")
+end
+
 function Pages.News(s, add)
     local class = Client.player_class(s.api)
     local list = (s.api.TigerQuartermasterNewsData or {}).news or {}
@@ -1376,32 +1569,95 @@ function Pages.News(s, add)
         return false
     end
 
-    if s.news_selected_id ~= nil then
-        local selected
-        for idx, item in ipairs(list) do
-            if news_article_id(item, idx) == s.news_selected_id then
-                selected = item
-                break
-            end
+    local unread_items, read_items, displayed_ordered = ordered_news(list, s.db)
+    local by_id = {}
+    local displayed_ids = {}
+    for i = 1, #displayed_ordered do
+        local entry = displayed_ordered[i]
+        by_id[entry.id] = entry
+        displayed_ids[i] = entry.id
+    end
+
+    local function close_news_input()
+        if not s.desk then return end
+        if s.desk.close_input then
+            s.desk.close_input()
+        elseif s.desk.input_bar then
+            Client.method(s.desk.input_bar, "Hide")
         end
-        if selected then
+    end
+
+    local function open_article(aid, snap_ids)
+        s.news_selected_id = aid
+        if snap_ids then s.news_order = snap_ids end
+        Pages.mark_news_read(s.db, aid, list)
+        if type(s.app) == "table" and type(s.app.sync_saved_db) == "function" then s.app.sync_saved_db() end
+        if s.desk then
+            s.desk.offset = 0
+            s.desk._page_stack = {}
+            close_news_input()
+        end
+        return true
+    end
+
+    if s.news_selected_id ~= nil then
+        local selected_entry = by_id[s.news_selected_id]
+        if selected_entry then
+            local selected = selected_entry.item
+            local seq_ids = {}
+            local seen_seq = {}
+            if type(s.news_order) == "table" and #s.news_order > 0 then
+                for i = 1, #s.news_order do
+                    local id = s.news_order[i]
+                    if by_id[id] and not seen_seq[id] then
+                        seen_seq[id] = true
+                        seq_ids[#seq_ids + 1] = id
+                    end
+                end
+            end
+            for i = 1, #displayed_ids do
+                local id = displayed_ids[i]
+                if not seen_seq[id] then
+                    seen_seq[id] = true
+                    seq_ids[#seq_ids + 1] = id
+                end
+            end
+            s.news_order = seq_ids
+
             Pages.mark_news_read(s.db, s.news_selected_id, list)
             if type(s.app) == "table" and type(s.app.sync_saved_db) == "function" then s.app.sync_saved_db() end
+
+            local cur_idx
+            for i = 1, #seq_ids do
+                if seq_ids[i] == s.news_selected_id then cur_idx = i; break end
+            end
+            local prev_id = cur_idx and cur_idx > 1 and seq_ids[cur_idx - 1] or nil
+            local next_id = cur_idx and cur_idx < #seq_ids and seq_ids[cur_idx + 1] or nil
+
             local mine = is_mine(selected)
             local date_text = format_news_date(selected.published_at)
             local url = valid_news_url(selected.url)
             local back_action = function()
                 s.news_selected_id = nil
+                s.news_order = nil
+                s.news_read_open = nil
                 if s.desk then
                     s.desk.offset = 0
-                    if s.desk.input_bar then Client.method(s.desk.input_bar, "Hide") end
+                    s.desk._page_stack = {}
+                    close_news_input()
                 end
                 return true
             end
+            local prev_action = prev_id and function() return open_article(prev_id) end or nil
+            local next_action = next_id and function() return open_article(next_id) end or nil
+            local copy_text_action = function() return s:copy(format_news_copy_text(selected)) end
             local copy_action = url and function() return s:copy(url) end or nil
             add("All news", "", "All news", back_action, false, nil, {
                 kind = "news_bar",
                 pinned = true,
+                prev_action = prev_action,
+                next_action = next_action,
+                copy_text_action = copy_text_action,
                 copy_action = copy_action,
             })
             if copy_action and not (s.desk and s.desk._rendering) then
@@ -1443,35 +1699,56 @@ function Pages.News(s, add)
             return
         end
         s.news_selected_id = nil
+        s.news_order = nil
         if s.desk then
             s.desk.offset = 0
-            if s.desk.input_bar then Client.method(s.desk.input_bar, "Hide") end
+            s.desk._page_stack = {}
+            close_news_input()
         end
     end
 
-    for idx, n in ipairs(list) do
+    s.news_order = nil
+    local function emit_card(entry)
+        local n = entry.item
         local mine = is_mine(n)
         local date_text = format_news_date(n.published_at)
-        local aid = news_article_id(n, idx)
-        local is_read = type(s.db) == "table" and type(s.db.news_read) == "table" and s.db.news_read[aid] == true
-        local open_action = function()
-            s.news_selected_id = aid
-            Pages.mark_news_read(s.db, aid, list)
-            if type(s.app) == "table" and type(s.app.sync_saved_db) == "function" then s.app.sync_saved_db() end
-            if s.desk then
-                s.desk.offset = 0
-                if s.desk.input_bar then Client.method(s.desk.input_bar, "Hide") end
-            end
-            return true
-        end
+        local aid = entry.id
+        local open_action = function() return open_article(aid, displayed_ids) end
         add((mine and "Your class · " or "") .. (n.title or ""), n.summary or "", nil, open_action, mine, nil, {
             kind = "news_card",
             headline = n.title or "",
             summary = n.summary or "",
             date = date_text,
             mine = mine,
-            read = is_read,
+            read = entry.read,
         })
+    end
+
+    for i = 1, #unread_items do
+        emit_card(unread_items[i])
+    end
+
+    if #read_items > 0 then
+        local expanded = (s.news_read_open == nil) and (#unread_items == 0) or (s.news_read_open == true)
+        local toggle_read = function()
+            s.news_read_open = not expanded
+            if s.desk then
+                if s.desk.stop_drag then s.desk:stop_drag() end
+                s.desk._page_stack = {}
+                s.desk._page_key = nil
+            end
+            return true
+        end
+        add("Read (" .. tostring(#read_items) .. ")", "", nil, toggle_read, false, nil, {
+            kind = "news_read_toggle",
+            count = #read_items,
+            expanded = expanded,
+        })
+        if expanded then
+            for i = 1, #read_items do
+                emit_card(read_items[i])
+            end
+        end
     end
 end
 

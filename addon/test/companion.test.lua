@@ -4700,7 +4700,7 @@ check("Pass 2C D1-D8: 1.07x live-width fit checks across Recap, Events, Orders, 
         end
     end
     assert(mhdr and #mslots == 5, "D6: Market header and all five wide-price rows rendered")
-    local col_names = {"Item", "Bags", "Bank", "Buy", "Craft", "7 days", "Best price"}
+    local col_names = {"Item", "Bags", "Guild", "Buy", "Craft", "7 days", "Best price"}
     local ttf_issues = {}
     local function check_ttf_col(fs, label)
         local font_file = ((fs.weight or 400) >= 600) and "QuartermasterSans-SemiBold.ttf" or "QuartermasterSans-Regular.ttf"
@@ -5584,19 +5584,20 @@ check("Directory News wraps long headlines clear of badges and opens an inline r
     assert(not s.desk.input_bar:IsShown(), "All news hides copy bar")
     assert(s.desk.slots[1].card_btn and s.desk.slots[1].card_btn:IsShown(), "All news returns to news card list")
 
-    -- Click second card (no content, no url): falls back to summary and hides Copy link.
-    s.desk.slots[2].card_btn.scripts.OnClick(s.desk.slots[2].card_btn)
+    -- Click unread second article (now at slot 1 since art-1 moved to Read archive): falls back to summary and hides Copy link.
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
     eq(s.desk.slots[1].btn1.label.text, "All news")
     assert(not s.desk.slots[1].btn2.button:IsShown(), "Copy link hidden when url is absent")
     eq(s.desk.slots[3].body.text, fallback_summary)
 
-    -- Refreshing after selected article disappears falls back to the news list cleanly.
+    -- Refreshing after selected article disappears falls back to the news list cleanly (all remaining read -> Read (1) auto-expanded, card at slot 2).
     api.TigerQuartermasterNewsData = {news = {api.TigerQuartermasterNewsData.news[1]}}
     s.desk.render()
-    assert(s.desk.slots[1].card_btn and s.desk.slots[1].card_btn:IsShown(), "missing selected article falls back to list")
+    eq(s.desk.slots[1].row.meta.kind, "news_read_toggle", "all-read fallback shows auto-expanded Read (1) header")
+    assert(s.desk.slots[2].card_btn and s.desk.slots[2].card_btn:IsShown(), "missing selected article falls back to list")
 
     -- Switching away from News resets selected article state.
-    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
+    s.desk.slots[2].card_btn.scripts.OnClick(s.desk.slots[2].card_btn)
     eq(s.desk.slots[1].btn1.label.text, "All news")
     open_folded(h, "Directory")
     open_folded(h, "News")
@@ -5841,13 +5842,13 @@ check("Market Bank column shows dash when unsynced and sums guild bank counts in
         end
     end
     assert(hdr and r1 and r2, "Market header and two price rows rendered")
-    eq(hdr.cols[3].text, "Bank", "column 3 header is Bank")
-    eq(hdr.cols[3].justify, "RIGHT", "Bank header is right-aligned")
+    eq(hdr.cols[3].text, "Guild", "column 3 header is Guild")
+    eq(hdr.cols[3].justify, "RIGHT", "Guild header is right-aligned")
     eq(r1.cols[3].text, "-", "unsynced guild bank renders dash")
-    eq(r1.cols[3].justify, "RIGHT", "Bank value is right-aligned")
+    eq(r1.cols[3].justify, "RIGHT", "Guild value is right-aligned")
     eq(r1.cols[3].weight, T.type.body.weight, "unsynced dash uses regular weight")
     rgb_near(r1.cols[3].color, C.dim, "unsynced dash uses C.dim")
-    contains(page(s, "Market"), "Bank -")
+    contains(page(s, "Market"), "Guild -")
 
     api.TigerQuartermasterGuildBankData = {
         banks = {
@@ -5857,13 +5858,13 @@ check("Market Bank column shows dash when unsynced and sums guild bank counts in
     }
     s.desk.render()
     eq(r1.cols[3].text, "40", "sums 14 + 26 across guild bank entries")
-    assert((r1.cols[3].weight or 0) >= 600, "positive Bank count uses bold SemiBold weight")
-    rgb_near(r1.cols[3].color, C.ok, "positive Bank count uses C.ok green")
+    assert((r1.cols[3].weight or 0) >= 600, "positive Guild count uses bold SemiBold weight")
+    rgb_near(r1.cols[3].color, C.ok, "positive Guild count uses C.ok green")
     eq(r2.cols[3].text, "0", "absent item with synced guild bank renders 0")
-    eq(r2.cols[3].weight, T.type.body.weight, "zero Bank count uses regular weight")
-    rgb_near(r2.cols[3].color, C.mut, "zero Bank count uses C.mut")
-    contains(page(s, "Market"), "Bank 40")
-    contains(page(s, "Market"), "Bank 0")
+    eq(r2.cols[3].weight, T.type.body.weight, "zero Guild count uses regular weight")
+    rgb_near(r2.cols[3].color, C.mut, "zero Guild count uses C.mut")
+    contains(page(s, "Market"), "Guild 40")
+    contains(page(s, "Market"), "Guild 0")
 end)
 
 check("Review #1: Market deduplication refreshes bags, price, quality from later boss item_id and avoids duplicate All rows", function()
@@ -6197,7 +6198,7 @@ check("Review #4: All 7 Market columns fit Greater Shadow Protection Potion, 160
         end
     end
     assert(hdr and #rows == 3, "Market header and 3 extreme-value rows rendered")
-    local col_names = {"Item", "Bags", "Bank", "Buy", "Craft", "7 days", "Best price"}
+    local col_names = {"Item", "Bags", "Guild", "Buy", "Craft", "7 days", "Best price"}
     local issues = {}
     local function check_col(fs, label)
         local face = ((fs.weight or 400) >= 600) and "QuartermasterSans-SemiBold.ttf" or "QuartermasterSans-Regular.ttf"
@@ -6231,8 +6232,8 @@ check("Review #4: All 7 Market columns fit Greater Shadow Protection Potion, 160
     eq(rows[2].cols[7].text, "Craft · Save 99g 99s")
     eq(rows[3].cols[3].text, "1m")
     eq(rows[3].cols[7].text, "Craft · Save 1mg")
-    contains(page(s, "Market"), "Bank 1600")
-    contains(page(s, "Market"), "Bank 100000")
+    contains(page(s, "Market"), "Guild 1600")
+    contains(page(s, "Market"), "Guild 100000")
 
     api.GetItemInfo, api.GetItemCount, api.TigerQuartermasterGuildBankData = prev_info, prev_count, prev_bank
     s.market_mode = nil
@@ -6453,8 +6454,8 @@ check("Real Guild Bank vault scanning: multi-tab, 98-slot default, dedup, consum
         disenchant = {},
     }
     local market_txt = page(s, "Market")
-    contains(market_txt, "Bank 30")
-    contains(market_txt, "Bank 40")
+    contains(market_txt, "Guild 30")
+    contains(market_txt, "Guild 40")
 
     -- Cap at 300 distinct items when guild bank holds 320 unique IDs.
     local big = {}
@@ -6582,12 +6583,13 @@ check("Flight-path WoW news prompt: taxi detection, delayed C_Timer, Read news, 
     h:fire("PLAYER_CONTROL_LOST")
     assert(not banner:is_shown(), "flight prompt stays suppressed while standalone reader is open")
 
-    -- Clicking All news switches to the News list inside the same standalone window; opening fn-2 marks it read.
+    -- Clicking All news switches to the News list inside the same standalone window; unread fn-2 moves to slot 1 and Read (1) sits in slot 2.
     reader.slots[1].btn1.button.scripts.OnClick(reader.slots[1].btn1.button)
     eq(reader.ctx.news_selected_id, nil, "All news returns to News list inside standalone reader")
-    eq(reader.slots[2].row.meta.kind, "news_card", "standalone reader lists news cards")
-    reader.slots[2].card_btn.scripts.OnClick(reader.slots[2].card_btn)
-    eq(reader.ctx.news_selected_id, "fn-2", "clicking second card opens fn-2 inside standalone reader")
+    eq(reader.slots[1].row.meta.kind, "news_card", "standalone reader puts remaining unread card at slot 1")
+    eq(reader.slots[2].row.meta.kind, "news_read_toggle", "standalone reader places collapsed Read (1) below unread cards")
+    reader.slots[1].card_btn.scripts.OnClick(reader.slots[1].card_btn)
+    eq(reader.ctx.news_selected_id, "fn-2", "clicking unread card opens fn-2 inside standalone reader")
     assert(s.db.news_read["fn-2"] == true, "opening article 2 in standalone reader marks fn-2 read")
     assert(app.view == nil or not app.view:is_shown(), "browsing inside standalone reader never opens the Hub")
 
@@ -6745,9 +6747,9 @@ check("Rich structured WoW News reader renders h2, h3, bullet, and body rows acr
     end
     assert(hub_pages >= 3, "full structured article spans multiple pages cleanly")
 
-    -- 2. Verify markdown fallback (## / ### / - ) when item.blocks is absent.
+    -- 2. Verify markdown fallback (## / ### / - ) when item.blocks is absent (unread markdown article moves to slot 1 after rich-blocks is read).
     s.desk.slots[1].btn1.button.scripts.OnClick(s.desk.slots[1].btn1.button)
-    s.desk.slots[2].card_btn.scripts.OnClick(s.desk.slots[2].card_btn)
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
     local md_kinds = {}
     for _, r in ipairs(s.desk.data_rows) do
         if r.meta and r.meta.kind ~= "news_head" then md_kinds[#md_kinds + 1] = r.meta.kind end
@@ -7028,7 +7030,7 @@ check("Flight timer strip attached only to standalone News reader, learns/counts
     assert(reader.flight_strip and reader.flight_strip:IsShown(), "flight strip shown on standalone reader")
     eq(reader.flight_origin_fs.text, "Kargath", "short origin strips zone")
     eq(reader.flight_dest_fs.text, "Flame Crest", "short destination strips zone")
-    eq(reader.flight_timer_fs.text, "1:08", "seeded route starts countdown at 1:08")
+    eq(reader.flight_timer_fs.text, "1:27", "seeded route starts countdown at 1:27")
     eq(reader.flight_timer_fs.color[1], C.brand[1], "seeded countdown uses C.brand")
     assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate, "throttled OnUpdate attached while flying")
     assert(reader.body_h < UI.FLIGHT_NEWS_READER_HEIGHT - UI.HEAD_H - 8 - 44, "body_h reduced when flight strip shown")
@@ -7052,8 +7054,8 @@ check("Flight timer strip attached only to standalone News reader, learns/counts
     eq(reader.body_h, full_body_h, "full body_h restored on landing")
     assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "OnUpdate cleared immediately on landing")
     local route_key = "Kargath, Badlands>Flame Crest, Burning Steppes"
-    eq(s.db.flight_times[route_key], 95, "normal landing saves learned flight duration")
-    eq(api.TigerQuartermasterDB.flight_times[route_key], 95, "flight_times persisted via sync_saved_db")
+    eq(s.db.flight_base_times[route_key], 95, "normal landing saves learned flight duration in flight_base_times")
+    eq(api.TigerQuartermasterDB.flight_base_times[route_key], 95, "flight_base_times persisted via sync_saved_db")
 
     -- Second flight on same route: shows known countdown in C.brand + progress bar growing 0 -> 1 + clamps at 0:00.
     reader:hide()
@@ -7079,7 +7081,7 @@ check("Flight timer strip attached only to standalone News reader, learns/counts
     api.TaxiRequestEarlyLanding()
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
-    eq(s.db.flight_times[route_key], 95, "early landing does not overwrite saved full duration")
+    eq(s.db.flight_base_times[route_key], 95, "early landing does not overwrite saved full duration")
 
     -- Combat auto-hide clears OnUpdate immediately.
     h:fire("TAXIMAP_OPENED")
@@ -7110,7 +7112,7 @@ check("Flight timer strip attached only to standalone News reader, learns/counts
     eq(reader.flight_timer_fs.text, "0:12", "unknown-start elapsed ticks cleanly")
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
-    eq(s.db.flight_times[route_key], 95, "unknown-start landing leaves saved flight_times untouched")
+    eq(s.db.flight_base_times[route_key], 95, "unknown-start landing leaves saved flight_base_times untouched")
     reader:hide()
     assert(Client.uptime(api) == now_up, "Client.uptime reads GetTime")
 end)
@@ -7140,31 +7142,32 @@ check("News read vs unread visual indicators render cleanly and persist db.news_
     c1.card_btn.scripts.OnClick(c1.card_btn)
     assert(api.TigerQuartermasterDB and api.TigerQuartermasterDB.news_read["ru-1"] == true, "Hub news card click persists db.news_read via sync_saved_db")
 
-    -- Go back to list: card 1 is now Read (no dot, C.mut headline, C.dim "Read · Dec 29"), card 2 still unread.
+    -- Go back to list: ru-2 (unread) moves to slot 1, collapsed Read (1) sits in slot 2; expanding shows ru-1 as Read in slot 3.
     local frames_before = #api.frames
     s.desk.slots[1].btn1.button.scripts.OnClick(s.desk.slots[1].btn1.button)
     eq(#api.frames, frames_before, "toggling read state allocates zero frames")
-    assert(not s.desk.slots[1].unread_dot:IsShown(), "read card 1 hides unread dot")
-    eq(s.desk.slots[1].title.point[4], 12, "read headline returns to left edge 12")
-    eq(s.desk.slots[1].title.color[1], C.mut[1], "read headline softens to C.mut")
-    eq(s.desk.slots[1].body.color[1], C.dim[1], "read summary stays C.dim")
-    eq(s.desk.slots[1].tag.text, "Read · Dec 29", "read card 1 renders Read · Dec 29")
-    eq(s.desk.slots[1].tag.color[1], C.dim[1], "read meta tag uses C.dim")
-    assert(s.desk.slots[1].title.point[4] + s.desk.slots[1].title.w <= s.desk.slots[1].tag.point[4] - 4, "read headline clears Read · Dec 29 tag")
-    assert(s.desk.slots[2].unread_dot:IsShown(), "card 2 remains unread")
+    assert(s.desk.slots[1].unread_dot:IsShown(), "remaining unread card 2 moves to top")
+    eq(s.desk.slots[2].row.meta.kind, "news_read_toggle", "collapsed Read (1) archive sits below unread cards")
+    s.desk.slots[2].card_btn.scripts.OnClick(s.desk.slots[2].card_btn)
+    assert(not s.desk.slots[3].unread_dot:IsShown(), "read card 1 hides unread dot")
+    eq(s.desk.slots[3].title.point[4], 12, "read headline returns to left edge 12")
+    eq(s.desk.slots[3].title.color[1], C.mut[1], "read headline softens to C.mut")
+    eq(s.desk.slots[3].body.color[1], C.dim[1], "read summary stays C.dim")
+    eq(s.desk.slots[3].tag.text, "Read · Dec 29", "read card 1 renders Read · Dec 29")
+    eq(s.desk.slots[3].tag.color[1], C.dim[1], "read meta tag uses C.dim")
+    assert(s.desk.slots[3].title.point[4] + s.desk.slots[3].title.w <= s.desk.slots[3].tag.point[4] - 4, "read headline clears Read · Dec 29 tag")
     app.view:hide()
 
-    -- Standalone reader: clicking card 2 (no date) persists via sync_saved_db and renders "Read" in C.dim.
+    -- Standalone reader: opens remaining unread ru-2, persists via sync_saved_db; All news auto-expands Read (2) with ru-2 in slot 3.
+    api.TigerQuartermasterDB = nil
     app.open_flight_news_reader()
     local reader = assert(app.flight_news_reader)
+    assert(api.TigerQuartermasterDB and api.TigerQuartermasterDB.news_read["ru-2"] == true, "standalone reader open persists db.news_read via sync_saved_db")
     reader.slots[1].btn1.button.scripts.OnClick(reader.slots[1].btn1.button)
-    api.TigerQuartermasterDB = nil
-    reader.slots[2].card_btn.scripts.OnClick(reader.slots[2].card_btn)
-    assert(api.TigerQuartermasterDB and api.TigerQuartermasterDB.news_read["ru-2"] == true, "standalone reader card click persists db.news_read via sync_saved_db")
-    reader.slots[1].btn1.button.scripts.OnClick(reader.slots[1].btn1.button)
-    assert(not reader.slots[2].unread_dot:IsShown(), "read card 2 hides unread dot in standalone reader")
-    eq(reader.slots[2].tag.text, "Read", "read card without date shows Read")
-    eq(reader.slots[2].tag.color[1], C.dim[1], "read card without date uses C.dim")
+    eq(reader.slots[1].row.meta.kind, "news_read_toggle", "all-read standalone list auto-expands Read (2)")
+    assert(not reader.slots[3].unread_dot:IsShown(), "read card 2 hides unread dot in standalone reader")
+    eq(reader.slots[3].tag.text, "Read", "read card without date shows Read")
+    eq(reader.slots[3].tag.color[1], C.dim[1], "read card without date uses C.dim")
     reader:hide()
 end)
 
@@ -7601,12 +7604,12 @@ check("Live-test upgrade 1: Carved Stone 54u flight strip shows seed countdown i
     eq(reader.flight_timer_fs.text, "1:10", "countdown reaches 1:10 at midpoint")
     eq(reader.flight_badge.point[4], math.floor(0.5 * UI.PAGE.W), "mount badge centered at midpoint of track")
 
-    -- Land after 120s -> learns 120s; next flight as Alliance uses Gryphon icon and learned 2:00.
+    -- Land after 120s -> learns 120s in flight_base_times; next flight as Alliance uses Gryphon icon and learned 2:00.
     now_up = now_up + 50
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
     assert(not reader.flight_badge:IsShown(), "mount badge hides on landing")
-    eq(s.db.flight_times["Undercity, Tirisfal>Tarren Mill, Hillsbrad"], 120, "landing learns exact 120s")
+    eq(s.db.flight_base_times["Undercity, Tirisfal>Tarren Mill, Hillsbrad"], 120, "landing learns exact 120s")
 
     faction = "Alliance"
     h:fire("TAXIMAP_OPENED")
@@ -8258,5 +8261,685 @@ check("UX Polish #3 & #4: Bank location dropdown filter, secondary Sync vault bu
     local no_d_left, no_d_right = nctrl.btn4.button.point[4], nctrl.btn4.button.point[4] + nctrl.btn4.button.width
     assert(no_s_right + 4 <= no_d_left, "non-officer search clears dropdown")
     assert(no_d_right <= UI.PAGE.W, "non-officer dropdown fits UI.PAGE.W")
+end)
+
+check("Final UX Polish Part 1: structured tooltips, no-tooltip default, missing-enchant hover, stale prevention, and GET_ITEM_INFO_RECEIVED refresh", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local Client = h.ns.ClientAdapter
+    local UI = h.ns.UI
+    local T = UI.kit.tokens
+    local C = T.color
+
+    -- Install a full stateful GameTooltip mock that records owner, hyperlink, single/double lines, and colors.
+    local tip_state = {owner = nil, shown = false, title = nil, link = nil, lines = {}}
+    local function install_tip(a)
+        a.GameTooltip = {
+            SetOwner = function(_, owner)
+                tip_state.owner = owner
+                tip_state.title = nil
+                tip_state.link = nil
+                tip_state.lines = {}
+                tip_state.shown = false
+            end,
+            GetOwner = function() return tip_state.owner end,
+            IsOwned = function(_, f) return tip_state.shown and tip_state.owner == f end,
+            IsShown = function() return tip_state.shown end,
+            SetText = function(_, txt)
+                tip_state.title = txt
+                tip_state.lines = {}
+            end,
+            SetHyperlink = function(_, link)
+                tip_state.link = link
+                tip_state.lines = {}
+            end,
+            AddLine = function(_, left, r, g, b, wrap)
+                tip_state.lines[#tip_state.lines + 1] = {left = left, r = r, g = g, b = b, wrap = wrap == true}
+            end,
+            AddDoubleLine = function(_, left, right, lr, lg, lb, rr, rg, rb)
+                tip_state.lines[#tip_state.lines + 1] = {
+                    left = left, right = right,
+                    r = lr, g = lg, b = lb, rr = rr, rg = rg, rb = rb,
+                }
+            end,
+            Show = function() tip_state.shown = true end,
+            Hide = function() tip_state.shown = false; tip_state.owner = nil end,
+        }
+    end
+    install_tip(api)
+
+    local function hover(frame)
+        tip_state.shown = false
+        tip_state.owner = nil
+        tip_state.title = nil
+        tip_state.link = nil
+        tip_state.lines = {}
+        if frame.scripts and frame.scripts.OnEnter then frame.scripts.OnEnter(frame) end
+    end
+    local function find_line(substr)
+        for _, l in ipairs(tip_state.lines) do
+            if type(l.left) == "string" and l.left:find(substr, 1, true) then return l end
+        end
+        return nil
+    end
+
+    -- 1. Client.append_tooltip, Client.info_tooltip, and muted Client.loot_tooltip color (0.72, 0.71, 0.67).
+    assert(type(Client.append_tooltip) == "function", "Client.append_tooltip exists")
+    assert(type(Client.info_tooltip) == "function", "Client.info_tooltip exists")
+    local dummy_owner = api.CreateFrame("Frame", nil, api.UIParent)
+    Client.info_tooltip(api, dummy_owner, "Info Title", {
+        {left = "Buy", right = "12g 50s", color = C.mut, right_color = C.ink},
+        {left = "Note line", color = C.dim, wrap = true},
+    })
+    assert(tip_state.shown and tip_state.owner == dummy_owner, "info_tooltip shows and owns tooltip")
+    eq(tip_state.title, "Info Title", "info_tooltip sets title")
+    eq(#tip_state.lines, 2, "info_tooltip appends two lines")
+    eq(tip_state.lines[1].left, "Buy"); eq(tip_state.lines[1].right, "12g 50s")
+    rgb_near({tip_state.lines[1].rr, tip_state.lines[1].rg, tip_state.lines[1].rb}, C.ink, "double-line right color")
+    eq(tip_state.lines[2].wrap, true, "single-line wrap forwarded")
+
+    local lore_calls = {}
+    api.item_tip({AddLine = function(_, text, r, g, b) lore_calls[#lore_calls + 1] = {text = text, r = r, g = g, b = b} end}, {id = 42})
+    eq(#lore_calls, 1, "loot_tooltip appended one lore line")
+    assert(math.abs((lore_calls[1].r or 0) - 0.72) < 0.01
+        and math.abs((lore_calls[1].g or 0) - 0.71) < 0.01
+        and math.abs((lore_calls[1].b or 0) - 0.67) < 0.01,
+        "loot_tooltip uses muted 0.72, 0.71, 0.67 color")
+
+    -- 2. Bank holdings footer pre-computed across ALL sources before filters, ordered s.me -> alpha alts -> Guild bank, capped at 8 + "+N more locations" + Total.
+    s.db.local_inventory = {
+        Oak = {bags = {[5001] = 3}, bank = {[5001] = 7}},
+        Alder = {bags = {[5001] = 4}},
+        Zed = {bags = {[5001] = 2}},
+        Beta = {bags = {[5001] = 1}, bank = {[5001] = 1}},
+        Gamma = {bags = {[5001] = 1}, bank = {[5001] = 1}},
+        Delta = {bags = {[5001] = 1}, bank = {[5001] = 1}},
+    }
+    api.TigerQuartermasterGuildBankData = {
+        banks = {{character = "Guild Bank", reagents = {{item_id = 5001, count = 20}}}},
+    }
+    local orig_info = api.GetItemInfo
+    api.GetItemInfo = function(id)
+        if id == 5001 then return "Black Lotus", "|Hitem:5001|h[Black Lotus]|h", 3, 60, 60, "Trade Goods", "Herb", 20, "", 134206 end
+        if id == 5002 then return "Elixir of the Mongoose", "|Hitem:5002|h[Elixir of the Mongoose]|h", 1, 60, 60, "Consumable", "Elixir", 5, "", 134812 end
+        return orig_info(id)
+    end
+    s.bank_source = "bags"
+    s.bank_query = "Oak"
+    open_folded(h, "Bank")
+    -- Controls and section header NEVER show tooltips.
+    hover(s.desk.slots[1].frame); assert(not tip_state.shown, "Bank controls row has no tooltip")
+    hover(s.desk.slots[2].frame); assert(not tip_state.shown, "Bank section header has no tooltip")
+    -- Filtered Oak Bags row still shows ALL holdings pre-filter, Oak first, hovered row in ink, others in mut, cap 8 + "+1 more locations" + Total 42!
+    local bank_row = s.desk.slots[3]
+    hover(bank_row.frame)
+    assert(tip_state.shown and tip_state.link == "item:5001", "Bank item row opens item tooltip")
+    local qm_hdr = assert(find_line("Quartermaster"), "Bank item tooltip has Quartermaster header")
+    rgb_near({qm_hdr.r, qm_hdr.g, qm_hdr.b}, C.accent, "Quartermaster header uses brand/accent tone")
+    local oak_bags = assert(find_line("Oak · Bags"), "Oak · Bags listed first")
+    eq(oak_bags.right, "3")
+    rgb_near({oak_bags.r, oak_bags.g, oak_bags.b}, C.ink, "hovered Bank location uses ink")
+    local oak_bank = assert(find_line("Oak · Bank"), "Oak · Bank included despite Bags filter")
+    eq(oak_bank.right, "7")
+    rgb_near({oak_bank.r, oak_bank.g, oak_bank.b}, C.mut, "non-hovered Bank location uses mut")
+    assert(find_line("+3 more locations"), "Bank tooltip caps at 8 locations and shows +3 more locations")
+    local tot = assert(find_line("Total"), "Bank tooltip shows Total when >= 2 locations")
+    eq(tot.right, "42", "Bank Total sums ALL 11 locations including capped ones")
+    -- Verify ordering: Oak · Bags -> Oak · Bank -> Alder · Bags -> Beta · Bags -> ...
+    local labels = {}
+    for _, l in ipairs(tip_state.lines) do if l.right then labels[#labels + 1] = l.left end end
+    eq(labels[1], "Oak · Bags"); eq(labels[2], "Oak · Bank"); eq(labels[3], "Alder · Bags")
+    s.bank_source, s.bank_query = nil, nil
+
+    -- 3. Market renames Bank -> Guild (fits 29u at 1.07x TTF), shows full precision money() + stock + For: bosses, and price-without-item_id uses info_tooltip.
+    h.ns.Strategy.load({
+        schema = 1,
+        revision = "mkt-tip",
+        nights = {{key = "wednesday", label = "Wednesday"}},
+        my_nights = {"wednesday"},
+        strategies = {{
+            id = 1, night = "wednesday", boss = "Ragnaros", boss_key = "ragnaros",
+            phases = {{name = "Pull", lines = {"Spread"}}},
+            pull_check = {
+                consumables = {"Elixir of the Mongoose"},
+                consumable_ids = {{name = "Elixir of the Mongoose", item_id = 5002}},
+            },
+        }},
+    })
+    api.C_Item = {GetItemCount = function(id) return id == 5002 and 5 or 0 end}
+    s.db.local_inventory = {Oak = {bags = {[5002] = 5}}} -- bank intentionally NOT scanned!
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Guild Bank", reagents = {{item_id = 5002, count = 14}}}}}
+    api.TigerQuartermasterMarketData = {
+        items = {
+            {item_id = 5002, buyout = 123456, craft_cost = 100000, trend_pct = 15, savesByCrafting = 23456},
+            {item_name = "Unlinked Flask", buyout = 50000, craft_cost = 60000, trend_pct = -3},
+            {item_id = 5001, buyout = 75000}, -- no craft_cost, no trend: absent price lines omitted!
+        },
+        disenchant = {},
+    }
+    open_folded(h, "Market")
+    local mhdr, mrow_item, mrow_noid, mrow_buyonly
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta then
+            if sl.row.meta.kind == "section" then mhdr = sl
+            elseif sl.row.meta.price and sl.row.meta.item_id == 5002 then mrow_item = sl
+            elseif sl.row.meta.price and sl.row.meta.item_id == nil then mrow_noid = sl
+            elseif sl.row.meta.price and sl.row.meta.item_id == 5001 then mrow_buyonly = sl end
+        end
+    end
+    assert(mhdr and mrow_item and mrow_noid and mrow_buyonly, "Market header, item row, no-id row, and buy-only row rendered")
+    eq(mhdr.cols[3].text, "Guild", "Market column 3 renamed from Bank to Guild")
+    assert(measure_ttf_width("QuartermasterSans-Regular.ttf", "Guild", T.type.small.size) * 1.07 <= mhdr.cols[3].w, "Guild fits 29u at 1.07x TTF")
+    hover(mrow_item.frame)
+    assert(tip_state.shown and tip_state.link == "item:5002", "Market item row shows item tooltip")
+    eq(assert(find_line("Buy")).right, UI.format_money(123456), "Market Buy uses full money() precision")
+    eq(assert(find_line("Craft")).right, UI.format_money(100000), "Market Craft uses full money() precision")
+    local t7 = assert(find_line("7 days"))
+    eq(t7.right, "+15%")
+    rgb_near({t7.rr, t7.rg, t7.rb}, C.warn, "Market 7 days > 10 uses warn color")
+    local save_line = assert(find_line("Craft saves "))
+    rgb_near({save_line.r, save_line.g, save_line.b}, C.ok, "Craft saves line uses ok color")
+    eq(assert(find_line("In your bags")).right, "5")
+    eq(assert(find_line("In your bank")).right, "Not scanned")
+    eq(assert(find_line("Guild bank")).right, "14")
+    local for_line = assert(find_line("For: Ragnaros"))
+    eq(for_line.wrap, true, "For: bosses wraps")
+    rgb_near({for_line.r, for_line.g, for_line.b}, C.mut, "For: bosses uses mut")
+
+    hover(mrow_buyonly.frame)
+    assert(find_line("Buy") and not find_line("Craft") and not find_line("7 days"), "Market omits absent Craft and 7 days lines")
+
+    -- When personal bank IS scanned and guild bank feed is absent, show exact bank count and '-' for Guild bank.
+    s.db.local_inventory = {Oak = {bags = {[5002] = 5}, bank = {[5002] = 9}}}
+    api.TigerQuartermasterGuildBankData = {banks = {}}
+    s.desk.render()
+    hover(mrow_item.frame)
+    eq(assert(find_line("In your bank")).right, "9")
+    eq(assert(find_line("Guild bank")).right, "-")
+
+    hover(mrow_noid.frame)
+    assert(tip_state.shown and tip_state.link == nil and tip_state.title == "Unlinked Flask", "Market row without item_id shows info_tooltip")
+    assert(find_line("Buy is the better price"), "Market verdict says Buy is the better price when buyout <= craft_cost")
+
+    -- 4. Catalog tooltip footer: Prized, From, up to 6 BiS + "+N more", Worn by.
+    local bis = {}
+    for i = 1, 8 do
+        bis[i] = {class = "Mage", spec = "Spec" .. i, slot = "Weapon", rank = i, source = "Nefarian", item_id = 19019, item_name = "Thunderfury"}
+    end
+    api.TigerQuartermasterLedgerData.prized_catalog = {{item_id = 19019, name = "Thunderfury"}}
+    api.TigerQuartermasterLedgerData.bis_lists = bis
+    api.TigerQuartermasterLedgerData.worn_items = {["19019"] = {"Oak", "Birch"}}
+    s:index()
+    open_folded(h, "Catalog")
+    local cat_row
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "catalog_row" then cat_row = sl; break end
+    end
+    assert(cat_row, "Catalog row rendered")
+    hover(cat_row.frame)
+    assert(tip_state.shown and tip_state.link == "item:19019", "Catalog row opens item tooltip")
+    local pr = assert(find_line("Prized"), "Catalog footer includes Prized")
+    rgb_near({pr.r, pr.g, pr.b}, C.accent, "Catalog Prized uses brand/accent")
+    assert(find_line("From: Nefarian"), "Catalog footer includes From: boss")
+    assert(find_line("#1 Spec1 Mage") and find_line("#6 Spec6 Mage") and not find_line("#7 Spec7 Mage"), "Catalog footer caps BiS list at 6")
+    assert(find_line("+2 more"), "Catalog footer shows +2 more")
+    assert(find_line("Worn by: Oak, Birch"), "Catalog footer includes Worn by")
+
+    -- 5. Closeout item tooltip footer: Winner | <name> + status tag.
+    app.state.night_awards = {{slot_key = "c-tip", winner = "Birch", name = "Band of Accuria", item_id = 5001, status = "give_to"}}
+    app.state.delivered_slots = {}
+    open_folded(h, "Closeout")
+    local co_item, co_step
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "checklist" then
+            if sl.row.meta.item_id then co_item = sl elseif sl.row.meta.step == 1 then co_step = sl end
+        end
+    end
+    assert(co_item and co_step, "Closeout item and step rows rendered")
+    hover(co_item.frame)
+    assert(tip_state.shown and tip_state.link == "item:5001", "Closeout item row shows item tooltip")
+    eq(assert(find_line("Winner")).right, "Birch", "Closeout footer shows Winner | Birch")
+    assert(find_line("In your bags") or find_line("Not in your bags") or find_line("Bags unknown"), "Closeout footer shows bag status")
+    hover(co_step.frame)
+    assert(not tip_state.shown, "Non-truncated Closeout checklist step has no tooltip by default")
+
+    -- 6. Bounties (2+ goals) and Lockouts (T/H/D spelled out).
+    api.TigerQuartermasterBountyData = {
+        my_goals = {"HoJ"},
+        runs = {
+            {label = "BRD Double", run_id = "b1", goals = {"Hand of Justice", "Savage Gladiator Chain"}, participants = {{name = "Oak", role = "dps"}}},
+            {label = "BRD Single", run_id = "b2", goals = {"Hand of Justice"}, participants = {{name = "Oak", role = "dps"}}},
+        },
+    }
+    open_folded(h, "Bounties")
+    local b_multi, b_single
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "bounty_card" then
+            if sl.row.meta.run_title == "BRD Double" then b_multi = sl
+            elseif sl.row.meta.run_title == "BRD Single" then b_single = sl end
+        end
+    end
+    assert(b_multi and b_single, "both bounty cards rendered")
+    hover(b_multi.frame)
+    assert(tip_state.shown and tip_state.title == "BRD Double", "2+ goal bounty card shows info_tooltip")
+    assert(find_line("Hand of Justice") and find_line("Savage Gladiator Chain"), "bounty tooltip lists all goals")
+    hover(b_single.frame)
+    assert(not tip_state.shown, "1-goal non-truncated bounty card shows no tooltip")
+
+    api.TigerQuartermasterLockoutData = {lockouts = {
+        {character_name = "Oak", role = "tank", instance_name = "Hyjal", lockout_id = 1, reset_at = api.time() + 3600, killed_bosses = {"Rage"}},
+        {character_name = "Birch", role = "healer", instance_name = "Onyxia", lockout_id = 2, reset_at = api.time() + 3600, killed_bosses = {"Onyxia"}},
+        {character_name = "Alder", role = "dps", instance_name = "Barrow Deeps", lockout_id = 3, reset_at = api.time() + 3600, killed_bosses = {"Boss"}},
+    }}
+    open_folded(h, "Lockouts")
+    local lk_hdr, lk_summary
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "matrix_row" then
+            if sl.row.meta.header and not lk_hdr then lk_hdr = sl
+            elseif not sl.row.meta.header and not lk_summary then lk_summary = sl end
+        end
+    end
+    assert(lk_hdr and lk_summary, "Lockouts header and reports summary rendered")
+    hover(lk_hdr.frame)
+    assert(not tip_state.shown, "Lockouts header row never shows tooltip")
+    hover(lk_summary.frame)
+    assert(tip_state.shown, "Lockouts reports summary row shows spelled-out open roles tooltip")
+    local bd_line = assert(find_line("Barrow Deeps"))
+    assert(bd_line.right and bd_line.right:find("tank", 1, true) and bd_line.right:find("healer", 1, true) and bd_line.right:find("DPS", 1, true),
+        "Lockouts tooltip spells out tank/healer/DPS: " .. tostring(bd_line.right))
+
+    -- 7. Passport missing-enchant pooled hover frames (13, zero highlight textures) + stale tooltip prevention on scroll/repaint.
+    open_folded(h, "Passport")
+    local pm_slot
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "passport_metrics" then pm_slot = sl; break end
+    end
+    assert(pm_slot, "Passport metrics card rendered")
+    hover(pm_slot.frame)
+    assert(not tip_state.shown, "passport_metrics card itself never shows tooltip")
+    local hovers = assert(pm_slot.cards[2].enchant_hovers, "enchant hover frames pooled on cards[2]")
+    eq(#hovers, 13, "13 pooled enchant hover frames")
+    for i = 1, 13 do
+        for _, tex in ipairs(hovers[i].textures or {}) do
+            assert(tex.layer ~= "HIGHLIGHT", "enchant hover frame has zero HIGHLIGHT textures")
+        end
+    end
+    assert(hovers[1]:IsShown(), "first missing-enchant hover frame shown")
+    hover(hovers[1])
+    assert(tip_state.shown and tip_state.link == "item:42", "hovering missing-enchant line opens item tooltip")
+    assert(find_line("Quartermaster"), "missing-enchant tooltip has Quartermaster header")
+    local no_ench = assert(find_line("has no enchant"), "missing-enchant tooltip names slot warning")
+    rgb_near({no_ench.r, no_ench.g, no_ench.b}, C.warn, "missing-enchant warning uses warn color")
+
+    -- Stale tooltip prevention: repainting/switching page while tooltip is owned by enchant hover or row slot hides/updates it.
+    open_folded(h, "News")
+    assert(not tip_state.shown, "switching away from Passport hides owned enchant tooltip")
+
+    -- 8. News rows NEVER show tooltips (card_btn OnEnter removed too).
+    api.TigerQuartermasterNewsData = {news = {
+        {id = "nt-1", title = "No Tooltip News", summary = "Summary text.", content = "## Heading\n### Sub\n- Bullet\nBody paragraph.", published_at = "2026-12-30T10:00:00Z"},
+    }}
+    open_folded(h, "News")
+    local ncard = s.desk.slots[1]
+    assert(ncard.card_btn and not (ncard.card_btn.scripts and ncard.card_btn.scripts.OnEnter), "news card_btn has no OnEnter tooltip script")
+    hover(ncard.frame)
+    assert(not tip_state.shown, "news_card never shows tooltip")
+    ncard.card_btn.scripts.OnClick(ncard.card_btn)
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() then
+            hover(sl.frame)
+            assert(not tip_state.shown, "news reader row " .. tostring(sl.row and sl.row.meta and sl.row.meta.kind) .. " never shows tooltip")
+        end
+    end
+
+    -- 9. Truncation-only tooltip on Directory/notice row, skipping duplicate title and never dumping raw row.text.
+    api.TigerQuartermasterLedgerData.main_alt = {{main = "Birch", character = "VeryLongCharacterName", crew = "Onyx"}}
+    s:index()
+    open_folded(h, "Directory")
+    local dir_row
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "table_row" and sl.cols[1].text == "VeryLongCharacterName" then
+            dir_row = sl; break
+        end
+    end
+    assert(dir_row, "Directory row rendered")
+    hover(dir_row.frame)
+    assert(not tip_state.shown, "non-truncated Directory row shows no tooltip")
+    dir_row.cols[2].IsTruncated = function() return true end
+    hover(dir_row.frame)
+    assert(tip_state.shown, "truncated FontString triggers info_tooltip")
+    eq(tip_state.title, "VeryLongCharacterName", "truncated tooltip title uses row title")
+    assert(find_line("Birch"), "truncated tooltip includes full GetText of truncated FontString")
+    for _, l in ipairs(tip_state.lines) do
+        assert(not (l.left and l.left:find("Main ·", 1, true)), "truncated tooltip never dumps raw row.text")
+    end
+    -- Repainting while dir_row owns tooltip with truncation cleared hides stale tooltip!
+    dir_row.cols[2].IsTruncated = function() return false end
+    s.desk.render()
+    assert(not tip_state.shown, "repainting owned slot whose new row has no tooltip hides stale tooltip")
+
+    -- 10. GET_ITEM_INFO_RECEIVED refreshes visible folded hub view with throttling, and skips when closed.
+    local timers = {}
+    local orig_ct = api.C_Timer
+    api.C_Timer = {After = function(delay, fn) timers[#timers + 1] = {delay = delay, fn = fn} end}
+    local cached_99991 = false
+    api.GetItemInfo = function(id)
+        if id == 99991 then
+            if cached_99991 then
+                return "Resolved Flask of Power", "|Hitem:99991|h[Resolved Flask of Power]|h", 3, 60, 60, "Consumable", "Flask", 5, "", 134821
+            end
+            return nil
+        end
+        return orig_info(id)
+    end
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Guild Bank", reagents = {{item_id = 99991, count = 4}}}}}
+    s.db.local_inventory = {}
+    open_folded(h, "Bank")
+    eq(s.desk.slots[3].cols[1].text, "Item #99991", "uncached item initially renders Item #99991")
+    cached_99991 = true
+    local before_timers = #timers
+    h:fire("GET_ITEM_INFO_RECEIVED", 99991, true)
+    h:fire("GET_ITEM_INFO_RECEIVED", 99991, true)
+    h:fire("GET_ITEM_INFO_RECEIVED", 99991, true)
+    eq(#timers - before_timers, 1, "burst of GET_ITEM_INFO_RECEIVED schedules only one throttled repaint")
+    timers[#timers].fn()
+    eq(s.desk.slots[3].cols[1].text, "Resolved Flask of Power", "throttled repaint resolves uncached Item #99991")
+
+    -- When hub is closed, GET_ITEM_INFO_RECEIVED schedules nothing.
+    app.view:hide()
+    local closed_timers = #timers
+    h:fire("GET_ITEM_INFO_RECEIVED", 99991, true)
+    eq(#timers, closed_timers, "closed hub skips GET_ITEM_INFO_RECEIVED")
+    api.C_Timer = orig_ct
+    api.GetItemInfo = orig_info
+end)
+
+check("Final UX Polish Part 2: 60fps square Carved Stone flight bar, Frequent Flier perk, directed legs, and cancellable 0.5s ticker", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local now_up = 10000
+    local on_taxi = false
+    local perk_rank = 1 -- Frequent Flier active (+20% speed -> 1.2x)
+    local timers = {}
+    local hooked = {}
+    local slots = {
+        [1] = {name = "Undercity, Tirisfal", kind = "CURRENT"},
+        [2] = {name = "Hammerfall, Arathi", kind = "REACHABLE"},
+        [3] = {name = "Tarren Mill, Hillsbrad", kind = "REACHABLE"},
+    }
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.UnitFactionGroup = function() return "Horde" end
+    api.C_Timer = {After = function(delay, fn) timers[#timers + 1] = {delay = delay, fn = fn} end}
+    api.NumTaxiNodes = function() return #slots end
+    api.TaxiNodeGetType = function(i) return slots[i] and slots[i].kind or nil end
+    api.TaxiNodeName = function(i) return slots[i] and slots[i].name or nil end
+    api.GetNumRoutes = function(slot) return slot == 2 and 1 or 1 end
+    api.TaxiGetNodeSlot = function(slot, hop, is_start)
+        if hop == 1 then return is_start and 1 or slot end
+    end
+    api.C_Traits = {
+        GetConfigIDBySystemID = function() return 42 end,
+        GetNodeInfo = function(cid, nid) return (cid == 42 and nid == 110300) and {activeRank = perk_rank} or nil end,
+    }
+    api.TakeTaxiNode = function(slot) if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end end
+    api.TaxiRequestEarlyLanding = function() if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end end
+    api.hooksecurefunc = function(fn_name, cb) hooked[fn_name] = cb end
+    api.TigerQuartermasterNewsData = {
+        news = {{id = "fl-60", title = "Smooth Flight Test", summary = "Summary.", content = "Body.", published_at = "2026-12-30T18:00:00Z", classes = {}}},
+    }
+
+    -- 1. Cancellable 0.5s boarding ticker polls up to 10s after TakeTaxiNode and catches delayed UnitOnTaxi at 3.0s!
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2) -- Undercity -> Hammerfall direct leg = 299s base / 1.2 = 249s (4:09)
+    assert(app.pending_flight and app.pending_flight.legs and #app.pending_flight.legs == 1, "TakeTaxiNode captures exact route legs")
+    assert(#timers >= 1 and timers[#timers].delay == 0.5, "TakeTaxiNode starts 0.5s boarding polling chain")
+    for step = 1, 5 do
+        now_up = now_up + 0.5
+        timers[#timers].fn()
+        assert(app.active_flight == nil, "still waiting on taxi at step " .. step)
+    end
+    now_up = now_up + 0.5
+    on_taxi = true
+    timers[#timers].fn()
+    assert(app.active_flight ~= nil, "boarding ticker caught delayed UnitOnTaxi at 3.0s")
+    eq(app.active_flight.duration, 249, "exact direct leg 299s / 1.2 Frequent Flier = 249s")
+    eq(app.active_flight.duration_source, "seed")
+
+    -- 2. 60fps silky-smooth movement on Carved Stone square 20x20 badge with whole-second text gating & zero allocations!
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader)
+    eq(reader.flight_badge.width, 20, "Carved Stone square badge stays 20u wide")
+    eq(reader.flight_badge.height, 20, "Carved Stone square badge stays 20u tall")
+    assert(reader.flight_badge_border and reader.flight_badge_border.top, "square badge keeps Carved Stone border")
+    eq(reader.flight_timer_fs.text, "4:09", "initial countdown displays 4:09")
+    eq(reader.flight_badge.point[4], 10, "badge clamps to left half-width 10 at ratio 0")
+
+    -- Advance by a single 60fps frame (0.016s) past 10s so badge is clear of the 10u clamp: MUST move without 0.1s throttle or floor stepping!
+    now_up = now_up + 10.0
+    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.016)
+    local x1 = reader.flight_badge.point[4]
+    local r1 = reader.flight_bar.ratio
+    local timer_sets = 0
+    local orig_st = reader.flight_timer_fs.SetText
+    reader.flight_timer_fs.SetText = function(self, v) timer_sets = timer_sets + 1; return orig_st(self, v) end
+    local frames_before = #api.frames
+    now_up = now_up + 0.016
+    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.016)
+    local x2 = reader.flight_badge.point[4]
+    local r2 = reader.flight_bar.ratio
+    reader.flight_timer_fs.SetText = orig_st
+    eq(#api.frames, frames_before, "60fps frame update allocates zero frames")
+    assert(r2 > r1, "flight bar ratio advances on a single 16ms frame without 0.1s throttle")
+    assert(x2 > x1 and x2 ~= math.floor(x2), "square badge x advances fractionally without floor stepping: " .. tostring(x1) .. " -> " .. tostring(x2))
+    eq(timer_sets, 0, "countdown SetText skipped when whole second did not change")
+
+    -- Near completion clamps cleanly to width - 10 (554) and 0:00.
+    now_up = now_up + 250
+    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.016)
+    eq(reader.flight_badge.point[4], UI.PAGE.W - 10, "badge clamps cleanly at track_w - 10")
+    eq(reader.flight_timer_fs.text, "0:00")
+
+    -- 3. Landing ticker catches missed PLAYER_CONTROL_GAINED, records base-normalized duration in db.flight_base_times, and stops polling!
+    local total_elapsed = 200 -- simulate 200s wall-clock ride at 1.2x -> 240s base!
+    app.active_flight.started_at = now_up - total_elapsed
+    on_taxi = false
+    -- Do NOT fire PLAYER_CONTROL_GAINED; let the 0.5s landing ticker catch it!
+    local count_before_land = #timers
+    timers[#timers].fn()
+    assert(app.active_flight == nil, "0.5s landing ticker detected landing without PLAYER_CONTROL_GAINED")
+    assert(not reader.flight_strip:IsShown(), "flight strip hidden when landing ticker fires")
+    assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "OnUpdate cleared on landing")
+    eq(#timers, count_before_land, "landing stops the 0.5s ticker immediately (zero idle timers)")
+    local key = "Undercity, Tirisfal>Hammerfall, Arathi"
+    eq(s.db.flight_base_times[key], 240, "learned duration normalized to base speed (200 * 1.2 = 240)")
+
+    -- 4. Next flight WITHOUT Frequent Flier perk (1.0x) reads base 240s -> 4:00; WITH perk (1.2x) -> 200s (3:20)!
+    perk_rank = 0
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    eq(app.active_flight.duration, 240, "1.0x speed reads normalized 240s from db.flight_base_times")
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+
+    -- 5. Boarding poll times out after 10s when UnitOnTaxi never becomes true, scheduling zero idle timers.
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(3)
+    local start_poll_n = #timers
+    for _ = 1, 22 do
+        if #timers == start_poll_n - 1 then break end
+        now_up = now_up + 0.5
+        local cur = #timers
+        timers[cur].fn()
+        if #timers == cur then break end
+    end
+    local final_n = #timers
+    assert(final_n - start_poll_n <= 21, "boarding poll stops cleanly within 10s timeout")
+    assert(app.active_flight == nil, "never entered flight on timeout")
+    reader:hide()
+end)
+
+check("Final UX Polish Part 3: News unread-first + collapsible Read (N) archive, 5-button pinned news_bar (Prev/Next/Copy text/Copy link), and tall copy box", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local T = UI.kit.tokens
+
+    -- Mixed read/unread articles in deliberately unsorted input order + date tie to verify newest-first + stable tie order.
+    s.db.news_read = {["r-old"] = true, ["r-new"] = true}
+    api.TigerQuartermasterNewsData = {news = {
+        {
+            id = "u-older", title = "Older Unread Patch", summary = "Older unread summary.",
+            blocks = {{kind = "p", text = "Older unread body."}},
+            published_at = "2026-12-27T10:00:00Z", classes = {},
+        },
+        {
+            id = "r-old", title = "Old Read Notes", summary = "Old read summary.",
+            content = "Old read body.",
+            published_at = "2026-12-25T10:00:00Z", classes = {},
+        },
+        {
+            id = "u-tie-1", title = "Newest Unread First", summary = "First tie summary.",
+            blocks = {
+                {kind = "h2", text = "Balance Changes"},
+                {kind = "li", text = "Shadow Bolt scaling increased"},
+                {kind = "p", text = "Additional details follow."},
+            },
+            url = "https://example.org/news/newest",
+            published_at = "2026-12-30T18:00:00Z", classes = {"warlock"},
+        },
+        {
+            id = "u-tie-2", title = "Newest Unread Second", summary = "Second tie summary.",
+            content = "Second tie body.",
+            published_at = "2026-12-30T18:00:00Z", classes = {},
+        },
+        {
+            id = "r-new", title = "Recent Read Notes", summary = "Recent read summary.",
+            content = "Recent read body.",
+            published_at = "2026-12-29T12:00:00Z", classes = {},
+        },
+    }}
+
+    -- 1. Unread at top newest-first (preserving tie order), collapsible Read (2) collapsed by default when unread > 0.
+    open_folded(h, "News")
+    eq(#s.desk.data_rows, 4, "3 unread cards + 1 collapsed Read (2) header = 4 rows")
+    eq(s.desk.data_rows[1].meta.headline, "Newest Unread First")
+    eq(s.desk.data_rows[2].meta.headline, "Newest Unread Second")
+    eq(s.desk.data_rows[3].meta.headline, "Older Unread Patch")
+    eq(s.desk.data_rows[4].meta.kind, "news_read_toggle", "4th row is collapsible Read (2) header")
+    eq(s.desk.data_rows[4].meta.expanded, false, "Read (2) collapsed by default when unread > 0")
+    contains(s.desk.slots[4].title.text, "Read (2)")
+
+    -- Click Read (2) header to expand read archive newest-first below it.
+    assert(s.desk.slots[4].card_btn and s.desk.slots[4].card_btn:IsShown(), "Read (2) header clickable")
+    s.desk.slots[4].card_btn.scripts.OnClick(s.desk.slots[4].card_btn)
+    eq(#s.desk.data_rows, 6, "expanding Read (2) shows 3 unread + toggle + 2 read newest-first")
+    eq(s.desk.data_rows[4].meta.expanded, true, "Read (2) header now expanded")
+    eq(s.desk.data_rows[5].meta.headline, "Recent Read Notes", "read archive ordered newest-first")
+    eq(s.desk.data_rows[6].meta.headline, "Old Read Notes")
+
+    -- Collapsing while scrolled down clamps offset cleanly without blank viewport.
+    s.desk.offset = 4
+    s.desk.render()
+    s.news_read_open = false
+    s.desk.render()
+    assert(s.desk.offset < #s.desk.data_rows, "collapsing Read archive clamps scroll offset cleanly")
+    s.desk.offset = 0
+    s.desk.render()
+
+    -- 2. Open first article: pinned news_bar has all 5 compact buttons inside UI.PAGE.W (564u) at 1.07x TTF width with zero overlap.
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
+    local bar = s.desk.slots[1]
+    eq(bar.row.meta.kind, "news_bar")
+    local btns = {}
+    for _, b in ipairs(bar._btns) do
+        if b.button:IsShown() then btns[#btns + 1] = b end
+    end
+    eq(#btns, 5, "news_bar renders all 5 buttons when article has valid https url")
+    table.sort(btns, function(a, b) return a.button.point[4] < b.button.point[4] end)
+    local expected_labels = {"All news", "< Prev", "Next >", "Copy text", "Copy link"}
+    for i = 1, 5 do
+        eq(btns[i].label.text, expected_labels[i], "button " .. i .. " label")
+        assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", btns[i].label.text, T.type.action.size) * 1.07 <= btns[i].label.w,
+            btns[i].label.text .. " fits button at 1.07x shipped TTF width")
+        assert(btns[i].button.point[4] >= 0 and btns[i].button.point[4] + btns[i].button.width <= UI.PAGE.W,
+            btns[i].label.text .. " stays inside 564u")
+        if i > 1 then
+            assert(btns[i - 1].button.point[4] + btns[i - 1].button.width + 4 <= btns[i].button.point[4],
+                btns[i - 1].label.text .. " clears " .. btns[i].label.text .. " by >= 4u")
+        end
+    end
+    local prev_b, next_b, copy_text_b = btns[2], btns[3], btns[4]
+    assert(not prev_b.button:IsEnabled(), "< Prev disabled on first article")
+    assert(next_b.button:IsEnabled(), "Next > enabled on first article")
+
+    -- 3. Copy text opens tall multi-line EditBox (110u) with title + blank line + headings/bullets/paragraphs separated by \n\n; Esc shrinks it back cleanly!
+    copy_text_b.button.scripts.OnClick(copy_text_b.button)
+    assert(s.desk.input_bar:IsShown(), "Copy text opens input_bar")
+    assert(s.desk.box.height >= 100, "Copy text opens tall multi-line box (>= 100u), got " .. tostring(s.desk.box.height))
+    local copied = s.desk.box:GetText()
+    assert(copied:find("^Newest Unread First\n\nBalance Changes\n\n"), "Copy text starts with title + blank line + heading")
+    assert(copied:find("Shadow Bolt scaling increased\n\nAdditional details follow%.$"), "Copy text separates bullets and paragraphs with \\n\\n")
+    s.desk.box.scripts.OnEscapePressed(s.desk.box)
+    assert(not s.desk.input_bar:IsShown(), "Esc hides tall Copy text box")
+    eq(s.desk.box.height, 28, "Esc shrinks box height back to compact 28u")
+    eq(s.desk.input_bar.height, 54, "Esc shrinks input_bar height back to compact 54u")
+
+    -- 4. Stepping with Next > follows exact displayed order (u-tie-1 -> u-tie-2 -> u-older -> r-new -> r-old), marks read + syncs DB, resets offset, hides open copy box!
+    copy_text_b.button.scripts.OnClick(copy_text_b.button)
+    assert(s.desk.input_bar:IsShown())
+    s.desk.offset = 1
+    api.TigerQuartermasterDB = nil
+    next_b.button.scripts.OnClick(next_b.button)
+    eq(s.news_selected_id, "u-tie-2", "Next > steps to 2nd displayed article (u-tie-2)")
+    eq(s.desk.offset, 0, "Next > resets offset to 0")
+    assert(not s.desk.input_bar:IsShown(), "Next > hides open copy box")
+    assert(api.TigerQuartermasterDB and api.TigerQuartermasterDB.news_read["u-tie-2"] == true, "Next > marks newly opened article read and syncs DB")
+    -- Without URL on u-tie-2, Copy link hides and 4 buttons show with Copy text flush right.
+    local shown4 = 0
+    for _, b in ipairs(bar._btns) do if b.button:IsShown() then shown4 = shown4 + 1 end end
+    eq(shown4, 4, "4 buttons shown when url is absent (Copy link hidden)")
+    assert(prev_b.button:IsEnabled() and next_b.button:IsEnabled(), "middle article enables both < Prev and Next >")
+
+    next_b.button.scripts.OnClick(next_b.button)
+    eq(s.news_selected_id, "u-older", "Next > steps to 3rd displayed article (u-older)")
+    next_b.button.scripts.OnClick(next_b.button)
+    eq(s.news_selected_id, "r-new", "Next > steps into read archive newest-first (r-new)")
+    next_b.button.scripts.OnClick(next_b.button)
+    eq(s.news_selected_id, "r-old", "Next > steps to last article (r-old)")
+    assert(not next_b.button:IsEnabled(), "Next > disabled on last article")
+    assert(prev_b.button:IsEnabled(), "< Prev enabled on last article")
+    prev_b.button.scripts.OnClick(prev_b.button)
+    eq(s.news_selected_id, "r-new", "< Prev steps back to r-new")
+
+    -- 5. All articles are now read -> All news returns to list with Read (5) AUTOMATICALLY EXPANDED!
+    bar.btn1.button.scripts.OnClick(bar.btn1.button)
+    eq(s.news_selected_id, nil, "All news returns to list")
+    eq(s.desk.data_rows[1].meta.kind, "news_read_toggle", "all-read inbox puts Read (5) header at top")
+    eq(s.desk.data_rows[1].meta.expanded, true, "all-read inbox automatically expands Read (5)")
+    eq(#s.desk.data_rows, 6, "all 5 read articles visible immediately under expanded Read (5)")
+    eq(s.desk.data_rows[2].meta.headline, "Newest Unread First")
+    eq(s.desk.data_rows[6].meta.headline, "Old Read Notes")
+
+    -- 6. Standalone flight-path reader also supports tall Copy text + Esc shrink + Prev/Next cleanly!
+    app.view:hide()
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader)
+    reader.slots[2].card_btn.scripts.OnClick(reader.slots[2].card_btn) -- open first article
+    local rbar = reader.slots[1]
+    local rcopy
+    for _, b in ipairs(rbar._btns) do
+        if b.button:IsShown() and b.label.text == "Copy text" then rcopy = b; break end
+    end
+    assert(rcopy, "standalone reader shows Copy text button")
+    rcopy.button.scripts.OnClick(rcopy.button)
+    assert(reader.input_bar:IsShown() and reader.box.height >= 100, "standalone reader Copy text opens tall box")
+    reader.box.scripts.OnEscapePressed(reader.box)
+    assert(not reader.input_bar:IsShown() and reader.box.height == 28, "standalone reader Esc shrinks box back cleanly")
+    reader:hide()
 end)
 assert(failed == 0, failed .. " companion regressions")

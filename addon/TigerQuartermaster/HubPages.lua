@@ -62,6 +62,118 @@ local function tone_color(name)
     return C.ink
 end
 
+local NO_TOOLTIP_KIND = {
+    controls = true, section = true, swap_bar = true, sim_bar = true, sim_cards = true,
+    empty_row = true, quiet_link = true, timeline = true, passport_resist = true,
+    passport_metrics = true, news_card = true, news_bar = true, news_head = true,
+    news_h2 = true, news_h3 = true, news_bullet = true, news_body = true,
+    news_read_toggle = true,
+}
+
+local function resolve_tip_lines(raw, with_header)
+    if type(raw) ~= "table" or #raw == 0 then return nil end
+    local out = {}
+    if with_header then
+        out[1] = {left = " "}
+        out[2] = {left = "Quartermaster", color = tone_color("brand")}
+    end
+    for i = 1, #raw do
+        local e = raw[i]
+        if type(e) == "table" then
+            local c = type(e.color) == "table" and e.color or (e.tone and tone_color(e.tone) or C.ink)
+            local rc = type(e.right_color) == "table" and e.right_color or (e.right_tone and tone_color(e.right_tone) or nil)
+            out[#out + 1] = {left = e.left, right = e.right, color = c, right_color = rc, wrap = e.wrap == true}
+        elseif type(e) == "string" then
+            out[#out + 1] = {left = e, color = C.ink}
+        end
+    end
+    return out
+end
+
+local function enchant_tooltip(api, hover_frame)
+    local item = hover_frame and hover_frame._enchant
+    if not item or not item.item_id then return end
+    Client.show_item_tooltip(api, hover_frame, item.item_id)
+    Client.append_tooltip(api, {
+        {left = " "},
+        {left = "Quartermaster", color = tone_color("brand")},
+        {left = tostring(item.slot or "Slot") .. " has no enchant", color = tone_color("warn")},
+    })
+end
+
+local function row_tooltip(api, slot)
+    local row = slot and slot.row
+    if not row then return end
+    local m = row.meta or {}
+    local k = m.kind or "default"
+    if m.header == true or NO_TOOLTIP_KIND[k] then return end
+
+    if ((k == "table_row" or k == "catalog_row" or k == "checklist") and m.item_id) then
+        Client.show_item_tooltip(api, slot.frame, m.item_id)
+        local extra = resolve_tip_lines(m.tip, true)
+        if extra then Client.append_tooltip(api, extra) end
+        return
+    end
+
+    if type(m.tip) == "table" and #m.tip > 0 then
+        local title = m.tip_title or m.p_name or m.run_title or m.label or row.title or ""
+        Client.info_tooltip(api, slot.frame, title, resolve_tip_lines(m.tip, false))
+        return
+    end
+
+    local truncated = {}
+    local function check_fs(fs)
+        if not fs or call(fs, "IsShown") ~= true or call(fs, "IsTruncated") ~= true then return end
+        local txt = call(fs, "GetText")
+        if type(txt) == "string" and txt ~= "" then
+            truncated[#truncated + 1] = txt
+        end
+    end
+    check_fs(slot.title)
+    check_fs(slot.body)
+    check_fs(slot.hero)
+    check_fs(slot.right_fs)
+    check_fs(slot.tag)
+    for i = 1, #slot.cols do check_fs(slot.cols[i]) end
+    for i = 1, #slot.sub_cols do check_fs(slot.sub_cols[i]) end
+    if #truncated == 0 then return end
+
+    local title
+    if slot.title and call(slot.title, "IsShown") == true then
+        local t = call(slot.title, "GetText")
+        if type(t) == "string" and t ~= "" then title = t end
+    end
+    if not title and slot.cols[1] and call(slot.cols[1], "IsShown") == true then
+        local t = call(slot.cols[1], "GetText")
+        if type(t) == "string" and t ~= "" then title = t end
+    end
+    if not title then
+        title = (type(row.title) == "string" and row.title ~= "" and row.title) or truncated[1]
+    end
+    local seen = {[title] = true}
+    local lines = {}
+    for i = 1, #truncated do
+        local txt = truncated[i]
+        if not seen[txt] then
+            seen[txt] = true
+            lines[#lines + 1] = {left = txt, color = C.dim, wrap = true}
+        end
+    end
+    Client.info_tooltip(api, slot.frame, title, #lines > 0 and lines or nil)
+end
+
+local function slot_tooltip_owner(api, slot)
+    if not slot then return nil end
+    if Client.tooltip_owned(api, slot.frame) then return "slot" end
+    local hovers = slot.cards and slot.cards[2] and slot.cards[2].enchant_hovers
+    if hovers then
+        for i = 1, #hovers do
+            if Client.tooltip_owned(api, hovers[i]) then return i end
+        end
+    end
+    return nil
+end
+
 local function make_btn(api, parent, w, h, text, click)
     local b = K.make_button(api, parent, w, h or 24, text, nil, click)
     return b
@@ -453,6 +565,7 @@ local function row_height(row)
     if k == "passport_resist" then return 58 end
     if k == "duty" then return math.max(74, 28 + duty_body_height(row) + 8 + 16 + 8) end
     if k == "news_card" then local h = news_card_layout(row, UI.PAGE.W); return h end
+    if k == "news_read_toggle" then return 28 end
     if k == "news_bar" then return 34 end
     if k == "news_head" then local h = news_head_layout(row, UI.PAGE.W); return h end
     if k == "news_h2" then local h = news_h2_layout(row, UI.PAGE.W); return h end
@@ -468,7 +581,7 @@ end
 
 local function row_gap(row)
     local k = row and row.meta and row.meta.kind
-    return (k == "hero" or k == "swap_bar" or k == "bounty_card" or k == "news_card" or k == "news_head" or k == "passport_alert") and 6 or 0
+    return (k == "hero" or k == "swap_bar" or k == "bounty_card" or k == "news_card" or k == "news_read_toggle" or k == "news_head" or k == "passport_alert") and 6 or 0
 end
 
 local function set_bar(bar, w, h, ratio, color)
@@ -513,6 +626,7 @@ local function create_slot(api, parent, width, run_action)
         step_fs = fs("GameFontNormal", "CENTER"),
         icon = Client.safe_icon_texture(f, "ARTWORK"),
         check_icon = K.make_icon(f, "ready", 14),
+        row_caret = K.make_caret(f, 10),
         unread_dot = Client.safe_color_texture(f, "ARTWORK", unpack(C.brand)),
         bar = UI.make_bar(api, f, 200, 12),
         btn1 = make_btn(api, f, 96, 24, "", function()
@@ -527,6 +641,9 @@ local function create_slot(api, parent, width, run_action)
         btn4 = make_btn(api, f, 80, 24, "", function()
             if slot._act4 then run_action(slot._act4) end
         end),
+        btn5 = make_btn(api, f, 80, 24, "", function()
+            if slot._act5 then run_action(slot._act5) end
+        end),
         cols = {},
         sub_cols = {},
         pips = {},
@@ -536,7 +653,8 @@ local function create_slot(api, parent, width, run_action)
         nodes = {},
         resist = {},
     }
-    slot._btns = {slot.btn1, slot.btn2, slot.btn3, slot.btn4}
+    slot._btns = {slot.btn1, slot.btn2, slot.btn3, slot.btn4, slot.btn5}
+    if slot.row_caret then call(slot.row_caret, "Hide") end
     for _, b in ipairs(slot._btns) do
         -- Pre-create primary overlay frame and hover underline so slot frame trees stay identical across all pages.
         if not b.above then
@@ -616,9 +734,9 @@ local function create_slot(api, parent, width, run_action)
         call(cextra, "SetPoint", "TOPLEFT", cf, "TOPLEFT", 10, -84)
         call(cextra, "SetWidth", 160)
         call(cextra, "Hide")
-        local cmore, cslot_labels, cpips = {}, nil, nil
+        local cmore, cslot_labels, cpips, cenchant_hovers = {}, nil, nil, nil
         if i == 2 then
-            cslot_labels, cpips = {}, {}
+            cslot_labels, cpips, cenchant_hovers = {}, {}, {}
             for mi = 1, 10 do
                 local mfs = K.make_font(api, cf, "GameFontHighlightSmall", "LEFT")
                 call(mfs, "SetWidth", 160)
@@ -640,10 +758,19 @@ local function create_slot(api, parent, width, run_action)
                     call(pip, "Hide")
                 end
                 cpips[ei] = pip
+                local hf = Client.create_frame(api, "Frame", nil, cf)
+                if hf then
+                    call(hf, "EnableMouse", true)
+                    call(hf, "SetFrameLevel", base_level + 3)
+                    call(hf, "SetScript", "OnEnter", function(self) enchant_tooltip(api, self) end)
+                    call(hf, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
+                    call(hf, "Hide")
+                end
+                cenchant_hovers[ei] = hf
             end
         end
         slot.cards[i] = {frame = cf, label = clbl, rank = crank, diff = cdiff, credit = ccred, extra = cextra,
-            more = cmore, slot_labels = cslot_labels, pips = cpips, _d_layout = true}
+            more = cmore, slot_labels = cslot_labels, pips = cpips, enchant_hovers = cenchant_hovers, _d_layout = true}
     end
     -- Parent attendance progress segments to card[1] above its opaque panel background.
     local att_bar = Client.create_frame(api, "Frame", nil, slot.cards[1].frame)
@@ -717,17 +844,13 @@ local function create_slot(api, parent, width, run_action)
         call(card_btn, "SetScript", "OnClick", function()
             if slot._card_act then run_action(slot._card_act) end
         end)
-        call(card_btn, "SetScript", "OnEnter", function(self)
-            if slot.row then Client.strategy_tooltip(api, self, slot.row.title, slot.row.text) end
-        end)
-        call(card_btn, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
         call(card_btn, "Hide")
         slot.card_btn = card_btn
     end
 
     call(f, "EnableMouse", true)
-    call(f, "SetScript", "OnEnter", function(self)
-        if slot.row then Client.strategy_tooltip(api, self, slot.row.title, slot.row.text) end
+    call(f, "SetScript", "OnEnter", function()
+        row_tooltip(api, slot)
     end)
     call(f, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
     call(f, "Hide")
@@ -749,8 +872,11 @@ local function reset_fs(fs, font_token, bold, justify_h, color)
 end
 
 local function reset_slot(slot)
+    if slot_tooltip_owner(slot.api, slot) then
+        Client.hide_item_tooltip(slot.api)
+    end
     if slot._clean then return end
-    slot._act1, slot._act2, slot._act3, slot._act4, slot._on_search = nil, nil, nil, nil, nil
+    slot._act1, slot._act2, slot._act3, slot._act4, slot._act5, slot._on_search = nil, nil, nil, nil, nil, nil
     slot.row = nil
     if slot.target_active then
         slot.target_active = nil
@@ -775,6 +901,10 @@ local function reset_slot(slot)
             call(slot.check_icon, "Hide")
             call(slot.check_icon, "ClearAllPoints")
             call(slot.check_icon, "SetVertexColor", unpack(C.white))
+        end
+        if slot.row_caret then
+            call(slot.row_caret, "Hide")
+            call(slot.row_caret, "ClearAllPoints")
         end
     end
     if slot._d_bar then
@@ -923,6 +1053,14 @@ local function reset_slot(slot)
                         K.set_bg_color(pip, unpack(C.track))
                     end
                 end
+                for hi = 1, #(c.enchant_hovers or {}) do
+                    local hf = c.enchant_hovers[hi]
+                    if hf then
+                        hf._enchant = nil
+                        call(hf, "Hide")
+                        call(hf, "ClearAllPoints")
+                    end
+                end
             end
         end
     end
@@ -956,6 +1094,7 @@ local function reset_slot(slot)
 end
 
 local function paint_slot(api, slot, row, width, desk_render)
+    local prev_tip = slot_tooltip_owner(api, slot)
     reset_slot(slot)
     slot._clean = false
     slot._d_frame = true
@@ -1816,6 +1955,25 @@ local function paint_slot(api, slot, row, width, desk_render)
                 local raw_h = measure_wrapped_height(fs, item_txt, item_w, 14, 5.4)
                 local line_count = math.max(1, math.ceil(raw_h / 14))
                 local item_h = line_count * 14
+                right.enchant_hovers = right.enchant_hovers or {}
+                local hf = right.enchant_hovers[i]
+                if not hf then
+                    hf = Client.create_frame(api, "Frame", nil, right.frame)
+                    if hf then
+                        call(hf, "EnableMouse", true)
+                        call(hf, "SetScript", "OnEnter", function(self) enchant_tooltip(api, self) end)
+                        call(hf, "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
+                    end
+                    right.enchant_hovers[i] = hf
+                end
+                if hf then
+                    hf._enchant = list[i]
+                    call(hf, "SetFrameLevel", (call(right.frame, "GetFrameLevel") or (slot._base_level + 1)) + 2)
+                    call(hf, "ClearAllPoints")
+                    call(hf, "SetPoint", "TOPLEFT", right.frame, "TOPLEFT", 10, -ly)
+                    call(hf, "SetSize", inner_w, item_h)
+                    call(hf, "Show")
+                end
                 ly = ly + item_h + ENCHANT.gap
             end
         end
@@ -1946,14 +2104,57 @@ local function paint_slot(api, slot, row, width, desk_render)
             call(slot.card_btn, "Show")
         end
 
+    elseif k == "news_read_toggle" then
+        K.set_bg_color(slot.bg, unpack(C.head))
+        K.set_border_color(slot.border, unpack(C.stroke))
+        call(slot.div, "Hide")
+        local lbl = "Read (" .. tostring(m.count or 0) .. ")"
+        slot._d_title = true
+        Client.apply_font(slot.title, T.type.section, false, true)
+        call(slot.title, "ClearAllPoints")
+        call(slot.title, "SetPoint", "LEFT", slot.frame, "LEFT", 12, K.label_drop(slot.title))
+        call(slot.title, "SetWidth", math.max(80, width - 40))
+        call(slot.title, "SetJustifyH", "LEFT")
+        call(slot.title, "SetJustifyV", "MIDDLE")
+        call(slot.title, "SetText", lbl)
+        Client.safe_text_color(slot.title, unpack(C.mut))
+        call(slot.title, "Show")
+        if slot.row_caret then
+            slot._d_icons = true
+            local tw = measure_width(slot.title, lbl, 6.4)
+            call(slot.row_caret, "ClearAllPoints")
+            call(slot.row_caret, "SetPoint", "LEFT", slot.frame, "LEFT", 12 + tw + 6, 0)
+            if m.expanded then
+                K.set_caret(slot.row_caret, false)
+            else
+                call(slot.row_caret, "SetTexCoord", 1, 0, 0, 0, 1, 1, 0, 1)
+            end
+            K.set_caret_color(slot.row_caret, Client.channels(C.mut))
+            call(slot.row_caret, "Show")
+        end
+        if row.action and slot.card_btn then
+            slot._d_card_btn = true
+            slot._card_act = row.action
+            slot.card_btn.qmAction = lbl
+            call(slot.card_btn, "SetFrameLevel", slot._base_level + 1)
+            call(slot.card_btn, "Show")
+        end
+
     elseif k == "news_bar" then
         K.set_bg_color(slot.bg, unpack(C.base))
         call(slot.div, "Hide")
         if row.action then
-            slot._act1 = place_btn(slot.btn1, 0, 4, 84, row.caption or "All news", row.action, false, false)
+            slot._act1 = place_btn(slot.btn1, 0, 4, 74, row.caption or "All news", row.action, false, false)
         end
+        slot._act3 = place_btn(slot.btn3, 80, 4, 62, "< Prev", m.prev_action, false, not m.prev_action)
+        slot._act4 = place_btn(slot.btn4, 148, 4, 62, "Next >", m.next_action, false, not m.next_action)
         if m.copy_action then
-            slot._act2 = place_btn(slot.btn2, width - 92, 4, 92, "Copy link", m.copy_action, false, false)
+            slot._act2 = place_btn(slot.btn2, width - 78, 4, 78, "Copy link", m.copy_action, false, false)
+            if m.copy_text_action then
+                slot._act5 = place_btn(slot.btn5, width - 162, 4, 78, "Copy text", m.copy_text_action, false, false)
+            end
+        elseif m.copy_text_action then
+            slot._act5 = place_btn(slot.btn5, width - 78, 4, 78, "Copy text", m.copy_text_action, false, false)
         end
 
     elseif k == "news_head" then
@@ -2109,6 +2310,15 @@ local function paint_slot(api, slot, row, width, desk_render)
         end
     end
     call(slot.frame, "Show")
+    if prev_tip == "slot" then
+        row_tooltip(api, slot)
+    elseif type(prev_tip) == "number" then
+        local hovers = slot.cards[2] and slot.cards[2].enchant_hovers
+        local hf = hovers and hovers[prev_tip]
+        if hf and call(hf, "IsShown") == true and hf._enchant then
+            enchant_tooltip(api, hf)
+        end
+    end
 end
 
 -- Hidden FontStrings on list_area measure unrendered variable-height rows without frame allocations.
@@ -2439,7 +2649,8 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
 
     local total = #data_rows
     local key = page_key .. ":" .. tostring(total)
-    if vp._page_key ~= key then
+    local key_changed = vp._page_key ~= key
+    if key_changed then
         vp._page_key = key
         vp._measured_h = {}
         vp._page_stack = {}
@@ -2487,6 +2698,10 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
             end
         end
         vp.offset = page_start
+        vp._page_stack = {}
+    elseif key_changed and (vp.offset or 0) > 0 then
+        local mo = max_scroll_offset(vp)
+        if vp.offset > mo then vp.offset = mo end
         vp._page_stack = {}
     elseif vp.offset == 0 then
         vp._page_stack = {}
@@ -2550,6 +2765,15 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
     call(status_fs, "SetText", vp.note or range_text)
 end
 
+local function size_input_bar(bar, box, width, tall)
+    if bar then call(bar, "SetSize", width, tall and 136 or 54) end
+    if box then call(box, "SetSize", width - 16, tall and 110 or 28) end
+end
+
+local function is_tall_copy(text)
+    return type(text) == "string" and (text:find("\n", 1, true) ~= nil or #text > 140)
+end
+
 -- Shared hub row viewport for folded MemberPages / RaidPages views.
 local function mount(s, hub, hub_view)
     local api = s.api
@@ -2577,8 +2801,11 @@ local function mount(s, hub, hub_view)
     call(hub, "HookScript", "OnShow", align_targets)
     call(frame, "HookScript", "OnHide", function()
         s.news_selected_id = nil
+        s.news_order = nil
+        s.news_read_open = nil
         if desk.scrollbar then desk.scrollbar:stop_drag() end
-        if desk.input_bar then call(desk.input_bar, "Hide") end
+        if desk.close_input then desk.close_input()
+        elseif desk.input_bar then call(desk.input_bar, "Hide") end
         for _, slot in ipairs(desk.slots) do
             slot.target_active = nil
             call(slot.btn1.button, "SetScript", "OnUpdate", nil)
@@ -2648,22 +2875,28 @@ local function mount(s, hub, hub_view)
     call(input_prompt, "SetWidth", width - 16)
     Client.safe_text_color(input_prompt, unpack(C.dim))
     desk.box = Client.create_orders_paste_box(api, input_bar)
+    desk.close_input = function()
+        size_input_bar(input_bar, desk.box, width, false)
+        call(input_bar, "Hide")
+    end
     if desk.box then
         call(desk.box, "SetPoint", "TOPLEFT", input_bar, "TOPLEFT", 8, -20)
         call(desk.box, "SetSize", width - 16, 28)
         K.make_lift_surface(desk.box)
         call(desk.box, "SetScript", "OnEscapePressed", function(box)
             call(box, "ClearFocus")
-            call(input_bar, "Hide")
+            desk.close_input()
             desk.render()
         end)
         call(desk.box, "SetScript", "OnEnterPressed", function(box)
             local text = call(box, "GetText")
             call(box, "ClearFocus")
-            call(input_bar, "Hide")
+            desk.close_input()
             if desk.submit and Client.readable_string(api, text) and s:live() and not Client.reload_blocked(api) then
                 local _, note = desk.submit(text)
                 desk.note = note
+                desk.render()
+            else
                 desk.render()
             end
         end)
@@ -2744,7 +2977,8 @@ local function mount(s, hub, hub_view)
         end
 
         local input_open = call(input_bar, "IsShown") == true
-        local avail_h = body_h - (input_open and 72 or 0)
+        local input_pad = input_open and ((call(input_bar, "GetHeight") or 54) + 18) or 0
+        local avail_h = body_h - input_pad
         if not roster_ok then
             for _, slot in ipairs(desk.slots) do reset_slot(slot); call(slot.frame, "Hide") end
             empty_card:set({
@@ -2801,10 +3035,12 @@ local function mount(s, hub, hub_view)
     function desk.open(name)
         if not s:live() or not name then return false end
         s.news_selected_id = nil
+        s.news_order = nil
+        s.news_read_open = nil
         desk:stop_drag()
         desk.page, desk.offset, desk.note = name, 0, nil
         desk._page_key, desk._measured_h, desk._page_stack = nil, {}, {}
-        call(input_bar, "Hide")
+        desk.close_input()
         call(frame, "Show")
         desk.render()
         return true
@@ -2817,6 +3053,7 @@ function Ops:input(prompt, submit, initial)
     local desk = self.desk
     if not desk or not desk.box then return nil, "Text entry unavailable." end
     desk.submit = submit
+    size_input_bar(desk.input_bar, desk.box, UI.PAGE.W, submit == nil and is_tall_copy(initial))
     call(desk.input_prompt, "SetText", prompt or "")
     call(desk.box, "SetMultiLine", initial ~= nil)
     call(desk.box, "SetText", initial or "")
@@ -2837,6 +3074,8 @@ function Ops:hub(v, open)
     local sub = open or v.sub
     if not self:live() or not sub then
         self.news_selected_id = nil
+        self.news_order = nil
+        self.news_read_open = nil
         if self.desk then call(self.desk.frame, "Hide") end
         return false
     end
@@ -2909,21 +3148,19 @@ local function mount_flight_news_reader(s)
         last_badge_x = nil,
         strip_shown = false,
         tick_active = false,
-        tick_acc = 0,
     }
 
     local function stop_flight_tick()
         flight_state.tick_active = false
-        flight_state.tick_acc = 0
         call(shell.flight_strip, "SetScript", "OnUpdate", nil)
     end
 
     local function position_flight_badge(ratio)
         if not shell.flight_badge or not shell.flight_bar then return end
-        local bx = math.max(0, math.min(width, math.floor(ratio * width)))
+        local half = 10
+        local bx = math.max(half, math.min(width - half, ratio * width))
         if bx ~= flight_state.last_badge_x then
             flight_state.last_badge_x = bx
-            call(shell.flight_badge, "ClearAllPoints")
             call(shell.flight_badge, "SetPoint", "CENTER", shell.flight_bar.frame, "LEFT", bx, 0)
         end
     end
@@ -2953,10 +3190,7 @@ local function mount_flight_news_reader(s)
         end
     end
 
-    local function on_flight_tick(_, elapsed)
-        flight_state.tick_acc = flight_state.tick_acc + (elapsed or 0)
-        if flight_state.tick_acc < 0.1 then return end
-        flight_state.tick_acc = 0
+    local function on_flight_tick()
         if call(frame, "IsShown") ~= true or not Client.on_taxi(api) or not flight_state.active then
             stop_flight_tick()
             if not Client.on_taxi(api) and s.app and s.app.check_flight_news then
@@ -2985,18 +3219,22 @@ local function mount_flight_news_reader(s)
     call(input_prompt, "SetWidth", width - 16)
     Client.safe_text_color(input_prompt, unpack(C.dim))
     local box = Client.create_orders_paste_box(api, input_bar)
+    reader.close_input = function()
+        size_input_bar(input_bar, box, width, false)
+        call(input_bar, "Hide")
+    end
     if box then
         call(box, "SetPoint", "TOPLEFT", input_bar, "TOPLEFT", 8, -20)
         call(box, "SetSize", width - 16, 28)
         K.make_lift_surface(box)
         call(box, "SetScript", "OnEscapePressed", function(b)
             call(b, "ClearFocus")
-            call(input_bar, "Hide")
+            reader.close_input()
             reader.render()
         end)
         call(box, "SetScript", "OnEnterPressed", function(b)
             call(b, "ClearFocus")
-            call(input_bar, "Hide")
+            reader.close_input()
             reader.render()
         end)
     end
@@ -3007,6 +3245,7 @@ local function mount_flight_news_reader(s)
 
     function ctx:copy(text)
         if not reader.box then return nil, "Text entry unavailable." end
+        size_input_bar(reader.input_bar, reader.box, width, is_tall_copy(text))
         call(reader.input_prompt, "SetText", "Press Ctrl+C to copy. Press Esc to close.")
         call(reader.box, "SetMultiLine", true)
         call(reader.box, "SetText", text or "")
@@ -3040,11 +3279,13 @@ local function mount_flight_news_reader(s)
 
     call(shell.prev_btn.button, "SetScript", "OnClick", function()
         local input_open = call(input_bar, "IsShown") == true
-        page_step_paged(reader, -1, reader.body_h - (input_open and 64 or 0))
+        local input_pad = input_open and ((call(input_bar, "GetHeight") or 54) + 10) or 0
+        page_step_paged(reader, -1, reader.body_h - input_pad)
     end)
     call(shell.next_btn.button, "SetScript", "OnClick", function()
         local input_open = call(input_bar, "IsShown") == true
-        page_step_paged(reader, 1, reader.body_h - (input_open and 64 or 0))
+        local input_pad = input_open and ((call(input_bar, "GetHeight") or 54) + 10) or 0
+        page_step_paged(reader, 1, reader.body_h - input_pad)
     end)
     call(frame, "EnableMouseWheel", true)
     call(frame, "SetScript", "OnMouseWheel", function(_, delta)
@@ -3053,7 +3294,7 @@ local function mount_flight_news_reader(s)
     call(frame, "HookScript", "OnHide", function()
         stop_flight_tick()
         if reader.scrollbar then reader.scrollbar:stop_drag() end
-        call(input_bar, "Hide")
+        reader.close_input()
     end)
 
     function reader.add(title, text, caption, action, highlight, target, meta)
@@ -3134,7 +3375,6 @@ local function mount_flight_news_reader(s)
             update_flight_display()
             if not flight_state.tick_active then
                 flight_state.tick_active = true
-                flight_state.tick_acc = 0
                 call(shell.flight_strip, "SetScript", "OnUpdate", on_flight_tick)
             end
             if layout_changed and not reader._rendering then
@@ -3177,7 +3417,8 @@ local function mount_flight_news_reader(s)
         end
 
         local input_open = call(input_bar, "IsShown") == true
-        local avail_h = reader.body_h - (input_open and 64 or 0)
+        local input_pad = input_open and ((call(input_bar, "GetHeight") or 54) + 10) or 0
+        local avail_h = reader.body_h - input_pad
         if #reader.rows == 0 then
             for _, slot in ipairs(reader.slots) do reset_slot(slot); call(slot.frame, "Hide") end
             if reader.scrollbar then reader.scrollbar:hide() end
@@ -3203,10 +3444,12 @@ local function mount_flight_news_reader(s)
     function reader:is_shown() return call(frame, "IsShown") == true end
     function reader:open(article_id, flight)
         ctx.news_selected_id = article_id
+        ctx.news_order = nil
+        ctx.news_read_open = nil
         reader:stop_drag()
         reader.offset, reader.note = 0, nil
         reader._page_key, reader._measured_h, reader._page_stack = nil, {}, {}
-        call(input_bar, "Hide")
+        reader.close_input()
         call(frame, "Show")
         reader._rendering = true
         reader:sync_flight(flight)

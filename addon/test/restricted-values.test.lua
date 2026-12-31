@@ -6,6 +6,8 @@ for name in ([[
     GetContainerNumSlots GetContainerItemInfo GetContainerItemID GetSendMailItem GetInboxHeaderInfo
     GetNumGuildBankTabs GetGuildBankTabInfo GetGuildBankItemInfo GetGuildBankItemLink QueryGuildBankTab GetCurrentGuildBankTab UnitOnTaxi
     NumTaxiNodes TaxiNodeGetType TaxiNodeName TakeTaxiNode TaxiRequestEarlyLanding
+    GetNumRoutes TaxiGetNodeSlot GetAllTaxiNodes GetTaxiMapID
+    GetConfigIDByTreeID GetConfigIDBySystemID GetConfigsByType GetConfigInfo GetNodeInfo
     SetSendMailCOD GetTradeTargetItemLink GetTradeTargetItemInfo LoadAddOn Logout TargetUnit
     UnitGUID UnitName UnitFullName GetNumGroupMembers GetRaidRosterInfo GetMasterLootCandidate
     GetItemInfo GetNumLootItems GetLootSourceInfo GetLootSlotInfo GetLootSlotLink GetLootMethod
@@ -161,4 +163,66 @@ api.IsMouseButtonDown = function() return false end
 assert(client.left_mouse_down(api) == false, "false IsMouseButtonDown returns false")
 api.IsMouseButtonDown = function() return nil end
 assert(client.left_mouse_down(api) == false, "nil IsMouseButtonDown returns false")
+
+-- Frequent Flier perk (C_Traits tree 1188 / node 110300) and taxi route legs secret-value guards.
+assert(client.flight_speed_mult(api) == 1.0, "missing C_Traits defaults flight_speed_mult to 1.0")
+api.C_Traits = {
+    GetConfigIDBySystemID = function() return 17 end,
+    GetNodeInfo = function() return {activeRank = 1} end,
+}
+assert(client.flight_speed_mult(api) == 1.0, "hidden configID rejected")
+api.C_Traits = {
+    GetConfigIDBySystemID = function() return 99 end,
+    GetNodeInfo = function() return {activeRank = 17} end,
+}
+assert(client.flight_speed_mult(api) == 1.0, "hidden activeRank rejected")
+api.C_Traits = {
+    GetConfigIDBySystemID = function() return 99 end,
+    GetNodeInfo = function(cid, nid) return (cid == 99 and nid == 110300) and {activeRank = 0} or nil end,
+}
+assert(client.flight_speed_mult(api) == 1.0, "rank 0 returns 1.0")
+api.C_Traits = {
+    GetConfigIDBySystemID = function() return 99 end,
+    GetNodeInfo = function(cid, nid) return (cid == 99 and nid == 110300) and {activeRank = 1} or nil end,
+}
+assert(client.flight_speed_mult(api) == 1.2, "active rank > 0 via GetConfigIDBySystemID returns 1.2")
+api.C_Traits = {
+    GetConfigIDByTreeID = function(tid) return tid == 1188 and 77 or nil end,
+    GetNodeInfo = function(cid, nid) return (cid == 77 and nid == 110300) and {activeRank = 1} or nil end,
+}
+assert(client.flight_speed_mult(api) == 1.2, "active rank > 0 via GetConfigIDByTreeID(1188) returns 1.2")
+
+api.GetNumRoutes = function() return 17 end
+api.TaxiGetNodeSlot = function() return 1 end
+assert(client.taxi_route_legs(api, 2, snap) == nil, "hidden GetNumRoutes rejected")
+api.GetNumRoutes = function() return 1 end
+api.TaxiGetNodeSlot = function() return 17 end
+assert(client.taxi_route_legs(api, 2, snap) == nil, "hidden TaxiGetNodeSlot rejected")
+api.NumTaxiNodes = function() return 3 end
+api.TaxiNodeGetType = function(i) return i == 1 and "CURRENT" or "REACHABLE" end
+api.TaxiNodeName = function(i)
+    return ({[1] = "Undercity, Tirisfal", [2] = "Tarren Mill, Hillsbrad", [3] = "Hammerfall, Arathi"})[i]
+end
+api.GetTaxiMapID = function() return 1415 end
+api.C_TaxiMap = {
+    GetAllTaxiNodes = function(mid)
+        if mid ~= 1415 then return nil end
+        return {
+            {nodeID = 11, name = "Undercity, Tirisfal", slotIndex = 1},
+            {nodeID = 13, name = "Tarren Mill, Hillsbrad", slotIndex = 2},
+            {nodeID = 17, name = "Hammerfall, Arathi", slotIndex = 3}, -- hidden nodeID 17 dropped safely
+        }
+    end,
+}
+api.GetNumRoutes = function() return 2 end
+api.TaxiGetNodeSlot = function(_, hop, is_start)
+    if hop == 1 then return is_start and 1 or 2 end
+    if hop == 2 then return is_start and 2 or 3 end
+end
+local full_snap = assert(client.taxi_map_snapshot(api))
+local legs = assert(client.taxi_route_legs(api, 3, full_snap), "accessible 2-hop legs returned")
+assert(#legs == 2 and legs[1].from == "Undercity, Tirisfal" and legs[1].to == "Tarren Mill, Hillsbrad"
+    and legs[1].from_id == 11 and legs[1].to_id == 13
+    and legs[2].from == "Tarren Mill, Hillsbrad" and legs[2].to == "Hammerfall, Arathi"
+    and legs[2].to_id == nil, "legs map names and filter hidden nodeIDs")
 print("Restricted game API checks passed")

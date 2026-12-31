@@ -3822,10 +3822,10 @@ test("flight_duration resolves learned routes first, then faction Dijkstra Class
     equal(sec, 140)
     equal(src, "seed")
     sec, src = Store.flight_duration(db, "Tarren Mill, Hillsbrad", "Undercity, Tirisfal", "Horde")
-    equal(sec, 140)
+    equal(sec, 139)
     equal(src, "seed")
     sec, src = Store.flight_duration(db, "Kargath, Badlands", "Flame Crest, Burning Steppes", "Horde")
-    equal(sec, 68)
+    equal(sec, 87)
     equal(src, "seed")
     sec, src = Store.flight_duration(db, "Orgrimmar, Durotar", "Crossroads, The Barrens", "Horde")
     equal(sec, 110)
@@ -3871,8 +3871,75 @@ test("flight_duration resolves learned routes first, then faction Dijkstra Class
     equal(src, "learned")
     db.flight_times["Kargath, Badlands>Flame Crest, Burning Steppes"] = 3
     sec, src = Store.flight_duration(db, "Kargath, Badlands", "Flame Crest, Burning Steppes", "Horde")
-    equal(sec, 68)
+    equal(sec, 87)
     equal(src, "seed")
+end)
+
+test("flight_base_times validates 5..2200, normalizes speed_mult, uses directed asymmetric legs and legacy fallback", function()
+    local fresh = assert(Store.init(nil, nil))
+    equal(fresh.db.flight_base_times, nil)
+
+    fresh.db.flight_base_times = {
+        ["A>B"] = 5,
+        ["C>D"] = 2200,
+        ["Short>X"] = 4,
+        ["Long>X"] = 2201,
+        ["Float>X"] = 100.5,
+    }
+    local reloaded = assert(Store.init(fresh.db, nil))
+    equal(reloaded.db.flight_base_times["A>B"], 5)
+    equal(reloaded.db.flight_base_times["C>D"], 2200)
+    equal(reloaded.db.flight_base_times["Short>X"], nil)
+    equal(reloaded.db.flight_base_times["Long>X"], nil)
+    equal(reloaded.db.flight_base_times["Float>X"], nil)
+
+    -- Cap at 200 entries deterministically.
+    local big = {}
+    for i = 1, 205 do big[string.format("Base%03d>Dest", i)] = 60 + i end
+    reloaded.db.flight_base_times = big
+    local capped = assert(Store.init(reloaded.db, nil))
+    local n = 0
+    for _ in pairs(capped.db.flight_base_times) do n = n + 1 end
+    equal(n, 200)
+
+    -- save_flight_base_time normalizes elapsed * speed_mult rounded to nearest integer.
+    assert(Store.save_flight_base_time(capped.db, "Undercity, Tirisfal>Tarren Mill, Hillsbrad", 100, 1.2))
+    equal(capped.db.flight_base_times["Undercity, Tirisfal>Tarren Mill, Hillsbrad"], 120)
+
+    -- Directed asymmetric Forever durations.
+    local empty = {}
+    equal(Store.flight_duration(empty, "Undercity, Tirisfal", "The Sepulcher, Silverpine Forest", "Horde"), 106)
+    equal(Store.flight_duration(empty, "The Sepulcher, Silverpine Forest", "Undercity, Tirisfal", "Horde"), 111)
+    equal(Store.flight_duration(empty, "Undercity, Tirisfal", "Tarren Mill, Hillsbrad", "Horde"), 140)
+    equal(Store.flight_duration(empty, "Tarren Mill, Hillsbrad", "Undercity, Tirisfal", "Horde"), 139)
+    equal(Store.flight_duration(empty, "Kargath, Badlands", "Flame Crest, Burning Steppes", "Horde"), 87)
+    equal(Store.flight_duration(empty, "Flame Crest, Burning Steppes", "Kargath, Badlands", "Horde"), 100)
+    equal(Store.flight_duration(empty, "Orgrimmar, Durotar", "Crossroads, The Barrens", "Horde"), 110)
+    equal(Store.flight_duration(empty, "Crossroads, The Barrens", "Orgrimmar, Durotar", "Horde"), 142)
+
+    -- Exact WoW-selected legs take precedence over Dijkstra (Undercity->Hammerfall direct 299s vs 140+118=258s via TM).
+    local direct_legs = {{from = "Undercity, Tirisfal", to = "Hammerfall, Arathi"}}
+    local leg_sec, leg_src = Store.flight_duration(empty, "Undercity, Tirisfal", "Hammerfall, Arathi", "Horde", direct_legs, 1.0)
+    equal(leg_sec, 299)
+    equal(leg_src, "seed")
+    local leg_fast, leg_fast_src = Store.flight_duration(empty, "Undercity, Tirisfal", "Hammerfall, Arathi", "Horde", direct_legs, 1.2)
+    equal(leg_fast, 249)
+    equal(leg_fast_src, "seed")
+    local dijk_sec = Store.flight_duration(empty, "Undercity, Tirisfal", "Hammerfall, Arathi", "Horde")
+    equal(dijk_sec, 258)
+
+    -- Precedence: flight_base_times / speed_mult > legacy flight_times > legs / speed_mult > Dijkstra / speed_mult.
+    local db = {
+        flight_times = {["Undercity, Tirisfal>Tarren Mill, Hillsbrad"] = 135},
+        flight_base_times = {["Undercity, Tirisfal>Tarren Mill, Hillsbrad"] = 144},
+    }
+    local s1, src1 = Store.flight_duration(db, "Undercity, Tirisfal", "Tarren Mill, Hillsbrad", "Horde", nil, 1.2)
+    equal(s1, 120)
+    equal(src1, "learned")
+    db.flight_base_times = nil
+    local s2, src2 = Store.flight_duration(db, "Undercity, Tirisfal", "Tarren Mill, Hillsbrad", "Horde", nil, 1.2)
+    equal(s2, 135)
+    equal(src2, "learned")
 end)
 
 print(string.format("%d store tests passed", count))

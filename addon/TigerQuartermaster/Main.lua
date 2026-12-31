@@ -3398,12 +3398,15 @@ function Main.install(api, name)
                 if kind == "CURRENT" or kind == "NONE" or kind == "DISTANT" then return end
                 if kind ~= nil and kind ~= "REACHABLE" then return end
                 if kind == nil and type(api.TaxiNodeGetType) == "function" then return end
+                local legs = Client.taxi_route_legs(api, slot, app.taxi_map)
                 app.pending_flight = {
                     origin = origin,
                     dest = dest,
                     key = origin .. ">" .. dest,
+                    legs = legs,
                     clicked_at = Client.uptime(api),
                 }
+                app.start_flight_poll(10)
             end)
         end, function()
             guard_call("ui_callback", nil, function()
@@ -3423,11 +3426,16 @@ function Main.install(api, name)
                 app.pending_flight = nil
                 if p and type(p.clicked_at) == "number" and now_up >= p.clicked_at and (now_up - p.clicked_at) <= 12 then
                     local faction = Client.player_faction(api)
-                    local dur, dur_src = Store.flight_duration(app.live_state and app.live_state.db, p.origin, p.dest, faction)
+                    local speed_mult = Client.flight_speed_mult(api)
+                    local dur, dur_src = Store.flight_duration(
+                        app.live_state and app.live_state.db, p.origin, p.dest, faction, p.legs, speed_mult
+                    )
                     app.active_flight = {
                         origin = p.origin,
                         dest = p.dest,
                         key = p.key,
+                        legs = p.legs,
+                        speed_mult = speed_mult,
                         started_at = now_up,
                         duration = dur,
                         duration_source = dur_src,
@@ -3457,8 +3465,8 @@ function Main.install(api, name)
             app.active_flight = nil
             if flight.key and not flight.unknown_start and not flight.early_landing
                 and not offline_demo_active() and app.run_mode == "live" and app.live_state then
-                local elapsed = math.floor((now_up - flight.started_at) + 0.5)
-                if Store.save_flight_time(app.live_state.db, flight.key, elapsed) then
+                local elapsed = now_up - flight.started_at
+                if Store.save_flight_base_time(app.live_state.db, flight.key, elapsed, flight.speed_mult) then
                     sync_saved_db()
                 end
             end
@@ -3533,22 +3541,100 @@ function Main.install(api, name)
         app.flight_news_banner:show()
     end
 
-    function app.on_flight_event(schedule_recheck)
-        if not schedule_recheck then
-            if not Client.on_taxi(api) then
-                app.flight_seq = app.flight_seq + 1
-            end
-            app.check_flight_news()
+    function app.schedule_folded_item_repaint()
+        if not (app.guild_ops and app.guild_ops.desk and Client.method(app.guild_ops.desk.frame, "IsVisible") == true) then
             return
         end
-        app.check_flight_news()
-        if not offline_demo_active() and not Client.on_taxi(api) then
-            app.flight_seq = app.flight_seq + 1
-            local seq = app.flight_seq
-            Client.after(api, 0.5, function()
-                if seq ~= app.flight_seq then return end
-                guard("PLAYER_CONTROL_LOST", app.check_flight_news)
+        if app.desk_item_repaint_pending then return end
+        local scheduled = Client.after(api, 0.15, function()
+            app.desk_item_repaint_pending = false
+            guard("GET_ITEM_INFO_RECEIVED", function()
+                if app.guild_ops and app.guild_ops.desk
+                    and Client.method(app.guild_ops.desk.frame, "IsVisible") == true then
+                    app.guild_ops.desk.render()
+                end
             end)
+        end)
+        if scheduled then
+            app.desk_item_repaint_pending = true
+        else
+            local up = Client.uptime(api)
+            if not app.desk_item_repaint_at or (up - app.desk_item_repaint_at) >= 0.15 then
+                app.desk_item_repaint_at = up
+                app.guild_ops.desk.render()
+            end
+        end
+    end
+
+    function app.stop_flight_poll()
+        app.flight_seq = app.flight_seq + 1
+        app.flight_poll_active = false
+    end
+
+    function app.start_flight_poll(timeout_sec)
+        if offline_demo_active() or app.run_mode ~= "live" then
+            app.stop_flight_poll()
+            return
+        end
+        local start_up = Client.uptime(api)
+        local deadline = timeout_sec and (start_up + timeout_sec) or nil
+        app.flight_seq = app.flight_seq + 1
+        local seq = app.flight_seq
+        app.flight_poll_active = true
+        local function schedule_next()
+            if seq ~= app.flight_seq or offline_demo_active() or app.run_mode ~= "live" then
+                if seq == app.flight_seq then app.flight_poll_active = false end
+                return
+            end
+            local ok = Client.after(api, 0.5, function()
+                if seq ~= app.flight_seq then return end
+                guard("PLAYER_CONTROL_LOST", function()
+                    if seq ~= app.flight_seq then return end
+                    app.check_flight_news()
+                    if seq ~= app.flight_seq then return end
+                    if offline_demo_active() or app.run_mode ~= "live" then
+                        app.stop_flight_poll()
+                        return
+                    end
+                    if app.active_flight and Client.on_taxi(api) then
+                        deadline = nil
+                        schedule_next()
+                    elseif deadline and not Client.on_taxi(api) and Client.uptime(api) < deadline then
+                        schedule_next()
+                    else
+                        app.stop_flight_poll()
+                    end
+                end)
+            end)
+            if not ok and seq == app.flight_seq then
+                app.flight_poll_active = false
+            end
+        end
+        schedule_next()
+    end
+
+    function app.on_flight_event(schedule_recheck)
+        app.check_flight_news()
+        if app.active_flight and Client.on_taxi(api) then
+            if not app.flight_poll_active then
+                app.start_flight_poll(nil)
+            end
+            return
+        end
+        if not schedule_recheck then
+            if not Client.on_taxi(api) and not app.active_flight then
+                app.stop_flight_poll()
+            end
+            return
+        end
+        if not offline_demo_active() and not Client.on_taxi(api) then
+            local now_up = Client.uptime(api)
+            local p = app.pending_flight
+            local remain = 10
+            if p and type(p.clicked_at) == "number" and now_up >= p.clicked_at then
+                remain = math.max(0.5, 10 - (now_up - p.clicked_at))
+            end
+            app.start_flight_poll(remain)
         end
     end
 
@@ -4625,9 +4711,10 @@ function Main.install(api, name)
         if event == "GET_ITEM_INFO_RECEIVED" then
             local waiting = app.state and app.state.raider_window and app.state.raider_window.status == "waiting_info"
             local showing = app.view and (app.view.crafts_open or app.view.orders_open or app.view.order_create) and app.view:is_shown()
+            local folded = app.guild_ops and app.guild_ops.desk and Client.method(app.guild_ops.desk.frame, "IsVisible") == true
             local waiting_bank = app.guild_ops and app.guild_ops.guild_bank_open
                 and app.guild_ops.guild_bank_active_tab == nil and not app.guild_ops.guild_bank_ready
-            return not waiting and not showing and not waiting_bank
+            return not waiting and not showing and not folded and not waiting_bank
         end
         if event == "GUILD_ROSTER_UPDATE" then
             if app.reading_craft_roster then return true end
@@ -4710,7 +4797,7 @@ function Main.install(api, name)
                 -- Wait for refresh_craft_roster below so talent scans only run after guild confirmation.
                 app.talents_due = true
                 app.ensure_taxi_hooks()
-                if Client.on_taxi(api) then app.check_flight_news() end
+                if Client.on_taxi(api) then app.on_flight_event(false) end
                 gear_changed()
                 app.news_due = Client.now(api) + 3
                 if update_version and not session.hello_first_at then
@@ -4837,6 +4924,7 @@ function Main.install(api, name)
                 if app.view and (app.view.crafts_open or app.view.orders_open or app.view.order_create) and app.view:is_shown() then
                     refresh_ui()
                 end
+                app.schedule_folded_item_repaint()
             elseif event == "PLAYER_REGEN_DISABLED" then
                 if app.guild_ops and app.guild_ops.stop_scroll_drags then
                     app.guild_ops:stop_scroll_drags()

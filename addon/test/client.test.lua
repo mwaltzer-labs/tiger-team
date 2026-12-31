@@ -500,6 +500,7 @@ local function make_env(opts)
                 end
                 self.text = v or ""
             end
+            function fs:GetText() return self.text end
             function fs:SetWidth(w) assert(w > 0); self.w = w end
             if opts.measure_strategy_text then
                 function fs:SetWordWrap(wrap) self.wrap = wrap end

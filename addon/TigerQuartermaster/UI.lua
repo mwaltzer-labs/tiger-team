@@ -1120,7 +1120,7 @@ function UI.make_bar(api, parent, w, h, opts)
             Client.method(fill, "SetWidth", 1)
         end
     end
-    local lead = make_line(frame, "v", 1, C.ink, "ARTWORK", 0.50)
+    local lead = not opts.no_lead and make_line(frame, "v", 1, C.ink, "ARTWORK", 0.50) or nil
     if lead then
         if type(lead.SetDrawLayer) == "function" then Client.method(lead, "SetDrawLayer", "ARTWORK", 2) end
         Client.method(lead, "SetPoint", "TOP", frame, "TOP", 0, -1)
@@ -1152,7 +1152,7 @@ function UI.make_bar(api, parent, w, h, opts)
             Client.method(self.frame, "SetValue", ratio)
         elseif self.fill then
             local inner = math.max(1, self.width - 2)
-            Client.method(self.fill, "SetWidth", math.max(0.1, inner * ratio))
+            Client.method(self.fill, "SetWidth", ratio > 0 and math.max(0.5, inner * ratio) or 0.1)
         end
         if self.lead then
             local show_lead = self.fill_shown and ratio > 0.01 and ratio < 0.995
@@ -12648,7 +12648,7 @@ function UI.create_flight_news_reader(api, on_close)
         Client.method(flight_dest_fs, "SetMaxLines", 1)
         Client.safe_text_color(flight_dest_fs, unpack(C.ink))
 
-        local flight_bar = UI.make_bar(api, flight_strip, UI.PAGE.W, 6, {track = C.lift})
+        local flight_bar = UI.make_bar(api, flight_strip, UI.PAGE.W, 6, {track = C.lift, no_lead = true})
         if flight_bar then
             flight_bar:set_color(unpack(C.brand))
             Client.method(flight_bar.frame, "SetPoint", "TOPLEFT", flight_strip, "TOPLEFT", pad - 1, -37)
@@ -12660,7 +12660,7 @@ function UI.create_flight_news_reader(api, on_close)
         Client.method(flight_badge, "SetSize", 20, 20)
         Client.method(flight_badge, "SetFrameLevel", ((flight_bar and Client.method(flight_bar.frame, "GetFrameLevel")) or 1) + 2)
         if flight_bar then
-            Client.method(flight_badge, "SetPoint", "CENTER", flight_bar.frame, "LEFT", 0, 0)
+            Client.method(flight_badge, "SetPoint", "CENTER", flight_bar.frame, "LEFT", 10, 0)
         end
         local flight_badge_bg = Client.safe_color_texture(flight_badge, "BACKGROUND", unpack(C.panel))
         if flight_badge_bg then Client.method(flight_badge_bg, "SetAllPoints", flight_badge) end

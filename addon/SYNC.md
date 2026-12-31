@@ -3909,14 +3909,18 @@ The addon prefers `blocks`, falls back to `content` (parsing `## `, `### `,
 and `- ` lines when present) and then `summary`, and hides **Copy link** when
 `url` is missing or not an `https://` address.
 
-The addon keeps three local-only tables for flight-path news (never uploaded):
+The addon keeps four local-only tables for flight-path news (never uploaded):
 `ui.flight_news` (boolean, default `true`; `false` disables the prompt),
 `db.news_read` (a map of `{ [article_id] = true }`, updated and persisted when
 a player opens an article in News or in the standalone flight-path news reader
-and pruned to current feed IDs), and `db.flight_times` (a map of
-`{ ["Origin>Destination"] = seconds }`, integer `5..1800`, bounded to at most
-200 entries with deterministic lexicographical pruning, learned from completed
-normal flight paths without early landing or mid-flight reload).
+and pruned to current feed IDs), `db.flight_base_times` (a map of
+`{ ["Origin>Destination"] = base_seconds }`, integer `5..2200`, bounded to at
+most 200 entries with deterministic lexicographical pruning, learned from
+completed normal flight paths without early landing or mid-flight reload and
+normalized to base flight speed by multiplying elapsed seconds by the active
+flight speed multiplier), and legacy `db.flight_times` (integer `5..1800`,
+bounded to at most 200 entries, kept readable as fallback when
+`db.flight_base_times` has no entry for that route).
 
 ### `GET` and `POST /api/addon/lockouts`
 

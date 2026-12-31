@@ -113,6 +113,17 @@ function Pages.Lockouts(s, add)
             counts = counts,
         }
     end
+    local lock_tip = {}
+    for i, raid in ipairs(raids) do
+        local c = free_cols[i].counts
+        local parts = {
+            c.tank .. (c.tank == 1 and " tank" or " tanks"),
+            c.healer .. (c.healer == 1 and " healer" or " healers"),
+            c.dps .. " DPS",
+        }
+        if (c.other or 0) > 0 then parts[#parts + 1] = c.other .. " other" end
+        lock_tip[#lock_tip + 1] = {left = raid, right = table.concat(parts, ", "), tone = "mut", right_tone = "ink"}
+    end
     add("Who is free", table.concat(raids, " · "), nil, nil, false, nil, {
         kind = "matrix_row",
         header = true,
@@ -124,6 +135,8 @@ function Pages.Lockouts(s, add)
         label = #char_list .. (#char_list == 1 and " report" or " reports"),
         bold = true,
         cols = free_cols,
+        tip_title = "Open roles (" .. #char_list .. (#char_list == 1 and " report)" or " reports)"),
+        tip = lock_tip,
     })
 
     add("Character", "", nil, nil, false, nil, {
@@ -560,6 +573,10 @@ function Pages.Closeout(s, add)
             tag_tone = in_bags and "ok" or "warn",
             primary = give_primary,
             action_left = {caption = "Give", action = give_action, primary = give_primary},
+            tip = {
+                {left = "Winner", right = tostring(r.winner), tone = "mut", right_tone = "ink"},
+                {left = tag_txt, tone = in_bags and "ok" or "warn"},
+            },
         })
     end
 
