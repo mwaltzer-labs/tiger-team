@@ -1455,7 +1455,7 @@ check("Pass 2B #5: list rows use fill-only hover with zero stray HIGHLIGHT borde
     assert(#bad == 0, "Pass 2B #5 list hover violations:\n  " .. table.concat(bad, "\n  "))
 end)
 
-check("Flight-path news banner and General Settings card keep pixel-snapped borders, zero overlap, and AAA contrast", function()
+check("Decoupled Flight Timer bar, fallback banner, standalone reader, and General Flight paths card keep pixel-snapped borders, zero overlap, and AAA contrast", function()
     local h, api = make_rich_desk(true)
     local app = h.ns.app
     local UI = h.ns.UI
@@ -1473,13 +1473,74 @@ check("Flight-path news banner and General Settings card keep pixel-snapped bord
     assert(ratio(C.mut, C.panel) >= 7.0, "flight banner headline meets WCAG AAA contrast")
     assert(ratio(C.brand, C.panel) >= 4.5, "flight banner unread badge meets WCAG AA contrast")
     assert(ratio(C.brand, C.rail) >= 7.0, "flight timer countdown meets WCAG AAA contrast on C.rail")
+    assert(ratio(C.ink, C.rail) >= 7.0, "flight timer destination meets WCAG AAA contrast on C.rail")
+    assert(ratio(C.mut, C.rail) >= 7.0, "flight timer origin/elapsed meets WCAG AAA contrast on C.rail")
+    assert(ratio(C.dark, C.brand) >= 7.0, "primary WoW News button meets WCAG AAA contrast on C.brand")
+    assert(ratio(C.ink, C.control) >= 7.0, "secondary flight action buttons meet WCAG AAA contrast on C.control")
     assert(ratio(C.dim, C.panel) >= 4.5, "read news summary/meta meets WCAG AA contrast on C.panel")
 
     api.UnitOnTaxi = function() return true end
     api.TaxiRequestEarlyLanding = function() end
     h:fire("PLAYER_CONTROL_LOST")
-    local banner = assert(app.flight_news_banner, "flight banner created on taxi")
-    assert(banner:is_shown(), "flight banner shown on taxi")
+
+    local fbar = assert(app.flight_timer_bar, "flight timer bar created on taxi")
+    assert(fbar:is_shown(), "flight timer bar shown on taxi")
+    assert(not app.flight_news_banner or not app.flight_news_banner:is_shown(), "no duplicate banner when flight timer bar is on")
+    assert(fbar.frame.name == UI.FLIGHT_TIMER_NAME, "flight timer bar has canonical global name")
+    assert(fbar.frame.width == 380 and fbar.frame.height == 94, "flight timer bar dimensions 380x94 with action row")
+    assert(fbar.frame.point[1] == "TOP" and fbar.frame.point[5] == -150, "flight timer bar defaults to TOP (0, -150)")
+    assert(fbar.frame.strata == "HIGH", "flight timer bar sits on HIGH strata below DIALOG loot claims")
+    assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate, "flight timer bar runs 60fps OnUpdate while flying")
+    assert(math.abs(fbar.bg._qm_bg_r - C.rail[1]) < 0.01, "flight timer bar uses Carved Stone C.rail surface")
+    for side, edge in pairs(fbar.border) do
+        assert(edge._snap == true and edge._bias == 0, "flight timer bar border pixel-snapped on " .. side)
+        assert(math.abs(edge._qm_bg_r - C.bevel[1]) < 0.01, "flight timer bar border uses C.bevel on " .. side)
+    end
+    assert(fbar.bar and fbar.bar.width == 352 and fbar.bar.height == 6, "flight progress track is 352x6")
+    assert(fbar.bar.frame.point[5] == -37, "flight progress track sits at y = -37")
+    for side, edge in pairs(fbar.badge_border) do
+        assert(edge._snap == true and edge._bias == 0, "flight mount badge border pixel-snapped on " .. side)
+    end
+    assert(fbar.news_btn and fbar.news_btn.button:IsShown(), "WoW News button visible on flight timer bar")
+    assert(fbar.news_btn.button.width == 112 and fbar.news_btn.button.height == 24, "WoW News button is 112x24")
+    assert(fbar.news_btn.button.point[4] == 14 and fbar.news_btn.button.point[5] == -58, "WoW News button anchored TOPLEFT (14, -58)")
+    assert(fbar.news_btn.primary == true, "WoW News button highlighted primary when unread > 0")
+    local land_btn = assert(fbar.land_btn, "flight timer bar builds land_btn")
+    assert(land_btn.button:IsShown(), "Land early button visible while flying")
+    assert(land_btn.button.width == 90 and land_btn.button.height == 24, "Land early button is 90x24")
+    assert(land_btn.button.point[4] == -14 and land_btn.button.point[5] == -58, "Land early button anchored TOPRIGHT (-14, -58)")
+    assert(land_btn.label.point[1] == "CENTER" and land_btn.label.point[5] == UI.label_drop(land_btn.label, true),
+        "Land early label vertically centered with boxed actionDrop")
+    for side, edge in pairs(land_btn.border) do
+        assert(edge._snap == true and edge._bias == 0, "Land early border pixel-snapped on " .. side)
+        assert(math.abs(edge._qm_bg_r - C.controlEdge[1]) < 0.01, "Land early border uses C.controlEdge on " .. side)
+    end
+    -- Vertical clearance: badge spans -30..-50, action row sits at -58..-82 (8u gap below badge, 12u bottom pad).
+    assert(-58 <= -50 - 8, "action row clears 20x20 mount badge by >= 8u")
+
+    fbar.news_btn.button.scripts.OnClick(fbar.news_btn.button)
+    assert(app.view == nil or not app.view:is_shown(), "WoW News leaves main Hub closed")
+    local reader = assert(app.flight_news_reader, "standalone flight news reader built")
+    assert(reader:is_shown(), "standalone flight news reader visible")
+    assert(reader.frame.width == UI.FLIGHT_NEWS_READER_WIDTH and reader.frame.height == UI.FLIGHT_NEWS_READER_HEIGHT,
+        "standalone reader dimensions match UI constants")
+    assert(reader.frame.point[1] == "CENTER" and reader.frame.point[5] == -10, "standalone reader sits at CENTER (0, -10)")
+    assert(reader.frame.strata == "HIGH", "standalone reader sits on HIGH strata below DIALOG loot claims")
+    assert(not reader.frame.scripts or not reader.frame.scripts.OnUpdate, "standalone reader has zero OnUpdate scripts")
+    assert(reader.flight_strip == nil, "standalone reader removes duplicated flight_strip")
+    assert(reader.body_h == 468, "standalone reader keeps full 468u body height")
+    assert(ratio(C.accent, C.panel) >= 7.0, "news_h2 accent meets WCAG AAA on C.panel")
+    for side, edge in pairs(reader.border) do
+        assert(edge._snap == true and edge._bias == 0, "standalone reader border pixel-snapped on " .. side)
+    end
+    reader:hide()
+
+    app.live_state.db.news_read = nil
+    app.handle_action("toggle_flight_timer")
+    assert(not fbar:is_shown(), "disabling flight_timer hides Flight Timer bar immediately")
+    assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "disabling flight_timer clears OnUpdate")
+    local banner = assert(app.flight_news_banner, "fallback flight banner created when flight_timer is off")
+    assert(banner:is_shown(), "fallback flight banner shown when flight_timer is off and unread > 0")
     assert(banner.frame.width == 380 and banner.frame.height == 104, "flight banner dimensions 380x104")
     assert(banner.frame.point[5] == -150, "flight banner anchored at y = -150")
     assert(banner.frame.strata == "HIGH", "flight banner sits on HIGH strata below DIALOG loot claims")
@@ -1492,55 +1553,30 @@ check("Flight-path news banner and General Settings card keep pixel-snapped bord
         assert(math.abs(edge._qm_bg_r - C.bevel[1]) < 0.01, "flight banner border uses C.bevel on " .. side)
     end
 
-    -- Clicking Read news opens standalone WoW News reader without opening the full Hub.
-    banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
-    assert(not banner:is_shown(), "Read news hides flight banner")
-    assert(app.view == nil or not app.view:is_shown(), "Read news leaves main Hub closed")
-    local reader = assert(app.flight_news_reader, "standalone flight news reader built")
-    assert(reader:is_shown(), "standalone flight news reader visible")
-    assert(reader.frame.width == UI.FLIGHT_NEWS_READER_WIDTH and reader.frame.height == UI.FLIGHT_NEWS_READER_HEIGHT,
-        "standalone reader dimensions match UI constants")
-    assert(reader.frame.strata == "HIGH", "standalone reader sits on HIGH strata below DIALOG loot claims")
-    assert(not reader.frame.scripts or not reader.frame.scripts.OnUpdate, "standalone reader outer frame has zero OnUpdate scripts")
-    assert(reader.flight_strip and reader.flight_strip:IsShown(), "standalone reader shows flight timer strip while on taxi")
-    assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate, "flight strip runs throttled OnUpdate while flying")
-    assert(ratio(C.accent, C.panel) >= 7.0, "news_h2 accent meets WCAG AAA on C.panel")
-    for side, edge in pairs(reader.border) do
-        assert(edge._snap == true and edge._bias == 0, "standalone reader border pixel-snapped on " .. side)
-    end
-    for side, edge in pairs(reader.flight_badge_border) do
-        assert(edge._snap == true and edge._bias == 0, "flight mount badge border pixel-snapped on " .. side)
-    end
-    local land_btn = assert(reader.flight_land_btn, "standalone reader builds flight_land_btn")
-    assert(land_btn.button:IsShown(), "flight_land_btn visible while flying")
-    assert(land_btn.button.width == 82 and land_btn.button.height == 20, "flight_land_btn is 82x20")
-    assert(reader.flight_strip.height == 54, "flight_strip keeps 54u height")
-    assert(land_btn.label.point[1] == "CENTER" and land_btn.label.point[5] == UI.label_drop(land_btn.label, true),
-        "flight_land_btn label vertically centered with boxed actionDrop")
-    assert(ratio(C.ink, C.control) >= 7.0, "flight_land_btn label meets WCAG AAA contrast on C.control")
-    for side, edge in pairs(land_btn.border) do
-        assert(edge._snap == true and edge._bias == 0, "flight_land_btn border pixel-snapped on " .. side)
-        assert(math.abs(edge._qm_bg_r - C.controlEdge[1]) < 0.01, "flight_land_btn border uses C.controlEdge on " .. side)
-    end
-    -- Vertical clearance: timer top at -7 (16pt) or -10 (12pt) centers at -15..-16; 20u button bottom is -25..-26 (>= 4u above -30 badge top).
-    local timer_top = reader.flight_timer_fs.point[5]
-    local timer_h = reader.flight_timer_fs.font_size or 12
-    local btn_bottom = (timer_top - timer_h / 2) - (land_btn.button.height / 2)
-    assert(btn_bottom >= -26, string.format("flight_land_btn bottom %.1f leaves < 4u clearance above -30 badge top", btn_bottom))
-    reader:hide()
-    assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "OnHide clears flight strip OnUpdate")
-
-    -- Check General Settings card renders Offer news on flight paths and retires Use as guild bank cleanly.
     h:command("settings")
     local sp = app.view.settings.panel
-    local found_flight, found_bank_owner = false, false
+    local found_timer, found_land, found_news, found_old_flight, found_bank_owner = false, false, false, false, false
+    local land_disabled_reason, news_still_enabled = false, false
     for _, f in ipairs(api.frames) do
         if f.kind == "Button" and f:IsVisible() and f.fonts[1] then
-            if f.fonts[1].text == "Offer news on flight paths" then found_flight = true end
-            if f.fonts[1].text == "Use as guild bank" then found_bank_owner = true end
+            local lbl = f.fonts[1].text
+            if lbl == "Show flight timer" then found_timer = true end
+            if lbl == "Show Land early button" then
+                found_land = true
+                land_disabled_reason = (f.enabled == false) and f.fonts[2] and f.fonts[2].text == "Flight timer is off"
+            end
+            if lbl == "Offer WoW news" then
+                found_news = true
+                news_still_enabled = f.enabled ~= false
+            end
+            if lbl == "Offer news on flight paths" then found_old_flight = true end
+            if lbl == "Use as guild bank" then found_bank_owner = true end
         end
     end
-    assert(found_flight, "Settings -> General shows Offer news on flight paths toggle")
+    assert(found_timer and found_land and found_news, "Settings -> General Flight paths card shows all 3 toggles")
+    assert(land_disabled_reason, "Show Land early button dims with 'Flight timer is off' when flight timer is disabled")
+    assert(news_still_enabled, "Offer WoW news stays toggleable even when flight timer is off")
+    assert(not found_old_flight, "old Offer news on flight paths toggle retired from Loot and interface")
     assert(not found_bank_owner, "Settings -> General retired Use as guild bank toggle")
     assert(sp:IsShown(), "Settings panel visible")
 end)

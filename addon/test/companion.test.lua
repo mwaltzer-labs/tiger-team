@@ -5410,7 +5410,9 @@ check("Microcopy rewrite 1.07x real TTF width fit across buttons, confirm pairs,
     local toggle_specs = {
         {"Auto-open boss strategy", 262 - 40},
         {"Show interrupts", 134 - 40},
-        {"Offer news on flight paths", 262 - 40},
+        {"Show flight timer", 262 - 40},
+        {"Show Land early button", 262 - 116},
+        {"Offer WoW news", 262 - 40},
         {"Show last pull notice", 262 - 40},
         {"Pull check on ready check", 262 - 40},
     }
@@ -6477,13 +6479,14 @@ check("Real Guild Bank vault scanning: multi-tab, 98-slot default, dedup, consum
     eq(#s.db.guild_bank.queue[1].reagents, 300, "vault upload capped at 300 distinct items")
 end)
 
-check("Flight-path WoW news prompt: taxi detection, delayed C_Timer, Read news, Not now, unread tracking, Settings toggle, combat/landing hide, zero OnUpdate, 1.07x TTF fit", function()
+check("Flight-path fallback news banner (flight_timer off): taxi detection, delayed C_Timer, Read news, Not now, unread tracking, Settings toggle, combat/landing hide, zero OnUpdate, 1.07x TTF fit", function()
     local h, api, s = boot_measured()
     local app = h.ns.app
     local UI = h.ns.UI
     local T = UI.kit.tokens
     local on_taxi = false
     local pending_timers = {}
+    s.db.ui.flight_timer = false
     api.UnitOnTaxi = function() return on_taxi end
     api.C_Timer = {
         After = function(delay, fn)
@@ -6950,14 +6953,16 @@ check("Pending flight timer does not suppress the next flight prompt", function(
     assert(#timers >= 2, "fresh timer scheduled for next flight attempt")
     -- Timer 1 expires before UnitOnTaxi flips true.
     timers[1].fn()
+    assert(not app.flight_timer_bar or not app.flight_timer_bar:is_shown(), "stale timer 1 does not show flight timer bar before taxi")
     assert(not app.flight_news_banner or not app.flight_news_banner:is_shown(), "stale timer 1 does not show banner before taxi")
-    -- UnitOnTaxi flips true after timer 1, then latest timer fires and shows banner.
+    -- UnitOnTaxi flips true after timer 1, then latest timer fires and shows Flight Timer bar cleanly (no duplicate banner).
     on_taxi = true
     timers[#timers].fn()
-    assert(app.flight_news_banner and app.flight_news_banner:is_shown(), "latest flight timer shows news banner cleanly")
+    assert(app.flight_timer_bar and app.flight_timer_bar:is_shown(), "latest flight timer shows Flight Timer bar cleanly")
+    assert(not app.flight_news_banner or not app.flight_news_banner:is_shown(), "no duplicate banner when flight timer is on")
 end)
 
-check("Flight timer strip attached only to standalone News reader, learns/counts down routes, handles early landing and mid-flight reload, and clears OnUpdate", function()
+check("Decoupled Flight Timer bar works standalone on every flight, updates unread live, obeys Settings toggles, saves/resets position, learns routes, and clears OnUpdate", function()
     local h, api, s = boot_measured()
     local app = h.ns.app
     local UI = h.ns.UI
@@ -7018,64 +7023,91 @@ check("Flight timer strip attached only to standalone News reader, learns/counts
     h:fire("PLAYER_CONTROL_GAINED")
     eq(s.db.flight_times, nil, "failed click never writes flight_times")
 
-    -- Real takeoff: TakeTaxiNode(2) (Kargath -> Flame Crest, Classic seed = 68s) promotes pending to active_flight.
+    -- Real takeoff: TakeTaxiNode(2) (Kargath -> Flame Crest, seed = 87s) shows Flight Timer bar immediately (NO banner!).
     api.TakeTaxiNode(2)
     now_up = now_up + 1
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
-    local banner = assert(app.flight_news_banner, "banner shown on flight")
-    banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
+    assert(not app.flight_news_banner or not app.flight_news_banner:is_shown(), "no duplicate flight_news_banner when flight_timer is on")
+    local fbar = assert(app.flight_timer_bar, "dedicated Flight Timer bar created on flight")
+    assert(fbar:is_shown(), "Flight Timer bar shown immediately on flight")
+    eq(fbar.origin_fs.text, "Kargath", "short origin strips zone")
+    eq(fbar.dest_fs.text, "Flame Crest", "short destination strips zone")
+    eq(fbar.timer_fs.text, "1:27", "seeded route starts countdown at 1:27")
+    eq(fbar.timer_fs.color[1], C.brand[1], "seeded countdown uses C.brand")
+    eq(fbar.news_btn.label.text, "WoW News (2)", "WoW News button displays unread count 2")
+    assert(fbar.news_btn.primary == true, "WoW News button uses primary highlight when unread > 0")
+    assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate, "60fps OnUpdate attached while flying")
+
+    -- Clicking WoW News (2) opens focused standalone WoW News reader (no flight_strip, full 468u body_h) and updates count live!
+    fbar.news_btn.button.scripts.OnClick(fbar.news_btn.button)
     local reader = assert(app.flight_news_reader, "standalone reader opened")
     assert(reader:is_shown(), "standalone reader visible")
-    assert(reader.flight_strip and reader.flight_strip:IsShown(), "flight strip shown on standalone reader")
-    eq(reader.flight_origin_fs.text, "Kargath", "short origin strips zone")
-    eq(reader.flight_dest_fs.text, "Flame Crest", "short destination strips zone")
-    eq(reader.flight_timer_fs.text, "1:27", "seeded route starts countdown at 1:27")
-    eq(reader.flight_timer_fs.color[1], C.brand[1], "seeded countdown uses C.brand")
-    assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate, "throttled OnUpdate attached while flying")
-    assert(reader.body_h < UI.FLIGHT_NEWS_READER_HEIGHT - UI.HEAD_H - 8 - 44, "body_h reduced when flight strip shown")
+    assert(reader.flight_strip == nil, "standalone reader has no duplicated flight_strip")
+    local full_body_h = UI.FLIGHT_NEWS_READER_HEIGHT - (UI.HEAD_H + 8) - 44
+    eq(reader.body_h, full_body_h, "standalone reader keeps full 468u body_h")
+    eq(fbar.news_btn.label.text, "WoW News (1)", "opening first unread article updates Flight Timer bar count live to 1")
+    assert(fbar.news_btn.primary == true, "WoW News (1) stays primary while 1 unread remains")
+
+    -- Stepping to Next > article updates Flight Timer bar count live to 0 unread (quiet secondary WoW News button)!
+    local next_b
+    for _, b in ipairs(reader.slots[1]._btns) do
+        if b.button:IsShown() and b.label.text == "Next >" then next_b = b; break end
+    end
+    assert(next_b, "Next > button present")
+    next_b.button.scripts.OnClick(next_b.button)
+    eq(fbar.news_btn.label.text, "WoW News", "reading last unread article updates button live to quiet WoW News")
+    assert(not fbar.news_btn.primary, "0 unread switches WoW News button to quiet secondary Carved Stone style")
 
     -- Hub Directory -> News NEVER gets a flight strip!
     open_folded(h, "News")
     assert(s.desk.flight_strip == nil, "Hub desk never mounts a flight timer strip")
     app.view:hide()
 
-    -- Tick forward 95 seconds while flying (exceeds 68s seed -> clamps at 0:00); landing learns real 95s!
+    -- Tick forward 95 seconds while flying (exceeds 87s seed -> clamps at 0:00); landing learns real 95s!
     now_up = now_up + 95
-    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
-    eq(reader.flight_timer_fs.text, "0:00", "seeded countdown clamps at 0:00 past estimate")
+    fbar.frame.scripts.OnUpdate(fbar.frame, 0.016)
+    eq(fbar.timer_fs.text, "0:00", "seeded countdown clamps at 0:00 past estimate")
 
-    -- Normal landing: hides flight strip, restores full body_h, keeps standalone reader open, clears OnUpdate, saves 95s!
-    local full_body_h = UI.FLIGHT_NEWS_READER_HEIGHT - (UI.HEAD_H + 8) - 44
+    -- Normal landing: hides Flight Timer bar, clears OnUpdate, keeps standalone reader open, saves 95s!
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
     assert(reader:is_shown(), "standalone reader stays open on landing")
-    assert(not reader.flight_strip:IsShown(), "flight strip hidden on landing")
-    eq(reader.body_h, full_body_h, "full body_h restored on landing")
-    assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "OnUpdate cleared immediately on landing")
+    assert(not fbar:is_shown(), "Flight Timer bar hidden on landing")
+    eq(reader.body_h, full_body_h, "standalone reader keeps full body_h on landing")
+    assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "OnUpdate cleared immediately on landing")
     local route_key = "Kargath, Badlands>Flame Crest, Burning Steppes"
     eq(s.db.flight_base_times[route_key], 95, "normal landing saves learned flight duration in flight_base_times")
     eq(api.TigerQuartermasterDB.flight_base_times[route_key], 95, "flight_base_times persisted via sync_saved_db")
 
-    -- Second flight on same route: shows known countdown in C.brand + progress bar growing 0 -> 1 + clamps at 0:00.
+    -- Second flight with 0 unread news: Flight Timer bar STILL shows automatically with quiet WoW News + Land early!
     reader:hide()
+    local frames_before_f2 = #api.frames
     h:fire("TAXIMAP_OPENED")
     api.TakeTaxiNode(2)
     now_up = now_up + 1
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
-    app.open_flight_news_reader()
-    assert(reader.flight_strip:IsShown(), "flight strip shown on second flight")
-    eq(reader.flight_timer_fs.text, "1:35", "known route starts countdown at 1:35")
-    eq(reader.flight_timer_fs.color[1], C.brand[1], "known countdown uses C.brand")
+    eq(#api.frames, frames_before_f2, "repeat flight reuses pooled Flight Timer bar with zero new frames")
+    assert(fbar:is_shown(), "Flight Timer bar shows automatically even with 0 unread news")
+    eq(fbar.news_btn.label.text, "WoW News", "0 unread shows quiet WoW News button")
+    assert(not fbar.news_btn.primary, "0 unread button is secondary")
+    eq(fbar.timer_fs.text, "1:35", "known route starts countdown at 1:35")
+    eq(fbar.timer_fs.color[1], C.brand[1], "known countdown uses C.brand")
+    -- Clicking quiet WoW News at 0 unread opens standalone reader to the News list (news_selected_id == nil); clicking again toggles it closed!
+    fbar.news_btn.button.scripts.OnClick(fbar.news_btn.button)
+    assert(reader:is_shown(), "clicking quiet WoW News at 0 unread opens standalone reader")
+    eq(reader.ctx.news_selected_id, nil, "0 unread opens News list directly")
+    fbar.news_btn.button.scripts.OnClick(fbar.news_btn.button)
+    assert(not reader:is_shown(), "clicking WoW News while reader open toggles reader closed")
     now_up = now_up + 45
-    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
-    eq(reader.flight_timer_fs.text, "0:50", "countdown reaches 0:50 after 45s")
-    assert(reader.flight_bar.ratio > 0.45 and reader.flight_bar.ratio < 0.50, "progress bar ratio tracks elapsed/duration")
+    fbar.frame.scripts.OnUpdate(fbar.frame, 0.016)
+    eq(fbar.timer_fs.text, "0:50", "countdown reaches 0:50 after 45s")
+    assert(fbar.bar.ratio > 0.45 and fbar.bar.ratio < 0.50, "progress bar ratio tracks elapsed/duration")
     now_up = now_up + 60
-    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
-    eq(reader.flight_timer_fs.text, "0:00", "countdown clamps at 0:00 when elapsed exceeds estimate")
-    eq(reader.flight_bar.ratio, 1, "progress bar clamps at 1.0")
+    fbar.frame.scripts.OnUpdate(fbar.frame, 0.016)
+    eq(fbar.timer_fs.text, "0:00", "countdown clamps at 0:00 when elapsed exceeds estimate")
+    eq(fbar.bar.ratio, 1, "progress bar clamps at 1.0")
 
     -- Early landing request prevents overwriting saved route duration!
     api.TaxiRequestEarlyLanding()
@@ -7083,38 +7115,161 @@ check("Flight timer strip attached only to standalone News reader, learns/counts
     h:fire("PLAYER_CONTROL_GAINED")
     eq(s.db.flight_base_times[route_key], 95, "early landing does not overwrite saved full duration")
 
-    -- Combat auto-hide clears OnUpdate immediately.
+    -- Combat auto-hide hides Flight Timer bar and clears OnUpdate immediately.
     h:fire("TAXIMAP_OPENED")
     api.TakeTaxiNode(2)
     now_up = now_up + 1
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
     app.open_flight_news_reader()
-    assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate, "OnUpdate active before combat")
+    assert(fbar:is_shown() and fbar.frame.scripts and fbar.frame.scripts.OnUpdate, "Flight Timer bar OnUpdate active before combat")
     api.mock.in_combat = true
     h:fire("PLAYER_REGEN_DISABLED")
     assert(not reader:is_shown(), "combat hides standalone reader")
-    assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "combat auto-hide clears OnUpdate")
+    assert(not fbar:is_shown(), "combat hides Flight Timer bar")
+    assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "combat auto-hide clears Flight Timer bar OnUpdate")
     api.mock.in_combat = false
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
 
-    -- Mid-flight reload (UnitOnTaxi=true without TakeTaxiNode) shows "On a flight path" and never overwrites flight_times.
+    -- Mid-flight reload (UnitOnTaxi=true without TakeTaxiNode) shows "On a flight path" and never overwrites flight_base_times.
     now_up = now_up + 30
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
-    app.open_flight_news_reader()
-    assert(reader.flight_strip:IsShown(), "flight strip shown for unknown-start mid-flight")
-    eq(reader.flight_dest_fs.text, "On a flight path", "unknown-start flight shows On a flight path")
-    eq(reader.flight_timer_fs.color[1], C.mut[1], "unknown-start elapsed uses C.mut")
+    assert(fbar:is_shown(), "Flight Timer bar shown for unknown-start mid-flight")
+    eq(fbar.dest_fs.text, "On a flight path", "unknown-start flight shows On a flight path")
+    eq(fbar.timer_fs.color[1], C.mut[1], "unknown-start elapsed uses C.mut")
     now_up = now_up + 12
-    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
-    eq(reader.flight_timer_fs.text, "0:12", "unknown-start elapsed ticks cleanly")
+    fbar.frame.scripts.OnUpdate(fbar.frame, 0.016)
+    eq(fbar.timer_fs.text, "0:12", "unknown-start elapsed ticks cleanly")
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
     eq(s.db.flight_base_times[route_key], 95, "unknown-start landing leaves saved flight_base_times untouched")
-    reader:hide()
     assert(Client.uptime(api) == now_up, "Client.uptime reads GetTime")
+end)
+
+check("Flight paths Settings toggles, compact 56u timer-only mode, drag-save flight_bar_pos, Reset positions, and 9+ unread cap", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local T = UI.kit.tokens
+    local on_taxi = true
+    local many_news = {}
+    for i = 1, 12 do
+        many_news[i] = {id = "cap-" .. i, title = "Article " .. i, summary = "Summary " .. i, content = "Body " .. i, published_at = "2026-12-30T18:00:00Z", classes = {}}
+    end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.TaxiRequestEarlyLanding = function() end
+    api.TigerQuartermasterNewsData = {news = many_news}
+
+    -- Board with 12 unread -> WoW News (9+) fits 112u button at 1.07x shipped TTF width.
+    h:fire("PLAYER_CONTROL_LOST")
+    local fbar = assert(app.flight_timer_bar, "Flight Timer bar created")
+    assert(fbar:is_shown())
+    eq(fbar.frame.height, 94, "action row shown -> 94u height")
+    eq(fbar.news_btn.label.text, "WoW News (9+)", ">9 unread displays WoW News (9+)")
+    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "WoW News (9+)", T.type.action.size) * 1.07 <= 112 - 12,
+        "WoW News (9+) fits 112u button at 1.07x shipped TTF width")
+    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Land early", T.type.action.size) * 1.07 <= 90 - 12,
+        "Land early fits 90u button at 1.07x shipped TTF width")
+    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Stopping...", T.type.action.size) * 1.07 <= 90 - 12,
+        "Stopping... fits 90u button at 1.07x shipped TTF width")
+
+    -- Toggle Show Land early button OFF -> hides Land early immediately while keeping 94u for WoW News.
+    api.TigerQuartermasterDB = nil
+    app.handle_action("toggle_flight_land_early")
+    eq(s.db.ui.flight_land_early, false, "toggle_flight_land_early persists false")
+    eq(api.TigerQuartermasterDB.ui.flight_land_early, false, "flight_land_early synced to SavedVariables")
+    assert(not fbar.land_btn.button:IsShown(), "Land early hidden immediately when toggled off")
+    assert(fbar.news_btn.button:IsShown(), "WoW News stays visible")
+    eq(fbar.frame.height, 94, "height stays 94u while WoW News button is shown")
+
+    -- Toggle Offer WoW news OFF too -> hides WoW News AND shrinks Flight Timer bar cleanly to 56u timer-only mode!
+    app.handle_action("toggle_flight_news")
+    eq(s.db.ui.flight_news, false, "toggle_flight_news persists false")
+    assert(not fbar.news_btn.button:IsShown(), "WoW News button hidden when toggled off")
+    eq(fbar.frame.height, 56, "Flight Timer bar shrinks cleanly to 56u when both action buttons are hidden")
+
+    -- Re-enable Offer WoW news -> expands back to 94u; toggle Show flight timer OFF -> hides bar & falls back to banner!
+    app.handle_action("toggle_flight_news")
+    eq(fbar.frame.height, 94, "re-enabling WoW News restores 94u height")
+    assert(fbar.news_btn.button:IsShown(), "WoW News button restored")
+    app.handle_action("toggle_flight_timer")
+    eq(s.db.ui.flight_timer, false, "toggle_flight_timer persists false")
+    eq(api.TigerQuartermasterDB.ui.flight_timer, false, "flight_timer synced to SavedVariables")
+    assert(not fbar:is_shown(), "toggling flight_timer off hides Flight Timer bar immediately")
+    assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "toggling flight_timer off clears OnUpdate")
+    assert(app.flight_news_banner and app.flight_news_banner:is_shown(),
+        "toggling flight_timer off mid-flight falls back to flight_news_banner when Offer WoW news is on and unread > 0")
+
+    -- Both flight_timer and flight_news off -> nothing shown on flight!
+    app.handle_action("toggle_flight_news")
+    assert(not app.flight_news_banner:is_shown(), "disabling both flight_timer and flight_news hides banner")
+    on_taxi = false; h:fire("PLAYER_CONTROL_GAINED")
+    on_taxi = true; h:fire("PLAYER_CONTROL_LOST")
+    assert(not fbar:is_shown() and not app.flight_news_banner:is_shown(), "both off shows nothing on next flight")
+
+    -- Re-enable flight_timer + flight_land_early + flight_news -> bar shows again immediately!
+    app.handle_action("toggle_flight_timer")
+    app.handle_action("toggle_flight_land_early")
+    app.handle_action("toggle_flight_news")
+    assert(fbar:is_shown() and fbar.land_btn.button:IsShown() and fbar.news_btn.button:IsShown(), "re-enabling restores full 94u Flight Timer bar")
+
+    -- Dragging saves ui.flight_bar_pos via sync_saved_db; a reloaded session restores it; Reset positions and /qm frames reset clear & re-center!
+    fbar.frame.point = {"TOPLEFT", api.UIParent, "TOPLEFT", 210, -120}
+    api.TigerQuartermasterDB = nil
+    fbar.frame.scripts.OnDragStart(fbar.frame)
+    fbar.frame.scripts.OnDragStop(fbar.frame)
+    assert(s.db.ui.flight_bar_pos ~= nil, "OnDragStop saves ui.flight_bar_pos")
+    eq(s.db.ui.flight_bar_pos.point, "TOPLEFT")
+    eq(s.db.ui.flight_bar_pos.x, 210)
+    eq(s.db.ui.flight_bar_pos.y, -120)
+    assert(api.TigerQuartermasterDB and api.TigerQuartermasterDB.ui.flight_bar_pos.x == 210, "flight_bar_pos synced via sync_saved_db")
+
+    -- Fresh session booting with saved ui.flight_bar_pos restores the dragged position on flight.
+    local saved_pos = api.TigerQuartermasterDB.ui.flight_bar_pos
+    local h_rel, api_rel = boot(true, {
+        schema = 2,
+        install_id = "flightposreload001",
+        next_seq = 1,
+        acked_seq = 0,
+        outbox = {},
+        ui = {flight_bar_pos = saved_pos},
+    }, function(a)
+        a.UnitOnTaxi = function() return true end
+    end)
+    h_rel:fire("PLAYER_CONTROL_LOST")
+    local fbar_rel = assert(h_rel.ns.app.flight_timer_bar, "reloaded session creates Flight Timer bar")
+    eq(fbar_rel.frame.point[1], "TOPLEFT", "reloaded session restores saved point")
+    eq(fbar_rel.frame.point[4], 210, "reloaded session restores saved x")
+    eq(fbar_rel.frame.point[5], -120, "reloaded session restores saved y")
+    h_rel:command("frames reset")
+    eq(h_rel.ns.app.live_state.db.ui.flight_bar_pos, nil, "/qm frames reset clears ui.flight_bar_pos")
+    eq(fbar_rel.frame.point[1], "TOP", "/qm frames reset re-centers to TOP")
+    eq(fbar_rel.frame.point[4], 0, "/qm frames reset re-centers x = 0")
+    eq(fbar_rel.frame.point[5], -150, "/qm frames reset re-centers y = -150")
+    fbar_rel.frame.point = {"TOPLEFT", api_rel.UIParent, "TOPLEFT", 180, -90}
+    fbar_rel.frame.scripts.OnDragStop(fbar_rel.frame)
+    eq(h_rel.ns.app.live_state.db.ui.flight_bar_pos.x, 180, "re-dragged before /qm reset")
+    h_rel:command("reset")
+    if h_rel.ns.app.reset_confirm then h_rel:command("reset confirm") end
+    eq(h_rel.ns.app.live_state.db.ui.flight_bar_pos, nil, "/qm reset clears ui.flight_bar_pos")
+    eq(fbar_rel.frame.point[1], "TOP", "/qm reset re-centers Flight Timer bar to TOP")
+    eq(fbar_rel.frame.point[5], -150, "/qm reset re-centers Flight Timer bar to y = -150")
+
+    -- Reset positions clears ui.flight_bar_pos and re-centers to TOP (0, -150).
+    app.handle_action("reset_all_pos")
+    eq(s.db.ui.flight_bar_pos, nil, "reset_all_pos clears ui.flight_bar_pos")
+    eq(fbar.frame.point[1], "TOP", "reset_all_pos restores TOP anchor")
+    eq(fbar.frame.point[4], 0, "reset_all_pos restores x = 0")
+    eq(fbar.frame.point[5], -150, "reset_all_pos restores y = -150")
+
+    -- Demo entry hides Flight Timer bar and clears OnUpdate immediately.
+    h:command("demo")
+    assert(not fbar:is_shown(), "entering demo hides Flight Timer bar")
+    assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "entering demo clears Flight Timer bar OnUpdate")
+    h:command("demo off")
+    on_taxi = false; h:fire("PLAYER_CONTROL_GAINED")
 end)
 
 check("News read vs unread visual indicators render cleanly and persist db.news_read in both Hub and standalone reader", function()
@@ -7384,24 +7539,24 @@ check("Long structured h2 and h3 headings split cleanly without overflowing acro
     assert_viewport_clean("Hub + Copy link (435)", s.desk, 435)
     app.view:hide()
 
-    -- Viewport 3: Flight reader while flying (414)
+    -- Viewport 3: Standalone flight reader while flying stays full 468u (no embedded strip).
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
     s.db.news_read = nil
     app.open_flight_news_reader()
     local reader = assert(app.flight_news_reader, "standalone flight reader open")
-    eq(reader.body_h, 414, "Flight reader body_h while flying is 414")
-    assert_viewport_clean("Flight reader (414)", reader, 414)
+    eq(reader.body_h, 468, "Standalone flight reader keeps full body_h 468 while flying")
+    assert_viewport_clean("Flight reader (468)", reader, 468)
 
-    -- Viewport 4: Flight reader + Copy link while flying (350)
+    -- Viewport 4: Standalone flight reader + Copy link while flying (404)
     reader.slots[1].btn2.button.scripts.OnClick(reader.slots[1].btn2.button)
     assert(reader.input_bar:IsShown(), "Flight reader Copy link box open")
-    assert_viewport_clean("Flight reader + Copy link (350)", reader, 350)
+    assert_viewport_clean("Flight reader + Copy link (404)", reader, 404)
 
     -- Viewport 5: After landing + Copy link (404)
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
-    eq(reader.body_h, 468, "After landing reader body_h restored to 468")
+    eq(reader.body_h, 468, "After landing reader body_h stays 468")
     assert(reader.input_bar:IsShown(), "Copy link box remains open after landing")
     assert_viewport_clean("After landing + Copy link (404)", reader, 404)
     reader:hide()
@@ -7460,34 +7615,44 @@ check("Mid-flight login or reload on PLAYER_ENTERING_WORLD shows flight-news ban
         return hh, aapi, ss
     end
 
-    -- Fresh session booting mid-flight with 1 unread article and flight_news enabled shows banner immediately.
+    -- Fresh session booting mid-flight shows Flight Timer bar immediately (even with 0 unread) without duplicate banner.
     local h1, _, s1 = boot_midflight()
     local app1 = h1.ns.app
     assert(app1.active_flight and app1.active_flight.unknown_start == true, "mid-flight PEW creates unknown_start active_flight")
-    assert(app1.flight_news_banner and app1.flight_news_banner:is_shown(), "mid-flight PEW shows flight-news banner without extra PLAYER_CONTROL_LOST")
-    app1.flight_news_banner.read_btn.button.scripts.OnClick(app1.flight_news_banner.read_btn.button)
-    assert(app1.flight_news_reader and app1.flight_news_reader:is_shown(), "clicking Read news opens standalone reader")
-    assert(app1.flight_news_reader.flight_strip:IsShown(), "standalone reader shows flight strip after mid-flight reload")
-    eq(app1.flight_news_reader.flight_dest_fs.text, "On a flight path")
+    assert(app1.flight_timer_bar and app1.flight_timer_bar:is_shown(), "mid-flight PEW shows Flight Timer bar immediately")
+    assert(not app1.flight_news_banner or not app1.flight_news_banner:is_shown(), "mid-flight PEW does not show duplicate banner")
+    eq(app1.flight_timer_bar.dest_fs.text, "On a flight path")
+    app1.flight_timer_bar.news_btn.button.scripts.OnClick(app1.flight_timer_bar.news_btn.button)
+    assert(app1.flight_news_reader and app1.flight_news_reader:is_shown(), "clicking WoW News opens standalone reader")
+    assert(app1.flight_news_reader.flight_strip == nil, "standalone reader has no baked-in flight strip")
     app1.flight_news_reader:hide()
-    -- Repeat PEW on same flight does not re-prompt.
-    h1:fire("PLAYER_ENTERING_WORLD")
-    assert(not app1.flight_news_banner:is_shown(), "repeat PEW respects flight_prompted guard")
     eq(s1.db.news_read["mf-1"], true)
 
-    -- Guard: ui.flight_news == false suppresses banner while still syncing active_flight.
-    local h2 = boot_midflight({saved = {schema = 2, install_id = "mfguard00000000001", next_seq = 1, acked_seq = 0, outbox = {}, ui = {flight_news = false}}})
-    assert(h2.ns.app.active_flight and h2.ns.app.active_flight.unknown_start == true, "disabled flight_news still tracks active_flight")
+    -- Fallback mode (flight_timer = false, flight_news = true): shows compact banner once per flight on PEW.
+    local h_fb = boot_midflight({saved = {schema = 2, install_id = "mfguard00000000000", next_seq = 1, acked_seq = 0, outbox = {}, ui = {flight_timer = false, flight_news = true}}})
+    assert(h_fb.ns.app.flight_news_banner and h_fb.ns.app.flight_news_banner:is_shown(), "mid-flight PEW fallback shows banner when flight_timer is off")
+    h_fb.ns.app.flight_news_banner:hide()
+    h_fb:fire("PLAYER_ENTERING_WORLD")
+    assert(not h_fb.ns.app.flight_news_banner:is_shown(), "repeat PEW respects flight_prompted guard")
+
+    -- Guard: ui.flight_news == false and ui.flight_timer == false suppresses both while still syncing active_flight.
+    local h2 = boot_midflight({saved = {schema = 2, install_id = "mfguard00000000001", next_seq = 1, acked_seq = 0, outbox = {}, ui = {flight_timer = false, flight_news = false}}})
+    assert(h2.ns.app.active_flight and h2.ns.app.active_flight.unknown_start == true, "disabled flight UI still tracks active_flight")
+    assert(not h2.ns.app.flight_timer_bar or not h2.ns.app.flight_timer_bar:is_shown(), "disabled flight_timer suppresses bar")
     assert(not h2.ns.app.flight_news_banner or not h2.ns.app.flight_news_banner:is_shown(), "disabled flight_news suppresses PEW banner")
 
-    -- Guard: combat suppresses banner while still syncing active_flight.
+    -- Guard: combat suppresses both bar and banner while still syncing active_flight.
     local h3 = boot_midflight({in_combat = true})
     assert(h3.ns.app.active_flight and h3.ns.app.active_flight.unknown_start == true, "combat mid-flight still tracks active_flight")
+    assert(not h3.ns.app.flight_timer_bar or not h3.ns.app.flight_timer_bar:is_shown(), "combat suppresses PEW Flight Timer bar")
     assert(not h3.ns.app.flight_news_banner or not h3.ns.app.flight_news_banner:is_shown(), "combat suppresses PEW banner")
 
-    -- Guard: zero unread articles suppresses banner.
+    -- Guard: zero unread articles STILL shows Flight Timer bar by default, and suppresses fallback banner when timer is off.
     local h4 = boot_midflight({saved = {schema = 2, install_id = "mfguard00000000002", next_seq = 1, acked_seq = 0, outbox = {}, news_read = {["mf-1"] = true}}})
+    assert(h4.ns.app.flight_timer_bar and h4.ns.app.flight_timer_bar:is_shown(), "zero unread still shows Flight Timer bar")
     assert(not h4.ns.app.flight_news_banner or not h4.ns.app.flight_news_banner:is_shown(), "zero unread suppresses PEW banner")
+    local h5 = boot_midflight({saved = {schema = 2, install_id = "mfguard00000000003", next_seq = 1, acked_seq = 0, outbox = {}, ui = {flight_timer = false}, news_read = {["mf-1"] = true}}})
+    assert(not h5.ns.app.flight_news_banner or not h5.ns.app.flight_news_banner:is_shown(), "zero unread suppresses fallback banner when timer off")
 end)
 
 check("Failed taxi map refresh clears stale app.taxi_map and pending_flight so reverse route is never saved", function()
@@ -7577,7 +7742,9 @@ check("Live-test upgrade 1: Carved Stone 54u flight strip shows seed countdown i
         news = {{id = "badge-1", title = "Flight Badge Article", summary = "Summary.", content = "Body.", published_at = "2026-12-30T18:00:00Z", classes = {}}},
     }
 
-    eq(UI.FLIGHT_STRIP_HEIGHT, 54, "flight strip height upgraded to 54u")
+    eq(UI.FLIGHT_TIMER_WIDTH, 380, "flight timer bar width is 380u")
+    eq(UI.FLIGHT_TIMER_HEIGHT, 94, "flight timer bar full height is 94u")
+    eq(UI.FLIGHT_TIMER_COMPACT_HEIGHT, 56, "flight timer bar compact height is 56u")
 
     -- Horde seeded flight (Undercity -> Tarren Mill = 140s): shows 2:20 in 16pt C.brand + Wyvern badge gliding smoothly.
     h:fire("TAXIMAP_OPENED")
@@ -7585,30 +7752,30 @@ check("Live-test upgrade 1: Carved Stone 54u flight strip shows seed countdown i
     now_up = now_up + 1
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
-    app.open_flight_news_reader()
-    local reader = assert(app.flight_news_reader, "standalone reader open")
-    assert(reader.flight_badge and reader.flight_badge:IsShown(), "faction mount badge visible on seeded flight")
-    eq(reader.flight_badge.width, 20, "mount badge width 20")
-    eq(reader.flight_badge.height, 20, "mount badge height 20")
-    eq(reader.flight_badge_icon.texture, "Interface\\Icons\\Ability_Mount_Wyvern_01", "Horde shows Wyvern mount icon")
-    eq(reader.flight_bar.height, 6, "progress track height is 6u")
-    eq(reader.flight_timer_fs.font_size, T.type.title.size, "known countdown uses 16pt token")
-    eq(reader.flight_timer_fs.color[1], C.brand[1], "known countdown uses C.brand")
-    eq(reader.flight_timer_fs.text, "2:20", "Undercity -> Tarren Mill starts at 2:20 seed countdown")
+    local fbar = assert(app.flight_timer_bar, "Flight Timer bar open")
+    assert(fbar.badge and fbar.badge:IsShown(), "faction mount badge visible on seeded flight")
+    eq(fbar.badge.width, 20, "mount badge width 20")
+    eq(fbar.badge.height, 20, "mount badge height 20")
+    eq(fbar.badge_icon.texture, "Interface\\Icons\\Ability_Mount_Wyvern_01", "Horde shows Wyvern mount icon")
+    eq(fbar.bar.width, 352, "progress track width is 352u")
+    eq(fbar.bar.height, 6, "progress track height is 6u")
+    eq(fbar.timer_fs.font_size, T.type.title.size, "known countdown uses 16pt token")
+    eq(fbar.timer_fs.color[1], C.brand[1], "known countdown uses C.brand")
+    eq(fbar.timer_fs.text, "2:20", "Undercity -> Tarren Mill starts at 2:20 seed countdown")
 
     -- Tick halfway (70s of 140s) with zero frame allocations and verify badge glides to midpoint.
     local frames_before = #api.frames
     now_up = now_up + 70
-    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
+    fbar.frame.scripts.OnUpdate(fbar.frame, 0.016)
     eq(#api.frames, frames_before, "flight tick allocates zero frames")
-    eq(reader.flight_timer_fs.text, "1:10", "countdown reaches 1:10 at midpoint")
-    eq(reader.flight_badge.point[4], math.floor(0.5 * UI.PAGE.W), "mount badge centered at midpoint of track")
+    eq(fbar.timer_fs.text, "1:10", "countdown reaches 1:10 at midpoint")
+    eq(fbar.badge.point[4], 0.5 * 352, "mount badge centered at midpoint of 352u track")
 
     -- Land after 120s -> learns 120s in flight_base_times; next flight as Alliance uses Gryphon icon and learned 2:00.
     now_up = now_up + 50
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
-    assert(not reader.flight_badge:IsShown(), "mount badge hides on landing")
+    assert(not fbar.badge:IsShown(), "mount badge hides on landing")
     eq(s.db.flight_base_times["Undercity, Tirisfal>Tarren Mill, Hillsbrad"], 120, "landing learns exact 120s")
 
     faction = "Alliance"
@@ -7617,9 +7784,8 @@ check("Live-test upgrade 1: Carved Stone 54u flight strip shows seed countdown i
     now_up = now_up + 1
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
-    reader:sync_flight(app.active_flight)
-    eq(reader.flight_badge_icon.texture, "Interface\\Icons\\Ability_Mount_Gryphon_01", "Alliance shows Gryphon mount icon")
-    eq(reader.flight_timer_fs.text, "2:00", "learned 120s overrides 140s seed")
+    eq(fbar.badge_icon.texture, "Interface\\Icons\\Ability_Mount_Gryphon_01", "Alliance shows Gryphon mount icon")
+    eq(fbar.timer_fs.text, "2:00", "learned 120s overrides 140s seed")
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
 
@@ -7629,14 +7795,12 @@ check("Live-test upgrade 1: Carved Stone 54u flight strip shows seed countdown i
     now_up = now_up + 1
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
-    reader:sync_flight(app.active_flight)
-    assert(not reader.flight_badge:IsShown(), "mount badge hidden when duration unknown")
-    eq(reader.flight_timer_fs.font_size, T.type.body.size, "unknown duration uses 12pt body token")
-    eq(reader.flight_timer_fs.color[1], C.mut[1], "unknown duration uses C.mut")
-    eq(reader.flight_timer_fs.text, "0:00", "unknown route starts elapsed at 0:00")
+    assert(not fbar.badge:IsShown(), "mount badge hidden when duration unknown")
+    eq(fbar.timer_fs.font_size, T.type.body.size, "unknown duration uses 12pt body token")
+    eq(fbar.timer_fs.color[1], C.mut[1], "unknown duration uses C.mut")
+    eq(fbar.timer_fs.text, "0:00", "unknown route starts elapsed at 0:00")
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
-    reader:hide()
 end)
 
 check("Live-test upgrade 2: Market pins filter hero and column header, mounts 4px draggable scrollbar on Hub and flight reader with zero idle OnUpdate", function()
@@ -8709,38 +8873,37 @@ check("Final UX Polish Part 2: 60fps square Carved Stone flight bar, Frequent Fl
     eq(app.active_flight.duration_source, "seed")
 
     -- 2. 60fps silky-smooth movement on Carved Stone square 20x20 badge with whole-second text gating & zero allocations!
-    app.open_flight_news_reader()
-    local reader = assert(app.flight_news_reader)
-    eq(reader.flight_badge.width, 20, "Carved Stone square badge stays 20u wide")
-    eq(reader.flight_badge.height, 20, "Carved Stone square badge stays 20u tall")
-    assert(reader.flight_badge_border and reader.flight_badge_border.top, "square badge keeps Carved Stone border")
-    eq(reader.flight_timer_fs.text, "4:09", "initial countdown displays 4:09")
-    eq(reader.flight_badge.point[4], 10, "badge clamps to left half-width 10 at ratio 0")
+    local fbar = assert(app.flight_timer_bar)
+    eq(fbar.badge.width, 20, "Carved Stone square badge stays 20u wide")
+    eq(fbar.badge.height, 20, "Carved Stone square badge stays 20u tall")
+    assert(fbar.badge_border and fbar.badge_border.top, "square badge keeps Carved Stone border")
+    eq(fbar.timer_fs.text, "4:09", "initial countdown displays 4:09")
+    eq(fbar.badge.point[4], 10, "badge clamps to left half-width 10 at ratio 0")
 
     -- Advance by a single 60fps frame (0.016s) past 10s so badge is clear of the 10u clamp: MUST move without 0.1s throttle or floor stepping!
     now_up = now_up + 10.0
-    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.016)
-    local x1 = reader.flight_badge.point[4]
-    local r1 = reader.flight_bar.ratio
+    fbar.frame.scripts.OnUpdate(fbar.frame, 0.016)
+    local x1 = fbar.badge.point[4]
+    local r1 = fbar.bar.ratio
     local timer_sets = 0
-    local orig_st = reader.flight_timer_fs.SetText
-    reader.flight_timer_fs.SetText = function(self, v) timer_sets = timer_sets + 1; return orig_st(self, v) end
+    local orig_st = fbar.timer_fs.SetText
+    fbar.timer_fs.SetText = function(self, v) timer_sets = timer_sets + 1; return orig_st(self, v) end
     local frames_before = #api.frames
     now_up = now_up + 0.016
-    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.016)
-    local x2 = reader.flight_badge.point[4]
-    local r2 = reader.flight_bar.ratio
-    reader.flight_timer_fs.SetText = orig_st
+    fbar.frame.scripts.OnUpdate(fbar.frame, 0.016)
+    local x2 = fbar.badge.point[4]
+    local r2 = fbar.bar.ratio
+    fbar.timer_fs.SetText = orig_st
     eq(#api.frames, frames_before, "60fps frame update allocates zero frames")
     assert(r2 > r1, "flight bar ratio advances on a single 16ms frame without 0.1s throttle")
     assert(x2 > x1 and x2 ~= math.floor(x2), "square badge x advances fractionally without floor stepping: " .. tostring(x1) .. " -> " .. tostring(x2))
     eq(timer_sets, 0, "countdown SetText skipped when whole second did not change")
 
-    -- Near completion clamps cleanly to width - 10 (554) and 0:00.
+    -- Near completion clamps cleanly to track_w - 10 (342) and 0:00.
     now_up = now_up + 250
-    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.016)
-    eq(reader.flight_badge.point[4], UI.PAGE.W - 10, "badge clamps cleanly at track_w - 10")
-    eq(reader.flight_timer_fs.text, "0:00")
+    fbar.frame.scripts.OnUpdate(fbar.frame, 0.016)
+    eq(fbar.badge.point[4], 352 - 10, "badge clamps cleanly at 352 - 10")
+    eq(fbar.timer_fs.text, "0:00")
 
     -- 3. Landing ticker catches missed PLAYER_CONTROL_GAINED, records base-normalized duration in db.flight_base_times, and stops polling!
     local total_elapsed = 200 -- simulate 200s wall-clock ride at 1.2x -> 240s base!
@@ -8750,8 +8913,8 @@ check("Final UX Polish Part 2: 60fps square Carved Stone flight bar, Frequent Fl
     local count_before_land = #timers
     timers[#timers].fn()
     assert(app.active_flight == nil, "0.5s landing ticker detected landing without PLAYER_CONTROL_GAINED")
-    assert(not reader.flight_strip:IsShown(), "flight strip hidden when landing ticker fires")
-    assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "OnUpdate cleared on landing")
+    assert(not fbar:is_shown(), "Flight Timer bar hidden when landing ticker fires")
+    assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "OnUpdate cleared on landing")
     eq(#timers, count_before_land, "landing stops the 0.5s ticker immediately (zero idle timers)")
     local key = "Undercity, Tirisfal>Hammerfall, Arathi"
     eq(s.db.flight_base_times[key], 240, "learned duration normalized to base speed (200 * 1.2 = 240)")
@@ -8781,7 +8944,6 @@ check("Final UX Polish Part 2: 60fps square Carved Stone flight bar, Frequent Fl
     local final_n = #timers
     assert(final_n - start_poll_n <= 21, "boarding poll stops cleanly within 10s timeout")
     assert(app.active_flight == nil, "never entered flight on timeout")
-    reader:hide()
 end)
 
 check("Final UX Polish Part 3: News unread-first + collapsible Read (N) archive, 5-button pinned news_bar (Prev/Next/Copy text/Copy link), and tall copy box", function()
@@ -9032,9 +9194,8 @@ check("Astra Review High #2: failed UnitOnTaxi error after 20s in flight with Fr
     taxi_mode = "true"
     h:fire("PLAYER_CONTROL_LOST")
     assert(app.active_flight ~= nil and app.active_flight.speed_mult == 1.2, "flight active with Frequent Flier 1.2x")
-    app.open_flight_news_reader()
-    local reader = assert(app.flight_news_reader)
-    assert(reader.flight_strip:IsShown(), "flight strip shown in flight")
+    local fbar = assert(app.flight_timer_bar)
+    assert(fbar:is_shown(), "Flight Timer bar shown in flight")
 
     -- After 20s in flight, UnitOnTaxi raises an error.
     now_up = 6021
@@ -9047,12 +9208,12 @@ check("Astra Review High #2: failed UnitOnTaxi error after 20s in flight with Fr
     assert(not s.db.flight_base_times or s.db.flight_base_times[key] == nil,
         "failed UnitOnTaxi must never record 24s false landing in db.flight_base_times")
     assert(#timers > before_timers, "failed UnitOnTaxi keeps landing poll alive")
-    assert(reader.flight_strip:IsShown(), "failed UnitOnTaxi keeps flight strip shown")
-    assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate ~= nil,
-        "failed UnitOnTaxi keeps flight strip OnUpdate active")
-    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.016)
-    assert(app.active_flight ~= nil and reader.flight_strip:IsShown(),
-        "OnUpdate during UnitOnTaxi error keeps flight alive and strip shown")
+    assert(fbar:is_shown(), "failed UnitOnTaxi keeps Flight Timer bar shown")
+    assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate ~= nil,
+        "failed UnitOnTaxi keeps Flight Timer bar OnUpdate active")
+    fbar.frame.scripts.OnUpdate(fbar.frame, 0.016)
+    assert(app.active_flight ~= nil and fbar:is_shown(),
+        "OnUpdate during UnitOnTaxi error keeps flight alive and Flight Timer bar shown")
 
     -- If UnitOnTaxi recovers cleanly as true while still airborne, normal landing later saves accurate duration.
     now_up = 6022
@@ -9083,7 +9244,6 @@ check("Astra Review High #2: failed UnitOnTaxi error after 20s in flight with Fr
     assert(app.active_flight == nil, "confirmed landing after error window clears active_flight")
     assert(not s.db.flight_base_times or s.db.flight_base_times[key] == nil,
         "landing after blind UnitOnTaxi error window does not corrupt db.flight_base_times")
-    reader:hide()
 end)
 
 check("Astra Review Medium #3: PLAYER_LOGOUT during flight cancels flight poll, clears OnUpdate, clears flight state, and stops scroll drags", function()
@@ -9116,9 +9276,10 @@ check("Astra Review Medium #3: PLAYER_LOGOUT during flight cancels flight poll, 
     now_up = 7001
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
+    local fbar = assert(app.flight_timer_bar)
+    assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate ~= nil, "Flight Timer bar OnUpdate active during flight")
     app.open_flight_news_reader()
     local reader = assert(app.flight_news_reader)
-    assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate ~= nil, "flight strip OnUpdate active during flight")
 
     -- Also start a scrollbar drag on desk to verify PLAYER_LOGOUT stops scroll drags.
     local reagents = {}
@@ -9142,8 +9303,10 @@ check("Astra Review Medium #3: PLAYER_LOGOUT during flight cancels flight poll, 
     assert(app.flight_poll_active == false, "PLAYER_LOGOUT clears flight_poll_active")
     assert(app.pending_flight == nil, "PLAYER_LOGOUT clears pending_flight")
     assert(app.active_flight == nil, "PLAYER_LOGOUT clears active_flight")
-    assert(not reader.flight_strip.scripts or reader.flight_strip.scripts.OnUpdate == nil,
-        "PLAYER_LOGOUT clears flight strip OnUpdate")
+    assert(not fbar:is_shown(), "PLAYER_LOGOUT hides Flight Timer bar")
+    assert(not fbar.frame.scripts or fbar.frame.scripts.OnUpdate == nil,
+        "PLAYER_LOGOUT clears Flight Timer bar OnUpdate")
+    assert(not reader:is_shown(), "PLAYER_LOGOUT hides standalone reader")
     assert(sb.dragging == false and sb.track.scripts.OnUpdate == nil,
         "PLAYER_LOGOUT stops active scrollbar drags")
 
@@ -9415,7 +9578,7 @@ check("Astra Review Medium #6: oversized 246-char 13x18 W title with Copy text o
     local reader = assert(app.flight_news_reader)
     patch_all()
     reader.render()
-    assert(reader.flight_strip:IsShown(), "flight strip active during flight")
+    assert(reader.flight_strip == nil, "standalone reader has no duplicated flight strip")
     local rcopy
     for _, b in ipairs(reader.slots[1]._btns) do
         if b.button:IsShown() and b.label.text == "Copy text" then rcopy = b; break end
@@ -9661,32 +9824,27 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     now_up = now_up + 1
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
-    app.open_flight_news_reader()
-    local reader = assert(app.flight_news_reader, "standalone flight reader open")
-    local btn = assert(reader.flight_land_btn, "flight_land_btn created on standalone reader")
+    local fbar = assert(app.flight_timer_bar, "dedicated Flight Timer bar open")
+    local btn = assert(fbar.land_btn, "land_btn created on Flight Timer bar")
     assert(s.desk == nil or s.desk.flight_land_btn == nil, "full Hub never creates flight_land_btn")
-    assert(btn.button:IsShown(), "flight_land_btn shown while flying with TaxiRequestEarlyLanding")
-    eq(btn.button.width, 82, "flight_land_btn width is 82u")
-    eq(btn.button.height, 20, "flight_land_btn height is 20u")
+    assert(btn.button:IsShown(), "land_btn shown while flying with TaxiRequestEarlyLanding")
+    eq(btn.button.width, 90, "land_btn width is 90u")
+    eq(btn.button.height, 24, "land_btn height is 24u")
     eq(btn.label.text, "Land early", "initial label is Land early")
-    eq(btn.label.font_size, T.type.smallBold.size, "label uses T.type.smallBold size")
-    eq(btn.label.weight, T.type.smallBold.weight, "label uses T.type.smallBold weight")
-    assert(btn.button.enabled ~= false, "flight_land_btn enabled at takeoff")
-    assert((btn.button.alpha or 1) == 1, "flight_land_btn alpha is 1 at takeoff")
+    eq(btn.label.font_size, T.type.action.size, "label uses T.type.action size")
+    eq(btn.label.weight, T.type.action.weight, "label uses T.type.action weight")
+    assert(btn.button.enabled ~= false, "land_btn enabled at takeoff")
+    assert((btn.button.alpha or 1) == 1, "land_btn alpha is 1 at takeoff")
     assert(btn.button.motion_while_disabled == true, "SetMotionScriptsWhileDisabled(true) enabled")
-    eq(btn.button.point[1], "RIGHT", "flight_land_btn anchored RIGHT")
-    eq(btn.button.point[2], reader.flight_timer_fs, "flight_land_btn anchored to flight_timer_fs")
-    eq(btn.button.point[3], "LEFT", "flight_land_btn anchored to flight_timer_fs LEFT")
-    eq(btn.button.point[4], -10, "flight_land_btn gap is -10u")
-    eq(reader.flight_dest_fs.point[1], "RIGHT", "flight_dest_fs anchored RIGHT")
-    eq(reader.flight_dest_fs.point[2], btn.button, "flight_dest_fs RIGHT anchored to flight_land_btn when shown")
-    eq(reader.flight_dest_fs.point[4], -8, "flight_dest_fs right gap is -8u")
+    eq(btn.button.point[1], "TOPRIGHT", "land_btn anchored TOPRIGHT")
+    eq(btn.button.point[4], -14, "land_btn right inset is -14u")
+    eq(btn.button.point[5], -58, "land_btn sits on bottom action row y = -58")
 
-    -- Verify 1.07x shipped TTF fit inside 82u button for both labels.
-    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Land early", T.type.smallBold.size) * 1.07 <= 82 - 12,
-        "Land early fits 82u button with padding at 1.07x shipped TTF width")
-    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Stopping...", T.type.smallBold.size) * 1.07 <= 82 - 12,
-        "Stopping... fits 82u button with padding at 1.07x shipped TTF width")
+    -- Verify 1.07x shipped TTF fit inside 90u button for both labels.
+    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Land early", T.type.action.size) * 1.07 <= 90 - 12,
+        "Land early fits 90u button with padding at 1.07x shipped TTF width")
+    assert(measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Stopping...", T.type.action.size) * 1.07 <= 90 - 12,
+        "Stopping... fits 90u button with padding at 1.07x shipped TTF width")
 
     -- Hover tooltip before clicking.
     btn.button.scripts.OnEnter(btn.button)
@@ -9701,8 +9859,8 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     btn.button.scripts.OnClick(btn.button)
     eq(early_calls, 1, "clicking Land early calls TaxiRequestEarlyLanding once")
     assert(app.active_flight and app.active_flight.early_landing == true, "active_flight.early_landing marked true")
-    assert(btn.button.enabled == false, "flight_land_btn disabled after click")
-    assert(math.abs((btn.button.alpha or 1) - 0.45) < 0.01, "flight_land_btn dimmed to 0.45")
+    assert(btn.button.enabled == false, "land_btn disabled after click")
+    assert(math.abs((btn.button.alpha or 1) - 0.45) < 0.01, "land_btn dimmed to 0.45")
     eq(btn.label.text, "Stopping...", "label switches to Stopping...")
     eq(tip_state.lines[1] and tip_state.lines[1].left, "Landing at the next stop.", "hovered tooltip refreshes to stopping copy")
 
@@ -9715,11 +9873,11 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     assert(tip_state.shown, "disabled button hover still shows tooltip")
     eq(tip_state.lines[1] and tip_state.lines[1].left, "Landing at the next stop.", "disabled hover explains stopping state")
 
-    -- Early landing hides strip and button and preserves learned 95s flight_base_times.
+    -- Early landing hides Flight Timer bar and button and preserves learned 95s flight_base_times.
     now_up = now_up + 30
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
-    assert(not btn.button:IsShown(), "flight_land_btn hidden on landing")
+    assert(not fbar:is_shown(), "Flight Timer bar hidden on landing")
     assert(not tip_state.shown, "landing hides owned tooltip")
     eq(s.db.flight_base_times[route_key], 95, "early landing click preserves learned flight_base_times")
 
@@ -9729,9 +9887,9 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     now_up = now_up + 1
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
-    assert(btn.button:IsShown(), "flight_land_btn shown again on next flight")
-    assert(btn.button.enabled == true, "flight_land_btn re-enabled on next flight")
-    assert(math.abs((btn.button.alpha or 0) - 1) < 0.01, "flight_land_btn alpha restored to 1")
+    assert(btn.button:IsShown(), "land_btn shown again on next flight")
+    assert(btn.button.enabled == true, "land_btn re-enabled on next flight")
+    assert(math.abs((btn.button.alpha or 0) - 1) < 0.01, "land_btn alpha restored to 1")
     eq(btn.label.text, "Land early", "label reset to Land early on next flight")
     btn.button.scripts.OnEnter(btn.button)
     eq(tip_state.lines[1] and tip_state.lines[1].left, "Come down at the next stop on the way.", "tooltip body reset on next flight")
@@ -9739,8 +9897,8 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     -- External click (e.g. Blizzard / Naowh button) invokes TaxiRequestEarlyLanding directly.
     api.TaxiRequestEarlyLanding()
     eq(early_calls, 2, "external TaxiRequestEarlyLanding recorded")
-    assert(btn.button.enabled == false, "external TaxiRequestEarlyLanding immediately disables flight_land_btn")
-    assert(math.abs((btn.button.alpha or 1) - 0.45) < 0.01, "external TaxiRequestEarlyLanding dims flight_land_btn")
+    assert(btn.button.enabled == false, "external TaxiRequestEarlyLanding immediately disables land_btn")
+    assert(math.abs((btn.button.alpha or 1) - 0.45) < 0.01, "external TaxiRequestEarlyLanding dims land_btn")
     eq(btn.label.text, "Stopping...", "external TaxiRequestEarlyLanding switches label to Stopping...")
     eq(tip_state.lines[1] and tip_state.lines[1].left, "Landing at the next stop.", "external click updates active tooltip")
     now_up = now_up + 20
@@ -9748,19 +9906,18 @@ check("Flight strip Land early button calls TaxiRequestEarlyLanding, dims to Sto
     h:fire("PLAYER_CONTROL_GAINED")
     eq(s.db.flight_base_times[route_key], 95, "external early landing preserves learned flight_base_times")
 
-    -- When TaxiRequestEarlyLanding is unavailable, button stays hidden and flight_dest_fs anchors to flight_timer_fs.
+    -- When TaxiRequestEarlyLanding is unavailable, button stays hidden and dest_fs stays anchored to timer_fs.
     api.TaxiRequestEarlyLanding = nil
     h:fire("TAXIMAP_OPENED")
     api.TakeTaxiNode(2)
     now_up = now_up + 1
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
-    assert(not btn.button:IsShown(), "flight_land_btn hidden when TaxiRequestEarlyLanding absent")
-    eq(reader.flight_dest_fs.point[2], reader.flight_timer_fs, "flight_dest_fs anchors to flight_timer_fs when button hidden")
-    eq(reader.flight_dest_fs.point[4], -8, "flight_dest_fs keeps -8u gap before timer when button hidden")
+    assert(not btn.button:IsShown(), "land_btn hidden when TaxiRequestEarlyLanding absent")
+    eq(fbar.dest_fs.point[2], fbar.timer_fs, "dest_fs anchors to timer_fs")
+    eq(fbar.dest_fs.point[4], -8, "dest_fs keeps -8u gap before timer")
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
-    reader:hide()
 end)
 
 check("Lockouts share automatically by default with dedup, reset clearing, and opt-out withdrawal", function()
@@ -10264,13 +10421,13 @@ check("Astra Review Medium #4: 480-byte wide-word paragraph fits 234u flight + C
         return seen_texts
     end
 
-    -- 1. Standalone flight reader during flight with tall Copy text open (avail_h=268, data_avail_h=234).
+    -- 1. Standalone flight reader during flight with tall Copy text open (avail_h=322, data_avail_h=288).
     h:fire("PLAYER_CONTROL_LOST")
     app.open_flight_news_reader()
     local reader = assert(app.flight_news_reader)
     patch_all()
     reader.render()
-    assert(reader.flight_strip:IsShown(), "flight strip active during flight")
+    assert(reader.flight_strip == nil, "standalone reader keeps full body without embedded flight strip")
     local rcopy
     for _, b in ipairs(reader.slots[1]._btns) do
         if b.button:IsShown() and b.label.text == "Copy text" then rcopy = b; break end
@@ -10280,9 +10437,9 @@ check("Astra Review Medium #4: 480-byte wide-word paragraph fits 234u flight + C
     patch_all()
     reader.render()
     local reader_avail = reader.body_h - (reader.input_bar.height + 10)
-    eq(reader.data_avail_h, 234, "flight + Copy text data_avail_h is 234u")
-    local seen_234 = check_all_pages(reader, reader_avail, "Standalone flight reader + Copy text (234u)")
-    eq(seen_234[1], p355, "normal 355-char paragraph stays unbroken as a single news_body row even in 234u viewport")
+    eq(reader.data_avail_h, 288, "standalone reader + Copy text data_avail_h is 288u")
+    local seen_288 = check_all_pages(reader, reader_avail, "Standalone flight reader + Copy text (288u)")
+    eq(seen_288[1], p355, "normal 355-char paragraph stays unbroken as a single news_body row even in 288u viewport")
     assert(reader.box:GetText():find(wide_para, 1, true), "Copy text keeps full unsplit wide paragraph")
     local wide_chunks = {}
     for _, r in ipairs(reader.data_rows) do

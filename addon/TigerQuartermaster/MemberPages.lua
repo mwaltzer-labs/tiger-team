@@ -1645,6 +1645,7 @@ function Pages.News(s, add)
         if snap_ids then s.news_order = snap_ids end
         Pages.mark_news_read(s.db, aid, list)
         if type(s.app) == "table" and type(s.app.sync_saved_db) == "function" then s.app.sync_saved_db() end
+        if type(s.app) == "table" and type(s.app.sync_flight_bar_unread) == "function" then s.app.sync_flight_bar_unread() end
         if s.desk then
             s.desk.offset = 0
             s.desk._page_stack = {}
@@ -1679,6 +1680,7 @@ function Pages.News(s, add)
 
             Pages.mark_news_read(s.db, s.news_selected_id, list)
             if type(s.app) == "table" and type(s.app.sync_saved_db) == "function" then s.app.sync_saved_db() end
+            if type(s.app) == "table" and type(s.app.sync_flight_bar_unread) == "function" then s.app.sync_flight_bar_unread() end
 
             local cur_idx
             for i = 1, #seq_ids do

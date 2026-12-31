@@ -3246,12 +3246,6 @@ function Ops:hub(v, open)
     return true
 end
 
-local function short_hub_name(name)
-    if type(name) ~= "string" then return "" end
-    local short = name:match("^([^,]+)") or name
-    return (short:gsub("%s+$", ""))
-end
-
 local function mount_flight_news_reader(s)
     local api = s.api
     local reader
@@ -3272,16 +3266,6 @@ local function mount_flight_news_reader(s)
         border = shell.border,
         title_fs = shell.title_fs,
         close_btn = shell.close_btn,
-        flight_strip = shell.flight_strip,
-        flight_origin_fs = shell.flight_origin_fs,
-        flight_arrow_fs = shell.flight_arrow_fs,
-        flight_dest_fs = shell.flight_dest_fs,
-        flight_timer_fs = shell.flight_timer_fs,
-        flight_land_btn = shell.flight_land_btn,
-        flight_bar = shell.flight_bar,
-        flight_badge = shell.flight_badge,
-        flight_badge_border = shell.flight_badge_border,
-        flight_badge_icon = shell.flight_badge_icon,
         status = shell.status,
         prev_btn = shell.prev_btn,
         next_btn = shell.next_btn,
@@ -3298,77 +3282,6 @@ local function mount_flight_news_reader(s)
     reader.scrollbar = create_paged_scrollbar(api, list_area, reader)
     function reader:stop_drag()
         if reader.scrollbar then reader.scrollbar:stop_drag() end
-    end
-
-    local flight_state = {
-        active = nil,
-        last_flight = nil,
-        last_sec = nil,
-        last_badge_x = nil,
-        last_can_land = nil,
-        last_stopping = nil,
-        strip_shown = false,
-        tick_active = false,
-    }
-
-    local function stop_flight_tick()
-        flight_state.tick_active = false
-        call(shell.flight_strip, "SetScript", "OnUpdate", nil)
-    end
-
-    local function position_flight_badge(ratio)
-        if not shell.flight_badge or not shell.flight_bar then return end
-        local half = 10
-        local bx = math.max(half, math.min(width - half, ratio * width))
-        if bx ~= flight_state.last_badge_x then
-            flight_state.last_badge_x = bx
-            call(shell.flight_badge, "SetPoint", "CENTER", shell.flight_bar.frame, "LEFT", bx, 0)
-        end
-    end
-
-    local function update_flight_display()
-        local f = flight_state.active
-        if not f then return end
-        local elapsed_s = math.max(0, Client.uptime(api) - (f.started_at or 0))
-        local dur = f.duration
-        if dur and dur > 0 then
-            local rem = math.max(0, math.ceil(dur - elapsed_s))
-            local ratio = math.max(0, math.min(1, elapsed_s / dur))
-            if shell.flight_bar then
-                shell.flight_bar:set_ratio(ratio)
-            end
-            position_flight_badge(ratio)
-            if rem ~= flight_state.last_sec then
-                flight_state.last_sec = rem
-                call(shell.flight_timer_fs, "SetText", string.format("%d:%02d", math.floor(rem / 60), rem % 60))
-            end
-        else
-            local sec = math.floor(elapsed_s)
-            if sec ~= flight_state.last_sec then
-                flight_state.last_sec = sec
-                call(shell.flight_timer_fs, "SetText", string.format("%d:%02d", math.floor(sec / 60), sec % 60))
-            end
-        end
-    end
-
-    local function on_flight_tick()
-        if call(frame, "IsShown") ~= true or not flight_state.active then
-            stop_flight_tick()
-            return
-        end
-        local on_taxi, taxi_ok = Client.on_taxi(api)
-        if not taxi_ok then
-            update_flight_display()
-            return
-        end
-        if not on_taxi then
-            stop_flight_tick()
-            if s.app and s.app.check_flight_news then
-                s.app.check_flight_news()
-            end
-            return
-        end
-        update_flight_display()
     end
 
     local ctx = {
@@ -3461,21 +3374,7 @@ local function mount_flight_news_reader(s)
     call(frame, "SetScript", "OnMouseWheel", function(_, delta)
         scroll_paged(reader, delta > 0 and -1 or 1)
     end)
-    if shell.flight_land_btn then
-        call(shell.flight_land_btn.button, "SetScript", "OnClick", function()
-            local f = flight_state.active
-            if not f or f.early_landing or not s:live() then return end
-            if Client.request_early_landing(api) then
-                f.early_landing = true
-                reader:sync_flight(f)
-            end
-        end)
-    end
     call(frame, "HookScript", "OnHide", function()
-        stop_flight_tick()
-        if shell.flight_land_btn and Client.tooltip_owned(api, shell.flight_land_btn.button) then
-            Client.hide_item_tooltip(api)
-        end
         if reader.scrollbar then reader.scrollbar:stop_drag() end
         reader.close_input()
     end)
@@ -3485,147 +3384,6 @@ local function mount_flight_news_reader(s)
             title = title, text = text, caption = caption, action = action,
             highlight = highlight, target = target, meta = meta,
         }
-    end
-
-    function reader:sync_flight(flight)
-        local on_taxi, taxi_ok = Client.on_taxi(api)
-        local want = flight ~= nil and call(frame, "IsShown") == true and (on_taxi == true or not taxi_ok)
-        if want then
-            local layout_changed = false
-            flight_state.active = flight
-            if not flight_state.strip_shown then
-                flight_state.strip_shown = true
-                call(shell.flight_strip, "Show")
-                call(shell.body, "ClearAllPoints")
-                call(shell.body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", shell.pad, -shell.body_top_flight)
-                call(shell.body, "SetSize", width, shell.body_h_flight)
-                reader.body_h = shell.body_h_flight
-                reader._page_key, reader._measured_h, reader._page_stack = nil, {}, {}
-                layout_changed = true
-            end
-            local can_land = shell.flight_land_btn ~= nil and Client.can_request_early_landing(api)
-            local stopping = flight.early_landing == true
-            local right_anchor = (can_land and shell.flight_land_btn.button) or shell.flight_timer_fs
-            local flight_changed = flight ~= flight_state.last_flight
-            local land_changed = can_land ~= flight_state.last_can_land
-            local stop_changed = stopping ~= flight_state.last_stopping
-            if flight_changed or land_changed then
-                local has_route = not flight.unknown_start and type(flight.origin) == "string" and flight.origin ~= ""
-                    and type(flight.dest) == "string" and flight.dest ~= ""
-                call(shell.flight_dest_fs, "ClearAllPoints")
-                if has_route then
-                    local short_o = short_hub_name(flight.origin)
-                    local short_d = short_hub_name(flight.dest)
-                    call(shell.flight_origin_fs, "SetText", short_o)
-                    local ow = measure_width(shell.flight_origin_fs, short_o, 6.5)
-                    call(shell.flight_origin_fs, "SetWidth", math.min(220, math.max(12, ow + 2)))
-                    call(shell.flight_origin_fs, "Show")
-                    call(shell.flight_arrow_fs, "Show")
-                    call(shell.flight_dest_fs, "SetPoint", "LEFT", shell.flight_arrow_fs, "RIGHT", 0, 0)
-                    call(shell.flight_dest_fs, "SetPoint", "RIGHT", right_anchor, "LEFT", -8, 0)
-                    call(shell.flight_dest_fs, "SetText", short_d)
-                else
-                    call(shell.flight_origin_fs, "Hide")
-                    call(shell.flight_arrow_fs, "Hide")
-                    call(shell.flight_dest_fs, "SetPoint", "TOPLEFT", shell.flight_strip, "TOPLEFT", shell.pad - 1, -10)
-                    call(shell.flight_dest_fs, "SetPoint", "RIGHT", right_anchor, "LEFT", -8, 0)
-                    call(shell.flight_dest_fs, "SetText", "On a flight path")
-                end
-            end
-            if flight_changed then
-                flight_state.last_flight = flight
-                flight_state.last_sec = nil
-                flight_state.last_badge_x = nil
-                local has_dur = type(flight.duration) == "number" and flight.duration > 0
-                call(shell.flight_timer_fs, "ClearAllPoints")
-                if has_dur then
-                    Client.apply_font(shell.flight_timer_fs, T.type.title, false, true)
-                    call(shell.flight_timer_fs, "SetPoint", "TOPRIGHT", shell.flight_strip, "TOPRIGHT", -(shell.pad - 1), -7)
-                    Client.safe_text_color(shell.flight_timer_fs, unpack(C.brand))
-                else
-                    Client.apply_font(shell.flight_timer_fs, T.type.body, false, true)
-                    call(shell.flight_timer_fs, "SetPoint", "TOPRIGHT", shell.flight_strip, "TOPRIGHT", -(shell.pad - 1), -10)
-                    Client.safe_text_color(shell.flight_timer_fs, unpack(C.mut))
-                end
-                if shell.flight_bar then
-                    shell.flight_bar:set_fill_shown(has_dur)
-                    if not has_dur then shell.flight_bar:set_ratio(0) end
-                end
-                if shell.flight_badge then
-                    if has_dur then
-                        local faction = flight.faction or Client.player_faction(api)
-                        local icon_path = faction == "Horde"
-                            and "Interface\\Icons\\Ability_Mount_Wyvern_01"
-                            or "Interface\\Icons\\Ability_Mount_Gryphon_01"
-                        if shell.flight_badge_icon then call(shell.flight_badge_icon, "SetTexture", icon_path) end
-                        call(shell.flight_badge, "Show")
-                    else
-                        call(shell.flight_badge, "Hide")
-                    end
-                end
-            end
-            if flight_changed or land_changed or stop_changed then
-                flight_state.last_can_land = can_land
-                flight_state.last_stopping = stopping
-                if shell.flight_land_btn then
-                    shell.flight_land_btn._stopping = stopping
-                    if can_land then
-                        call(shell.flight_land_btn.button, "Show")
-                        call(shell.flight_land_btn.button, stopping and "Disable" or "Enable")
-                        call(shell.flight_land_btn.button, "SetAlpha", stopping and 0.45 or 1)
-                        call(shell.flight_land_btn.label, "SetText", stopping and "Stopping..." or "Land early")
-                        if Client.tooltip_owned(api, shell.flight_land_btn.button) and shell.flight_land_btn.show_tip then
-                            shell.flight_land_btn.show_tip(shell.flight_land_btn.button)
-                        end
-                    else
-                        if Client.tooltip_owned(api, shell.flight_land_btn.button) then
-                            Client.hide_item_tooltip(api)
-                        end
-                        call(shell.flight_land_btn.button, "Hide")
-                    end
-                end
-            end
-            update_flight_display()
-            if not flight_state.tick_active then
-                flight_state.tick_active = true
-                call(shell.flight_strip, "SetScript", "OnUpdate", on_flight_tick)
-            end
-            if layout_changed and not reader._rendering then
-                reader.render()
-            end
-            return
-        end
-        stop_flight_tick()
-        flight_state.active = nil
-        flight_state.last_flight = nil
-        flight_state.last_sec = nil
-        flight_state.last_badge_x = nil
-        flight_state.last_can_land = nil
-        flight_state.last_stopping = nil
-        if shell.flight_land_btn then
-            shell.flight_land_btn._stopping = false
-            if Client.tooltip_owned(api, shell.flight_land_btn.button) then
-                Client.hide_item_tooltip(api)
-            end
-            call(shell.flight_land_btn.button, "Hide")
-        end
-        if shell.flight_badge then call(shell.flight_badge, "Hide") end
-        if shell.flight_bar then
-            shell.flight_bar:set_fill_shown(false)
-            shell.flight_bar:set_ratio(0)
-        end
-        if flight_state.strip_shown then
-            flight_state.strip_shown = false
-            call(shell.flight_strip, "Hide")
-            call(shell.body, "ClearAllPoints")
-            call(shell.body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", shell.pad, -shell.body_top)
-            call(shell.body, "SetSize", width, shell.body_h)
-            reader.body_h = shell.body_h
-            reader._page_key, reader._measured_h, reader._page_stack = nil, {}, {}
-            if call(frame, "IsShown") == true and not reader._rendering then
-                reader.render()
-            end
-        end
     end
 
     function reader.render()
@@ -3659,12 +3417,11 @@ local function mount_flight_news_reader(s)
 
     function reader:show() call(frame, "Show") end
     function reader:hide()
-        stop_flight_tick()
         reader:stop_drag()
         call(frame, "Hide")
     end
     function reader:is_shown() return call(frame, "IsShown") == true end
-    function reader:open(article_id, flight)
+    function reader:open(article_id)
         ctx.news_selected_id = article_id
         ctx.news_order = nil
         ctx.news_read_open = nil
@@ -3673,9 +3430,6 @@ local function mount_flight_news_reader(s)
         reader._page_key, reader._measured_h, reader._page_stack = nil, {}, {}
         reader.close_input()
         call(frame, "Show")
-        reader._rendering = true
-        reader:sync_flight(flight)
-        reader._rendering = nil
         reader.render()
         return true
     end
@@ -3688,14 +3442,14 @@ function Ops:stop_scroll_drags()
     if self.flight_reader and self.flight_reader.stop_drag then self.flight_reader:stop_drag() end
 end
 
-function Ops:open_flight_news(article_id, flight)
+function Ops:open_flight_news(article_id)
     if not self:live() then return nil end
     if not self.flight_reader then
         local built, err = mount_flight_news_reader(self)
         if not built then return nil, err end
         self.flight_reader = built
     end
-    self.flight_reader:open(article_id, flight)
+    self.flight_reader:open(article_id)
     return self.flight_reader
 end
 

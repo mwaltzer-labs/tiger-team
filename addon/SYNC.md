@@ -3909,18 +3909,24 @@ The addon prefers `blocks`, falls back to `content` (parsing `## `, `### `,
 and `- ` lines when present) and then `summary`, and hides **Copy link** when
 `url` is missing or not an `https://` address.
 
-The addon keeps four local-only tables for flight-path news (never uploaded):
-`ui.flight_news` (boolean, default `true`; `false` disables the prompt),
-`db.news_read` (a map of `{ [article_id] = true }`, updated and persisted when
-a player opens an article in News or in the standalone flight-path news reader
-and pruned to current feed IDs), `db.flight_base_times` (a map of
-`{ ["Origin>Destination"] = base_seconds }`, integer `5..2200`, bounded to at
-most 200 entries with deterministic lexicographical pruning, learned from
-completed normal flight paths without early landing or mid-flight reload and
-normalized to base flight speed by multiplying elapsed seconds by the active
-flight speed multiplier), and legacy `db.flight_times` (integer `5..1800`,
-bounded to at most 200 entries, kept readable as fallback when
-`db.flight_base_times` has no entry for that route).
+The addon keeps local-only preferences and tables for flight paths and WoW
+News (never uploaded): `ui.flight_timer` (boolean, default `true`; `false`
+hides the movable Flight Timer bar), `ui.flight_land_early` (boolean, default
+`true`; `false` hides the **Land early** button on the Flight Timer bar),
+`ui.flight_news` (boolean, default `true`; `false` hides the **WoW News**
+button on the Flight Timer bar and disables the fallback flight-path news
+banner), `ui.flight_bar_pos` (optional saved `{ point, rel, x, y }` anchor with
+valid point names and finite coordinates within `[-10000, 10000]`, cleared by
+**Reset positions** and `/qm reset`), `db.news_read` (a map of
+`{ [article_id] = true }`, updated and persisted when a player opens an article
+in News or in the standalone WoW News reader and pruned to current feed IDs),
+`db.flight_base_times` (a map of `{ ["Origin>Destination"] = base_seconds }`,
+integer `5..2200`, bounded to at most 200 entries with deterministic
+lexicographical pruning, learned from completed normal flight paths without
+early landing or mid-flight reload and normalized to base flight speed by
+multiplying elapsed seconds by the active flight speed multiplier), and legacy
+`db.flight_times` (integer `5..1800`, bounded to at most 200 entries, kept
+readable as fallback when `db.flight_base_times` has no entry for that route).
 
 ### `GET` and `POST /api/addon/lockouts`
 

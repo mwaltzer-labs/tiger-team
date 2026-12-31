@@ -81,6 +81,7 @@ function Main.install(api, name)
         news_popup = nil,
         news_due = nil,
         flight_news_banner = nil,
+        flight_timer_bar = nil,
         flight_news_reader = nil,
         flight_prompted = false,
         flight_seq = 0,
@@ -408,6 +409,9 @@ function Main.install(api, name)
             app.guild_ops:side(false, false)
         end
         if mode ~= "live" then
+            if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
+                app.flight_timer_bar:hide()
+            end
             if app.flight_news_banner and app.flight_news_banner:is_shown() then
                 app.flight_news_banner:hide()
             end
@@ -3112,6 +3116,9 @@ function Main.install(api, name)
         app.demo_schedule = schedule
         app.demo_opened_at = ts
         app.demo_batch_id = open_res.open_msg and open_res.open_msg.batch_id or fixture.batch_id
+        if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
+            app.flight_timer_bar:hide()
+        end
         if app.flight_news_banner and app.flight_news_banner:is_shown() then
             app.flight_news_banner:hide()
         end
@@ -3411,10 +3418,7 @@ function Main.install(api, name)
             guard_call("ui_callback", nil, function()
                 if app.active_flight then app.active_flight.early_landing = true end
                 if app.pending_flight then app.pending_flight.early_landing = true end
-                if app.flight_news_reader and app.flight_news_reader:is_shown()
-                    and app.flight_news_reader.sync_flight then
-                    app.flight_news_reader:sync_flight(app.active_flight)
-                end
+                if app.sync_flight_ui then app.sync_flight_ui() end
             end)
         end)
     end
@@ -3467,9 +3471,6 @@ function Main.install(api, name)
                     }
                 end
             end
-            if app.flight_news_reader and app.flight_news_reader.sync_flight then
-                app.flight_news_reader:sync_flight(app.active_flight)
-            end
             return true, true
         end
         if app.pending_flight and (now_up < app.pending_flight.clicked_at or (now_up - app.pending_flight.clicked_at) >= 10) then
@@ -3486,10 +3487,20 @@ function Main.install(api, name)
                 end
             end
         end
-        if app.flight_news_reader and app.flight_news_reader.sync_flight then
-            app.flight_news_reader:sync_flight(nil)
+        if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
+            app.flight_timer_bar:hide()
         end
         return false, true
+    end
+
+    function app.sync_flight_bar_unread()
+        if not app.flight_timer_bar or not app.live_state then return end
+        local ui = app.live_state.db and app.live_state.db.ui
+        local unread = 0
+        if ns.MemberPages and ns.MemberPages.unread_news then
+            unread = ns.MemberPages.unread_news(api, app.live_state.db)
+        end
+        app.flight_timer_bar:set_unread(unread, not ui or ui.flight_news ~= false)
     end
 
     function app.open_flight_news_reader()
@@ -3507,14 +3518,119 @@ function Main.install(api, name)
             first_id = aid
         end
         if app.guild_ops and app.guild_ops.open_flight_news then
-            local reader, reader_err = app.guild_ops:open_flight_news(first_id, app.active_flight)
+            local reader, reader_err = app.guild_ops:open_flight_news(first_id)
             if not reader then
                 if reader_err then report_once("news_popup", "PLAYER_CONTROL_LOST", reader_err) end
                 return
             end
             app.flight_news_reader = reader
             sync_saved_db()
+            app.sync_flight_bar_unread()
         end
+    end
+
+    function app.sync_flight_ui()
+        if not ensure_state() then return end
+        local db = app.live_state and app.live_state.db
+        local ui = db and db.ui
+        local live_allowed = app.active_flight ~= nil
+            and app.run_mode == "live"
+            and not offline_demo_active()
+            and not Client.in_combat(api)
+            and not fight_active()
+            and Client.capabilities(api).ui
+        if not live_allowed then
+            if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
+                app.flight_timer_bar:hide()
+            end
+            if app.flight_news_banner and app.flight_news_banner:is_shown() then
+                app.flight_news_banner:hide()
+            end
+            return
+        end
+        local timer_on = not ui or ui.flight_timer ~= false
+        local news_on = not ui or ui.flight_news ~= false
+        local land_on = not ui or ui.flight_land_early ~= false
+        local unread, headline = 0, nil
+        if ns.MemberPages and ns.MemberPages.unread_news then
+            unread, headline = ns.MemberPages.unread_news(api, db)
+        end
+        if timer_on then
+            if app.flight_news_banner and app.flight_news_banner:is_shown() then
+                app.flight_news_banner:hide()
+            end
+            if not app.flight_timer_bar then
+                local bar, bar_err = UI.create_flight_timer_bar(api, {
+                    on_news = function()
+                        if app.flight_news_reader and app.flight_news_reader:is_shown() then
+                            app.flight_news_reader:hide()
+                        else
+                            app.open_flight_news_reader()
+                        end
+                    end,
+                    on_land_early = function()
+                        local f = app.active_flight
+                        if not f or f.early_landing or offline_demo_active() or app.run_mode ~= "live" then return end
+                        if Client.request_early_landing(api) then
+                            f.early_landing = true
+                            app.sync_flight_ui()
+                        end
+                    end,
+                    on_save_pos = function(pos)
+                        if offline_demo_active() or app.run_mode ~= "live" or not app.live_state then return end
+                        local clean = Store.clean_frame_pos(pos)
+                        if clean then
+                            app.live_state.db.ui.flight_bar_pos = clean
+                            sync_saved_db()
+                        end
+                    end,
+                    on_landed = function()
+                        app.check_flight_news()
+                    end,
+                })
+                if not bar then
+                    if bar_err then report_once("news_popup", "PLAYER_CONTROL_LOST", bar_err) end
+                    return
+                end
+                app.flight_timer_bar = bar
+            end
+            app.flight_timer_bar:sync(app.active_flight, {
+                show_news = news_on,
+                show_land_early = land_on,
+                unread = unread,
+                pos = ui and ui.flight_bar_pos or nil,
+            })
+            return
+        end
+        if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
+            app.flight_timer_bar:hide()
+        end
+        if not news_on then
+            if app.flight_news_banner and app.flight_news_banner:is_shown() then
+                app.flight_news_banner:hide()
+            end
+            return
+        end
+        if app.flight_prompted then return end
+        if app.view and app.view:is_shown() and app.view.directory_open and app.view.sub == "News" then return end
+        if app.flight_news_reader and app.flight_news_reader:is_shown() then return end
+        if unread <= 0 then return end
+        if not app.flight_news_banner then
+            local banner, banner_err = UI.create_flight_news_banner(api, function()
+                if app.flight_news_banner then app.flight_news_banner:hide() end
+                app.open_flight_news_reader()
+            end, function()
+                if app.flight_news_banner then app.flight_news_banner:hide() end
+            end)
+            if not banner then
+                if banner_err then report_once("news_popup", "PLAYER_CONTROL_LOST", banner_err) end
+                return
+            end
+            app.flight_news_banner = banner
+        end
+        app.flight_prompted = true
+        app.flight_news_banner:render(unread, headline)
+        app.flight_news_banner:show()
     end
 
     function app.check_flight_news()
@@ -3525,39 +3641,15 @@ function Main.install(api, name)
         end
         if not on_taxi then
             app.flight_prompted = false
+            if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
+                app.flight_timer_bar:hide()
+            end
             if app.flight_news_banner and app.flight_news_banner:is_shown() then
                 app.flight_news_banner:hide()
             end
             return false, true
         end
-        if app.flight_prompted or offline_demo_active() or app.run_mode ~= "live" then return true, true end
-        if Client.in_combat(api) or fight_active() then return true, true end
-        local ui = app.live_state and app.live_state.db and app.live_state.db.ui
-        if ui and ui.flight_news == false then return true, true end
-        if app.view and app.view:is_shown() and app.view.directory_open and app.view.sub == "News" then return true, true end
-        if app.flight_news_reader and app.flight_news_reader:is_shown() then return true, true end
-        if not Client.capabilities(api).ui then return true, true end
-        local unread, headline = 0, nil
-        if ns.MemberPages and ns.MemberPages.unread_news then
-            unread, headline = ns.MemberPages.unread_news(api, app.live_state.db)
-        end
-        if unread <= 0 then return true, true end
-        if not app.flight_news_banner then
-            local banner, banner_err = UI.create_flight_news_banner(api, function()
-                if app.flight_news_banner then app.flight_news_banner:hide() end
-                app.open_flight_news_reader()
-            end, function()
-                if app.flight_news_banner then app.flight_news_banner:hide() end
-            end)
-            if not banner then
-                if banner_err then report_once("news_popup", "PLAYER_CONTROL_LOST", banner_err) end
-                return true, true
-            end
-            app.flight_news_banner = banner
-        end
-        app.flight_prompted = true
-        app.flight_news_banner:render(unread, headline)
-        app.flight_news_banner:show()
+        app.sync_flight_ui()
         return true, true
     end
 
@@ -4177,9 +4269,12 @@ function Main.install(api, name)
                 if Client.in_combat(api) then Client.message(api, "Wait for combat to end.") return end
                 local ui = cooldown_prefs()
                 ui.point, ui.x, ui.y = "CENTER", 0, 0
+                ui.flight_bar_pos = nil
                 if app.view then app.view:restore_position(ui) end
+                if app.flight_timer_bar then app.flight_timer_bar:reset_position() end
                 if app.raid_tools then app.raid_tools:reset_frames(true) end
                 if app.strategy_view then app.strategy_view:reset_position(false) end
+                sync_saved_db()
                 refresh_ui()
             elseif kind == "reset_cooldowns_size" then
                 if app.raid_tools then app.raid_tools:reset_cooldowns_size() end
@@ -4619,12 +4714,28 @@ function Main.install(api, name)
                 Client.bind_tt(api)
                 Client.message(api, "Type /reload to apply the /tt setting.")
                 refresh_ui()
+            elseif kind == "toggle_flight_timer" then
+                local ui = cooldown_prefs()
+                ui.flight_timer = ui.flight_timer == false
+                sync_saved_db()
+                if not offline_demo_active() and app.run_mode == "live" then
+                    app.sync_flight_ui()
+                end
+                refresh_ui()
+            elseif kind == "toggle_flight_land_early" then
+                local ui = cooldown_prefs()
+                ui.flight_land_early = ui.flight_land_early == false
+                sync_saved_db()
+                if not offline_demo_active() and app.run_mode == "live" then
+                    app.sync_flight_ui()
+                end
+                refresh_ui()
             elseif kind == "toggle_flight_news" then
                 local ui = cooldown_prefs()
                 ui.flight_news = ui.flight_news == false
-                if not offline_demo_active() and ui.flight_news == false
-                    and app.flight_news_banner and app.flight_news_banner:is_shown() then
-                    app.flight_news_banner:hide()
+                sync_saved_db()
+                if not offline_demo_active() and app.run_mode == "live" then
+                    app.sync_flight_ui()
                 end
                 refresh_ui()
             elseif kind == "raid_scale" and (app.run_mode == "live" or offline_demo_active()) and (a == nil or (type(a) == "number" and a >= 0.8 and a <= 1.6)) then
@@ -4818,16 +4929,14 @@ function Main.install(api, name)
                 app.pending_flight = nil
                 app.active_flight = nil
                 app.flight_prompted = false
+                if app.flight_timer_bar then
+                    app.flight_timer_bar:hide()
+                end
                 if app.flight_news_banner and app.flight_news_banner:is_shown() then
                     app.flight_news_banner:hide()
                 end
-                if app.flight_news_reader then
-                    if app.flight_news_reader:is_shown() then
-                        app.flight_news_reader:hide()
-                    end
-                    if app.flight_news_reader.sync_flight then
-                        app.flight_news_reader:sync_flight(nil)
-                    end
+                if app.flight_news_reader and app.flight_news_reader:is_shown() then
+                    app.flight_news_reader:hide()
                 end
                 if app.guild_ops and app.guild_ops.stop_scroll_drags then
                     app.guild_ops:stop_scroll_drags()
@@ -5013,6 +5122,9 @@ function Main.install(api, name)
                 if app.guild_ops and app.guild_ops.stop_scroll_drags then
                     app.guild_ops:stop_scroll_drags()
                 end
+                if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
+                    app.flight_timer_bar:hide()
+                end
                 if app.flight_news_banner and app.flight_news_banner:is_shown() then
                     app.flight_news_banner:hide()
                 end
@@ -5024,6 +5136,9 @@ function Main.install(api, name)
                 sync_news_popup()
                 refresh_raider_ui(now)
             elseif event == "PLAYER_REGEN_ENABLED" then
+                if app.active_flight and not offline_demo_active() and app.run_mode == "live" then
+                    app.sync_flight_ui()
+                end
                 if app.view and app.view:is_shown() and not Client.reload_blocked(api) then
                     if app.view.sub or craft_roster_refreshed or app._officer_ui_stale() then
                         refresh_ui()
@@ -5755,6 +5870,11 @@ function Main.install(api, name)
                 if app.strategy_view then app.strategy_view:set_locked(cmd == "lock") end
                 if app.raid_tools then app.raid_tools:set_locked(cmd == "lock") end
             elseif cmd == "frames reset" then
+                if not Client.in_combat(api) and app.live_state and app.live_state.db and app.live_state.db.ui then
+                    app.live_state.db.ui.flight_bar_pos = nil
+                    if app.flight_timer_bar then app.flight_timer_bar:reset_position() end
+                    sync_saved_db()
+                end
                 if app.raid_tools then app.raid_tools:reset_frames() end
                 if app.strategy_view then app.strategy_view:reset_position() end
             elseif cmd == "loot" or cmd == "drops" then
@@ -5823,6 +5943,7 @@ function Main.install(api, name)
                     local ui = app.live_state.db.ui
                     if app.minimap then app.minimap:bind(ui.minimap) end
                     if app.view then app.view:restore_position(ui) end
+                    if app.flight_timer_bar then app.flight_timer_bar:reset_position() end
                     if app.guild_ops then
                         app.guild_ops.db = app.live_state.db
                         app.guild_ops.courier = ns.Courier.new(api, app.live_state.db, load_calendar, app.live_state.data)

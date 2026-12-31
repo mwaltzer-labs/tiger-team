@@ -179,7 +179,10 @@ UI.FLIGHT_NEWS_HEIGHT = 104
 UI.FLIGHT_NEWS_READER_NAME = "TigerQuartermasterFlightNewsReader"
 UI.FLIGHT_NEWS_READER_WIDTH = T.width.content + 28
 UI.FLIGHT_NEWS_READER_HEIGHT = 560
-UI.FLIGHT_STRIP_HEIGHT = 54
+UI.FLIGHT_TIMER_NAME = "TigerQuartermasterFlightTimer"
+UI.FLIGHT_TIMER_WIDTH = 380
+UI.FLIGHT_TIMER_HEIGHT = 94
+UI.FLIGHT_TIMER_COMPACT_HEIGHT = 56
 UI.WIDTH = T.width.hub
 -- A page starts at the top of the hub. Its tabs take the header row and end on the carved rule; HEAD_RIGHT px at the
 -- right stay free for the settings icon and the close button. A page without tabs shows its title there and starts at TITLED.
@@ -2741,14 +2744,13 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     -- Group panel widgets in one table to stay well below Lua 5.1's 60-upvalue closure limit.
     local w = {}
 
-    -- Tab 1: General (Loot and interface + Guild sharing, zero scrolling).
-    local pref_card = card(0, 198)
+    -- Tab 1: General (Loot and interface + Guild sharing + Flight paths, zero scrolling).
+    local pref_card = card(0, 166)
     section_title(pref_card, "Loot and interface")
     w.auto_open = toggle_row("Auto-open on boss loot", "toggle_auto_open", 34)
     w.auto_close = toggle_row("Auto-close when done", "toggle_auto_close", 66)
     w.minimap = toggle_row("Show minimap button", "toggle_minimap", 98)
     w.alias = toggle_row("Use /tt if available", "toggle_tt", 130)
-    w.flight_news = toggle_row("Offer news on flight paths", "toggle_flight_news", 162)
 
     local right_x = UI.PAGE.COLUMNS[2][1] + UI.PAGE.GAP
     w.desk_card = card(0, 134, right_x)
@@ -2756,6 +2758,12 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     w.share_crafts = toggle_row("Share crafts with guild", "toggle_share_crafts", 34, nil, right_x + 8, 262)
     w.guild_wins = toggle_row("Announce loot wins in guild chat", "toggle_guild_wins", 66, nil, right_x + 8, 262)
     w.share_locks = toggle_row("Share lockouts with guild", "toggle_share_locks", 98, nil, right_x + 8, 262)
+
+    w.flight_card = card(146, 134, right_x)
+    section_title(w.flight_card, "Flight paths")
+    w.flight_timer = toggle_row("Show flight timer", "toggle_flight_timer", 180, nil, right_x + 8, 262)
+    w.flight_land_early = toggle_row("Show Land early button", "toggle_flight_land_early", 212, nil, right_x + 8, 262)
+    w.flight_news = toggle_row("Offer WoW news", "toggle_flight_news", 244, nil, right_x + 8, 262)
 
     -- Tab 2: Windows & HUD (Layout and scale, HUD appearance, Strategy window, Raid trackers).
     target = page_windows
@@ -3181,6 +3189,9 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
         style_toggle(w.auto_open, prefs.auto_open and "On" or "Off")
         style_toggle(w.auto_close, prefs.auto_close and "On" or "Off")
         style_toggle(w.minimap, prefs.minimap.hide and "Off" or "On")
+        local flight_timer_on = prefs.flight_timer ~= false
+        style_toggle(w.flight_timer, flight_timer_on and "On" or "Off")
+        module_toggle(w.flight_land_early, flight_timer_on, prefs.flight_land_early ~= false, "Flight timer is off")
         style_toggle(w.flight_news, prefs.flight_news == false and "Off" or "On")
         local sharing = extra.craft_session and extra.craft_session.own.share_crafts
         local craft_off = (extra.run_mode == "demo_lm" or extra.run_mode == "demo_raider") and "Off in demo"
@@ -12613,6 +12624,405 @@ function UI.create_flight_news_banner(api, on_read, on_dismiss)
     return built
 end
 
+local function short_hub_name(name)
+    if type(name) ~= "string" then return "" end
+    local short = name:match("^([^,]+)") or name
+    return (short:gsub("%s+$", ""))
+end
+
+local function measure_flight_width(fs, text)
+    local measured = Client.method(fs, "GetUnboundedStringWidth") or Client.method(fs, "GetStringWidth")
+    if type(measured) == "number" and measured > 0 then return math.ceil(measured) end
+    return math.ceil(#(text or "") * 6.5)
+end
+
+local function format_flight_news_label(unread)
+    local n = type(unread) == "number" and math.floor(unread) or 0
+    if n > 9 then return "WoW News (9+)" end
+    if n > 0 then return "WoW News (" .. tostring(n) .. ")" end
+    return "WoW News"
+end
+
+function UI.create_flight_timer_bar(api, callbacks)
+    if not api.UIParent then return nil, "ui_parent_unavailable" end
+    local frame = Client.create_frame(api, "Frame", UI.FLIGHT_TIMER_NAME, api.UIParent)
+    if not frame then return nil, "flight_timer_unavailable" end
+
+    callbacks = type(callbacks) == "table" and callbacks or {}
+
+    local ok, built = Client.xcall(function()
+        local w, full_h, compact_h, pad = UI.FLIGHT_TIMER_WIDTH, UI.FLIGHT_TIMER_HEIGHT, UI.FLIGHT_TIMER_COMPACT_HEIGHT, 14
+        local inner_w = w - (pad * 2)
+
+        Client.method(frame, "SetSize", w, full_h)
+        -- Stay below DIALOG so loot claims and claim retry always sit above this bar.
+        Client.method(frame, "SetFrameStrata", "HIGH")
+        make_movable(frame)
+        Client.method(frame, "SetPoint", "TOP", api.UIParent, "TOP", 0, -150)
+        Client.method(frame, "SetScript", "OnDragStop", function(self)
+            Client.method(self, "StopMovingOrSizing")
+            local p, _, rel, x, y = Client.method(self, "GetPoint")
+            if p and x and y and callbacks.on_save_pos then
+                local pos = Store.clean_frame_pos({
+                    point = p,
+                    rel = rel or p,
+                    x = Client.snap_pixel(self, x),
+                    y = Client.snap_pixel(self, y),
+                })
+                if pos then callbacks.on_save_pos(pos) end
+            end
+        end)
+
+        local bg = Client.safe_color_texture(frame, "BACKGROUND", unpack(C.rail))
+        if bg then Client.method(bg, "SetAllPoints", frame) end
+        local border = add_border(frame, Client.channels(C.bevel, 1))
+
+        local timer_fs = make_font(api, frame, "GameFontHighlight", "RIGHT")
+        Client.apply_font(timer_fs, T.type.body)
+        Client.method(timer_fs, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -pad, -10)
+        Client.method(timer_fs, "SetWidth", 68)
+        Client.method(timer_fs, "SetWordWrap", false)
+        Client.method(timer_fs, "SetMaxLines", 1)
+        Client.safe_text_color(timer_fs, unpack(C.mut))
+
+        local origin_fs = make_font(api, frame, "GameFontHighlight", "LEFT")
+        Client.apply_font(origin_fs, T.type.body)
+        Client.method(origin_fs, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -10)
+        Client.method(origin_fs, "SetWordWrap", false)
+        Client.method(origin_fs, "SetMaxLines", 1)
+        Client.safe_text_color(origin_fs, unpack(C.mut))
+
+        local arrow_fs = make_font(api, frame, "GameFontHighlight", "LEFT")
+        Client.apply_font(arrow_fs, T.type.body)
+        Client.method(arrow_fs, "SetPoint", "LEFT", origin_fs, "RIGHT", 0, 0)
+        Client.method(arrow_fs, "SetWordWrap", false)
+        Client.method(arrow_fs, "SetMaxLines", 1)
+        Client.method(arrow_fs, "SetText", " > ")
+        Client.safe_text_color(arrow_fs, unpack(C.dim))
+
+        local dest_fs = make_font(api, frame, "GameFontHighlight", "LEFT")
+        Client.apply_font(dest_fs, T.type.body, true)
+        Client.method(dest_fs, "SetPoint", "LEFT", arrow_fs, "RIGHT", 0, 0)
+        Client.method(dest_fs, "SetPoint", "RIGHT", timer_fs, "LEFT", -8, 0)
+        Client.method(dest_fs, "SetWordWrap", false)
+        Client.method(dest_fs, "SetMaxLines", 1)
+        Client.safe_text_color(dest_fs, unpack(C.ink))
+
+        local bar = UI.make_bar(api, frame, inner_w, 6, {track = C.lift, no_lead = true})
+        if bar then
+            bar:set_color(unpack(C.brand))
+            Client.method(bar.frame, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -37)
+            bar:set_fill_shown(false)
+            bar:set_ratio(0)
+        end
+
+        local badge = Client.create_frame(api, "Frame", nil, frame)
+        Client.method(badge, "SetSize", 20, 20)
+        Client.method(badge, "SetFrameLevel", ((bar and Client.method(bar.frame, "GetFrameLevel")) or 1) + 2)
+        if bar then
+            Client.method(badge, "SetPoint", "CENTER", bar.frame, "LEFT", 10, 0)
+        end
+        local badge_bg = Client.safe_color_texture(badge, "BACKGROUND", unpack(C.panel))
+        if badge_bg then Client.method(badge_bg, "SetAllPoints", badge) end
+        local badge_border = add_border(badge, unpack(C.brand))
+        local badge_icon = Client.safe_icon_texture(badge, "ARTWORK")
+        if badge_icon then
+            Client.method(badge_icon, "SetPoint", "TOPLEFT", badge, "TOPLEFT", 1, -1)
+            Client.method(badge_icon, "SetPoint", "BOTTOMRIGHT", badge, "BOTTOMRIGHT", -1, 1)
+            Client.method(badge_icon, "SetTexCoord", 0.08, 0.92, 0.08, 0.92)
+        end
+        Client.method(badge, "Hide")
+
+        local news_btn = make_button(api, frame, 112, UI.PAGE.ACTION_H, "WoW News", "GameFontNormalSmall", function()
+            if callbacks.on_news then callbacks.on_news() end
+        end)
+        Client.method(news_btn.button, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -58)
+
+        local land_btn = make_button(api, frame, 90, UI.PAGE.ACTION_H, "Land early", "GameFontNormalSmall", function()
+            if callbacks.on_land_early then callbacks.on_land_early() end
+        end)
+        Client.method(land_btn.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -pad, -58)
+        Client.method(land_btn.button, "SetMotionScriptsWhileDisabled", true)
+        local function show_land_tip(owner)
+            local body = land_btn._stopping
+                and "Landing at the next stop."
+                or "Come down at the next stop on the way."
+            Client.info_tooltip(api, owner, "Land early", {
+                {left = body, color = C.dim, wrap = true},
+            })
+        end
+        land_btn.show_tip = show_land_tip
+        Client.method(land_btn.button, "SetScript", "OnEnter", show_land_tip)
+        Client.method(land_btn.button, "SetScript", "OnLeave", function()
+            Client.hide_item_tooltip(api)
+        end)
+        Client.method(land_btn.button, "Hide")
+
+        local st = {
+            active = nil,
+            last_flight = nil,
+            last_sec = nil,
+            last_badge_x = nil,
+            last_show_news = nil,
+            last_unread = nil,
+            last_can_land = nil,
+            last_stopping = nil,
+            last_h = full_h,
+            tick_active = false,
+            pos_applied = false,
+        }
+
+        local function stop_tick()
+            st.tick_active = false
+            Client.method(frame, "SetScript", "OnUpdate", nil)
+        end
+
+        local function position_badge(ratio)
+            if not badge or not bar then return end
+            local bx = math.max(10, math.min(inner_w - 10, ratio * inner_w))
+            if bx ~= st.last_badge_x then
+                st.last_badge_x = bx
+                Client.method(badge, "SetPoint", "CENTER", bar.frame, "LEFT", bx, 0)
+            end
+        end
+
+        local function update_display()
+            local f = st.active
+            if not f then return end
+            local elapsed_s = math.max(0, Client.uptime(api) - (f.started_at or 0))
+            local dur = f.duration
+            if dur and dur > 0 then
+                local rem = math.max(0, math.ceil(dur - elapsed_s))
+                local ratio = math.max(0, math.min(1, elapsed_s / dur))
+                if bar then bar:set_ratio(ratio) end
+                position_badge(ratio)
+                if rem ~= st.last_sec then
+                    st.last_sec = rem
+                    Client.method(timer_fs, "SetText", string.format("%d:%02d", math.floor(rem / 60), rem % 60))
+                end
+            else
+                local sec = math.floor(elapsed_s)
+                if sec ~= st.last_sec then
+                    st.last_sec = sec
+                    Client.method(timer_fs, "SetText", string.format("%d:%02d", math.floor(sec / 60), sec % 60))
+                end
+            end
+        end
+
+        local function on_flight_tick()
+            if Client.method(frame, "IsShown") ~= true or not st.active then
+                stop_tick()
+                return
+            end
+            local on_taxi, taxi_ok = Client.on_taxi(api)
+            if not taxi_ok then
+                update_display()
+                return
+            end
+            if not on_taxi then
+                stop_tick()
+                if callbacks.on_landed then callbacks.on_landed() end
+                return
+            end
+            update_display()
+        end
+
+        local function sync_height()
+            local target_h = (st.last_show_news or st.last_can_land) and full_h or compact_h
+            if target_h ~= st.last_h then
+                st.last_h = target_h
+                Client.method(frame, "SetHeight", target_h)
+            end
+        end
+
+        local function apply_news_button(show_news, unread)
+            local want_show = show_news ~= false
+            local n = type(unread) == "number" and math.max(0, math.floor(unread)) or 0
+            if want_show ~= st.last_show_news or n ~= st.last_unread then
+                st.last_show_news = want_show
+                st.last_unread = n
+                if want_show then
+                    Client.method(news_btn.label, "SetText", format_flight_news_label(n))
+                    if n > 0 then
+                        UI.set_primary(news_btn)
+                    else
+                        style_choice_button(news_btn, "action", false)
+                    end
+                    Client.method(news_btn.button, "Show")
+                else
+                    Client.method(news_btn.button, "Hide")
+                end
+                sync_height()
+            end
+        end
+
+        local function apply_land_button(can_land, stopping)
+            local want_show = can_land == true
+            local want_stop = stopping == true
+            if want_show ~= st.last_can_land or want_stop ~= st.last_stopping then
+                st.last_can_land = want_show
+                st.last_stopping = want_stop
+                land_btn._stopping = want_stop
+                if want_show then
+                    Client.method(land_btn.button, "Show")
+                    Client.method(land_btn.button, want_stop and "Disable" or "Enable")
+                    Client.method(land_btn.button, "SetAlpha", want_stop and 0.45 or 1)
+                    Client.method(land_btn.label, "SetText", want_stop and "Stopping..." or "Land early")
+                    if Client.tooltip_owned(api, land_btn.button) then
+                        show_land_tip(land_btn.button)
+                    end
+                else
+                    if Client.tooltip_owned(api, land_btn.button) then
+                        Client.hide_item_tooltip(api)
+                    end
+                    Client.method(land_btn.button, "Hide")
+                end
+                sync_height()
+            end
+        end
+
+        Client.method(frame, "HookScript", "OnHide", function()
+            stop_tick()
+            if Client.tooltip_owned(api, land_btn.button) then
+                Client.hide_item_tooltip(api)
+            end
+        end)
+
+        Client.method(frame, "Hide")
+
+        local view = {
+            frame = frame,
+            bg = bg,
+            border = border,
+            origin_fs = origin_fs,
+            arrow_fs = arrow_fs,
+            dest_fs = dest_fs,
+            timer_fs = timer_fs,
+            bar = bar,
+            badge = badge,
+            badge_border = badge_border,
+            badge_icon = badge_icon,
+            news_btn = news_btn,
+            land_btn = land_btn,
+        }
+
+        function view:show() Client.method(frame, "Show") end
+        function view:hide()
+            stop_tick()
+            st.active = nil
+            st.last_flight = nil
+            st.last_sec = nil
+            st.last_badge_x = nil
+            if Client.tooltip_owned(api, land_btn.button) then
+                Client.hide_item_tooltip(api)
+            end
+            Client.method(badge, "Hide")
+            if bar then
+                bar:set_fill_shown(false)
+                bar:set_ratio(0)
+            end
+            Client.method(frame, "Hide")
+        end
+        function view:is_shown() return Client.method(frame, "IsShown") == true end
+        function view:restore_position(pos)
+            local valid = Store.clean_frame_pos(pos)
+            Client.method(frame, "ClearAllPoints")
+            if valid then
+                Client.method(frame, "SetPoint", valid.point, api.UIParent, valid.rel, valid.x, valid.y)
+            else
+                Client.method(frame, "SetPoint", "TOP", api.UIParent, "TOP", 0, -150)
+            end
+            st.pos_applied = true
+        end
+        function view:reset_position()
+            view:restore_position(nil)
+        end
+        function view:set_unread(unread, show_news)
+            apply_news_button(show_news ~= false, unread)
+        end
+        function view:sync(flight, opts)
+            if not flight then
+                view:hide()
+                return
+            end
+            opts = type(opts) == "table" and opts or {}
+            if not st.pos_applied then
+                view:restore_position(opts.pos)
+            end
+            st.active = flight
+            if flight ~= st.last_flight then
+                st.last_flight = flight
+                st.last_sec = nil
+                st.last_badge_x = nil
+                local has_route = not flight.unknown_start and type(flight.origin) == "string" and flight.origin ~= ""
+                    and type(flight.dest) == "string" and flight.dest ~= ""
+                Client.method(dest_fs, "ClearAllPoints")
+                if has_route then
+                    local short_o = short_hub_name(flight.origin)
+                    local short_d = short_hub_name(flight.dest)
+                    Client.method(origin_fs, "SetText", short_o)
+                    local ow = measure_flight_width(origin_fs, short_o)
+                    Client.method(origin_fs, "SetWidth", math.min(132, math.max(12, ow + 2)))
+                    Client.method(origin_fs, "Show")
+                    Client.method(arrow_fs, "Show")
+                    Client.method(dest_fs, "SetPoint", "LEFT", arrow_fs, "RIGHT", 0, 0)
+                    Client.method(dest_fs, "SetPoint", "RIGHT", timer_fs, "LEFT", -8, 0)
+                    Client.method(dest_fs, "SetText", short_d)
+                else
+                    Client.method(origin_fs, "Hide")
+                    Client.method(arrow_fs, "Hide")
+                    Client.method(dest_fs, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -10)
+                    Client.method(dest_fs, "SetPoint", "RIGHT", timer_fs, "LEFT", -8, 0)
+                    Client.method(dest_fs, "SetText", "On a flight path")
+                end
+                local has_dur = type(flight.duration) == "number" and flight.duration > 0
+                Client.method(timer_fs, "ClearAllPoints")
+                if has_dur then
+                    Client.apply_font(timer_fs, T.type.title, false, true)
+                    Client.method(timer_fs, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -pad, -7)
+                    Client.safe_text_color(timer_fs, unpack(C.brand))
+                else
+                    Client.apply_font(timer_fs, T.type.body, false, true)
+                    Client.method(timer_fs, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -pad, -10)
+                    Client.safe_text_color(timer_fs, unpack(C.mut))
+                end
+                if bar then
+                    bar:set_fill_shown(has_dur)
+                    if not has_dur then bar:set_ratio(0) end
+                end
+                if has_dur then
+                    local faction = flight.faction or Client.player_faction(api)
+                    local icon_path = faction == "Horde"
+                        and "Interface\\Icons\\Ability_Mount_Wyvern_01"
+                        or "Interface\\Icons\\Ability_Mount_Gryphon_01"
+                    if badge_icon then Client.method(badge_icon, "SetTexture", icon_path) end
+                    Client.method(badge, "Show")
+                else
+                    Client.method(badge, "Hide")
+                end
+            end
+            apply_news_button(opts.show_news ~= false, opts.unread)
+            local can_land = opts.show_land_early ~= false and Client.can_request_early_landing(api)
+            apply_land_button(can_land, flight.early_landing == true)
+            if Client.method(frame, "IsShown") ~= true then
+                Client.method(frame, "Show")
+            end
+            update_display()
+            if not st.tick_active then
+                st.tick_active = true
+                Client.method(frame, "SetScript", "OnUpdate", on_flight_tick)
+            end
+        end
+
+        return view
+    end)
+
+    if not ok then
+        return nil, type(built) == "string" and built or "flight_timer_build_failed"
+    end
+    return built
+end
+
 function UI.create_flight_news_reader(api, on_close)
     if not api.UIParent then return nil, "ui_parent_unavailable" end
     local frame = Client.create_frame(api, "Frame", UI.FLIGHT_NEWS_READER_NAME, api.UIParent)
@@ -12620,104 +13030,17 @@ function UI.create_flight_news_reader(api, on_close)
 
     local ok, built = Client.xcall(function()
         local w, h, pad = UI.FLIGHT_NEWS_READER_WIDTH, UI.FLIGHT_NEWS_READER_HEIGHT, 14
-        local strip_h = UI.FLIGHT_STRIP_HEIGHT
         local body_top = UI.HEAD_H + 8
         local body_h = h - body_top - 44
-        local body_top_flight = UI.HEAD_H + strip_h + 8
-        local body_h_flight = h - body_top_flight - 44
 
         Client.method(frame, "SetSize", w, h)
         -- Stay below DIALOG so loot claims and claim retry always sit above this reader.
         Client.method(frame, "SetFrameStrata", "HIGH")
         make_movable(frame)
-        Client.method(frame, "SetPoint", "CENTER", api.UIParent, "CENTER", 0, 20)
+        Client.method(frame, "SetPoint", "CENTER", api.UIParent, "CENTER", 0, -10)
 
         local title_fs, close_btn = UI.make_head(api, frame, "WoW News", on_close)
         if frame.qmBorder then set_border_color(frame.qmBorder, unpack(C.bevel)) end
-
-        local flight_strip = Client.create_frame(api, "Frame", nil, frame)
-        Client.method(flight_strip, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 1, -UI.HEAD_H)
-        Client.method(flight_strip, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -1, -UI.HEAD_H)
-        Client.method(flight_strip, "SetHeight", strip_h)
-        local flight_bg = Client.safe_color_texture(flight_strip, "BACKGROUND", unpack(C.rail))
-        if flight_bg then Client.method(flight_bg, "SetAllPoints", flight_strip) end
-        local flight_line = make_line(flight_strip, "bottom", 1, C.line, "BORDER")
-
-        local flight_timer_fs = make_font(api, flight_strip, "GameFontHighlight", "RIGHT")
-        Client.apply_font(flight_timer_fs, T.type.body)
-        Client.method(flight_timer_fs, "SetPoint", "TOPRIGHT", flight_strip, "TOPRIGHT", -(pad - 1), -10)
-        Client.method(flight_timer_fs, "SetWidth", 68)
-        Client.method(flight_timer_fs, "SetWordWrap", false)
-        Client.method(flight_timer_fs, "SetMaxLines", 1)
-        Client.safe_text_color(flight_timer_fs, unpack(C.mut))
-
-        local flight_land_btn = make_button(api, flight_strip, 82, 20, "Land early", "GameFontNormalSmall", nil)
-        Client.apply_font(flight_land_btn.label, T.type.smallBold)
-        Client.method(flight_land_btn.button, "SetPoint", "RIGHT", flight_timer_fs, "LEFT", -10, 0)
-        Client.method(flight_land_btn.button, "SetMotionScriptsWhileDisabled", true)
-        local function show_flight_land_tip(owner)
-            local body = flight_land_btn._stopping
-                and "Landing at the next stop."
-                or "Come down at the next stop on the way."
-            Client.info_tooltip(api, owner, "Land early", {
-                {left = body, color = C.dim, wrap = true},
-            })
-        end
-        flight_land_btn.show_tip = show_flight_land_tip
-        Client.method(flight_land_btn.button, "SetScript", "OnEnter", show_flight_land_tip)
-        Client.method(flight_land_btn.button, "SetScript", "OnLeave", function()
-            Client.hide_item_tooltip(api)
-        end)
-        Client.method(flight_land_btn.button, "Hide")
-
-        local flight_origin_fs = make_font(api, flight_strip, "GameFontHighlight", "LEFT")
-        Client.apply_font(flight_origin_fs, T.type.body)
-        Client.method(flight_origin_fs, "SetPoint", "TOPLEFT", flight_strip, "TOPLEFT", pad - 1, -10)
-        Client.method(flight_origin_fs, "SetWordWrap", false)
-        Client.method(flight_origin_fs, "SetMaxLines", 1)
-        Client.safe_text_color(flight_origin_fs, unpack(C.mut))
-
-        local flight_arrow_fs = make_font(api, flight_strip, "GameFontHighlight", "LEFT")
-        Client.apply_font(flight_arrow_fs, T.type.body)
-        Client.method(flight_arrow_fs, "SetPoint", "LEFT", flight_origin_fs, "RIGHT", 0, 0)
-        Client.method(flight_arrow_fs, "SetWordWrap", false)
-        Client.method(flight_arrow_fs, "SetMaxLines", 1)
-        Client.method(flight_arrow_fs, "SetText", " > ")
-        Client.safe_text_color(flight_arrow_fs, unpack(C.dim))
-
-        local flight_dest_fs = make_font(api, flight_strip, "GameFontHighlight", "LEFT")
-        Client.apply_font(flight_dest_fs, T.type.body, true)
-        Client.method(flight_dest_fs, "SetPoint", "LEFT", flight_arrow_fs, "RIGHT", 0, 0)
-        Client.method(flight_dest_fs, "SetPoint", "RIGHT", flight_timer_fs, "LEFT", -8, 0)
-        Client.method(flight_dest_fs, "SetWordWrap", false)
-        Client.method(flight_dest_fs, "SetMaxLines", 1)
-        Client.safe_text_color(flight_dest_fs, unpack(C.ink))
-
-        local flight_bar = UI.make_bar(api, flight_strip, UI.PAGE.W, 6, {track = C.lift, no_lead = true})
-        if flight_bar then
-            flight_bar:set_color(unpack(C.brand))
-            Client.method(flight_bar.frame, "SetPoint", "TOPLEFT", flight_strip, "TOPLEFT", pad - 1, -37)
-            flight_bar:set_fill_shown(false)
-            flight_bar:set_ratio(0)
-        end
-
-        local flight_badge = Client.create_frame(api, "Frame", nil, flight_strip)
-        Client.method(flight_badge, "SetSize", 20, 20)
-        Client.method(flight_badge, "SetFrameLevel", ((flight_bar and Client.method(flight_bar.frame, "GetFrameLevel")) or 1) + 2)
-        if flight_bar then
-            Client.method(flight_badge, "SetPoint", "CENTER", flight_bar.frame, "LEFT", 10, 0)
-        end
-        local flight_badge_bg = Client.safe_color_texture(flight_badge, "BACKGROUND", unpack(C.panel))
-        if flight_badge_bg then Client.method(flight_badge_bg, "SetAllPoints", flight_badge) end
-        local flight_badge_border = add_border(flight_badge, unpack(C.brand))
-        local flight_badge_icon = Client.safe_icon_texture(flight_badge, "ARTWORK")
-        if flight_badge_icon then
-            Client.method(flight_badge_icon, "SetPoint", "TOPLEFT", flight_badge, "TOPLEFT", 1, -1)
-            Client.method(flight_badge_icon, "SetPoint", "BOTTOMRIGHT", flight_badge, "BOTTOMRIGHT", -1, 1)
-            Client.method(flight_badge_icon, "SetTexCoord", 0.08, 0.92, 0.08, 0.92)
-        end
-        Client.method(flight_badge, "Hide")
-        Client.method(flight_strip, "Hide")
 
         local body = Client.create_frame(api, "Frame", nil, frame)
         Client.method(body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -body_top)
@@ -12743,18 +13066,6 @@ function UI.create_flight_news_reader(api, on_close)
             border = frame.qmBorder,
             title_fs = title_fs,
             close_btn = close_btn,
-            flight_strip = flight_strip,
-            flight_bg = flight_bg,
-            flight_line = flight_line,
-            flight_origin_fs = flight_origin_fs,
-            flight_arrow_fs = flight_arrow_fs,
-            flight_dest_fs = flight_dest_fs,
-            flight_timer_fs = flight_timer_fs,
-            flight_land_btn = flight_land_btn,
-            flight_bar = flight_bar,
-            flight_badge = flight_badge,
-            flight_badge_border = flight_badge_border,
-            flight_badge_icon = flight_badge_icon,
             body = body,
             status = status,
             prev_btn = prev_btn,
@@ -12762,8 +13073,6 @@ function UI.create_flight_news_reader(api, on_close)
             width = UI.PAGE.W,
             body_top = body_top,
             body_h = body_h,
-            body_top_flight = body_top_flight,
-            body_h_flight = body_h_flight,
             pad = pad,
         }
     end)

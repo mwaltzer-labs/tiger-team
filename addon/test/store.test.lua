@@ -3726,25 +3726,66 @@ test("HUD settings validation, scale clamping, and look 3 to 4 migration", funct
     equal(already_v4.window_bg.strategy, nil)
 end)
 
-test("flight_news defaults to true, persists false, and news_read survives reloads while dropping invalid entries", function()
+test("flight preferences default to true, persist false, validate flight_bar_pos, and sanitize news_read", function()
     local fresh = assert(Store.init(nil, nil))
     equal(fresh.db.ui.flight_news, true)
+    equal(fresh.db.ui.flight_timer, true)
+    equal(fresh.db.ui.flight_land_early, true)
+    equal(fresh.db.ui.flight_bar_pos, nil)
     equal(fresh.db.news_read, nil)
 
     fresh.db.ui.flight_news = false
+    fresh.db.ui.flight_timer = false
+    fresh.db.ui.flight_land_early = false
+    fresh.db.ui.flight_bar_pos = { point = "TOPLEFT", rel = "TOPLEFT", x = 120, y = -80 }
     fresh.db.news_read = { ["n-1"] = true, ["n-2"] = true, bad_val = "yes", [""] = true }
     local reloaded = assert(Store.init(fresh.db, nil))
     equal(reloaded.db.ui.flight_news, false)
+    equal(reloaded.db.ui.flight_timer, false)
+    equal(reloaded.db.ui.flight_land_early, false)
+    equal(reloaded.db.ui.flight_bar_pos.point, "TOPLEFT")
+    equal(reloaded.db.ui.flight_bar_pos.rel, "TOPLEFT")
+    equal(reloaded.db.ui.flight_bar_pos.x, 120)
+    equal(reloaded.db.ui.flight_bar_pos.y, -80)
     equal(reloaded.db.news_read["n-1"], true)
     equal(reloaded.db.news_read["n-2"], true)
     equal(reloaded.db.news_read.bad_val, nil)
     equal(reloaded.db.news_read[""], nil)
 
+    -- Valid point with omitted rel normalizes rel = point.
+    reloaded.db.ui.flight_bar_pos = { point = "TOP", x = -40, y = -160 }
+    local norm_pos = assert(Store.init(reloaded.db, nil))
+    equal(norm_pos.db.ui.flight_bar_pos.point, "TOP")
+    equal(norm_pos.db.ui.flight_bar_pos.rel, "TOP")
+    equal(norm_pos.db.ui.flight_bar_pos.x, -40)
+    equal(norm_pos.db.ui.flight_bar_pos.y, -160)
+
+    -- Invalid types and out-of-bounds/non-finite positions are sanitized cleanly.
     reloaded.db.ui.flight_news = "not-a-bool"
+    reloaded.db.ui.flight_timer = 0
+    reloaded.db.ui.flight_land_early = "nope"
+    reloaded.db.ui.flight_bar_pos = { point = "INVALID", rel = "TOP", x = 0, y = 0 }
     reloaded.db.news_read = "corrupt"
     local sanitized = assert(Store.init(reloaded.db, nil))
     equal(sanitized.db.ui.flight_news, true)
+    equal(sanitized.db.ui.flight_timer, true)
+    equal(sanitized.db.ui.flight_land_early, true)
+    equal(sanitized.db.ui.flight_bar_pos, nil)
     equal(sanitized.db.news_read, nil)
+
+    for _, bad_pos in ipairs({
+        { point = "TOP", rel = "BAD", x = 0, y = 0 },
+        { point = "TOP", rel = "TOP", x = 0 / 0, y = 0 },
+        { point = "TOP", rel = "TOP", x = math.huge, y = 0 },
+        { point = "TOP", rel = "TOP", x = 0, y = -math.huge },
+        { point = "TOP", rel = "TOP", x = 10001, y = 0 },
+        { point = "TOP", rel = "TOP", x = 0, y = -10001 },
+        "not-a-table",
+    }) do
+        sanitized.db.ui.flight_bar_pos = bad_pos
+        local check_pos = assert(Store.init(sanitized.db, nil))
+        equal(check_pos.db.ui.flight_bar_pos, nil)
+    end
 end)
 
 test("flight_times validates 5..1800 integers, drops bad entries, and deterministically caps at 200", function()

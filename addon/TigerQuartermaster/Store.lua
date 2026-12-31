@@ -134,6 +134,23 @@ Store.HUD_WINDOWS = {"strategy", "cooldowns", "timers", "totems", "lead_bar"}
 Store.HUD_BG_DEFAULT = 75
 Store.HUD_OUTLINES = {auto = true, always = true, none = true}
 
+local VALID_FRAME_POINTS = {
+    CENTER = true, TOP = true, BOTTOM = true, LEFT = true, RIGHT = true,
+    TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true, BOTTOMRIGHT = true,
+}
+
+local function clean_frame_pos(raw)
+    if type(raw) ~= "table" then return nil end
+    if not VALID_FRAME_POINTS[raw.point] then return nil end
+    local rel = raw.rel == nil and raw.point or raw.rel
+    if not VALID_FRAME_POINTS[rel] then return nil end
+    if not finite_number(raw.x) or not finite_number(raw.y) then return nil end
+    if math.abs(raw.x) > 10000 or math.abs(raw.y) > 10000 then return nil end
+    return {point = raw.point, rel = rel, x = raw.x, y = raw.y}
+end
+
+Store.clean_frame_pos = clean_frame_pos
+
 local function clamp_bg(value)
     return math.max(0, math.min(100, math.floor(value / 5 + 0.5) * 5))
 end
@@ -184,6 +201,9 @@ local function default_ui(existing)
     end
     if type(ui.disable_tt) ~= "boolean" then ui.disable_tt = nil end
     if type(ui.flight_news) ~= "boolean" then ui.flight_news = true end
+    if type(ui.flight_timer) ~= "boolean" then ui.flight_timer = true end
+    if type(ui.flight_land_early) ~= "boolean" then ui.flight_land_early = true end
+    ui.flight_bar_pos = clean_frame_pos(ui.flight_bar_pos)
     if type(ui.auto_open) ~= "boolean" then ui.auto_open = true end
     if type(ui.auto_close) ~= "boolean" then ui.auto_close = true end
     -- LibDBIcon's saved table. The old minimap_angle and minimap_hidden move into it once.

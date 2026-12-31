@@ -23209,19 +23209,24 @@ test("Guild Bank vault scanner and flight-path WoW news prompt wire cleanly thro
 
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
-    local banner = assert(app.flight_news_banner, "flight banner created on PLAYER_CONTROL_LOST")
-    assert(banner:is_shown(), "flight banner shown on taxi")
-    banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
-    assert(not banner:is_shown(), "Read news hides banner")
-    assert(app.view == nil or not app.view:is_shown(), "Read news opens standalone reader without opening Hub")
+    local bar = assert(app.flight_timer_bar, "flight timer bar created on PLAYER_CONTROL_LOST")
+    assert(bar:is_shown(), "flight timer bar shown on taxi")
+    assert(not app.flight_news_banner or not app.flight_news_banner:is_shown(), "no duplicate flight banner when flight timer is on")
+    equal(bar.news_btn.label.text, "WoW News (1)", "flight timer bar shows unread count on WoW News button")
+    bar.news_btn.button.scripts.OnClick(bar.news_btn.button)
+    assert(bar:is_shown(), "opening WoW News keeps Flight Timer bar visible")
+    assert(app.view == nil or not app.view:is_shown(), "WoW News opens standalone reader without opening Hub")
     local reader = assert(app.flight_news_reader, "standalone flight-path WoW News reader created")
     assert(reader:is_shown(), "standalone reader is shown")
+    assert(reader.flight_strip == nil, "standalone reader no longer embeds duplicate flight strip")
     equal(reader.ctx.news_selected_id, "cl-1", "standalone reader opens straight onto top unread article")
     assert(ops.db.news_read and ops.db.news_read["cl-1"] == true, "opening top unread article marks it read")
-    -- Esc closes standalone reader cleanly via TigerQuartermasterDismiss.
+    equal(bar.news_btn.label.text, "WoW News", "reading top article updates WoW News button live to 0 unread")
+    -- Esc closes standalone reader cleanly via TigerQuartermasterDismiss without hiding passive Flight Timer bar.
     local dismiss_proxy = assert(h:find_frame("TigerQuartermasterDismiss"), "Esc dismiss proxy registered")
     dismiss_proxy:Hide()
     assert(not reader:is_shown(), "Esc dismisses standalone WoW News reader")
+    assert(bar:is_shown(), "Esc never dismisses passive Flight Timer bar")
 end)
 
 test("guild bank session waits for all tabs and flight timer generation handles rapid re-open before expiry", function()
@@ -23297,7 +23302,8 @@ test("guild bank session waits for all tabs and flight timer generation handles 
     timers[1].fn()
     on_taxi = true
     timers[#timers].fn()
-    assert(app.flight_news_banner and app.flight_news_banner:is_shown(), "latest flight timer shows banner")
+    assert(app.flight_timer_bar and app.flight_timer_bar:is_shown(), "latest flight timer shows Flight Timer bar")
+    assert(not app.flight_news_banner or not app.flight_news_banner:is_shown(), "no duplicate banner when Flight Timer bar is shown")
 end)
 
 test("recap skips encounters with combat log off, prunes legacy unlogged pulls, and keeps one-click Auto-log on empty state", function()
