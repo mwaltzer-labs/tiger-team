@@ -110,7 +110,7 @@ end
 local function receipt(db, key, add, pinned)
     local q = db[key]
     if q and q.binding_id == Courier.binding(db) and q.queue and #q.queue > 0 then
-        local sub = q.last_result and ("Last reply · " .. q.last_result)
+        local sub = q.last_result and ("Last reply: " .. q.last_result)
             or "Reload or log out so the Tiger app can upload."
         add(#q.queue .. " not sent yet", sub, nil, nil, false, nil,
             pinned and {kind = "notice", pinned = true} or {kind = "notice"})
@@ -317,7 +317,7 @@ function Pages.Market(s, add)
         local trend_txt = format_trend(trend)
         local verdict
         if craft_better then
-            verdict = "Craft · Save " .. compact_money(save_n, 1000000, 100000)
+            verdict = "Craft (save " .. compact_money(save_n, 1000000, 100000) .. ")"
         elseif has_buy then
             verdict = "Buy"
         elseif has_craft then
@@ -329,7 +329,7 @@ function Pages.Market(s, add)
         local bank_n = has_bank and (bank_counts[entry.item_id] or 0) or nil
         local bank_txt = bank_n == nil and "-" or tostring(bank_n)
         local plain = "Bags " .. tostring(have_n) .. "   Guild " .. bank_txt .. "   Buy " .. buy_txt .. "   Craft " .. craft_txt .. "   7d " .. trend_txt .. "   " .. verdict
-        local title = entry.boss and (entry.boss .. " · " .. entry.name) or entry.name
+        local title = entry.boss and (entry.boss .. ": " .. entry.name) or entry.name
         local tip = {}
         if has_buy then
             tip[#tip + 1] = {left = "Buy", right = exact_money(p.buyout), tone = "mut", right_tone = "ink"}
@@ -416,7 +416,7 @@ function Pages.Market(s, add)
             kind = "section",
             pinned = mode == "de" or not has_prices,
             cols = {
-                {text = "Disenchant · Average value", x = 8, w = 310, align = "LEFT"},
+                {text = "Disenchant average value", x = 8, w = 310, align = "LEFT"},
                 {text = "Armor", x = 324, w = 108, align = "RIGHT"},
                 {text = "Weapon", x = 440, w = 112, align = "RIGHT"},
             },
@@ -425,11 +425,11 @@ function Pages.Market(s, add)
             local q = (d.quality == "Epic" and 4) or (d.quality == "Rare" and 3) or (d.quality == "Uncommon" and 2) or 1
             local armor_txt = money(d.armor)
             local weapon_txt = money(d.weapon)
-            add("Disenchant · " .. tostring(d.quality or "") .. " " .. tostring(d.itemLevels or ""),
+            add("Disenchant: " .. tostring(d.quality or "") .. " " .. tostring(d.itemLevels or ""),
                 "Armor " .. armor_txt .. "   Weapon " .. weapon_txt, nil, nil, false, nil, {
                     kind = "table_row",
                     cols = {
-                        {text = tostring(d.quality or "") .. " · item level " .. tostring(d.itemLevels or ""), x = 8, w = 310, align = "LEFT", quality = q, bold = true},
+                        {text = tostring(d.quality or "") .. ", item level " .. tostring(d.itemLevels or ""), x = 8, w = 310, align = "LEFT", quality = q, bold = true},
                         {text = armor_txt, x = 324, w = 108, align = "RIGHT", tone = "ink"},
                         {text = weapon_txt, x = 440, w = 112, align = "RIGHT", tone = "ink"},
                     },
@@ -532,7 +532,7 @@ function Pages.Bank(s, add)
         local char_label = (raw_char == "" or raw_char == "Guild Bank") and "Shared" or raw_char
         local char_low = char_label:lower()
         local raw_low = raw_char:lower()
-        local g_label = char_label == "Shared" and "Guild bank" or ("Guild bank · " .. char_label)
+        local g_label = char_label == "Shared" and "Guild bank" or ("Guild bank (" .. char_label .. ")")
         local row_key = "guild:" .. char_label
         for _, r in ipairs(bank.reagents or {}) do
             has_shared = true
@@ -583,7 +583,7 @@ function Pages.Bank(s, add)
                         row_key = row_key,
                         char = character,
                         loc_key = loc_key,
-                        label = character .. " · " .. loc_label,
+                        label = character .. " (" .. loc_label .. ")",
                         count = cnt,
                         is_guild = false,
                         is_me = is_me,
@@ -869,7 +869,7 @@ function Pages.Passport(s, add)
     local active_txt = has_active and format_spec(p.active_spec) or nil
     if p.differs_from_me and active_txt then
         if locked(s.api) then
-            add("Spec locked · " .. active_txt, "Specs lock 30 minutes before the raid.", nil, nil, true, nil, {
+            add("Spec locked: " .. active_txt, "Specs lock 30 minutes before the raid.", nil, nil, true, nil, {
                 kind = "passport_alert",
                 headline = "You play " .. active_txt .. ". Your profile says " .. spec_txt .. ".",
                 sub = "Specs lock 30 minutes before the raid.",
@@ -892,9 +892,9 @@ function Pages.Passport(s, add)
                 })
         end
     else
-        local plain_sub = active_txt and ("Active spec · " .. active_txt) or ""
-        local hero_label = active_txt and (p.character .. " · Active spec " .. active_txt) or p.character
-        add(p.character .. " · " .. spec_txt, plain_sub, nil, nil, false, nil, {
+        local plain_sub = active_txt and ("Active spec: " .. active_txt) or ""
+        local hero_label = active_txt and (p.character .. " (" .. active_txt .. ")") or p.character
+        add(p.character .. " (" .. spec_txt .. ")", plain_sub, nil, nil, false, nil, {
             kind = "hero",
             figure = spec_txt,
             label = hero_label,
@@ -910,13 +910,16 @@ function Pages.Passport(s, add)
     local raid_note = ""
     if a and a.raids and a.raids[1] then
         local r = a.raids[1]
-        raid_note = r.title .. ": " .. cap_word(r.status) .. ((r.bench_minutes or 0) > 0 and (" · Bench " .. r.bench_minutes .. " min") or "")
+        raid_note = r.title .. ": " .. cap_word(r.status) .. ((r.bench_minutes or 0) > 0 and (", bench " .. r.bench_minutes .. " min") or "")
     end
     local ench_plain = {}
     for _, e in ipairs(enchants) do ench_plain[#ench_plain + 1] = e.slot .. " " .. e.name end
     local att_fig = a and (a.credited_count .. " of " .. (a.required_count or 6)) or "0 of 6"
+    local ench_note = #ench_plain > 0
+        and ((raid_note ~= "" and "; missing enchants: " or "Missing enchants: ") .. table.concat(ench_plain, ", "))
+        or ""
     add("Attendance " .. att_fig,
-        raid_note .. (#ench_plain > 0 and (" · Missing enchants: " .. table.concat(ench_plain, ", ")) or ""),
+        raid_note .. ench_note,
         nil, nil, false, nil, {
             kind = "passport_metrics",
             att_figure = att_fig,
@@ -955,7 +958,7 @@ function Pages.Passport(s, add)
         end
     end
     for _, r in ipairs(s.ledger.my_loot_incidents or {}) do
-        add(r.item_name or r.kind, r.kind .. (r.resolved and " · Resolved" or " · Open"), nil, nil, not r.resolved, nil, {
+        add(r.item_name or r.kind, r.kind .. (r.resolved and ": Resolved" or ": Open"), nil, nil, not r.resolved, nil, {
             kind = "table_row",
             cols = {
                 {text = r.item_name or r.kind or "", x = 8, w = 360, align = "LEFT", quality = 4, bold = true},
@@ -1719,21 +1722,30 @@ function Pages.News(s, add)
                 add("Article link", url, "Copy link", copy_action)
             end
 
-            local meta_parts = {}
-            if date_text ~= "" then meta_parts[#meta_parts + 1] = date_text end
             local class_labels = format_news_classes(selected.classes)
-            if #class_labels > 0 then meta_parts[#meta_parts + 1] = table.concat(class_labels, ", ") end
-            if mine then meta_parts[#meta_parts + 1] = "Your class" end
-            local meta_text = table.concat(meta_parts, " · ")
+            local class_text = #class_labels > 0 and table.concat(class_labels, ", ") or ""
+            local meta_tag = ""
+            if mine and class_text ~= "" then
+                meta_tag = "Your class: " .. class_text
+            elseif mine then
+                meta_tag = "Your class"
+            elseif class_text ~= "" then
+                meta_tag = class_text
+            end
+            local plain_meta = date_text
+            if meta_tag ~= "" then
+                plain_meta = plain_meta ~= "" and (plain_meta .. " (" .. meta_tag .. ")") or meta_tag
+            end
 
             local head_chunks = split_news_segment(selected.title or "", 120)
             if #head_chunks == 0 then head_chunks = {""} end
             for hi, chunk in ipairs(head_chunks) do
                 local is_last = hi == #head_chunks
-                add(chunk, is_last and meta_text or "", nil, nil, mine, nil, {
+                add(chunk, is_last and plain_meta or "", nil, nil, mine, nil, {
                     kind = "news_head",
                     headline = chunk,
-                    meta_text = is_last and meta_text or "",
+                    meta_text = is_last and date_text or "",
+                    meta_tag = is_last and meta_tag or "",
                     mine = mine,
                     cont = hi > 1,
                     more = not is_last,
@@ -1776,7 +1788,7 @@ function Pages.News(s, add)
         local date_text = format_news_date(n.published_at)
         local aid = entry.id
         local open_action = function() return open_article(aid, displayed_ids) end
-        add((mine and "Your class · " or "") .. (n.title or ""), n.summary or "", nil, open_action, mine, nil, {
+        add(n.title or "", n.summary or "", nil, open_action, mine, nil, {
             kind = "news_card",
             headline = n.title or "",
             summary = n.summary or "",

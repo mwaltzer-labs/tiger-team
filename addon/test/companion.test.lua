@@ -90,8 +90,11 @@ assert(slot(2, {market = {items = {{item_id = 42, average_7d = 80, trend_pct = 4
     strategies = {duties = {{boss = "Bear", raid_id = 512, text = "Cover", position = "primary", macro = "/raid Ready."}}}}, {}, 4))
 assert(loaded.TigerTeamSyncSlot1)
 assert(not slot(1, {news = {}}) and loaded.TigerTeamSyncSlot4)
-contains(page(s, "News"), "Your class")
-contains(page(s, "Market"), "Save 11c")
+local news_rows = {}
+s.pages_test.News(s, function(a, b, _, _, hl, _, meta) news_rows[#news_rows + 1] = {title = a, text = b, hl = hl, meta = meta} end)
+eq(news_rows[1].title, "Patch")
+assert(news_rows[1].meta and news_rows[1].meta.mine == true, "News class match sets meta.mine without middot title prefix")
+contains(page(s, "Market"), "save 11c")
 contains(page(s, "Market"), "Weapon 33c")
 assert(action("Duties", "Mark ready")())
 local ready = db.strategies.queue[1]
@@ -112,7 +115,7 @@ eq(db.bounties.queue[3].op, "clear_goal")
 assert(action("Passport", "Update spec")())
 eq(db.ledger.queue[1].character_id, 8)
 eq(db.ledger.queue[1].spec, "Frost")
-contains(page(s, "Passport"), "Bench 65 min")
+contains(page(s, "Passport"), "bench 65 min")
 contains(page(s, "Passport"), "Stone")
 contains(page(s, "Directory"), "Mining")
 contains(page(s, "Catalog"), "Worn by Birch")
@@ -1447,7 +1450,7 @@ check("Opus #2, #3, #5, #7, #8-#16 and #26-#36: layout, contrast, quality, empty
     local ptxt = page(s, "Passport")
     contains(ptxt, "Credited")
     contains(ptxt, "Absent")
-    assert(not ptxt:find("Bench 0 min", 1, true), "Drop Bench 0 min")
+    assert(not ptxt:lower():find("bench 0 min", 1, true), "Drop Bench 0 min")
 
     -- #5: 3-line Duty text never overlaps callout.
     api.TigerQuartermasterStrategies = {duties = {{
@@ -1544,10 +1547,13 @@ check("Opus #2, #3, #5, #7, #8-#16 and #26-#36: layout, contrast, quality, empty
     assert(quiet_slot, "Add someone else link found")
     eq(quiet_slot.btn1.label.justify, "LEFT")
 
-    -- #31 News "Your class" badge uses high-contrast C.ink.
+    -- #31 News "Your class" framed chip uses high-contrast C.selInk / C.ink (zero middot).
     api.TigerQuartermasterNewsData = {news = {{title = "Class note", summary = "Warlock info", classes = {"WARLOCK"}}}}
     open_folded(h, "News")
-    eq(s.desk.slots[1].tag.color[1], C.ink[1])
+    assert(s.desk.slots[1].class_chip and s.desk.slots[1].class_chip.frame:IsShown(), "Your class chip is shown")
+    eq(s.desk.slots[1].class_chip.label.text, "Your class")
+    eq(s.desk.slots[1].class_chip.label.color[1], C.ink[1])
+    assert(not s.desk.slots[1].tag:IsShown(), "undated News card hides right date tag")
 
     -- #28 Refresh button flush right (offset 0) with bottom clearance, #33 First raid checklist in Overview > Me.
     eq(s.desk.refresh_btn.button.point[4], 0)
@@ -1730,7 +1736,7 @@ check("Opus R2 #4: Market Greater Nature Protection Potion fits with clean gutte
     assert(mkt_row.cols[7].w >= 112, "Market Best price column >= 112, got " .. tostring(mkt_row.cols[7].w))
     eq(mkt_row.cols[6].text, "+100%")
     eq(hi_row.cols[6].text, "+113%")
-    eq(hi_row.cols[7].text, "Craft · Save 12346g")
+    eq(hi_row.cols[7].text, "Craft (save 12346g)")
     for ci = 1, 7 do
         eq(hdr_row.cols[ci].point[4], mkt_row.cols[ci].point[4])
         eq(hdr_row.cols[ci].w, mkt_row.cols[ci].w)
@@ -3874,9 +3880,10 @@ check("Opus #6: Settings borders keep positive thickness >= 1u with pixel-grid s
     if not ok then error(err, 0) end
 end)
 
-check("Opus #7: Page settings gear icon has no stray orange hover_line", function()
+check("Opus #7: Page settings gear icon has Carved Stone box and no stray orange hover_line", function()
     local h, api = boot_measured()
     local app = h.ns.app
+    local C = h.ns.UI.kit.tokens.color
     app.handle_action("open_recap")
     local mf = app.view.frame
     local cfg_btn
@@ -3886,12 +3893,22 @@ check("Opus #7: Page settings gear icon has no stray orange hover_line", functio
         end
     end
     assert(cfg_btn and cfg_btn:IsShown(), "Page settings gear button shown")
+    eq(cfg_btn.width, 24, "Page settings gear button is 24u wide")
+    eq(cfg_btn.height, 24, "Page settings gear button is 24u tall")
     if cfg_btn.scripts.OnEnter then cfg_btn.scripts.OnEnter(cfg_btn) end
+    local border_edges = 0
     for _, t in ipairs(cfg_btn.textures or {}) do
+        if t.layer == "BORDER" and t.color and t.color[1] == C.controlEdge[1] and (t.color[4] or 1) == 1 then
+            border_edges = border_edges + 1
+        end
         if t.layer == "HIGHLIGHT" and t.visible and t.color and (t.color[4] or 1) > 0 then
-            error("Page settings gear icon must not have any visible HIGHLIGHT texture (orange dot)", 0)
+            local is_orange = math.abs(t.color[1] - C.brand[1]) < 0.01
+                and math.abs(t.color[2] - C.brand[2]) < 0.01
+                and math.abs(t.color[3] - C.brand[3]) < 0.01
+            assert(not is_orange, "Page settings gear icon must not have any stray orange brand hover_line")
         end
     end
+    eq(border_edges, 4, "Page settings gear button has 4 C.controlEdge border edges")
 end)
 
 check("Opus #9: Crafter profession button does not truncate Leatherworking 300 at 16 characters", function()
@@ -4735,14 +4752,14 @@ check("Pass 2C D1-D8: 1.07x live-width fit checks across Recap, Events, Orders, 
     eq(mslots[2].cols[4].text, "100000g", "D6: >= 10000g Buy price rounds to whole gold")
     eq(mslots[2].cols[5].text, "87654g", "D6: >= 10000g Craft price rounds to whole gold")
     eq(mslots[2].cols[6].text, "+113%", "D6: wide >= 10% 7 days trend rounds to whole percent")
-    eq(mslots[2].cols[7].text, "Craft · Save 12346g", "D6: computed >= 100g savings rounds to whole gold")
+    eq(mslots[2].cols[7].text, "Craft (save 12346g)", "D6: computed >= 100g savings rounds to whole gold")
     eq(mslots[3].cols[4].text, "9999g 99s", "D6: wide SemiBold Buy-win price below 10000g keeps silver")
     assert((mslots[3].cols[4].weight or 0) >= 600, "D6: Buy-win row uses SemiBold weight")
     eq(mslots[4].cols[6].text, "+9.5%", "D6: < 10% 7 days trend keeps tenth precision")
-    eq(mslots[4].cols[7].text, "Craft · Save 99g 99s", "D6: exact < 100g savings keeps silver precision")
+    eq(mslots[4].cols[7].text, "Craft (save 99g 99s)", "D6: exact < 100g savings keeps silver precision")
     eq(mslots[5].cols[4].text, "123457g", "D6: >= 100000g Buy price rounds to whole gold")
     eq(mslots[5].cols[5].text, "100000g", "D6: >= 100000g Craft price rounds to whole gold")
-    eq(mslots[5].cols[7].text, "Craft · Save 23456g", "D6: computed >= 100g savings on 6-digit prices rounds to whole gold")
+    eq(mslots[5].cols[7].text, "Craft (save 23456g)", "D6: computed >= 100g savings on 6-digit prices rounds to whole gold")
 
     -- D7: Long Bounty goals compact to first goal + "+2" and fit at 1.07x.
     api.TigerQuartermasterBountyData = {
@@ -5529,17 +5546,23 @@ check("Directory News wraps long headlines clear of badges and opens an inline r
     local card2 = s.desk.slots[2]
     assert(card1.frame:IsShown() and card2.frame:IsShown(), "both news cards shown")
     assert(card1.title.wrap == true, "news card headline wraps instead of clipping on 1 line")
-    assert(card1.tag:IsShown() and card1.tag.text:find("Your class", 1, true) and card1.tag.text:find("Dec 29", 1, true),
-        "first card shows Your class and date badge: " .. tostring(card1.tag.text))
+    assert(card1.class_chip and card1.class_chip.frame:IsShown() and card1.class_chip.label.text == "Your class",
+        "first card shows framed Your class chip")
+    assert(card1.tag:IsShown() and card1.tag.text == "Dec 29",
+        "first card shows clean date tag without middot: " .. tostring(card1.tag.text))
     local title_right = card1.title.point[4] + card1.title.w
+    local chip_left = card1.class_chip.frame.point[4]
+    local chip_right = chip_left + card1.class_chip.frame.width
     local tag_left = card1.tag.point[4]
-    assert(title_right <= tag_left - 4, string.format("headline (%d) clears badge (%d)", title_right, tag_left))
+    assert(title_right <= chip_left - 8, string.format("headline (%d) clears Your class chip (%d)", title_right, chip_left))
+    assert(chip_right <= tag_left - 8, string.format("Your class chip (%d) clears date tag (%d) by 8u", chip_right, tag_left))
     local title_y = -card1.title.point[5]
     local body_y = -card1.body.point[5]
     assert(body_y >= title_y + 40, string.format("wrapped 2-line headline (%d) clears summary (%d)", title_y, body_y))
     assert(card1.frame.height > 68, "wrapped headline expands card height dynamically")
     assert(card1.card_btn and card1.card_btn:IsShown() and card1.card_btn.scripts.OnClick, "news card is clickable")
     assert(card2.tag:IsShown() and card2.tag.text == "Dec 28", "second card shows compact date badge")
+    assert(not (card2.class_chip and card2.class_chip.frame:IsShown()), "non-matching card hides Your class chip")
 
     -- Click first card to open the inline Article Reader.
     card1.card_btn.scripts.OnClick(card1.card_btn)
@@ -5550,9 +5573,11 @@ check("Directory News wraps long headlines clear of badges and opens an inline r
     local head = s.desk.slots[2]
     eq(head.title.text, long_headline)
     eq(head.title.color[1], C.ink[1])
-    assert(head.body.text:find("Dec 29", 1, true) and head.body.text:find("Warlock", 1, true) and head.body.text:find("Mage", 1, true),
-        "reader shows date and class tags: " .. tostring(head.body.text))
+    eq(head.body.text, "Dec 29", "reader header left shows clean date")
     eq(head.body.color[1], C.mut[1])
+    assert(head.tag:IsShown() and head.tag.text == "Your class: Warlock, Mage",
+        "reader header right shows class tags without middot: " .. tostring(head.tag.text))
+    assert(head.body.point[4] + head.body.w <= head.tag.point[4] - 8, "reader header date clears right class tag")
 
     local reader_text = {}
     for i = 3, #s.desk.slots do
@@ -6227,13 +6252,13 @@ check("Review #4: All 7 Market columns fit Greater Shadow Protection Potion, 160
     eq(rows[1].cols[2].text, "1.6k")
     eq(rows[1].cols[3].text, "1.6k")
     eq(rows[1].cols[6].text, ">999%")
-    eq(rows[1].cols[7].text, "Craft · Save 123kg")
+    eq(rows[1].cols[7].text, "Craft (save 123kg)")
     eq(rows[2].cols[2].text, "100k")
     eq(rows[2].cols[3].text, "100k")
     eq(rows[2].cols[4].text, "9999g 99s")
-    eq(rows[2].cols[7].text, "Craft · Save 99g 99s")
+    eq(rows[2].cols[7].text, "Craft (save 99g 99s)")
     eq(rows[3].cols[3].text, "1m")
-    eq(rows[3].cols[7].text, "Craft · Save 1mg")
+    eq(rows[3].cols[7].text, "Craft (save 1mg)")
     contains(page(s, "Market"), "Guild 1600")
     contains(page(s, "Market"), "Guild 100000")
 
@@ -6447,7 +6472,8 @@ check("Real Guild Bank vault scanning: multi-tab, 98-slot default, dedup, consum
     api.TigerQuartermasterGuildBankData = {banks = {{character = "Guild Bank", reagents = s.db.guild_bank.queue[1].reagents}}}
     local bank_txt = page(s, "Bank")
     contains(bank_txt, "Guild bank")
-    assert(not bank_txt:find("Guild bank · Guild Bank", 1, true), "Guild Bank renders cleanly as 'Guild bank'")
+    assert(not bank_txt:find("Guild bank (Guild Bank)", 1, true) and not bank_txt:find("\194\183", 1, true),
+        "Guild Bank renders cleanly as 'Guild bank' without middot")
     api.TigerQuartermasterMarketData = {
         items = {
             {item_id = 13512, item_name = "Flask of Supreme Power", buyout = 1500000},
@@ -7309,9 +7335,9 @@ check("News read vs unread visual indicators render cleanly and persist db.news_
     eq(s.desk.slots[3].title.point[4], 12, "read headline returns to left edge 12")
     eq(s.desk.slots[3].title.color[1], C.mut[1], "read headline softens to C.mut")
     eq(s.desk.slots[3].body.color[1], C.dim[1], "read summary stays C.dim")
-    eq(s.desk.slots[3].tag.text, "Read · Dec 29", "read card 1 renders Read · Dec 29")
-    eq(s.desk.slots[3].tag.color[1], C.dim[1], "read meta tag uses C.dim")
-    assert(s.desk.slots[3].title.point[4] + s.desk.slots[3].title.w <= s.desk.slots[3].tag.point[4] - 4, "read headline clears Read · Dec 29 tag")
+    eq(s.desk.slots[3].tag.text, "Dec 29", "read card 1 renders clean date only without Read middot")
+    eq(s.desk.slots[3].tag.color[1], C.mut[1], "read date tag uses C.mut")
+    assert(s.desk.slots[3].title.point[4] + s.desk.slots[3].title.w <= s.desk.slots[3].tag.point[4] - 8, "read headline clears date tag")
     app.view:hide()
 
     -- Standalone reader: opens remaining unread ru-2, persists via sync_saved_db; All news auto-expands Read (2) with ru-2 in slot 3.
@@ -7322,8 +7348,7 @@ check("News read vs unread visual indicators render cleanly and persist db.news_
     reader.slots[1].btn1.button.scripts.OnClick(reader.slots[1].btn1.button)
     eq(reader.slots[1].row.meta.kind, "news_read_toggle", "all-read standalone list auto-expands Read (2)")
     assert(not reader.slots[3].unread_dot:IsShown(), "read card 2 hides unread dot in standalone reader")
-    eq(reader.slots[3].tag.text, "Read", "read card without date shows Read")
-    eq(reader.slots[3].tag.color[1], C.dim[1], "read card without date uses C.dim")
+    assert(not reader.slots[3].tag:IsShown(), "read card without date hides right tag cleanly")
     reader:hide()
 end)
 
@@ -8156,7 +8181,7 @@ check("Review #3: Market filter buttons reset scroll offset, hide fitting scroll
     eq(desk.offset, 0, "Disenchant filter resets offset to 0")
     eq(#desk.data_rows, 10, "Disenchant has 10 scrollable rows")
     eq(desk.shown_data, 10, "all 10 Disenchant rows visible on page 1")
-    eq(desk.slots[3].row.title, "Disenchant · Rare 41-42", "first Disenchant row shown at top")
+    eq(desk.slots[3].row.title, "Disenchant: Rare 41-42", "first Disenchant row shown at top")
     assert(not sb.track:IsShown(), "scrollbar hidden when all 10 Disenchant rows fit")
     assert(sb.dragging == false and sb.track.scripts.OnUpdate == nil, "filter switch stops active drag")
     eq(desk.status.text, "", "status clears pagination range when all rows fit")
@@ -8197,7 +8222,7 @@ check("Review #4: Market All pins Disenchant column header and counts only scrol
     eq(desk.slots[1].row.meta.kind, "hero", "hero stays pinned after scroll")
     eq(desk.slots[2].row.meta.kind, "section", "Disenchant header stays pinned after scroll")
     eq(desk.slots[2].row.title, "Disenchant value", "Armor and Weapon header stays pinned after scroll")
-    eq(desk.slots[3].row.title, "Disenchant · Rare 22-23", "row 2 moves to first scrollable slot")
+    eq(desk.slots[3].row.title, "Disenchant: Rare 22-23", "row 2 moves to first scrollable slot")
     eq(desk.status.text, string.format("2 to %d of 20", 1 + desk.shown_data), "status stays out of 20 after scroll")
 end)
 
@@ -8224,7 +8249,7 @@ check("UX Polish #1: Profile -> Character title-cases specs and hides unknown Ac
     s.ledger.you_profile.active_spec = "marksmanship"
     s.desk.render()
     eq(s.desk.slots[1].hero.text, "Beast Mastery", "hyphen slug spec title-cased")
-    eq(s.desk.slots[1].body.text, "Oak · Active spec Marksmanship", "present active_spec renders formatted Active spec label")
+    eq(s.desk.slots[1].body.text, "Oak (Marksmanship)", "present active_spec renders formatted spec label without middot")
 
     s.ledger.you_profile.spec = nil
     s.ledger.you_profile.active_spec = nil
@@ -8251,7 +8276,7 @@ check("UX Polish #1: Profile -> Character title-cases specs and hides unknown Ac
     }}, viewer = {can_create = {"raid"}}}))
     s.desk.render()
     eq(s.desk.slots[1].title.text, "You play Beast Mastery. Your profile says Feral Dps.", "locked mismatch alert headline title-cases both specs")
-    eq(s.desk.slots[1].row.title, "Spec locked · Beast Mastery", "locked mismatch row title title-cases active spec")
+    eq(s.desk.slots[1].row.title, "Spec locked: Beast Mastery", "locked mismatch row title title-cases active spec without middot")
 end)
 
 check("UX Polish #3 & #4: Bank location dropdown filter, secondary Sync vault button, 4-column semantic table, 1.07x TTF fit, and scrollbar clearance", function()
@@ -8541,19 +8566,19 @@ check("Final UX Polish Part 1: structured tooltips, no-tooltip default, missing-
     assert(tip_state.shown and tip_state.link == "item:5001", "Bank item row opens item tooltip")
     local qm_hdr = assert(find_line("Quartermaster"), "Bank item tooltip has Quartermaster header")
     rgb_near({qm_hdr.r, qm_hdr.g, qm_hdr.b}, C.accent, "Quartermaster header uses brand/accent tone")
-    local oak_bags = assert(find_line("Oak · Bags"), "Oak · Bags listed first")
+    local oak_bags = assert(find_line("Oak (Bags)"), "Oak (Bags) listed first")
     eq(oak_bags.right, "3")
     rgb_near({oak_bags.r, oak_bags.g, oak_bags.b}, C.ink, "hovered Bank location uses ink")
-    local oak_bank = assert(find_line("Oak · Bank"), "Oak · Bank included despite Bags filter")
+    local oak_bank = assert(find_line("Oak (Bank)"), "Oak (Bank) included despite Bags filter")
     eq(oak_bank.right, "7")
     rgb_near({oak_bank.r, oak_bank.g, oak_bank.b}, C.mut, "non-hovered Bank location uses mut")
     assert(find_line("+3 more locations"), "Bank tooltip caps at 8 locations and shows +3 more locations")
     local tot = assert(find_line("Total"), "Bank tooltip shows Total when >= 2 locations")
     eq(tot.right, "42", "Bank Total sums ALL 11 locations including capped ones")
-    -- Verify ordering: Oak · Bags -> Oak · Bank -> Alder · Bags -> Beta · Bags -> ...
+    -- Verify ordering: Oak (Bags) -> Oak (Bank) -> Alder (Bags) -> Beta (Bags) -> ...
     local labels = {}
     for _, l in ipairs(tip_state.lines) do if l.right then labels[#labels + 1] = l.left end end
-    eq(labels[1], "Oak · Bags"); eq(labels[2], "Oak · Bank"); eq(labels[3], "Alder · Bags")
+    eq(labels[1], "Oak (Bags)"); eq(labels[2], "Oak (Bank)"); eq(labels[3], "Alder (Bags)")
     s.bank_source, s.bank_query = nil, nil
 
     -- 3. Market renames Bank -> Guild (fits 29u at 1.07x TTF), shows full precision money() + stock + For: bosses, and price-without-item_id uses info_tooltip.
@@ -9720,7 +9745,7 @@ check("Live polish: Bank previews local guild_bank_scan immediately, receipt exp
         if r.meta and r.meta.kind == "table_row" and r.meta.item_id == 42 then item_row = r end
     end
     assert(notice_row, "pending guild_bank queue shows notice row")
-    assert(notice_row.text:find("Reload or log out", 1, true), "pending receipt explains reload/logout upload instead of Last reply · None: " .. tostring(notice_row.text))
+    assert(notice_row.text:find("Reload or log out", 1, true), "pending receipt explains reload/logout upload instead of Last reply: None: " .. tostring(notice_row.text))
     assert(item_row, "local guild_bank_scan previews scanned vault item immediately under Guild bank")
     eq(item_row.meta.cols[2].text, "Guild bank", "previewed vault row uses Guild bank location")
     eq(item_row.meta.cols[4].text, "19", "previewed vault row shows scanned count")
@@ -11149,5 +11174,395 @@ check("Astra Round 2 High #1: automatic rehearsal exit and exit_session(false) l
     on_taxi = false
     timers[#timers].fn()
     assert(app.active_flight == nil)
+end)
+
+check("Visual Polish: Carved Stone boxed close/header buttons and zero middots across News, Bank, Market, and Profile Character at 1.07x TTF", function()
+    local function boot_ttf107()
+        local names = {"Oak", "Alder", "Blair", "Birch"}
+        local classes = {"WARLOCK", "WARRIOR", "PRIEST", "MAGE"}
+        return boot(true, nil, function(a)
+            a.GetGuildRosterInfo = function(i)
+                return names[i], "Guild", ({1, 2, 0, 2})[i], 60, nil, nil, nil, nil, i ~= 3, nil, classes[i]
+            end
+            local orig_create = a.CreateFrame
+            a.CreateFrame = function(...)
+                local fr = orig_create(...)
+                local orig_fs = fr.CreateFontString
+                if orig_fs then
+                    fr.CreateFontString = function(self, ...)
+                        local fs = orig_fs(self, ...)
+                        fs.wrap = false
+                        fs.justify_v = "MIDDLE"
+                        function fs:SetWordWrap(v) self.wrap = v == true end
+                        function fs:SetJustifyV(v) self.justify_v = v end
+                        local function plain(v)
+                            return tostring(v or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+                        end
+                        local function font_face(f)
+                            local bold = (f.weight and f.weight >= 600)
+                                or (f.font_path and f.font_path:find("Bold"))
+                                or f.font_flags == "THICKOUTLINE"
+                            return bold and "QuartermasterSans-SemiBold.ttf" or "QuartermasterSans-Regular.ttf"
+                        end
+                        local function width107(f, str)
+                            return measure_ttf_width(font_face(f), str, f.font_size or 12) * 1.07
+                        end
+                        function fs:GetUnboundedStringWidth()
+                            return width107(self, plain(self.text))
+                        end
+                        function fs:GetStringWidth()
+                            local uw = self:GetUnboundedStringWidth()
+                            return (self.w and self.w < uw) and self.w or uw
+                        end
+                        function fs:GetStringHeight()
+                            local sz = self.font_size or 12
+                            local line_h = sz >= 16 and 20 or (sz <= 11 and 14 or 16)
+                            local p = plain(self.text)
+                            if p == "" then return 0 end
+                            if not self.wrap or not self.w or self.w <= 0 then return line_h end
+                            local space_w = width107(self, " ")
+                            local lines, used = 1, 0
+                            for word in p:gmatch("%S+") do
+                                local ww = width107(self, word)
+                                if used > 0 and used + space_w + ww > self.w then
+                                    lines = lines + 1
+                                    used = ww
+                                else
+                                    used = used > 0 and (used + space_w + ww) or ww
+                                end
+                                while used > self.w do
+                                    lines = lines + 1
+                                    used = used - self.w
+                                end
+                            end
+                            return lines * line_h
+                        end
+                        return fs
+                    end
+                end
+                return fr
+            end
+        end)
+    end
+
+    local h, api, s = boot_ttf107()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local C, T = UI.kit.tokens.color, UI.kit.tokens
+    local MIDDOT = "\194\183"
+
+    local function srgb(x) return x <= 0.03928 and x / 12.92 or ((x + 0.055) / 1.055) ^ 2.4 end
+    local function lum(c) return 0.2126 * srgb(c[1]) + 0.7152 * srgb(c[2]) + 0.0722 * srgb(c[3]) end
+    local function cr(a, b)
+        local l1, l2 = lum(a), lum(b)
+        if l1 < l2 then l1, l2 = l2, l1 end
+        return (l1 + 0.05) / (l2 + 0.05)
+    end
+    local function assert_no_middot(root, label)
+        local function visit(fr)
+            for _, fs in ipairs(fr.fonts or {}) do
+                if fs:IsShown() and type(fs.text) == "string" and fs.text ~= "" then
+                    assert(not fs.text:find(MIDDOT, 1, true), label .. " contains middot: " .. fs.text)
+                end
+            end
+            for _, ch in ipairs(api.frames) do
+                if ch.parent == fr and ch:IsShown() then visit(ch) end
+            end
+        end
+        visit(root)
+    end
+    local function count_edges(btn, c)
+        local n = 0
+        for _, tex in ipairs(btn.textures or {}) do
+            if tex.layer == "BORDER" and tex.color and tex.color[1] == c[1] and tex.color[2] == c[2] and tex.color[3] == c[3] and (tex.color[4] or 1) == 1 then
+                n = n + 1
+            end
+        end
+        return n
+    end
+
+    -- 1. Upgrade 1: Hub close_btn, header_cfg_btn, WoW News reader close_btn, Strategy header buttons, and contrast ratios.
+    assert(cr(C.mut, C.control) >= 7.0, "rest icon C.mut on C.control meets AAA")
+    assert(cr(C.ink, C.control) >= 10.0, "hover icon C.ink on C.control meets AAA")
+    assert(cr(C.controlEdge, C.base) >= 3.0, "C.controlEdge border on C.base >= 3:1 UI contrast")
+    assert(cr(C.brand, C.sel) >= 3.0, "Your class chip C.brand border on C.sel >= 3:1 UI contrast")
+    assert(cr(C.selInk, C.sel) >= 7.0, "Your class chip C.selInk text on C.sel meets AAA")
+    assert(cr(C.mut, C.panel) >= 7.0, "News date C.mut on C.panel meets AAA")
+    assert(cr(C.mut, C.sel) >= 7.0, "News date C.mut on C.sel meets AAA")
+
+    app.open_route("overview")
+    local v = app.view
+    assert(v.close_btn and v.close_btn.bg and v.close_btn.border and v.close_btn.glyph.icon, "hub close_btn is boxed with Media\\fix icon")
+    eq(v.close_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\fix")
+    eq(v.close_btn.glyph.icon.w, 12); eq(v.close_btn.glyph.icon.h, 12)
+    eq(count_edges(v.close_btn.button, C.controlEdge), 4, "hub close_btn has 4 C.controlEdge edges")
+    assert(v.header_cfg_btn and v.header_cfg_btn.bg and v.header_cfg_btn.border and v.header_cfg_btn.icon, "hub header_cfg_btn is boxed with settings icon")
+    eq(v.header_cfg_btn.button.width, 24); eq(v.header_cfg_btn.button.height, 24)
+    eq(v.header_cfg_btn.button.point[4], -42); eq(v.header_cfg_btn.button.point[5], -UI.PAGE.HEAD_ACTION_Y)
+    eq(v.header_cfg_btn.icon.w, 14); eq(v.header_cfg_btn.icon.h, 14)
+    eq(count_edges(v.header_cfg_btn.button, C.controlEdge), 4, "hub header_cfg_btn has 4 C.controlEdge edges")
+    eq(v.end_raid_btn.button.point[2], v.header_cfg_btn.button, "end_raid_btn stays anchored to header_cfg_btn")
+    eq(v.end_raid_btn.button.point[4], -8, "end_raid_btn keeps 8u gap from header_cfg_btn")
+
+    local sv = app.strategy_view
+    sv.frame:Show()
+    sv.frame.mouse_over = true
+    sv:update_controls()
+    for _, ctrl in ipairs({sv.lock_btn, sv.close, sv.gear}) do
+        assert(ctrl and ctrl.bg and ctrl.border, "Strategy header button is boxed")
+        eq(ctrl.button.width, 20); eq(ctrl.button.height, 20)
+        eq(count_edges(ctrl.button, C.controlEdge), 4, "Strategy header button has 4 C.controlEdge edges")
+    end
+    eq(sv.close.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\fix")
+    eq(sv.close.glyph.icon.w, 10); eq(sv.close.glyph.icon.h, 10)
+    sv.frame:Hide()
+
+    -- 2. Upgrade 2 — News list (unread Your class + dated, unread Your class undated, read dated, read undated) + Reader header.
+    local long_mine_title = "Warlock Shadow Bolt scaling, Soul Fire threat tuning, and Affliction Curse of Agony raid damage updates"
+    api.TigerQuartermasterNewsData = {news = {
+        {
+            id = "np-1",
+            title = long_mine_title,
+            summary = "Warlock raid damage and threat updates across Molten Core and Onyxia.",
+            content = "Warlock changes apply this reset.",
+            published_at = "2026-12-29T18:30:00Z",
+            classes = {"warlock", "mage"},
+        },
+        {
+            id = "np-2",
+            title = "Undated Warlock pet resistance hotfix for raid encounters",
+            summary = "Imp and Felhunter survival tuning without a publish date.",
+            content = "Pet resistances increased.",
+            classes = {"warlock"},
+        },
+        {
+            id = "np-3",
+            title = "All-class world buff chronoboon and server maintenance schedule",
+            summary = "Applies to every class in the raid roster.",
+            content = "Chronoboon cooldown reduced.",
+            published_at = "2026-12-28T10:00:00Z",
+            classes = {"warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid"},
+        },
+        {
+            id = "np-4",
+            title = "Previously read general raid scheduling note",
+            summary = "Already read dated post.",
+            content = "Read body.",
+            published_at = "2026-12-20T09:00:00Z",
+            classes = {"warrior"},
+        },
+        {
+            id = "np-5",
+            title = "Previously read undated archive note",
+            summary = "Already read undated post.",
+            content = "Archive body.",
+            classes = {},
+        },
+    }}
+    s.db.news_read = {["np-4"] = true, ["np-5"] = true}
+    s.news_selected_id = nil
+    s.news_read_open = nil
+    open_folded(h, "News")
+
+    -- Verify collapsed Read (2) toggle, then expand it so all 5 cards (3 unread + 2 read) render.
+    assert_no_middot(s.desk.frame, "News list collapsed")
+    local read_toggle
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "news_read_toggle" then
+            read_toggle = sl; break
+        end
+    end
+    assert(read_toggle and read_toggle.card_btn, "collapsed Read (2) toggle shown below unread cards")
+    read_toggle.card_btn.scripts.OnClick(read_toggle.card_btn)
+
+    -- Verify zero frame allocation across re-renders with pooled class_chip.
+    local frames_before = #api.frames
+    s.desk.render()
+    eq(#api.frames, frames_before, "News Your class chip is pooled with zero per-render frame allocations")
+
+    assert_no_middot(s.desk.frame, "News list")
+    assert(not page(s, "News"):find(MIDDOT, 1, true), "News plain page text has zero middots")
+
+    -- Verify 1.07x shipped TTF layout & collision freedom on EVERY News card (unread, Your class, dated/undated read).
+    local chip_w107 = measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Your class", T.type.smallBold.size) * 1.07
+    local date_w107 = measure_ttf_width("QuartermasterSans-Regular.ttf", "Dec 29", T.type.small.size) * 1.07
+    local checked_titles = {}
+    local function inspect_visible_cards()
+        assert_no_middot(s.desk.frame, "News list")
+        for _, sl in ipairs(s.desk.slots) do
+            if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "news_card" then
+                local m = sl.row.meta
+                checked_titles[m.headline or sl.row.title] = true
+                local title_right = sl.title.point[4] + sl.title.w
+                if m.mine then
+                    assert(sl.class_chip and sl.class_chip.frame:IsShown(), "Your class card shows framed class_chip")
+                    eq(sl.class_chip.label.text, "Your class")
+                    assert(chip_w107 <= sl.class_chip.label.w, string.format("Your class 1.07x width %.2f fits chip label %.2f", chip_w107, sl.class_chip.label.w))
+                    local chip_left = sl.class_chip.frame.point[4]
+                    local chip_right = chip_left + sl.class_chip.frame.width
+                    assert(title_right <= chip_left - 8, string.format("News headline right (%d) clears Your class chip (%d) by >= 8u", title_right, chip_left))
+                    if m.date and m.date ~= "" then
+                        assert(sl.tag:IsShown() and sl.tag.text == m.date, "dated Your class card shows clean date tag")
+                        assert(date_w107 <= sl.tag.w, "date fits tag width at 1.07x TTF")
+                        assert(chip_right <= sl.tag.point[4] - 8, string.format("Your class chip right (%d) clears date (%d) by >= 8u", chip_right, sl.tag.point[4]))
+                    else
+                        assert(not sl.tag:IsShown(), "undated Your class card hides date tag")
+                    end
+                else
+                    assert(not (sl.class_chip and sl.class_chip.frame:IsShown()), "non-mine card hides class_chip")
+                    if m.date and m.date ~= "" then
+                        assert(sl.tag:IsShown() and sl.tag.text == m.date, "dated card shows clean date only")
+                        eq(sl.tag.color[1], C.mut[1], "date tag uses C.mut")
+                        assert(title_right <= sl.tag.point[4] - 8, "headline clears date tag by >= 8u")
+                    else
+                        assert(not sl.tag:IsShown(), "undated card hides tag")
+                    end
+                end
+            end
+        end
+    end
+    inspect_visible_cards()
+    for _ = 1, 5 do
+        s.desk.frame.scripts.OnMouseWheel(s.desk.frame, -1)
+        inspect_visible_cards()
+    end
+    local checked_count = 0
+    for _ in pairs(checked_titles) do checked_count = checked_count + 1 end
+    eq(checked_count, 5, "checked all 5 unread, Your class, and dated/undated read News cards")
+
+    -- Check standalone WoW News reader close button + reader header for both 2-class and all-9-class articles.
+    s.news_selected_id = "np-1"
+    s.desk.render()
+    assert_no_middot(s.desk.frame, "News reader (np-1)")
+    local head1 = s.desk.slots[2]
+    eq(head1.body.text, "Dec 29")
+    eq(head1.tag.text, "Your class: Warlock, Mage")
+    assert(head1.body.point[4] + head1.body.w <= head1.tag.point[4] - 12, "news_head date clears right tag by >= 12u")
+
+    s.news_selected_id = "np-3"
+    s.desk.render()
+    assert_no_middot(s.desk.frame, "News reader (all 9 classes)")
+    local head3 = s.desk.slots[2]
+    eq(head3.body.text, "Dec 28")
+    assert(head3.tag:IsShown() and head3.tag.text:find("Your class: Warrior", 1, true), "all-9-class reader header shows right class list")
+    assert(head3.body.point[4] + head3.body.w <= head3.tag.point[4] - 12, "all-9-class news_head date clears wrapped right tag by >= 12u")
+
+    app.open_flight_news_reader()
+    local freader = assert(app.flight_news_reader)
+    assert(freader.close_btn and freader.close_btn.bg and freader.close_btn.border, "WoW News reader close_btn is boxed")
+    eq(freader.close_btn.button.width, 20); eq(freader.close_btn.button.height, 20)
+    eq(freader.close_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\fix")
+    eq(freader.close_btn.glyph.icon.w, 10); eq(freader.close_btn.glyph.icon.h, 10)
+    assert_no_middot(freader.frame, "Standalone WoW News reader")
+    freader:hide()
+    s.news_selected_id = nil
+
+    -- 3. Upgrade 2 — Market (consumables + worst-case Craft (save ...) at 1.07x TTF + Disenchant).
+    local tip_lines = {}
+    api.GameTooltip = {
+        SetOwner = function(t, o) t.owner = o; tip_lines = {} end,
+        SetHyperlink = function() end,
+        SetText = function(_, txt) tip_lines[#tip_lines + 1] = {left = txt} end,
+        ClearLines = function() tip_lines = {} end,
+        AddLine = function(_, l) tip_lines[#tip_lines + 1] = {left = l} end,
+        AddDoubleLine = function(_, l, r) tip_lines[#tip_lines + 1] = {left = l, right = r} end,
+        Show = function() end,
+        Hide = function() end,
+        GetOwner = function(t) return t.owner end,
+        IsShown = function() return true end,
+    }
+    h.ns.Strategy.load({
+        schema = 1, revision = "mkt-nomiddot",
+        nights = {{key = "wed", label = "Wednesday"}}, my_nights = {"wed"},
+        strategies = {{
+            id = 1, night = "wed", boss = "Ragnaros", boss_key = "ragnaros",
+            phases = {{name = "Pull", lines = {"Spread"}}},
+            pull_check = {consumables = {"Flask of Supreme Power"}, consumable_ids = {{name = "Flask of Supreme Power", item_id = 13512}}},
+        }},
+    })
+    api.GetItemInfo = function(id)
+        if id == 13512 then return "Flask of Supreme Power", "|Hitem:13512|h[Flask of Supreme Power]|h", 3, 60, 60, "Consumable", "Flask", 1, "", 134821 end
+        if id == 13444 then return "Major Mana Potion", "|Hitem:13444|h[Major Mana Potion]|h", 1, 60, 60, "Consumable", "Potion", 5, "", 134851 end
+        return "Item #" .. tostring(id), nil, 1, 60, 60, "Consumable", "", 1, "", 134400
+    end
+    api.TigerQuartermasterMarketData = {
+        items = {
+            {item_id = 13512, item_name = "Flask of Supreme Power", buyout = 1999900, craft_cost = 1000000, savesByCrafting = 999900, trend_pct = 12},
+            {item_id = 13444, item_name = "Major Mana Potion", buyout = 1000000000, craft_cost = 10000, savesByCrafting = 999990000, trend_pct = -3},
+        },
+        disenchant = {{quality = "Rare", itemLevels = "41-42", armor = 12000, weapon = 25000}},
+    }
+    s.market_mode = "all"
+    open_folded(h, "Market")
+    assert_no_middot(s.desk.frame, "Market All")
+    assert(not page(s, "Market"):find(MIDDOT, 1, true), "Market plain text has zero middots")
+    local worst_verdict = "Craft (save 99g 99s)"
+    local worst_w107 = measure_ttf_width("QuartermasterSans-SemiBold.ttf", worst_verdict, T.type.body.size) * 1.07
+    assert(worst_w107 <= 112, string.format("worst-case '%s' 1.07x width %.2f fits PRICE_W[7]=112", worst_verdict, worst_w107))
+    eq(s.desk.slots[3].cols[7].text, worst_verdict)
+    eq(s.desk.slots[4].cols[7].text, "Craft (save 99999g)")
+    eq(s.desk.slots[5].cols[1].text, "Disenchant average value")
+    eq(s.desk.slots[6].cols[1].text, "Rare, item level 41-42")
+    s.market_mode = nil
+
+    -- 4. Upgrade 2 — Bank rows, tooltips, named guild bank, and receipt notice.
+    local bid = h.ns.Courier.binding(s.db)
+    s.db.guild_bank = {binding_id = bid, queue = {{id = "gb-9", op = "stock"}}, last_result = "accepted"}
+    api.TigerQuartermasterGuildBankData = {banks = {
+        {character = "Guild Bank", reagents = {{item_id = 13512, count = 4}}},
+        {character = "Vaultmule", reagents = {{item_id = 13512, count = 6}}},
+    }}
+    s.db.local_inventory = {Oak = {bags = {[13512] = 2}, bank = {[13512] = 5}}}
+    s.bank_source, s.bank_query = nil, nil
+    open_folded(h, "Bank")
+    assert_no_middot(s.desk.frame, "Bank")
+    assert(not page(s, "Bank"):find(MIDDOT, 1, true), "Bank plain text has zero middots")
+    local found_receipt, found_holding_tip = false, false
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row then
+            if sl.row.meta and sl.row.meta.kind == "notice" and (sl.body.text or ""):find("Last reply: accepted", 1, true) then
+                found_receipt = true
+            end
+            if sl.row.meta and sl.row.meta.kind == "table_row" and sl.row.meta.item_id == 13512 then
+                sl.frame.scripts.OnEnter(sl.frame)
+                for _, tl in ipairs(tip_lines) do
+                    if tl.left then assert(not tl.left:find(MIDDOT, 1, true), "Bank tooltip contains middot: " .. tl.left) end
+                    if tl.left == "Guild bank (Vaultmule)" or tl.left == "Oak (Bags)" or tl.left == "Oak (Bank)" then
+                        found_holding_tip = true
+                    end
+                end
+            end
+        end
+    end
+    assert(found_receipt, "Bank receipt renders Last reply: accepted without middot")
+    assert(found_holding_tip, "Bank tooltip renders Guild bank (Vaultmule) and Oak (Bags)/(Bank) without middot")
+    s.db.guild_bank = nil
+
+    -- 5. Upgrade 2 — Profile -> Character (normal hero, locked mismatch, bench minutes, missing enchants).
+    s.ledger.you_profile = {
+        character = "Oak", character_id = 42, version = "v2",
+        spec = "affliction", active_spec = "demonology", differs_from_me = false,
+        missing_enchants = {{slot = 5, item_id = 13512}},
+    }
+    s.ledger.my_attendance = {
+        credited_count = 5, required_count = 6,
+        raids = {{title = "Molten Core", status = "benched", bench_minutes = 65}},
+    }
+    open_folded(h, "Passport")
+    assert_no_middot(s.desk.frame, "Profile Character normal")
+    assert(not page(s, "Passport"):find(MIDDOT, 1, true), "Profile Character plain text has zero middots")
+    eq(s.desk.slots[1].body.text, "Oak (Demonology)")
+    contains(page(s, "Passport"), "Molten Core: Benched, bench 65 min; missing enchants:")
+
+    s.ledger.you_profile.differs_from_me = true
+    assert(h.ns.Calendar.load({schema = 1, revision = "r-lock", seq = 3, generated_at = api.time(), events = {{
+        id = "1000000000000199", version = 1, kind = "raid", title = "MC", status = "published",
+        starts_at = api.time() + 600, ends_at = api.time() + 7200, day = "2026-12-30", capacity = 40,
+        options = {{id = "dps", label = "DPS", allowed = true, confirmed_count = 10, waiting_count = 0, capacity = 25, confirmed = {}, waiting = {}}},
+    }}, viewer = {can_create = {"raid"}}}))
+    s.desk.render()
+    assert_no_middot(s.desk.frame, "Profile Character locked mismatch")
+    assert(not page(s, "Passport"):find(MIDDOT, 1, true), "Profile Character locked plain text has zero middots")
+    eq(s.desk.slots[1].row.title, "Spec locked: Demonology")
 end)
 assert(failed == 0, failed .. " companion regressions")

@@ -824,14 +824,17 @@ local function boot(opts)
         end
         error("button not found: " .. substring)
     end
-    -- The close controls under a frame: buttons with the crossed lines, or the text sign where the client has no lines.
+    -- The close controls under a frame: buttons with the packaged fix (x) icon texture, or the text fallback sign.
     function h:close_buttons(root_frame)
         local out = {}
         for _, f in ipairs(api.frames) do
             if f.kind == "Button" and is_effectively_visible(f) and (not root_frame or is_descendant(f, root_frame)) then
-                local sign = false
-                for _, fs in ipairs(f.fonts) do if fs.text == "\195\151" then sign = true end end
-                if (f.lines and #f.lines == 2) or sign then out[#out + 1] = f end
+                local has_fix, sign = false, false
+                for _, tex in ipairs(f.textures or {}) do
+                    if tex.texture == "Interface\\AddOns\\TigerQuartermaster\\Media\\fix" then has_fix = true; break end
+                end
+                for _, fs in ipairs(f.fonts or {}) do if fs.text == "\195\151" then sign = true; break end end
+                if has_fix or sign then out[#out + 1] = f end
             end
         end
         return out
@@ -11986,34 +11989,69 @@ test("the empty recap is one card of 84 px; one pull brings the list back", func
     assert(after:find("Pulls", 1, true) and after:find("Bandalar", 1, true), after)
 end)
 
-test("close controls are crossed lines, not the text X, and the sign turns bright on mouse-over", function()
+test("close controls and header icon buttons use Media\\fix and Carved Stone framed boxes", function()
     local h = boot({in_raid = false, player = "Brindle"})
     h.api.GetTime = h.api.time
     h:ready()
     h:command("")
+    local UI = h.ns.UI
+    local C, T = UI.kit.tokens.color, UI.kit.tokens
     local main = h:main_frame()
     local hub_close = h:close_buttons(main)[1]
     assert(hub_close, "the hub has a close control")
     equal(hub_close.width, 24); equal(hub_close.height, 24)
-    local function check(button, label)
-        assert(#button.lines == 2, label .. ": two lines")
-        for _, line in ipairs(button.lines) do
-            equal(line.thickness, 1.5, label .. ": thin")
-            equal(line.color[1], 184/255, label .. ": muted at rest")
+    local function find_tex(button, pred)
+        for _, tex in ipairs(button.textures or {}) do if pred(tex) then return tex end end
+    end
+    local function count_border(button, c)
+        local n = 0
+        for _, tex in ipairs(button.textures or {}) do
+            if tex.layer == "BORDER" and tex.color and tex.color[1] == c[1] and tex.color[2] == c[2] and tex.color[3] == c[3] and (tex.color[4] or 1) == 1 then
+                n = n + 1
+            end
         end
+        return n
+    end
+    local function check_boxed_close(button, expect_icon_sz, label)
+        local icon = assert(find_tex(button, function(t) return t.texture == "Interface\\AddOns\\TigerQuartermaster\\Media\\fix" end), label .. ": uses Media\\fix icon")
+        equal(icon.layer, "OVERLAY", label .. ": icon on OVERLAY")
+        equal(icon.w, expect_icon_sz, label .. ": icon width")
+        equal(icon.h, expect_icon_sz, label .. ": icon height")
+        equal(icon.vertex[1], C.mut[1], label .. ": icon muted at rest")
+        local bg = assert(find_tex(button, function(t) return t.layer == "BACKGROUND" and t.color and t.color[1] == C.control[1] end), label .. ": C.control bg")
+        equal(bg.color[4], 1, label .. ": opaque C.control bg")
+        equal(count_border(button, C.controlEdge), 4, label .. ": 4 C.controlEdge border edges at rest")
+        local hover = assert(find_tex(button, function(t) return t.layer == "ARTWORK" and t.color and t.color[1] == C.white[1] end), label .. ": hover overlay")
+        equal(hover.color[4], 0, label .. ": hover hidden at rest")
         assert(#button.fonts == 0 or button.fonts[1].text ~= "X", label .. ": not the text X")
         button.scripts.OnEnter(button)
-        for _, line in ipairs(button.lines) do
-            equal(line.color[1], 232/255, label .. ": bright on mouse-over"); equal(line.color[2], 230/255)
-        end
-        local hover = button.textures[1]
-        assert(hover.color[4] > 0, label .. ": a faint square behind the sign")
+        equal(icon.vertex[1], C.ink[1], label .. ": icon bright on mouse-over"); equal(icon.vertex[2], C.ink[2])
+        equal(hover.color[4], T.alpha.hover, label .. ": hover fill shown on mouse-over")
+        equal(count_border(button, C.mut), 4, label .. ": border brightens to C.mut on hover")
         button.scripts.OnLeave(button)
-        for _, line in ipairs(button.lines) do equal(line.color[1], 184/255, label .. ": back to muted") end
-        equal(hover.color[4], 0)
-        assert(not button.border, label .. ": no border")
+        equal(icon.vertex[1], C.mut[1], label .. ": icon back to muted")
+        equal(hover.color[4], 0, label .. ": hover clears on leave")
+        equal(count_border(button, C.controlEdge), 4, label .. ": border returns to C.controlEdge")
     end
-    check(hub_close, "hub")
+    check_boxed_close(hub_close, 12, "hub")
+
+    -- Hub header_cfg_btn is a 24x24 Carved Stone framed square icon button 6u left of close_btn.
+    local cfg = assert(h.ns.app.view.header_cfg_btn, "hub header_cfg_btn exists")
+    equal(cfg.button.width, 24, "header_cfg_btn width 24"); equal(cfg.button.height, 24, "header_cfg_btn height 24")
+    equal(cfg.button.point[4], -42, "header_cfg_btn anchored 6u left of close_btn at -42")
+    equal(cfg.button.point[5], -UI.PAGE.HEAD_ACTION_Y, "header_cfg_btn centered at y = -8")
+    equal(cfg.button.qmDestination, "Page settings")
+    equal(cfg.bg.color[1], C.control[1], "header_cfg_btn C.control bg")
+    equal(count_border(cfg.button, C.controlEdge), 4, "header_cfg_btn 4 C.controlEdge borders")
+    equal(cfg.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\settings")
+    equal(cfg.icon.w, 14); equal(cfg.icon.h, 14)
+    equal(cfg.icon.vertex[1], C.mut[1], "header_cfg_btn icon muted at rest")
+    cfg.button.scripts.OnEnter(cfg.button)
+    equal(cfg.icon.vertex[1], C.ink[1], "header_cfg_btn icon ink on hover")
+    cfg.button.scripts.OnLeave(cfg.button)
+    equal(cfg.icon.vertex[1], C.mut[1], "header_cfg_btn icon returns to mut")
+
+    -- Strategy header buttons (lock_btn, close, gear) all share 20x20 Carved Stone framed boxes with 4u separation.
     local view = h.ns.app.strategy_view
     view.frame:Show()
     view.frame.mouse_over = true
@@ -12022,7 +12060,34 @@ test("close controls are crossed lines, not the text X, and the sign turns brigh
     equal(window_close.width, 20)
     equal(window_close.point[4], -28)
     equal(window_close.point[5], -4)
-    check(window_close, "strategy window")
+    check_boxed_close(window_close, 10, "strategy window")
+    for _, spec in ipairs({{view.gear, -52, "strategy gear"}, {view.lock_btn, -4, "strategy lock"}}) do
+        local ctrl, ex, lbl = spec[1], spec[2], spec[3]
+        assert(ctrl, lbl .. " exists")
+        equal(ctrl.button.width, 20, lbl .. " width 20"); equal(ctrl.button.height, 20, lbl .. " height 20")
+        equal(ctrl.button.point[4], ex, lbl .. " x offset")
+        equal(ctrl.button.point[5], -4, lbl .. " y offset")
+        equal(ctrl.bg.color[1], C.control[1], lbl .. " C.control bg")
+        equal(ctrl.bg.color[4], 1, lbl .. " opaque bg")
+        equal(count_border(ctrl.button, C.controlEdge), 4, lbl .. " 4 C.controlEdge borders")
+    end
+    -- Exact 4u gap between adjacent 20x20 buttons: lock (-4..-24), close (-28..-48), gear (-52..-72).
+    equal(view.lock_btn.button.point[4] - view.lock_btn.button.width - window_close.point[4], 4, "4u gap lock -> close")
+    equal(window_close.point[4] - window_close.width - view.gear.button.point[4], 4, "4u gap close -> gear")
+    view.gear.button.scripts.OnEnter(view.gear.button)
+    equal(view.gear.icon.vertex[1], C.ink[1], "strategy gear icon ink on hover")
+    view.gear.button.scripts.OnLeave(view.gear.button)
+    equal(view.gear.icon.vertex[1], C.mut[1], "strategy gear icon muted on leave")
+
+    -- Embedded History search clear button uses flat = true (Media\fix 10x10 with no double-border).
+    h.ns.app.handle_action("open_history")
+    local clear_btn = assert(h.ns.app.view.history_page and h.ns.app.view.history_page.clear, "history search clear exists")
+    equal(clear_btn.button.width, 16); equal(clear_btn.button.height, 16)
+    equal(clear_btn.bg, nil, "flat clear button has no bg")
+    equal(clear_btn.border, nil, "flat clear button has no border")
+    equal(clear_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\fix")
+    equal(clear_btn.glyph.icon.w, 10); equal(clear_btn.glyph.icon.h, 10)
+
     h:command("demo")
     h.ns.app.handle_action("open_checks")
     h.ns.app.raid_tools:render()
@@ -12030,21 +12095,40 @@ test("close controls are crossed lines, not the text X, and the sign turns brigh
     popup:Show()
     local popup_close = h:close_buttons(popup)[1]
     assert(popup_close and popup_close.width == 20)
-    check(popup_close, "pull check window")
+    check_boxed_close(popup_close, 10, "pull check window")
     for _, f in ipairs(h.api.frames) do
         if f.kind == "Button" then
             for _, fs in ipairs(f.fonts) do assert(fs.text ~= "X", "no button has the text X") end
         end
     end
     h.ns.app.handle_action("demo_exit")
-    -- Without Line objects, a text sign stands in.
+
+    -- Clients without Line objects still render the crisp Media\fix icon texture.
     local plain = boot({in_raid = false, player = "Brindle", no_lines = true})
     plain:ready()
     plain:command("")
-    local fallback = plain:close_buttons(plain:main_frame())[1]
-    assert(fallback and fallback.fonts[1].text == "\195\151", "the fallback is the multiplication sign")
-    fallback.scripts.OnEnter(fallback)
-    equal(fallback.fonts[1].color[1], 232/255)
+    local plain_close = plain:close_buttons(plain:main_frame())[1]
+    assert(plain_close, "no_lines client still renders Media\\fix close button")
+    check_boxed_close(plain_close, 12, "no_lines hub")
+
+    -- Without CreateTexture, draw_close_glyph falls back cleanly to the multiplication sign.
+    local bare = {
+        fonts = {},
+        CreateFontString = function(self, _, layer, font)
+            local fs = {layer = layer, font = font, text = ""}
+            function fs:SetPoint(...) self.point = {...} end
+            function fs:SetText(v) self.text = v end
+            function fs:SetTextColor(r, g, b, a) self.color = {r, g, b, a} end
+            function fs:SetJustifyH(j) self.justify = j end
+            self.fonts[#self.fonts + 1] = fs
+            return fs
+        end,
+    }
+    local fallback_glyph = UI.kit.draw_close_glyph(h.api, bare, 20)
+    equal(fallback_glyph.icon, nil, "no icon when CreateTexture absent")
+    assert(fallback_glyph.text and fallback_glyph.text.text == "\195\151", "fallback is the multiplication sign")
+    fallback_glyph:set_color(C.ink)
+    equal(fallback_glyph.text.color[1], C.ink[1], "fallback text recolors cleanly")
 end)
 
 local function choose_pulls(h, text)
@@ -22046,15 +22130,18 @@ test("Opus Opt-5 pixel-perfect UI: uniform -4,-4 locks, ink selected label, head
     end
     equal(loot_brand_edges, 4, "selected sidebar row draws four-sided brand frame")
 
-    -- 2. Hub Close button aligns vertically with the page header buttons (y = -8, center = 20).
-    local close_btn
+    -- 2. Hub Close and Page settings buttons align vertically with the page header buttons (y = -8, center = 20).
+    local close_btn, cfg_btn
     for _, f in ipairs(h.api.frames) do
         if f.parent == frame and f.kind == "Button" and f.width == 24 and f.height == 24 and f.point and f.point[1] == "TOPRIGHT" then
-            close_btn = f
+            if f.qmDestination == "Page settings" then cfg_btn = f else close_btn = f end
         end
     end
     assert(close_btn, "hub close button exists")
+    assert(cfg_btn, "hub 24x24 header_cfg_btn exists")
     equal(-(close_btn.point[5]) + close_btn.height / 2, 20, "hub Close button center aligns at y=20 with header buttons")
+    equal(cfg_btn.point[4], -42, "hub Page settings button sits 6u left of Close at -42")
+    equal(-(cfg_btn.point[5]) + cfg_btn.height / 2, 20, "hub Page settings center aligns at y=20")
 
     -- 3. Standings window lock is 20x20 at -4,-4 (unlocked C.brandHover by default for loot movers, C.mut at rest when locked).
     app.handle_action("compact_standings")

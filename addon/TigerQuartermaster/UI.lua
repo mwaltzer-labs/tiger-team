@@ -1238,48 +1238,50 @@ function set_check(check, on)
 end
 
 
--- The sign of a close control: two thin lines that cross, drawn with Line objects of the game, so it is crisp at
--- any size. Where the client has no Line object, a text sign stands in. Not verified in game (API-EVIDENCE.md).
+-- The sign of a close control: the packaged Lucide x icon (Media\fix.tga), centered inside the button.
+-- Falls back to the multiplication sign only if icon textures are unavailable.
 local CLOSE_REST = C.mut
 local CLOSE_HOVER = C.ink
 local CLOSE_SIGN = "\195\151"
+local CLOSE_ICON_PATH = UI.MEDIA .. "fix"
 local function draw_close_glyph(api, frame, size)
-    local glyph = {lines = {}}
-    local box = math.max(8, math.floor(size * 0.5 + 0.5))
-    local pad = (size - box) / 2
-    local ends = {{"TOPLEFT", pad, -pad, "BOTTOMRIGHT", -pad, pad}, {"TOPRIGHT", -pad, -pad, "BOTTOMLEFT", pad, pad}}
-    for _, e in ipairs(ends) do
-        local line = Client.method(frame, "CreateLine", nil, "OVERLAY")
-        if not line then break end
-        Client.method(line, "SetThickness", 1.5)
-        Client.method(line, "SetStartPoint", e[1], frame, e[2], e[3])
-        Client.method(line, "SetEndPoint", e[4], frame, e[5], e[6])
-        glyph.lines[#glyph.lines + 1] = line
-    end
-    if #glyph.lines < 2 then
-        for _, line in ipairs(glyph.lines) do Client.method(line, "Hide") end
-        glyph.lines = {}
+    local glyph = {}
+    local icon_size = (size or 20) >= 24 and 12 or 10
+    local icon = Client.safe_icon_texture(frame, "OVERLAY")
+    if icon then
+        Client.method(icon, "SetTexture", CLOSE_ICON_PATH)
+        Client.method(icon, "SetSize", icon_size, icon_size)
+        Client.method(icon, "SetPoint", "CENTER", frame, "CENTER", 0, 0)
+        glyph.icon = icon
+    else
         glyph.text = make_font(api, frame, "GameFontNormalSmall", "CENTER")
         Client.method(glyph.text, "SetPoint", "CENTER", frame, "CENTER", 0, 0)
         Client.method(glyph.text, "SetText", CLOSE_SIGN)
     end
     function glyph:set_color(c)
-        for _, line in ipairs(self.lines) do Client.method(line, "SetColorTexture", c[1], c[2], c[3], 1) end
+        if self.icon then Client.method(self.icon, "SetVertexColor", c[1], c[2], c[3], 1) end
         if self.text then Client.safe_text_color(self.text, c[1], c[2], c[3], 1) end
     end
     glyph:set_color(CLOSE_REST)
     return glyph
 end
 
--- A close control: no border and no box, the sign in a muted color that turns bright on mouse-over with a faint
--- square behind it. The whole given size takes the click. tooltip is a title, or {title, line}.
-local function make_close_button(api, parent, size, on_click, tooltip)
+-- A close control: Carved Stone framed square box by default (or borderless when opts.flat is true),
+-- showing the packaged x icon in muted stone at rest and bright ink on hover. tooltip is a title, or {title, line}.
+local function make_close_button(api, parent, size, on_click, tooltip, opts)
     local btn = Client.create_frame(api, "Button", nil, parent)
     if not btn then error("ui_button_unavailable", 0) end
     Client.method(btn, "SetSize", size, size)
     Client.method(btn, "EnableMouse", true)
     Client.method(btn, "RegisterForClicks", "LeftButtonUp")
-    local hover = Client.safe_color_texture(btn, "BACKGROUND", Client.channels(C.white, 0))
+    local flat = opts and opts.flat == true
+    local bg, border
+    if not flat then
+        bg = Client.safe_color_texture(btn, "BACKGROUND", unpack(C.control))
+        if bg then Client.method(bg, "SetAllPoints", btn) end
+        border = add_border(btn, unpack(C.controlEdge))
+    end
+    local hover = Client.safe_color_texture(btn, flat and "BACKGROUND" or "ARTWORK", Client.channels(C.white, 0))
     if hover then Client.method(hover, "SetAllPoints", btn) end
     local glyph = draw_close_glyph(api, btn, size)
     local title, line = "Close", nil
@@ -1288,14 +1290,16 @@ local function make_close_button(api, parent, size, on_click, tooltip)
     Client.method(btn, "SetScript", "OnEnter", function(owner)
         glyph:set_color(CLOSE_HOVER)
         set_bg_color(hover, Client.channels(C.white, T.alpha.hover))
+        if border then set_border_color(border, unpack(C.mut)) end
         Client.strategy_tooltip(api, owner, title, line)
     end)
     Client.method(btn, "SetScript", "OnLeave", function()
         glyph:set_color(CLOSE_REST)
         set_bg_color(hover, Client.channels(C.white, 0))
+        if border then set_border_color(border, unpack(C.controlEdge)) end
         Client.hide_item_tooltip(api)
     end)
-    return {button = btn, glyph = glyph, hover = hover}
+    return {button = btn, glyph = glyph, bg = bg, border = border, hover = hover}
 end
 
 -- "segment" is a tab with a line under it. "row" is an entry of a list with a soft fill. Others are a boxed button.
@@ -6830,7 +6834,7 @@ function LP.build_history(api, parent, content_x, inner_w, ctx)
             Client.method(page.holder, (empty and not page.focused) and "Show" or "Hide")
             Client.method(page.clear.button, empty and "Hide" or "Show")
         end
-        page.clear = make_close_button(api, page.filters, 16, function() ctx.set_query("") end, "Clear")
+        page.clear = make_close_button(api, page.filters, 16, function() ctx.set_query("") end, "Clear", {flat = true})
         Client.method(page.clear.button, "SetPoint", "TOPLEFT", page.filters, "TOPLEFT", 268, -4)
         Client.method(page.clear.button, "SetFrameLevel", (Client.method(page.box, "GetFrameLevel") or 1) + 2)
         page.refresh_holder = holder
@@ -7731,20 +7735,22 @@ function UI.create_main(api, ui_prefs, on_action)
         Client.method(frame, "SetScript", "OnEvent", function() apply_scale() end)
         apply_scale()
 
-        local header_cfg_btn = make_flat_button(api, frame, 20, 24, "", function()
+        local header_cfg_btn = make_button(api, frame, 24, 24, "", "GameFontNormalSmall", function()
             on_action("open_section_settings")
         end)
+        style_choice_button(header_cfg_btn, "action", false)
         header_cfg_btn.button.qmDestination = "Page settings"
-        local cfg_icon = make_icon(header_cfg_btn.button, "settings", 16)
-        Client.method(header_cfg_btn.button, "HookScript", "OnEnter", function(self)
+        local cfg_icon = make_icon(header_cfg_btn.button, "settings", 14)
+        header_cfg_btn.icon = cfg_icon
+        Client.method(header_cfg_btn.button, "SetScript", "OnEnter", function(self)
             Client.method(cfg_icon, "SetVertexColor", unpack(C.ink))
             Client.strategy_tooltip(api, self, "Page settings")
         end)
-        Client.method(header_cfg_btn.button, "HookScript", "OnLeave", function()
+        Client.method(header_cfg_btn.button, "SetScript", "OnLeave", function()
             Client.method(cfg_icon, "SetVertexColor", unpack(C.mut))
             Client.hide_item_tooltip(api)
         end)
-        Client.method(header_cfg_btn.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -40, -UI.PAGE.HEAD_ACTION_Y)
+        Client.method(header_cfg_btn.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -42, -UI.PAGE.HEAD_ACTION_Y)
         Client.method(header_cfg_btn.button, "SetFrameLevel", header_level)
         Client.method(header_cfg_btn.button, "Hide")
 
@@ -9428,6 +9434,8 @@ function UI.create_main(api, ui_prefs, on_action)
         Client.method(frame, "Hide")
 
         view = {
+            close_btn = close_btn,
+            header_cfg_btn = header_cfg_btn,
             end_raid_btn = end_raid_btn,
             frame = frame,
             proxy_open = false,
@@ -13641,19 +13649,21 @@ function UI.create_strategy(api, prefs, source, send)
     -- Controls on the right of the header. They show on mouse-over (and stay visible while menus are open or unlocked).
     local close = make_close_button(api, frame, 20, function() Client.method(frame, "Hide") end,
         {"Hide", "Type /qm strategy to show the window again."})
+    view.close = close
     local gear = make_button(api, frame, 20, 20, "", nil, function()
         if source.open_window_settings then source.open_window_settings("strategy") end
     end)
-    make_icon(gear.button, "gear")
+    style_choice_button(gear, "action", false)
+    local gear_icon = make_icon(gear.button, "gear")
+    gear.icon = gear_icon
     view.gear = gear
     local lock_btn = make_button(api, frame, 20, 20, "", nil, function()
         view:set_locked(not view.locked)
     end)
+    style_choice_button(lock_btn, "action", false)
     local lock_icon = make_icon(lock_btn.button, "lock")
-    for _, control in ipairs({gear, lock_btn}) do
-        for _, part in ipairs({control.border, control.glow}) do set_border_color(part, Client.channels(C.black, 0)) end
-        set_bg_color(control.bg, Client.channels(C.black, 0))
-    end
+    lock_btn.icon = lock_icon
+    view.lock_btn = lock_btn
     local edit = make_button(api, frame, 36, 20, "Edit", nil, function()
         if view.selected and source.open_editor then source.open_editor(view.selected) end
     end)
@@ -13716,12 +13726,19 @@ function UI.create_strategy(api, prefs, source, send)
         if control_wait >= 0.15 then control_wait = 0; view:update_controls() end
     end)
     for _, spec in ipairs({{edit.button, "Edit the strategy", "Opens the editor in the hub. Only the raid lead and assistants can edit."},
-        {gear.button, "Window settings", "Open opacity, font, and layout settings."},
         {chip.button, "Lines to show", "Choose the lines that this window shows. The full plan stays in the hub."},
         {done.button, "Lock all Quartermaster windows"}}) do
         Client.method(spec[1], "SetScript", "OnEnter", function(owner) Client.strategy_tooltip(api, owner, spec[2], spec[3]) end)
         Client.method(spec[1], "SetScript", "OnLeave", function() Client.hide_item_tooltip(api) end)
     end
+    Client.method(gear.button, "SetScript", "OnEnter", function(owner)
+        if gear_icon then Client.method(gear_icon, "SetVertexColor", unpack(C.ink)) end
+        Client.strategy_tooltip(api, owner, "Window settings", "Open opacity, font, and layout settings.")
+    end)
+    Client.method(gear.button, "SetScript", "OnLeave", function()
+        if gear_icon then Client.method(gear_icon, "SetVertexColor", unpack(C.mut)) end
+        Client.hide_item_tooltip(api)
+    end)
     local lock_hovered = false
     local function paint_lock()
         local color = not view.locked and C.brandHover or lock_hovered and C.ink or C.mut

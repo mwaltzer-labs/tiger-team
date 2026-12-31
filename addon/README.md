@@ -252,7 +252,6 @@ The following items are not verified on a live WoW Forever client yet:
 - Live `LOOT_OPENED`, `GiveMasterLoot`, `GetMasterLootCandidate`, `CHAT_MSG_LOOT`, `GET_ITEM_INFO_RECEIVED`, combat events, trade events, `GetLootSourceInfo`, and `C_ChatInfo.SendAddonMessage` behavior.
 - Real SavedVariables writes on logout.
 - The role icons: the files `UI-LFG-ICON-PORTRAITROLES` and `UI-LFG-ICON-ROLES`, their coordinates, and whether `GetTexture()` gives nil for a missing file. The layout of the cards and the strategy window header at different UI scales.
-- The crossed lines of the close controls (`CreateLine`). Without them, the controls show a text sign.
 
 ## Rebuild the crest texture
 

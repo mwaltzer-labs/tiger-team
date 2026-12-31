@@ -329,13 +329,7 @@ local function passport_metrics_card_height(m)
 end
 
 local function news_badge_text(m)
-    local date = type(m and m.date) == "string" and m.date or ""
-    if m and m.read then
-        return date ~= "" and ("Read · " .. date) or "Read"
-    end
-    if m and m.mine and date ~= "" then return "Your class · " .. date end
-    if m and m.mine then return "Your class" end
-    return date
+    return type(m and m.date) == "string" and m.date or ""
 end
 
 local function trim_odd_pipe(str)
@@ -376,22 +370,34 @@ local function truncate_for_lines(text, width_px, char_px, max_lines)
     return trimmed .. "..."
 end
 
-local function news_card_layout(row, width, title_fs, body_fs, tag_fs)
+local function news_card_layout(row, width, title_fs, body_fs, tag_fs, chip_fs)
     local m = row and row.meta or {}
     local is_read = m.read == true
+    local is_mine = m.mine == true
     local title_x = is_read and 12 or 26
-    local badge = news_badge_text(m)
-    local tag_w = 0
-    if badge ~= "" then
-        if tag_fs then
-            Client.apply_font(tag_fs, T.type.small, false, true)
-            call(tag_fs, "SetText", badge)
-            tag_w = math.min(144, math.max(46, math.ceil(measure_width(tag_fs, badge, 5.8) * 1.07) + 4))
+    local date = news_badge_text(m)
+    local chip_w = 0
+    if is_mine then
+        if chip_fs then
+            Client.apply_font(chip_fs, T.type.smallBold, false, true)
+            call(chip_fs, "SetText", "Your class")
+            chip_w = math.min(112, math.max(68, math.ceil(measure_width(chip_fs, "Your class", 6.2) * 1.07) + 12))
         else
-            tag_w = math.min(144, math.max(46, math.ceil(#badge * 6.2) + 4))
+            chip_w = 68
         end
     end
-    local title_w = tag_w > 0 and math.max(120, width - title_x - 12 - tag_w - 8) or (width - title_x - 12)
+    local tag_w = 0
+    if date ~= "" then
+        if tag_fs then
+            Client.apply_font(tag_fs, T.type.small, false, true)
+            call(tag_fs, "SetText", date)
+            tag_w = math.min(96, math.max(46, math.ceil(measure_width(tag_fs, date, 5.8) * 1.07) + 4))
+        else
+            tag_w = math.min(96, math.max(46, math.ceil(#date * 6.2) + 4))
+        end
+    end
+    local right_reserved = (tag_w > 0 and (tag_w + 8) or 0) + (chip_w > 0 and (chip_w + 8) or 0)
+    local title_w = right_reserved > 0 and math.max(120, width - title_x - 12 - right_reserved) or (width - title_x - 12)
     local headline = truncate_for_lines(m.headline or (row and row.title) or "", title_w, 8.0, 2)
     local summary = m.summary or (row and row.text) or ""
     local title_lines
@@ -424,14 +430,15 @@ local function news_card_layout(row, width, title_fs, body_fs, tag_fs)
     local card_h = math.max(summary_h > 0 and 68 or 52, content_h + 24)
     local top_y = math.max(10, math.floor((card_h - content_h) / 2 + 2))
     local body_y = top_y + title_h + 4
-    return card_h, top_y, body_y, title_x, title_w, tag_w, badge, headline, summary
+    return card_h, top_y, body_y, title_x, title_w, tag_w, chip_w, date, headline, summary
 end
 
-local function news_head_layout(row, width, title_fs, body_fs)
+local function news_head_layout(row, width, title_fs, body_fs, tag_fs)
     local m = row and row.meta or {}
     local inner_w = width - 24
     local headline = m.headline or (row and row.title) or ""
-    local meta_text = m.meta_text or (row and row.text) or ""
+    local meta_text = m.meta_text ~= nil and m.meta_text or (row and row.text) or ""
+    local meta_tag = type(m.meta_tag) == "string" and m.meta_tag or ""
     local top_pad = m.cont and 2 or 12
     local bottom_pad = m.more and 2 or 12
     local title_h
@@ -446,22 +453,52 @@ local function news_head_layout(row, width, title_fs, body_fs)
     else
         title_h = wrap_lines(headline, inner_w, 8.0) * 20
     end
-    local meta_h = 0
-    if meta_text ~= "" then
+    local left_w, tag_w = 0, 0
+    local left_h, tag_h = 0, 0
+    if meta_text ~= "" and meta_tag ~= "" then
         if body_fs then
             Client.apply_font(body_fs, T.type.small, false, true)
-            call(body_fs, "SetWidth", inner_w)
+            call(body_fs, "SetWordWrap", false)
+            call(body_fs, "SetText", meta_text)
+            left_w = math.min(140, math.max(46, math.ceil(measure_width(body_fs, meta_text, 5.8) * 1.07) + 4))
+        else
+            left_w = math.min(140, math.max(46, math.ceil(#meta_text * 6.2) + 4))
+        end
+        tag_w = math.max(120, inner_w - left_w - 12)
+    elseif meta_text ~= "" then
+        left_w = inner_w
+    elseif meta_tag ~= "" then
+        tag_w = inner_w
+    end
+    if meta_text ~= "" and left_w > 0 then
+        if body_fs then
+            Client.apply_font(body_fs, T.type.small, false, true)
+            call(body_fs, "SetWidth", left_w)
             call(body_fs, "SetWordWrap", true)
             call(body_fs, "SetText", meta_text)
-            local raw_mh = measure_wrapped_height(body_fs, meta_text, inner_w, 14, 5.4)
-            meta_h = math.max(1, math.ceil(raw_mh / 14)) * 14
+            local raw_mh = measure_wrapped_height(body_fs, meta_text, left_w, 14, 5.4)
+            left_h = math.max(1, math.ceil(raw_mh / 14)) * 14
         else
-            meta_h = wrap_lines(meta_text, inner_w, 5.4) * 14
+            left_h = wrap_lines(meta_text, left_w, 5.4) * 14
         end
     end
+    if meta_tag ~= "" and tag_w > 0 then
+        local tfs = tag_fs or body_fs
+        if tfs then
+            Client.apply_font(tfs, T.type.small, false, true)
+            call(tfs, "SetWidth", tag_w)
+            call(tfs, "SetWordWrap", true)
+            call(tfs, "SetText", meta_tag)
+            local raw_th = measure_wrapped_height(tfs, meta_tag, tag_w, 14, 5.4)
+            tag_h = math.max(1, math.ceil(raw_th / 14)) * 14
+        else
+            tag_h = wrap_lines(meta_tag, tag_w, 5.4) * 14
+        end
+    end
+    local meta_h = math.max(left_h, tag_h)
     local meta_y = top_pad + title_h + 4
     local head_h = meta_h > 0 and (meta_y + meta_h + bottom_pad) or (top_pad + title_h + bottom_pad)
-    return head_h, top_pad, meta_y, headline, meta_text
+    return head_h, top_pad, meta_y, headline, meta_text, meta_tag, left_w, tag_w
 end
 
 local function news_h2_layout(row, width, title_fs)
@@ -747,7 +784,7 @@ local function create_slot(api, parent, width, run_action)
         _width = width, _base_level = base_level, _clean = false,
         _d_title = true, _d_body = true, _d_hero = true, _d_status = true,
         _d_right = true, _d_tag = true, _d_step = true, _d_icons = true,
-        _d_bar = true, _d_btns = true, _d_card_btn = true, _d_unread = true, _d_search = true, _d_cols = true,
+        _d_bar = true, _d_btns = true, _d_card_btn = true, _d_unread = true, _d_chip = true, _d_search = true, _d_cols = true,
         _d_sub_cols = true, _d_pips = true, _d_att = true, _d_seats = true,
         _d_cards = true, _d_nodes = true, _d_resist = true, _d_frame = true,
         title = fs("GameFontNormal", "LEFT"),
@@ -965,6 +1002,26 @@ local function create_slot(api, parent, width, run_action)
         slot.search_hint = shint
     end
 
+    -- Pooled Framed Carved Stone chip for News "Your class" highlight.
+    local chip_f = Client.create_frame(api, "Frame", nil, f)
+    if chip_f then
+        call(chip_f, "SetSize", 68, 18)
+        call(chip_f, "SetFrameLevel", base_level)
+        call(chip_f, "EnableMouse", false)
+        local chip_bg = Client.safe_color_texture(chip_f, "BACKGROUND", unpack(C.sel))
+        if chip_bg then call(chip_bg, "SetAllPoints", chip_f) end
+        local chip_bd = K.add_border(chip_f, unpack(C.brand))
+        local chip_lbl = K.make_font(api, chip_f, "GameFontHighlightSmall", "CENTER")
+        Client.apply_font(chip_lbl, T.type.smallBold, false, true)
+        call(chip_lbl, "SetPoint", "CENTER", chip_f, "CENTER", 0, K.label_drop(chip_lbl, true))
+        call(chip_lbl, "SetWidth", 60)
+        call(chip_lbl, "SetWordWrap", false)
+        call(chip_lbl, "SetText", "Your class")
+        Client.safe_text_color(chip_lbl, unpack(C.selInk))
+        call(chip_f, "Hide")
+        slot.class_chip = {frame = chip_f, bg = chip_bg, border = chip_bd, label = chip_lbl}
+    end
+
     -- Pooled clickable card button (fill-only hover) for interactive card rows such as News.
     local card_btn = Client.create_frame(api, "Button", nil, f)
     if card_btn then
@@ -1090,6 +1147,13 @@ local function reset_slot(slot)
         if slot.unread_dot then
             call(slot.unread_dot, "Hide")
             call(slot.unread_dot, "ClearAllPoints")
+        end
+    end
+    if slot._d_chip then
+        slot._d_chip = false
+        if slot.class_chip and slot.class_chip.frame then
+            call(slot.class_chip.frame, "Hide")
+            call(slot.class_chip.frame, "ClearAllPoints")
         end
     end
     if slot._d_search then
@@ -2202,8 +2266,8 @@ local function paint_slot(api, slot, row, width, desk_render)
         if m.mine then K.set_bg_color(slot.bg, unpack(C.sel)) end
         K.set_border_color(slot.border, unpack(C.stroke))
         call(slot.div, "Hide")
-        local card_h, top_y, body_y, title_x, title_w, tag_w, badge, headline, summary = news_card_layout(
-            row, width, slot.title, slot.body, slot.tag
+        local card_h, top_y, body_y, title_x, title_w, tag_w, chip_w, date, headline, summary = news_card_layout(
+            row, width, slot.title, slot.body, slot.tag, slot.class_chip and slot.class_chip.label
         )
         call(slot.frame, "SetSize", width, card_h)
         if not is_read and slot.unread_dot then
@@ -2218,10 +2282,21 @@ local function paint_slot(api, slot, row, width, desk_render)
         call(slot.title, "SetMaxLines", 2)
         call(slot.title, "SetText", headline)
         Client.safe_text_color(slot.title, unpack(is_read and C.mut or C.ink))
-        if badge ~= "" and tag_w > 0 then
+        if date ~= "" and tag_w > 0 then
             place(slot.tag, width - 12 - tag_w, top_y + 2, tag_w)
-            call(slot.tag, "SetText", badge)
-            Client.safe_text_color(slot.tag, unpack(is_read and C.dim or (m.mine and C.ink or C.mut)))
+            call(slot.tag, "SetText", date)
+            Client.safe_text_color(slot.tag, unpack(C.mut))
+        end
+        if m.mine and chip_w > 0 and slot.class_chip then
+            slot._d_chip = true
+            local chip_x = (tag_w > 0 and (width - 12 - tag_w - 8) or (width - 12)) - chip_w
+            call(slot.class_chip.frame, "ClearAllPoints")
+            call(slot.class_chip.frame, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", chip_x, -top_y)
+            call(slot.class_chip.frame, "SetSize", chip_w, 18)
+            call(slot.class_chip.label, "SetWidth", math.max(16, chip_w - 8))
+            call(slot.class_chip.label, "SetText", "Your class")
+            Client.safe_text_color(slot.class_chip.label, unpack(is_read and C.mut or C.selInk))
+            call(slot.class_chip.frame, "Show")
         end
         if summary ~= "" then
             place(slot.body, 12, body_y, width - 24)
@@ -2294,7 +2369,9 @@ local function paint_slot(api, slot, row, width, desk_render)
         if m.mine then K.set_bg_color(slot.bg, unpack(C.sel)) end
         K.set_border_color(slot.border, unpack(C.stroke))
         call(slot.div, "Hide")
-        local head_h, top_pad, meta_y, headline, meta_text = news_head_layout(row, width, slot.title, slot.body)
+        local head_h, top_pad, meta_y, headline, meta_text, meta_tag, left_w, tag_w = news_head_layout(
+            row, width, slot.title, slot.body, slot.tag
+        )
         call(slot.frame, "SetSize", width, head_h)
         place(slot.title, 12, top_pad, width - 24)
         Client.apply_font(slot.title, T.type.title, false, true)
@@ -2302,11 +2379,21 @@ local function paint_slot(api, slot, row, width, desk_render)
         call(slot.title, "SetMaxLines", 0)
         call(slot.title, "SetText", headline)
         Client.safe_text_color(slot.title, unpack(C.ink))
-        if meta_text ~= "" then
-            place(slot.body, 12, meta_y, width - 24)
+        if meta_text ~= "" and left_w > 0 then
+            place(slot.body, 12, meta_y, left_w)
+            call(slot.body, "SetJustifyH", "LEFT")
+            call(slot.body, "SetJustifyV", "TOP")
             call(slot.body, "SetWordWrap", true)
             call(slot.body, "SetText", meta_text)
             Client.safe_text_color(slot.body, unpack(C.mut))
+        end
+        if meta_tag ~= "" and tag_w > 0 then
+            place(slot.tag, width - 12 - tag_w, meta_y, tag_w)
+            call(slot.tag, "SetJustifyH", "RIGHT")
+            call(slot.tag, "SetJustifyV", "TOP")
+            call(slot.tag, "SetWordWrap", true)
+            call(slot.tag, "SetText", meta_tag)
+            Client.safe_text_color(slot.tag, unpack(m.mine and C.ink or C.mut))
         end
 
     elseif k == "news_h2" then
@@ -2467,6 +2554,7 @@ local function create_measurer(api, parent)
         title = fs("GameFontNormal", T.type.section),
         body = fs("GameFontHighlightSmall", T.type.small),
         tag = fs("GameFontHighlightSmall", T.type.small),
+        chip = fs("GameFontHighlightSmall", T.type.smallBold),
     }
 end
 
@@ -2479,9 +2567,9 @@ local function measure_row_height(vp, idx, row, width)
     local h
     if ms then
         if k == "news_card" then
-            h = news_card_layout(row, width, ms.title, ms.body, ms.tag)
+            h = news_card_layout(row, width, ms.title, ms.body, ms.tag, ms.chip)
         elseif k == "news_head" then
-            h = news_head_layout(row, width, ms.title, ms.body)
+            h = news_head_layout(row, width, ms.title, ms.body, ms.tag)
         elseif k == "news_h2" then
             h = news_h2_layout(row, width, ms.title)
         elseif k == "news_h3" then
