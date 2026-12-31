@@ -295,27 +295,61 @@ function Ops:push(domain, row)
     return ok, err or "Saved. Log out or reload to send it."
 end
 
-local function lockouts_fingerprint(locks)
-    if type(locks) ~= "table" or #locks == 0 then return "" end
-    local entries = {}
-    for i = 1, #locks do
-        local lock = locks[i]
-        local kills = {}
-        for j = 1, #(lock.killed_bosses or {}) do
-            kills[j] = tostring(lock.killed_bosses[j] or "")
+local LOCKOUT_RESET_TOLERANCE = 60
+
+local function lockouts_snapshot(binding, locks)
+    local items = {}
+    if type(locks) == "table" then
+        for i = 1, #locks do
+            local lock = locks[i]
+            if type(lock) == "table" then
+                local kills = {}
+                for j = 1, #(lock.killed_bosses or {}) do
+                    kills[j] = tostring(lock.killed_bosses[j] or "")
+                end
+                table.sort(kills)
+                items[#items + 1] = {
+                    id = lock.lockout_id,
+                    inst_id = lock.instance_id,
+                    inst = tostring(lock.instance_name or ""),
+                    size = lock.max_players,
+                    reset = type(lock.reset_at) == "number" and lock.reset_at or 0,
+                    bosses = table.concat(kills, "\31"),
+                }
+            end
         end
-        table.sort(kills)
-        local reset_bucket = type(lock.reset_at) == "number" and math.floor((lock.reset_at + 30) / 60) or 0
-        entries[i] = table.concat({
-            tostring(lock.instance_name or ""),
-            tostring(lock.lockout_id or ""),
-            tostring(lock.max_players or ""),
-            tostring(reset_bucket),
-            table.concat(kills, "\31"),
-        }, "\30")
     end
-    table.sort(entries)
-    return table.concat(entries, "\29")
+    table.sort(items, function(a, b)
+        if a.inst ~= b.inst then return a.inst < b.inst end
+        local ida, idb = tostring(a.id or ""), tostring(b.id or "")
+        if ida ~= idb then return ida < idb end
+        local iida, iidb = tostring(a.inst_id or ""), tostring(b.inst_id or "")
+        if iida ~= iidb then return iida < iidb end
+        local sa, sb = tonumber(a.size) or 0, tonumber(b.size) or 0
+        if sa ~= sb then return sa < sb end
+        if a.bosses ~= b.bosses then return a.bosses < b.bosses end
+        return (a.reset or 0) < (b.reset or 0)
+    end)
+    return {binding = binding, locks = items}
+end
+
+local function same_lockouts_snapshot(prev, cur)
+    if type(prev) ~= "table" or type(cur) ~= "table" then return false end
+    if prev.binding ~= cur.binding then return false end
+    local pa, pb = prev.locks, cur.locks
+    if type(pa) ~= "table" or type(pb) ~= "table" or #pa ~= #pb then return false end
+    for i = 1, #pa do
+        local a, b = pa[i], pb[i]
+        if type(a) ~= "table" or type(b) ~= "table" then return false end
+        if a.id ~= b.id or a.inst_id ~= b.inst_id or a.inst ~= b.inst
+            or a.size ~= b.size or a.bosses ~= b.bosses then
+            return false
+        end
+        if math.abs((tonumber(a.reset) or 0) - (tonumber(b.reset) or 0)) > LOCKOUT_RESET_TOLERANCE then
+            return false
+        end
+    end
+    return true
 end
 
 local function prune_char_map(tbl, keep_me, max_count)
@@ -337,23 +371,41 @@ end
 local function prune_share_locks(db, binding, keep_me)
     if type(db.share_locks) == "table" then
         for char, v in pairs(db.share_locks) do
-            if type(char) ~= "string" or char == "" or (v ~= false and (not binding or v ~= binding)) then
+            if type(char) ~= "string" or char == "" or v ~= false then
                 db.share_locks[char] = nil
             end
         end
-        prune_char_map(db.share_locks, keep_me, Ops.MAX_SHARE_LOCKS)
+        if next(db.share_locks) == nil then db.share_locks = nil end
     end
     if type(db.share_locks_fp) == "table" then
-        local prefix = binding and (binding .. "|") or nil
         for char, v in pairs(db.share_locks_fp) do
             local opted_out = type(db.share_locks) == "table" and db.share_locks[char] == false
-            if type(char) ~= "string" or char == "" or opted_out or type(v) ~= "string"
-                or not prefix or v:sub(1, #prefix) ~= prefix then
+            if type(char) ~= "string" or char == "" or opted_out
+                or type(v) ~= "table" or not binding or v.binding ~= binding or type(v.locks) ~= "table" then
                 db.share_locks_fp[char] = nil
             end
         end
         prune_char_map(db.share_locks_fp, keep_me, Ops.MAX_SHARE_LOCKS)
         if next(db.share_locks_fp) == nil then db.share_locks_fp = nil end
+    end
+    if type(db.share_locks_withdraw) == "table" then
+        for char, v in pairs(db.share_locks_withdraw) do
+            local opted_out = type(db.share_locks) == "table" and db.share_locks[char] == false
+            if type(char) ~= "string" or char == "" or not opted_out
+                or not binding or v ~= binding then
+                db.share_locks_withdraw[char] = nil
+            end
+        end
+        if next(db.share_locks_withdraw) == nil then db.share_locks_withdraw = nil end
+    end
+end
+
+local function discard_stale_lockouts_queue(db, binding)
+    local q = db and db.lockouts
+    if not binding or type(q) ~= "table" then return end
+    local epoch = type(db.orders) == "table" and db.orders.binding_epoch or nil
+    if q.binding_id ~= binding or (q.binding_epoch and q.binding_epoch ~= epoch) then
+        db.lockouts = nil
     end
 end
 
@@ -371,39 +423,69 @@ function Ops:locks(share)
     if share == nil and Courier.binding(db) == nil then return end
     if not self:roster() then return nil, "Wait for the guild roster." end
     local binding = Courier.binding(db)
-    if share == nil and not self:lockouts_shared() then return end
+    discard_stale_lockouts_queue(db, binding)
+    if share == nil then
+        local pending_withdraw = type(db.share_locks_withdraw) == "table" and db.share_locks_withdraw[self.me] or nil
+        if pending_withdraw ~= nil then
+            if not self:lockouts_shared() then
+                if pending_withdraw == binding then
+                    return self:locks(false)
+                end
+                db.share_locks_withdraw[self.me] = nil
+                if next(db.share_locks_withdraw) == nil then db.share_locks_withdraw = nil end
+                return
+            end
+            db.share_locks_withdraw[self.me] = nil
+            if next(db.share_locks_withdraw) == nil then db.share_locks_withdraw = nil end
+        end
+        if not self:lockouts_shared() then return end
+    end
     local locks = {}
-    local tagged_fp
-    if share ~= false then
+    local snap
+    if share == false then
+        if binding then
+            if type(db.share_locks) ~= "table" then db.share_locks = {} end
+            db.share_locks[self.me] = false
+            if type(db.share_locks_fp) == "table" then
+                db.share_locks_fp[self.me] = nil
+                if next(db.share_locks_fp) == nil then db.share_locks_fp = nil end
+            end
+        end
+    else
         locks = Client.instance_locks(self.api, Client.now(self.api))
         if not locks then return nil, "Your lockouts are still loading. Try again." end
         if binding then
-            local fp = lockouts_fingerprint(locks)
-            local prefix = binding .. "|"
-            tagged_fp = prefix .. fp
+            snap = lockouts_snapshot(binding, locks)
             if share == nil then
                 local prev = type(db.share_locks_fp) == "table" and db.share_locks_fp[self.me] or nil
-                if prev == tagged_fp then return end
-                if fp == "" then
-                    local had_prev_locks = type(prev) == "string"
-                        and prev:sub(1, #prefix) == prefix and #prev > #prefix
+                if same_lockouts_snapshot(prev, snap) then return end
+                if #snap.locks == 0 then
+                    local prefix = binding .. "|"
+                    local had_prev_locks = (type(prev) == "table" and prev.binding == binding
+                            and type(prev.locks) == "table" and #prev.locks > 0)
+                        or (type(prev) == "string" and prev:sub(1, #prefix) == prefix and #prev > #prefix)
                     if not had_prev_locks then return end
                 end
             end
         end
     end
     local ok, err = self:push("lockouts", {character_name = self.me, realm = self.realm, shared = share ~= false, lockouts = locks})
-    if ok then
-        if type(db.share_locks) ~= "table" then db.share_locks = {} end
-        if share == false then
-            db.share_locks[self.me] = false
-            if type(db.share_locks_fp) == "table" then db.share_locks_fp[self.me] = nil end
-        else
-            db.share_locks[self.me] = binding
-            if tagged_fp then
-                if type(db.share_locks_fp) ~= "table" then db.share_locks_fp = {} end
-                db.share_locks_fp[self.me] = tagged_fp
+    if share == false then
+        if binding then
+            if ok then
+                if type(db.share_locks_withdraw) == "table" then db.share_locks_withdraw[self.me] = nil end
+            else
+                if type(db.share_locks_withdraw) ~= "table" then db.share_locks_withdraw = {} end
+                db.share_locks_withdraw[self.me] = binding
             end
+            prune_share_locks(db, binding, self.me)
+        end
+    elseif ok then
+        if type(db.share_locks) == "table" then db.share_locks[self.me] = nil end
+        if type(db.share_locks_withdraw) == "table" then db.share_locks_withdraw[self.me] = nil end
+        if snap then
+            if type(db.share_locks_fp) ~= "table" then db.share_locks_fp = {} end
+            db.share_locks_fp[self.me] = snap
         end
         prune_share_locks(db, binding, self.me)
     end
@@ -824,7 +906,22 @@ function Ops:tick(now)
     self.last = now
     if Client.reload_blocked(self.api) or not self:live() then return end
     if self.request then self.request = nil; Client.request_locks(self.api) end
-    if self.scan_locks then self.scan_locks = nil; self:locks() end
+    if self.scan_locks then
+        self.scan_locks = nil
+        self:locks()
+    elseif type(self.db.share_locks_withdraw) == "table" and next(self.db.share_locks_withdraw) ~= nil then
+        local me = self.me or Client.player_name(self.api)
+        if me and me ~= "" and self.db.share_locks_withdraw[me] ~= nil then
+            local q = self.db.lockouts
+            local binding = Courier.binding(self.db)
+            local epoch = type(self.db.orders) == "table" and self.db.orders.binding_epoch or nil
+            local same_binding_queue = binding and type(q) == "table" and q.binding_id == binding
+                and (not q.binding_epoch or q.binding_epoch == epoch) and type(q.queue) == "table"
+            if binding and not (same_binding_queue and #q.queue >= 16) then
+                self:locks()
+            end
+        end
+    end
     if self.scan_bags then
         self.scan_bags = nil
         self:bags(false)

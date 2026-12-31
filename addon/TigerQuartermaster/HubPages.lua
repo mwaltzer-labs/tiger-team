@@ -524,12 +524,10 @@ local function news_bullet_layout(row, width, body_fs)
     return math.max(24, 4 + body_h + 4), text
 end
 
-local function news_body_layout(row, width, body_fs)
-    local m = row and row.meta or {}
+local function measure_news_body_text(para, width, body_fs, cont, more)
     local inner_w = width - 24
-    local para = m.text or (row and row.text) or ""
-    local top_pad = m.cont and 0 or 6
-    local bottom_pad = m.more and 0 or 8
+    local top_pad = cont and 0 or 6
+    local bottom_pad = more and 0 or 8
     local body_h
     if body_fs then
         Client.apply_font(body_fs, T.type.body, false, true)
@@ -541,7 +539,136 @@ local function news_body_layout(row, width, body_fs)
     else
         body_h = wrap_lines(para, inner_w, 6.0) * 16
     end
-    return math.max((m.cont or m.more) and 16 or 28, top_pad + body_h + bottom_pad), para, top_pad
+    return math.max((cont or more) and 16 or 28, top_pad + body_h + bottom_pad), top_pad
+end
+
+local function news_body_layout(row, width, body_fs)
+    local m = row and row.meta or {}
+    local para = m.text or (row and row.text) or ""
+    local h, top_pad = measure_news_body_text(para, width, body_fs, m.cont, m.more)
+    return h, para, top_pad
+end
+
+local function normalize_news_body_rows(vp, rows, width, max_h)
+    local has_body = false
+    for i = 1, #rows do
+        local m = rows[i] and rows[i].meta
+        if m and m.kind == "news_body" then
+            has_body = true
+            break
+        end
+    end
+    if not has_body then return rows end
+    local body_fs = vp._measurer and vp._measurer.body or nil
+    local function first_atom(str)
+        local len = #str
+        if len == 0 then return 0 end
+        if str:sub(1, 2) == "||" then return 2 end
+        local b = str:byte(1)
+        local n = (b >= 240 and b <= 244) and 4 or (b >= 224 and b <= 239) and 3 or (b >= 192 and b <= 223) and 2 or 1
+        if n > 1 and len >= n then
+            for j = 2, n do
+                local cb = str:byte(j)
+                if not cb or cb < 128 or cb >= 192 then return 1 end
+            end
+            return n
+        end
+        return 1
+    end
+    local function split_chunk(seg, cont)
+        local min_cut = first_atom(seg)
+        local function safe_prefix(limit)
+            local cut = utf8_safe_cut(seg, limit)
+            if cut < min_cut then cut = min_cut end
+            local raw = seg:sub(1, cut)
+            local trimmed = trim_odd_pipe(raw:gsub("%s+$", ""))
+            if trimmed == "" then trimmed = raw end
+            return trimmed
+        end
+        local lo, hi, best = min_cut, #seg - 1, min_cut
+        while lo <= hi do
+            local mid = math.floor((lo + hi) / 2)
+            local cand = safe_prefix(mid)
+            if measure_news_body_text(cand, width, body_fs, cont, true) <= max_h then
+                best = #cand
+                lo = mid + 1
+            else
+                hi = mid - 1
+            end
+        end
+        local window = seg:sub(1, math.min(#seg, best + 1))
+        local sp = window:match("^.*()%s")
+        if sp and sp > 1 then
+            local w_chunk = trim_odd_pipe(seg:sub(1, sp - 1):gsub("%s+$", ""))
+            if #w_chunk >= min_cut and measure_news_body_text(w_chunk, width, body_fs, cont, true) <= max_h then
+                return w_chunk
+            end
+        end
+        return safe_prefix(best)
+    end
+    local out
+    for i = 1, #rows do
+        local row = rows[i]
+        local m = row and row.meta
+        if m and m.kind == "news_body" then
+            local para = m.text or row.text or ""
+            if measure_news_body_text(para, width, body_fs, m.cont, m.more) > max_h then
+                if not out then
+                    out = {}
+                    for k = 1, i - 1 do out[k] = rows[k] end
+                end
+                local seg = para:match("^%s*(.-)%s*$")
+                local orig_cont, orig_more = m.cont == true, m.more == true
+                local ci = 0
+                while seg ~= "" do
+                    ci = ci + 1
+                    local cur_cont = orig_cont or ci > 1
+                    if measure_news_body_text(seg, width, body_fs, cur_cont, orig_more) <= max_h then
+                        out[#out + 1] = {
+                            title = row.title, text = seg, caption = row.caption, action = row.action,
+                            highlight = row.highlight, target = row.target,
+                            meta = {
+                                kind = "news_body", text = seg, muted = m.muted,
+                                first = m.first and ci == 1 or false,
+                                cont = cur_cont, more = orig_more,
+                            },
+                        }
+                        break
+                    end
+                    local chunk = split_chunk(seg, cur_cont)
+                    if #chunk >= #seg then
+                        out[#out + 1] = {
+                            title = row.title, text = seg, caption = row.caption, action = row.action,
+                            highlight = row.highlight, target = row.target,
+                            meta = {
+                                kind = "news_body", text = seg, muted = m.muted,
+                                first = m.first and ci == 1 or false,
+                                cont = cur_cont, more = orig_more,
+                            },
+                        }
+                        break
+                    end
+                    local rest = seg:sub(#chunk + 1):match("^%s*(.-)%s*$")
+                    local has_more = rest ~= ""
+                    out[#out + 1] = {
+                        title = row.title, text = chunk, caption = row.caption, action = row.action,
+                        highlight = row.highlight, target = row.target,
+                        meta = {
+                            kind = "news_body", text = chunk, muted = m.muted,
+                            first = m.first and ci == 1 or false,
+                            cont = cur_cont, more = has_more or orig_more,
+                        },
+                    }
+                    seg = rest
+                end
+            elseif out then
+                out[#out + 1] = row
+            end
+        elseif out then
+            out[#out + 1] = row
+        end
+    end
+    return out or rows
 end
 
 local function row_height(row)
@@ -2625,7 +2752,7 @@ local function update_paged_scrollbar(vp, sb, top_y, track_h, shown, total)
 end
 
 local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, ensure_slot, prev_btn, next_btn, status_fs)
-    local pinned_rows, data_rows = {}, {}
+    local pinned_rows, raw_data_rows = {}, {}
     local pinning = true
     for i = 1, #vp.rows do
         local r = vp.rows[i]
@@ -2633,10 +2760,10 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
             pinned_rows[#pinned_rows + 1] = r
         else
             pinning = false
-            data_rows[#data_rows + 1] = r
+            raw_data_rows[#raw_data_rows + 1] = r
         end
     end
-    vp.pinned_rows, vp.data_rows = pinned_rows, data_rows
+    vp.pinned_rows = pinned_rows
 
     local y, pinned_used = 0, 0
     for i = 1, #pinned_rows do
@@ -2653,6 +2780,35 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
     vp._width = width
     vp.data_avail_h = math.max(20, avail_h - sb_top)
 
+    local est_overflow = (vp.offset or 0) > 0
+    if not est_overflow and #raw_data_rows > 0 then
+        local est = 0
+        local body_fs = vp._measurer and vp._measurer.body or nil
+        local same_len = vp.data_rows and #vp.data_rows == #raw_data_rows
+        for i = 1, #raw_data_rows do
+            local r = raw_data_rows[i]
+            local m = r and r.meta
+            local rh
+            if m and m.kind == "news_body" then
+                rh = news_body_layout(r, width, body_fs)
+                if rh > vp.data_avail_h then
+                    est_overflow = true
+                    break
+                end
+            else
+                rh = (same_len and vp._measured_h and vp._measured_h[i]) or row_height(r)
+            end
+            if i > 1 and est + rh > vp.data_avail_h then
+                est_overflow = true
+                break
+            end
+            est = est + rh + row_gap(r)
+        end
+    end
+    local row_w = (vp.scrollbar and est_overflow) and (width - 10) or width
+    local data_rows = normalize_news_body_rows(vp, raw_data_rows, row_w, vp.data_avail_h)
+    vp.data_rows = data_rows
+
     local total = #data_rows
     local key = page_key .. ":" .. tostring(total)
     local key_changed = vp._page_key ~= key
@@ -2662,24 +2818,11 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
         vp._page_stack = {}
         vp._page_stack_avail = vp.data_avail_h
     elseif vp._page_stack_avail ~= vp.data_avail_h then
+        vp._measured_h = {}
         vp._page_stack = {}
         vp._page_stack_avail = vp.data_avail_h
     end
 
-    local est_overflow = (vp.offset or 0) > 0
-    if not est_overflow and total > 1 then
-        local est = 0
-        for i = 1, total do
-            local r = data_rows[i]
-            local rh = (vp._measured_h and vp._measured_h[i]) or row_height(r)
-            if i > 1 and est + rh > vp.data_avail_h then
-                est_overflow = true
-                break
-            end
-            est = est + rh + row_gap(r)
-        end
-    end
-    local row_w = (vp.scrollbar and est_overflow) and (width - 10) or width
     if vp._row_w ~= row_w then
         vp._row_w = row_w
         vp._measured_h = {}
@@ -2745,6 +2888,10 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
     if vp.scrollbar and row_w == width and (vp.offset > 0 or vp.offset + shown < total) then
         row_w = width - 10
         vp._row_w = row_w
+        data_rows = normalize_news_body_rows(vp, raw_data_rows, row_w, vp.data_avail_h)
+        vp.data_rows = data_rows
+        total = #data_rows
+        vp._page_key = page_key .. ":" .. tostring(total)
         vp._measured_h = {}
         vp._page_stack = {}
         slot_used, shown = paint_data(row_w)

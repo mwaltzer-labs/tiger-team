@@ -9827,10 +9827,12 @@ check("Lockouts share automatically by default with dedup, reset clearing, and o
     eq(db.lockouts.queue[1].shared, true, "auto-queued lockout has shared=true")
     eq(db.lockouts.queue[1].lockouts[1].instance_name, "Barrow Deeps", "auto-queued lockout instance matches")
     eq(db.lockouts.queue[1].lockouts[1].killed_bosses[1], "Bear", "auto-queued lockout killed boss matches")
-    assert(type(db.share_locks_fp) == "table" and type(db.share_locks_fp["Oak"]) == "string",
-        "fingerprint stored per character+binding in db.share_locks_fp")
+    assert(type(db.share_locks_fp) == "table" and type(db.share_locks_fp["Oak"]) == "table"
+        and db.share_locks_fp["Oak"].binding == binding,
+        "snapshot stored per character+binding in db.share_locks_fp")
 
     -- Preserve another character's explicit opt-out while pruning stale bindings.
+    db.share_locks = db.share_locks or {}
     db.share_locks["Birch"] = false
     db.share_locks["StaleChar"] = "old_binding_value"
     db.share_locks_fp["StaleChar"] = "old_binding_value|stale"
@@ -9909,7 +9911,489 @@ check("Lockouts share automatically by default with dedup, reset clearing, and o
     eq(#db.lockouts.queue, 1, "re-enabling pushes current lockouts")
     eq(db.lockouts.queue[1].shared, true, "re-enabling sends shared=true")
     eq(db.lockouts.queue[1].lockouts[1].instance_name, "Onyxia's Lair", "re-enabling sends current active lockouts")
-    assert(type(db.share_locks_fp) == "table" and type(db.share_locks_fp["Oak"]) == "string",
-        "re-enabling records updated fingerprint")
+    assert(type(db.share_locks_fp) == "table" and type(db.share_locks_fp["Oak"]) == "table"
+        and db.share_locks_fp["Oak"].binding == binding,
+        "re-enabling records updated snapshot")
+end)
+
+check("Astra Review High #1: pruning share_locks removes legacy non-false entries and never deletes explicit opt-outs", function()
+    local h, api, s = boot(true)
+    local db = s.db
+    local saved_locks = {
+        {name = "Barrow Deeps", id = 42, reset = 3600, locked = true, size = 20,
+            bosses = {{name = "Bear", dead = true}}},
+    }
+    api.GetNumSavedInstances = function() return #saved_locks end
+    api.GetSavedInstanceInfo = function(i)
+        local l = saved_locks[i]
+        return l.name, l.id, l.reset, 1, l.locked, false, nil, true, l.size, nil, #l.bosses
+    end
+    api.GetSavedInstanceEncounterInfo = function(i, j)
+        local b = saved_locks[i].bosses[j]
+        return b.name, j, b.dead
+    end
+
+    db.share_locks = {Alder = false}
+    for i = 1, 63 do
+        db.share_locks[string.format("Char%02d", i)] = binding
+    end
+
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    assert(db.lockouts and #db.lockouts.queue == 1, "Oak uploads active lockout")
+    eq(db.share_locks and db.share_locks["Alder"], false, "Alder explicit opt-out survives pruning with 63 other entries")
+    eq(db.share_locks and db.share_locks["Oak"], nil, "Oak enabled state is not stored as redundant binding string")
+    eq(db.share_locks and db.share_locks["Char01"], nil, "legacy binding strings are pruned from share_locks")
+
+    -- Even with 64 other explicit false opt-outs, Alder = false must never be pruned.
+    for i = 1, 64 do
+        db.share_locks[string.format("OptOut%02d", i)] = false
+    end
+    saved_locks[1].bosses[2] = {name = "Wolf", dead = true}
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(db.share_locks and db.share_locks["Alder"], false, "Alder explicit opt-out survives pruning even with 65 explicit opt-outs")
+
+    -- Log in as Alder with the exact persisted SavedVariables and scan lockouts.
+    db.lockouts = nil
+    local h2, api2, s2 = boot(false, db)
+    api2.GetNumSavedInstances = api.GetNumSavedInstances
+    api2.GetSavedInstanceInfo = api.GetSavedInstanceInfo
+    api2.GetSavedInstanceEncounterInfo = api.GetSavedInstanceEncounterInfo
+    assert(s2:lockouts_shared() == false, "Alder stays opted out after Oak upload and pruning")
+    h2:fire("UPDATE_INSTANCE_INFO")
+    api2.advance_time(1)
+    s2:tick(api2.time())
+    assert(s2.db.lockouts == nil or #(s2.db.lockouts.queue or {}) == 0,
+        "Alder automatic scan does not queue shared=true after Oak pruning")
+end)
+
+check("Astra Review High #2: full 16-slot lockout queue still persists opt-out immediately and retries withdrawal once space opens", function()
+    local h, api, s = boot(true)
+    local db = s.db
+    local saved_locks = {
+        {name = "Barrow Deeps", id = 42, reset = 3600, locked = true, size = 20,
+            bosses = {{name = "Bear", dead = true}}},
+    }
+    api.GetNumSavedInstances = function() return #saved_locks end
+    api.GetSavedInstanceInfo = function(i)
+        local l = saved_locks[i]
+        return l.name, l.id, l.reset, 1, l.locked, false, nil, true, l.size, nil, #l.bosses
+    end
+    api.GetSavedInstanceEncounterInfo = function(i, j)
+        local b = saved_locks[i].bosses[j]
+        return b.name, j, b.dead
+    end
+
+    -- First upload from Oak so snapshot exists, then replace queue with 16 other characters.
+    assert(s:locks(true))
+    local full_queue = {}
+    for i = 1, 16 do
+        full_queue[i] = {
+            id = "lockouts_other_" .. i,
+            character_name = string.format("Alt%02d", i),
+            realm = "Forever",
+            shared = true,
+            lockouts = {},
+        }
+    end
+    db.lockouts = {v = 1, binding_id = binding, queue = full_queue}
+
+    local ok = s:locks(false)
+    assert(not ok, "opt-out push fails while 16-slot queue is full of other characters")
+    assert(s:lockouts_shared() == false, "local opt-out takes effect immediately despite full queue")
+    eq(db.share_locks and db.share_locks["Oak"], false, "db.share_locks[Oak] = false persisted immediately")
+    assert(db.share_locks_fp == nil or db.share_locks_fp["Oak"] == nil, "dedup snapshot cleared immediately on opt-out")
+    eq(db.share_locks_withdraw and db.share_locks_withdraw["Oak"], binding, "pending withdrawal retry marker recorded")
+
+    -- While queue is still full, a changed scan must NOT upload shared=true or re-enable sharing.
+    saved_locks[1].bosses[2] = {name = "Wolf", dead = true}
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 16, "full queue remains at 16 other entries")
+    assert(s:lockouts_shared() == false, "Oak stays opted out after scan during full queue")
+
+    -- Once the queue drains, tick automatically retries pushing the withdrawal.
+    db.lockouts.queue = {}
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 1, "tick retries and enqueues pending withdrawal once queue has space")
+    eq(db.lockouts.queue[1].character_name, "Oak", "retried withdrawal targets Oak")
+    eq(db.lockouts.queue[1].realm, "Forever", "retried withdrawal includes realm")
+    eq(db.lockouts.queue[1].shared, false, "retried withdrawal sends shared=false")
+    eq(#db.lockouts.queue[1].lockouts, 0, "retried withdrawal sends empty lockouts")
+    assert(db.share_locks_withdraw == nil or db.share_locks_withdraw["Oak"] == nil,
+        "pending withdrawal marker cleared once push succeeds")
+
+    -- Subsequent changed scan after withdrawal settles must NEVER upload shared=true.
+    db.lockouts.queue = {}
+    saved_locks[1].bosses[3] = {name = "Spider", dead = true}
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 0, "subsequent scan stays suppressed after withdrawal completes")
+
+    -- Re-enabling explicitly clears any pending withdrawal marker and uploads shared=true.
+    db.lockouts = {v = 1, binding_id = binding, queue = full_queue}
+    assert(not s:locks(false))
+    eq(db.share_locks_withdraw and db.share_locks_withdraw["Oak"], binding, "withdrawal retry marker set again")
+    db.lockouts.queue = {}
+    assert(s:locks(true), "explicit re-enable succeeds once queue has space")
+    assert(s:lockouts_shared() == true, "re-enable restores shared=true")
+    assert(db.share_locks_withdraw == nil or db.share_locks_withdraw["Oak"] == nil,
+        "explicit re-enable clears pending withdrawal marker")
+    eq(db.lockouts.queue[1].shared, true, "re-enable pushes shared=true")
+end)
+
+check("Astra Review Medium #3: relinking to binding B discards stale binding A lockout queue without leaking or weakening other queues", function()
+    local h, api, s = boot(true)
+    local db = s.db
+    local Orders = h.ns.WorkOrders
+    db.install_id = "install_relink_test_0001"
+    local binding_a = string.rep("a", 32)
+    local binding_b = string.rep("b", 32)
+    local binding_c = string.rep("c", 32)
+    local binding_d = string.rep("d", 32)
+    db.orders = {v = 1, opt_in = true, binding_id = binding_a, binding_epoch = 10, queue = {}}
+
+    local saved_locks = {
+        {name = "Barrow Deeps", id = 42, reset = 3600, locked = true, size = 20,
+            bosses = {{name = "Bear", dead = true}}},
+    }
+    api.GetNumSavedInstances = function() return #saved_locks end
+    api.GetSavedInstanceInfo = function(i)
+        local l = saved_locks[i]
+        return l.name, l.id, l.reset, 1, l.locked, false, nil, true, l.size, nil, #l.bosses
+    end
+    api.GetSavedInstanceEncounterInfo = function(i, j)
+        local b = saved_locks[i].bosses[j]
+        return b.name, j, b.dead
+    end
+
+    -- Queue a lockout under binding A plus an extra binding A entry for another character.
+    assert(s:locks(true))
+    db.lockouts.queue[2] = {
+        id = "lockouts_stale_alt",
+        character_name = "OldAlt",
+        realm = "Forever",
+        shared = true,
+        lockouts = {{instance_name = "Old Raid", lockout_id = 999, max_players = 40, reset_at = api.time() + 1000, killed_bosses = {"OldBoss"}}},
+    }
+    -- Also queue a transactional bounty under binding A to prove transactional queues stay guarded.
+    assert(s:push("bounties", {op = "clear_goal"}))
+    eq(db.lockouts.binding_id, binding_a)
+    eq(#db.lockouts.queue, 2)
+
+    -- Relink to binding B via WorkOrders.apply_import.
+    assert(Orders.apply_import(db, "QMWO1\tB\t" .. db.install_id .. "\t" .. binding_b .. "\n", {inbox = true, pairing = true, epoch = 20}))
+    eq(h.ns.Courier.binding(db), binding_b)
+
+    -- Transactional queue must still reject pushes across bindings.
+    assert(not s:push("bounties", {op = "clear_goal"}), "transactional bounties queue still blocks cross-binding push")
+    eq(db.bounties.binding_id, binding_a, "bounties queue remains bound to binding A")
+
+    -- 1. Automatic scan under binding B discards stale binding A queue and queues ONLY binding B data.
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(db.lockouts.binding_id, binding_b, "auto scan moves lockouts queue to binding B")
+    eq(#db.lockouts.queue, 1, "stale binding A entries are discarded, never transferred to binding B")
+    eq(db.lockouts.queue[1].character_name, "Oak")
+    eq(db.lockouts.queue[1].shared, true)
+
+    -- 2. Manual share under binding C discards stale binding B queue.
+    db.lockouts.queue[2] = {id = "lockouts_stale_b", character_name = "OldAltB", realm = "Forever", shared = true, lockouts = {}}
+    assert(Orders.apply_import(db, "QMWO1\tB\t" .. db.install_id .. "\t" .. binding_c .. "\n", {inbox = true, pairing = true, epoch = 30}))
+    assert(s:locks(true), "manual share succeeds after relink to binding C")
+    eq(db.lockouts.binding_id, binding_c)
+    eq(#db.lockouts.queue, 1, "binding B entries discarded on manual share under binding C")
+    eq(db.lockouts.queue[1].shared, true)
+
+    -- 3. Manual withdrawal under binding D discards stale binding C queue.
+    db.lockouts.queue[2] = {id = "lockouts_stale_c", character_name = "OldAltC", realm = "Forever", shared = true, lockouts = {}}
+    assert(Orders.apply_import(db, "QMWO1\tB\t" .. db.install_id .. "\t" .. binding_d .. "\n", {inbox = true, pairing = true, epoch = 40}))
+    assert(s:locks(false), "manual withdrawal succeeds after relink to binding D")
+    eq(db.lockouts.binding_id, binding_d)
+    eq(#db.lockouts.queue, 1, "binding C entries discarded on manual withdrawal under binding D")
+    eq(db.lockouts.queue[1].shared, false)
+    eq(#db.lockouts.queue[1].lockouts, 0)
+end)
+
+check("Astra Review Medium #4: 480-byte wide-word paragraph fits 234u flight + Copy text and every viewport at 1.07x TTF without breaking normal paragraphs", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local T = h.ns.UI.kit.tokens
+
+    local function attach_ttf107(fs)
+        if not fs or fs._ttf107_m4 then return end
+        fs._ttf107_m4 = true
+        local function face_for(f)
+            local bold = (f.weight and f.weight >= 600) or (f.font_path and f.font_path:find("Bold"))
+            return bold and "QuartermasterSans-SemiBold.ttf" or "QuartermasterSans-Regular.ttf"
+        end
+        function fs:GetUnboundedStringWidth()
+            return measure_ttf_width(face_for(self), self.text or "", self.font_size or T.type.body.size) * 1.07
+        end
+        function fs:GetStringHeight()
+            local sz = self.font_size or T.type.body.size
+            local line_h = sz >= 16 and 20 or (sz <= 11 and 14 or 16)
+            local txt = tostring(self.text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            if txt == "" then return 0 end
+            if not self.wrap or not self.w or self.w <= 0 then return line_h end
+            local face = face_for(self)
+            local space_w = measure_ttf_width(face, " ", sz) * 1.07
+            local lines = 0
+            for seg in (txt .. "\n"):gmatch("([^\n]*)\n") do
+                if seg == "" then
+                    lines = lines + 1
+                else
+                    local used = 0
+                    lines = lines + 1
+                    for word in seg:gmatch("%S+") do
+                        local ww = measure_ttf_width(face, word, sz) * 1.07
+                        if used > 0 and used + space_w + ww > self.w then
+                            lines = lines + 1
+                            used = ww
+                        else
+                            used = used > 0 and (used + space_w + ww) or ww
+                        end
+                        while used > self.w do
+                            lines = lines + 1
+                            used = used - self.w
+                        end
+                    end
+                end
+            end
+            if self.max_lines and self.max_lines > 0 and lines > self.max_lines then lines = self.max_lines end
+            return lines * line_h
+        end
+        local orig_max = fs.SetMaxLines
+        function fs:SetMaxLines(n)
+            self.max_lines = n
+            if orig_max then orig_max(self, n) end
+        end
+    end
+    local function patch_all()
+        for _, fr in ipairs(api.frames) do
+            for _, fs in ipairs(fr.fonts or {}) do attach_ttf107(fs) end
+        end
+    end
+    local function is_valid_utf8(str)
+        local i, len = 1, #str
+        while i <= len do
+            local b = str:byte(i)
+            if b < 128 then
+                i = i + 1
+            elseif b >= 194 and b <= 223 then
+                local b2 = str:byte(i + 1)
+                if not b2 or b2 < 128 or b2 >= 192 then return false, i end
+                i = i + 2
+            elseif b >= 224 and b <= 239 then
+                local b2, b3 = str:byte(i + 1), str:byte(i + 2)
+                if not b2 or not b3 or b2 < 128 or b2 >= 192 or b3 < 128 or b3 >= 192 then return false, i end
+                i = i + 3
+            elseif b >= 240 and b <= 244 then
+                local b2, b3, b4 = str:byte(i + 1), str:byte(i + 2), str:byte(i + 3)
+                if not b2 or not b3 or not b4 or b2 < 128 or b2 >= 192 or b3 < 128 or b3 >= 192 or b4 < 128 or b4 >= 192 then return false, i end
+                i = i + 4
+            else
+                return false, i
+            end
+        end
+        return true
+    end
+    local function has_odd_pipe(str)
+        return str:gsub("||", ""):find("|", 1, true) ~= nil
+    end
+
+    local wide_para = string.rep(string.rep("W", 25) .. " ", 18) .. string.rep("W", 12)
+    eq(#wide_para, 480, "Astra repro paragraph is exact 480 bytes")
+    local pipe_utf8_para = string.rep(string.rep("W", 20) .. "é||🐯 ", 15) .. string.rep("W", 15)
+    local p355 = "The December 16 patch notes stated that Crushing Brambles would deal 10% less damage. After the changes, players reported the ability hit even harder following the adjustment. Combat log comparisons shared by the community reportedly showed its damage increasing from 1,203 to 1,624 per tick, a rise of approximately 35%. The original patch notes said,"
+
+    api.UnitOnTaxi = function() return true end
+    api.UnitFactionGroup = function() return "Horde" end
+    api.TigerQuartermasterNewsData = {
+        news = {{
+            id = "wide-body",
+            title = "Wide Body Repro",
+            summary = "Short summary.",
+            blocks = {
+                {kind = "p", text = p355},
+                {kind = "p", text = wide_para},
+                {kind = "p", text = pipe_utf8_para},
+            },
+            url = "https://example.org/wide-body",
+            published_at = "2026-12-30T18:00:00Z",
+            classes = {"warlock"},
+        }},
+    }
+
+    local function check_all_pages(vp, avail_h, label)
+        local pages, seen_texts = 0, {}
+        while true do
+            pages = pages + 1
+            assert(pages <= 25, label .. " pagination must terminate")
+            for _, sl in ipairs(vp.slots) do
+                if sl.frame:IsShown() and sl.frame.point then
+                    local bot = -sl.frame.point[5] + sl.frame.height
+                    assert(bot <= avail_h,
+                        string.format("%s page %d row (%s) bottom %d exceeds avail_h %d",
+                            label, pages, tostring(sl.row and sl.row.meta and sl.row.meta.kind), bot, avail_h))
+                    if sl.row and sl.row.meta and sl.row.meta.kind == "news_body" then
+                        local txt = sl.row.meta.text
+                        local ok_u, pos_u = is_valid_utf8(txt)
+                        assert(ok_u, label .. " invalid UTF-8 at byte " .. tostring(pos_u))
+                        assert(not has_odd_pipe(txt), label .. " split orphaned a pipe character: " .. txt)
+                        seen_texts[#seen_texts + 1] = txt
+                    end
+                end
+            end
+            if not (vp.next_btn.button:IsShown() and vp.next_btn.button:IsEnabled()) then break end
+            vp.next_btn.button.scripts.OnClick(vp.next_btn.button)
+            patch_all()
+        end
+        while vp.prev_btn.button:IsShown() and vp.prev_btn.button:IsEnabled() do
+            vp.prev_btn.button.scripts.OnClick(vp.prev_btn.button)
+            patch_all()
+        end
+        eq(vp.offset, 0, label .. " back paging returns to offset 0")
+        return seen_texts
+    end
+
+    -- 1. Standalone flight reader during flight with tall Copy text open (avail_h=268, data_avail_h=234).
+    h:fire("PLAYER_CONTROL_LOST")
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader)
+    patch_all()
+    reader.render()
+    assert(reader.flight_strip:IsShown(), "flight strip active during flight")
+    local rcopy
+    for _, b in ipairs(reader.slots[1]._btns) do
+        if b.button:IsShown() and b.label.text == "Copy text" then rcopy = b; break end
+    end
+    assert(rcopy, "standalone reader Copy text button shown")
+    rcopy.button.scripts.OnClick(rcopy.button)
+    patch_all()
+    reader.render()
+    local reader_avail = reader.body_h - (reader.input_bar.height + 10)
+    eq(reader.data_avail_h, 234, "flight + Copy text data_avail_h is 234u")
+    local seen_234 = check_all_pages(reader, reader_avail, "Standalone flight reader + Copy text (234u)")
+    eq(seen_234[1], p355, "normal 355-char paragraph stays unbroken as a single news_body row even in 234u viewport")
+    assert(reader.box:GetText():find(wide_para, 1, true), "Copy text keeps full unsplit wide paragraph")
+    local wide_chunks = {}
+    for _, r in ipairs(reader.data_rows) do
+        if r.meta and r.meta.kind == "news_body" and r.meta.text:find("WWWWWWWWWWWWWWWWWWWWWWWWW", 1, true) then
+            wide_chunks[#wide_chunks + 1] = r
+        end
+    end
+    assert(#wide_chunks >= 2, "480-byte wide-word paragraph splits into multiple news_body rows in 234u viewport")
+    assert(wide_chunks[1].meta.more == true and not wide_chunks[1].meta.cont, "first split chunk has more=true, cont=false")
+    assert(wide_chunks[#wide_chunks].meta.cont == true and not wide_chunks[#wide_chunks].meta.more, "last split chunk has cont=true, more=false")
+    local rejoined = {}
+    for i = 1, #wide_chunks do rejoined[i] = wide_chunks[i].meta.text end
+    eq(table.concat(rejoined, " "), wide_para, "split chunks preserve every word of the 480-byte paragraph verbatim")
+
+    -- 2. Test all 6 viewport heights (499, 435, 424, 360, 268, 234) directly on the reader.
+    local orig_body_h = reader.body_h
+    reader.close_input()
+    for _, target_data_h in ipairs({499, 435, 424, 360, 268, 234}) do
+        reader.offset = 0
+        reader.body_h = target_data_h + 34
+        reader.render()
+        patch_all()
+        reader.render()
+        eq(reader.data_avail_h, target_data_h, "viewport data_avail_h set to " .. target_data_h)
+        check_all_pages(reader, target_data_h + 34, "Viewport " .. target_data_h .. "u")
+    end
+    reader.body_h = orig_body_h
+    reader:hide()
+
+    -- 3. Hub Directory -> News with tall Copy text open.
+    s.db.news_read = nil
+    open_folded(h, "News")
+    patch_all()
+    s.desk.render()
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
+    patch_all()
+    s.desk.render()
+    local hcopy
+    for _, b in ipairs(s.desk.slots[1]._btns) do
+        if b.button:IsShown() and b.label.text == "Copy text" then hcopy = b; break end
+    end
+    assert(hcopy, "Hub News Copy text button shown")
+    hcopy.button.scripts.OnClick(hcopy.button)
+    patch_all()
+    s.desk.render()
+    local hub_avail = s.desk.body_h - (s.desk.input_bar.height + 18)
+    check_all_pages(s.desk, hub_avail, "Hub News + Copy text")
+end)
+
+check("Astra Review Medium #5: reset_at jitter across 30s bucket boundary (29 vs 31) deduplicates while weekly reset and new kills upload", function()
+    local h, api, s = boot(true)
+    local db = s.db
+
+    -- Pick reset_at so reset_at % 60 == 29 (just below the 30s bucket midpoint).
+    local now0 = api.time()
+    local base_reset_at = now0 + 3600
+    base_reset_at = base_reset_at - (base_reset_at % 60) + 29
+    eq(base_reset_at % 60, 29, "initial reset_at sits at mod-60 == 29")
+
+    local cur_reset_at = base_reset_at
+    local saved_locks = {
+        {name = "Barrow Deeps", id = 42, locked = true, size = 20,
+            bosses = {{name = "Bear", dead = true}, {name = "Wolf", dead = false}}},
+    }
+    api.GetNumSavedInstances = function() return #saved_locks end
+    api.GetSavedInstanceInfo = function(i)
+        local l = saved_locks[i]
+        return l.name, l.id, cur_reset_at - api.time(), 1, l.locked, false, nil, true, l.size, nil, #l.bosses
+    end
+    api.GetSavedInstanceEncounterInfo = function(i, j)
+        local b = saved_locks[i].bosses[j]
+        return b.name, j, b.dead
+    end
+
+    -- Initial scan uploads once with reset_at % 60 == 29.
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 1, "initial scan uploads lockout")
+    eq(db.lockouts.queue[1].lockouts[1].reset_at % 60, 29, "uploaded reset_at has mod-60 == 29")
+
+    -- Acknowledge queue, then jitter reset_at by +2s across the 30s boundary to mod-60 == 31.
+    db.lockouts.queue = {}
+    cur_reset_at = base_reset_at + 2
+    eq(cur_reset_at % 60, 31, "jittered reset_at sits at mod-60 == 31")
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 0, "2s reset_at jitter across 29->31 boundary produces zero duplicate upload")
+
+    -- Up to 60s difference still deduplicates.
+    cur_reset_at = base_reset_at + 60
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 0, "60s reset_at tolerance deduplicates")
+
+    -- A real weekly reset (+604800s) MUST upload.
+    cur_reset_at = base_reset_at + 604800
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 1, "real weekly reset (+604800s) triggers new upload")
+
+    -- A new boss kill with the same reset_at MUST upload.
+    db.lockouts.queue = {}
+    saved_locks[1].bosses[2].dead = true
+    h:fire("UPDATE_INSTANCE_INFO")
+    api.advance_time(1)
+    s:tick(api.time())
+    eq(#db.lockouts.queue, 1, "new boss kill triggers new upload")
+    eq(#db.lockouts.queue[1].lockouts[1].killed_bosses, 2, "uploaded lockout records both killed bosses")
 end)
 assert(failed == 0, failed .. " companion regressions")

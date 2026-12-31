@@ -3937,14 +3937,24 @@ confirmed `character_name`, class and role. Expired entries and characters
 that lose confirmation stay out of the reply.
 
 Linked characters share active raid lockouts by default (opt-out) when
-`UPDATE_INSTANCE_INFO` runs. The addon keeps two local-only tables for this
-state (never uploaded): `db.share_locks` (`{ [character] = false }` persists an
-explicit opt-out, while `nil` or the active binding ID means shared) and
-`db.share_locks_fp` (per-character dedup fingerprint tagged with the active
-binding ID and `reset_at` rounded to the nearest 60 seconds, bounded to at most
-64 characters). Automatic scans skip unchanged lists and initial empty lists,
-push a cleared list when previously shared lockouts reset, and stop while opted
-out.
+`UPDATE_INSTANCE_INFO` runs. The addon keeps three local-only tables for this
+state (never uploaded): `db.share_locks` (`{ [character] = false }` stores only
+explicit opt-outs; sharing on clears the character key, and pruning removes
+legacy non-`false` entries without deleting explicit `false` opt-outs),
+`db.share_locks_fp` (per-character last-pushed lockout snapshot
+`{ binding, locks = { { id, inst_id, inst, size, reset, bosses }, ... } }`
+sorted deterministically and bounded to at most 64 characters), and
+`db.share_locks_withdraw` (`{ [character] = binding }` records a pending
+withdrawal retry when opt-out cannot immediately enqueue because the 16-slot
+`db.lockouts` queue is full). Automatic scans deduplicate when the binding,
+lockout count, identity fields, and killed bosses match and each `reset_at`
+stays within 60 seconds, skip initial empty lists, push a cleared list when
+previously shared lockouts reset, and stop while opted out. Local opt-out takes
+effect immediately before pushing; a queued withdrawal retry runs on subsequent
+`UPDATE_INSTANCE_INFO`, `locks()`, or `tick` calls until the push succeeds or
+the player re-enables sharing. Before pushing a lockout update, if `db.lockouts`
+belongs to an older binding or epoch, the addon discards only that stale
+`db.lockouts` queue without copying old entries to the new binding.
 
 ### `GET /api/addon/sync-bundle?seq=0`
 
