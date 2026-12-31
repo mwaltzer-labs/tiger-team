@@ -1019,6 +1019,51 @@ local function utf8_safe_cut(str, cut)
     return cut
 end
 
+local function valid_ipv6(addr)
+    if addr == "" or addr:find(":::", 1, true) then return false end
+    local _, dbl = addr:gsub("::", "")
+    if dbl > 1 then return false end
+    local sides = {}
+    if dbl == 1 then
+        local pos = addr:find("::", 1, true)
+        sides[1] = addr:sub(1, pos - 1)
+        sides[2] = addr:sub(pos + 2)
+    else
+        sides[1] = addr
+    end
+    local groups = 0
+    for si, side in ipairs(sides) do
+        if side ~= "" then
+            if side:sub(1, 1) == ":" or side:sub(-1) == ":" or side:find("::", 1, true) then
+                return false
+            end
+            local is_last_side = (si == #sides)
+            local parts = {}
+            for p in (side .. ":"):gmatch("([^:]*):") do
+                parts[#parts + 1] = p
+            end
+            for pi, part in ipairs(parts) do
+                if is_last_side and pi == #parts and part:find(".", 1, true) then
+                    local a, b, c, d = part:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+                    if not a then return false end
+                    for _, oct in ipairs({a, b, c, d}) do
+                        local n = tonumber(oct)
+                        if not n or n < 0 or n > 255 or (#oct > 1 and oct:sub(1, 1) == "0") then
+                            return false
+                        end
+                    end
+                    groups = groups + 2
+                elseif part:match("^%x%x?%x?%x?$") then
+                    groups = groups + 1
+                else
+                    return false
+                end
+            end
+        end
+    end
+    return (dbl == 0 and groups == 8) or (dbl == 1 and groups <= 7)
+end
+
 local function valid_news_url(url)
     if type(url) ~= "string" then return nil end
     local trimmed = url:match("^%s*(.-)%s*$")
@@ -1042,7 +1087,7 @@ local function valid_news_url(url)
         ipv6 = authority:match("^%[([%x:%.]+)%]$")
     end
     if ipv6 then
-        if not ipv6:find(":", 1, true) then return nil end
+        if not valid_ipv6(ipv6) then return nil end
         if v6_port then
             local pnum = tonumber(v6_port)
             if not pnum or pnum < 1 or pnum > 65535 then return nil end

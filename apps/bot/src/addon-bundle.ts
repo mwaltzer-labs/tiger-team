@@ -80,6 +80,42 @@ function formatNewsUrl(raw: string): string {
   const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
 
   if (authority.length === 0 || authority.includes("@") || authority.includes("\\")) return "";
+
+  if (authority.startsWith("[")) {
+    const match = /^\[[^\]]+\](?::(.*))?$/u.exec(authority);
+
+    if (match === null) return "";
+
+    if (match[1] !== undefined) {
+      if (!/^\d+$/u.test(match[1])) return "";
+      const port = Number(match[1]);
+
+      if (port < 1 || port > 65535) return "";
+    }
+  } else {
+    const colon = authority.indexOf(":");
+    const rawHost = colon === -1 ? authority : authority.slice(0, colon);
+
+    if (colon !== -1) {
+      const rawPort = authority.slice(colon + 1);
+
+      if (!/^\d+$/u.test(rawPort)) return "";
+      const port = Number(rawPort);
+
+      if (port < 1 || port > 65535) return "";
+    }
+
+    const host = rawHost.endsWith(".") ? rawHost.slice(0, -1) : rawHost;
+
+    if (host.length === 0 || host.startsWith(".") || host.includes("..")) return "";
+
+    for (const label of host.split(".")) {
+      if (label.length === 0 || label.startsWith("-") || label.endsWith("-") || !/^[\w\u0080-\uFFFF-]+$/u.test(label) || !/[A-Za-z0-9\u0080-\uFFFF]/u.test(label)) {
+        return "";
+      }
+    }
+  }
+
   const parsed = URL.parse(trimmed);
 
   if (parsed === null || parsed.protocol !== "https:" || parsed.hostname.length === 0 || parsed.username.length > 0 || parsed.password.length > 0) return "";

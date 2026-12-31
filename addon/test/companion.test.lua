@@ -6246,6 +6246,10 @@ check("Review R2 #1 & #2: Mouse wheel clears stale page stack and valid_news_url
     }
     local rejected = {
         "https://[bad]/news",
+        "https://[1:2]/news",
+        "https://[:::]/news",
+        "https://example.org:/news",
+        "https://example.org:0/news",
         "https://./news",
         "https://../news",
         "https://?",
