@@ -414,7 +414,6 @@ function Main.install(api, name)
             app.pending_flight = nil
             if app.active_flight then
                 app.active_flight.check_failed = true
-                if persist_active_flight then persist_active_flight(app.active_flight) end
             end
             if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
                 app.flight_timer_bar:hide()
@@ -3421,11 +3420,13 @@ function Main.install(api, name)
                 if kind == "CURRENT" or kind == "NONE" or kind == "DISTANT" then return end
                 if kind ~= nil and kind ~= "REACHABLE" then return end
                 if kind == nil and type(api.TaxiNodeGetType) == "function" then return end
+                local key = Store.flight_route_key(origin, dest)
+                if not key then return end
                 local legs = Client.taxi_route_legs(api, slot, app.taxi_map)
                 app.pending_flight = {
                     origin = origin,
                     dest = dest,
-                    key = origin .. ">" .. dest,
+                    key = key,
                     legs = legs,
                     clicked_at = Client.uptime(api),
                 }
@@ -3838,7 +3839,7 @@ function Main.install(api, name)
         app.flight_poll_active = false
     end
 
-    function app.start_flight_poll(timeout_sec)
+    function app.start_flight_poll(timeout_sec, stop_when_grounded)
         if offline_demo_active() or app.run_mode ~= "live" then
             app.pending_flight = nil
             app.stop_flight_poll()
@@ -3868,7 +3869,9 @@ function Main.install(api, name)
                     if app.active_flight and (on_taxi or not taxi_ok) then
                         deadline = nil
                         schedule_next()
-                    elseif deadline and not on_taxi and Client.uptime(api) < deadline then
+                    elseif deadline and Client.uptime(api) < deadline
+                        and (not taxi_ok or (not on_taxi and not stop_when_grounded))
+                    then
                         schedule_next()
                     else
                         if not app.active_flight then
@@ -3894,7 +3897,13 @@ function Main.install(api, name)
             return
         end
         if not schedule_recheck then
-            if taxi_ok and not on_taxi and not app.active_flight then
+            local has_saved = not offline_demo_active() and app.run_mode == "live"
+                and app.live_state and app.live_state.db and app.live_state.db.active_flight ~= nil
+            if not taxi_ok and has_saved then
+                if not app.flight_poll_active then
+                    app.start_flight_poll(10, true)
+                end
+            elseif taxi_ok and not on_taxi and not app.active_flight then
                 app.pending_flight = nil
                 app.stop_flight_poll()
             end
@@ -5107,7 +5116,8 @@ function Main.install(api, name)
                 -- Wait for refresh_craft_roster below so talent scans only run after guild confirmation.
                 app.talents_due = true
                 app.ensure_taxi_hooks()
-                if Client.on_taxi(api) or (app.live_state and app.live_state.db and app.live_state.db.active_flight ~= nil) then
+                if Client.on_taxi(api) or app.active_flight ~= nil
+                    or (app.live_state and app.live_state.db and app.live_state.db.active_flight ~= nil) then
                     app.on_flight_event(false)
                 end
                 gear_changed()
@@ -6045,6 +6055,14 @@ function Main.install(api, name)
                 end
                 app.reset_confirm = nil
                 if offline_demo_active() then end_demo() end
+                app.stop_flight_poll()
+                app.active_flight = nil
+                app.pending_flight = nil
+                app.taxi_map = nil
+                app.flight_prompted = false
+                if app.flight_timer_bar then app.flight_timer_bar:hide() end
+                if app.flight_news_banner and app.flight_news_banner:is_shown() then app.flight_news_banner:hide() end
+                if app.flight_news_reader and app.flight_news_reader:is_shown() then app.flight_news_reader:hide() end
                 app.qa_sharing = nil
                 Client.qa_reset()
                 api.TigerQuartermasterDB = nil

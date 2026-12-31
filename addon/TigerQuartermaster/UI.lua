@@ -13880,15 +13880,16 @@ function UI.create_strategy(api, prefs, source, send)
         place_right(gear, -52, on_gear)
         place_right(done, -76, moving)
         place_right(edit, -76, can_edit)
-        -- Reserve full right-hand hover chrome width so title and filter chip stay completely stationary on hover.
+        -- Reserve full right-hand hover chrome width and the locked filter chip slot so title and filter chip stay completely stationary on hover.
         local title_x = moving and 26 or 10
         local right_reserved = moving and 128 or (has_edit_slot and 116 or 76)
         local avail = math.max(24, width - title_x - right_reserved)
         local measured_title = Client.method(title, "GetUnboundedStringWidth") or Client.method(title, "GetStringWidth")
         if not measured_title or measured_title <= 0 then measured_title = #plain_title * 8 end
         local raw_title_w = math.max(24, math.ceil(measured_title) + 2)
+        local reserve_chip = not moving
         local title_w, chip_w, chip_gap
-        if on_chip then
+        if reserve_chip then
             chip_gap = avail >= 132 and 10 or 6
             local budget = math.max(36, avail - chip_gap)
             local min_chip_w = math.min(64, math.floor(budget * 0.58))

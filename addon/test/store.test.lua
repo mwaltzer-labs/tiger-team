@@ -4035,12 +4035,9 @@ test("clean_active_flight validates local-only saved flight state and survives S
     equal(Store.clean_active_flight({char_key = "oak-forever", speed_mult = 1, started_at = 1, started_epoch = 0}), nil)
     equal(Store.clean_active_flight({char_key = "oak-forever", speed_mult = 1, started_at = 1, started_epoch = nan}), nil)
 
-    -- Minimal record with bad optional fields keeps valid core and drops bad optionals.
+    -- Minimal route-less record keeps valid core and drops bad optional duration.
     local minimal = Store.clean_active_flight({
         char_key = "oak-forever",
-        key = "no-separator",
-        origin = string.rep("x", 81),
-        dest = "",
         duration = -5,
         speed_mult = 1.0,
         started_at = 0,
@@ -4059,6 +4056,53 @@ test("clean_active_flight validates local-only saved flight state and survives S
     reloaded.db.active_flight = {char_key = "oak-forever", speed_mult = -1, started_at = 1, started_epoch = 100}
     local sanitized = assert(Store.init(reloaded.db, nil))
     equal(sanitized.db.active_flight, nil)
+end)
+
+test("clean_active_flight rejects mismatched route keys, half-routes, and non-boolean safety flags", function()
+    local nan = 0 / 0
+    equal(Store.flight_route_key("Undercity, Tirisfal", "Hammerfall, Arathi"), "Undercity, Tirisfal>Hammerfall, Arathi")
+    equal(Store.flight_route_key("", "Hammerfall, Arathi"), nil)
+    equal(Store.flight_route_key("Undercity, Tirisfal", ""), nil)
+    equal(Store.flight_route_key("Undercity, Tirisfal", "Undercity, Tirisfal"), nil)
+
+    local function base(overrides)
+        local rec = {
+            char_key = "oak-forever",
+            key = "Undercity, Tirisfal>Hammerfall, Arathi",
+            origin = "Undercity, Tirisfal",
+            dest = "Hammerfall, Arathi",
+            duration = 249,
+            speed_mult = 1.2,
+            started_at = 8001,
+            started_epoch = 1795651700,
+            early_landing = false,
+            unknown_start = false,
+            check_failed = false,
+        }
+        for k, v in pairs(overrides or {}) do
+            if v == "__NIL__" then rec[k] = nil else rec[k] = v end
+        end
+        return rec
+    end
+
+    -- Mismatched, malformed, or incomplete route fields must reject the record.
+    equal(Store.clean_active_flight(base({key = "Orgrimmar, Durotar>Crossroads, The Barrens"})), nil)
+    equal(Store.clean_active_flight(base({key = "no-separator"})), nil)
+    equal(Store.clean_active_flight(base({origin = "__NIL__", dest = "__NIL__"})), nil)
+    equal(Store.clean_active_flight(base({origin = "__NIL__"})), nil)
+    equal(Store.clean_active_flight(base({dest = "__NIL__"})), nil)
+    equal(Store.clean_active_flight(base({key = "__NIL__", dest = "__NIL__"})), nil)
+    equal(Store.clean_active_flight(base({key = "__NIL__", origin = "__NIL__"})), nil)
+    equal(Store.clean_active_flight(base({key = "__NIL__"})), nil)
+    equal(Store.clean_active_flight(base({origin = "Undercity, Tirisfal", dest = "Undercity, Tirisfal", key = "Undercity, Tirisfal>Undercity, Tirisfal"})), nil)
+
+    -- Malformed non-boolean safety flags must reject the record instead of coercing to false.
+    equal(Store.clean_active_flight(base({unknown_start = nan})), nil)
+    equal(Store.clean_active_flight(base({early_landing = "yes"})), nil)
+    equal(Store.clean_active_flight(base({check_failed = 1})), nil)
+    equal(Store.clean_active_flight(base({unknown_start = {}})), nil)
+    equal(Store.clean_active_flight(base({early_landing = 0})), nil)
+    equal(Store.clean_active_flight(base({check_failed = "false"})), nil)
 end)
 
 print(string.format("%d store tests passed", count))

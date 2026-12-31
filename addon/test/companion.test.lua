@@ -11282,8 +11282,14 @@ check("Visual Polish: Carved Stone boxed close/header buttons and zero middots a
     end
 
     -- 1. Upgrade 1: Hub close_btn, header_cfg_btn, WoW News reader close_btn, Strategy header buttons, and contrast ratios.
+    local function blend_rgb(fg, bg, a)
+        return {fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), fg[3] * a + bg[3] * (1 - a)}
+    end
+    local control_hover = blend_rgb(C.white, C.control, T.alpha.hover)
     assert(cr(C.mut, C.control) >= 7.0, "rest icon C.mut on C.control meets AAA")
-    assert(cr(C.ink, C.control) >= 10.0, "hover icon C.ink on C.control meets AAA")
+    local hover_ctrl_cr = cr(C.ink, control_hover)
+    assert(hover_ctrl_cr >= 10.6 and hover_ctrl_cr < 10.7,
+        string.format("hover icon C.ink on C.control + 6%% C.white hover wash meets AAA (~10.65:1), got %.2f", hover_ctrl_cr))
     assert(cr(C.controlEdge, C.base) >= 3.0, "C.controlEdge border on C.base >= 3:1 UI contrast")
     assert(cr(C.brand, C.sel) >= 3.0, "Your class chip C.brand border on C.sel >= 3:1 UI contrast")
     assert(cr(C.selInk, C.sel) >= 7.0, "Your class chip C.selInk text on C.sel meets AAA")
@@ -11614,7 +11620,7 @@ check("Fix 1: Media/close.tga and Media/land.tga have pure-white RGB pixels and 
     assert(close_vis > 0 and land_vis > 0, "both close.tga and land.tga have visible pixels")
 
     local UI = h.ns.UI
-    local C = UI.kit.tokens.color
+    local C, T = UI.kit.tokens.color, UI.kit.tokens
     local function srgb(x) return x <= 0.03928 and x / 12.92 or ((x + 0.055) / 1.055) ^ 2.4 end
     local function lum(c) return 0.2126 * srgb(c[1]) + 0.7152 * srgb(c[2]) + 0.0722 * srgb(c[3]) end
     local function contrast(a, b)
@@ -11622,12 +11628,22 @@ check("Fix 1: Media/close.tga and Media/land.tga have pure-white RGB pixels and 
         if l1 < l2 then l1, l2 = l2, l1 end
         return (l1 + 0.05) / (l2 + 0.05)
     end
+    local function blend_rgb(fg, bg, a)
+        return {fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), fg[3] * a + bg[3] * (1 - a)}
+    end
     local close_btn = UI.kit.make_close_button(api, api.UIParent, 24, function() end, "Close")
     eq(close_btn.glyph.icon.texture, "Interface\\AddOns\\TigerQuartermaster\\Media\\close")
     local rest_rgb = {C.mut[1], C.mut[2], C.mut[3]}
-    local hover_rgb = {C.ink[1], C.ink[2], C.ink[3]}
     assert(contrast(rest_rgb, C.control) >= 7.6, "pure-white close.tga with C.mut achieves >= 7.6:1 rest contrast")
-    assert(contrast(hover_rgb, C.control) >= 12.7, "pure-white close.tga with C.ink achieves >= 12.7:1 hover contrast")
+    close_btn.button.scripts.OnEnter(close_btn.button)
+    local hover_wash = assert(close_btn.hover and close_btn.hover.color, "close_btn OnEnter applies 6% C.white hover wash")
+    eq(hover_wash[1], C.white[1]); eq(hover_wash[2], C.white[2]); eq(hover_wash[3], C.white[3]); eq(hover_wash[4], T.alpha.hover)
+    local hover_rgb = assert(close_btn.glyph.icon.vertex, "close_btn OnEnter tints icon with C.ink")
+    local hover_bg = blend_rgb(hover_wash, close_btn.bg.color, hover_wash[4])
+    local hover_cr = contrast(hover_rgb, hover_bg)
+    assert(hover_cr >= 10.6 and hover_cr < 10.7,
+        string.format("pure-white close.tga with C.ink over C.control + 6%% C.white hover wash achieves ~10.65:1 (WCAG AAA >= 7.0:1), got %.2f", hover_cr))
+    close_btn.button.scripts.OnLeave(close_btn.button)
 end)
 
 check("Fix 3: active_flight persists across mid-flight /reload, handles uptime reset, isolates characters/expiry, and clears on landing", function()
@@ -11836,5 +11852,265 @@ check("Fix 3: active_flight persists across mid-flight /reload, handles uptime r
     h12:fire("PLAYER_ENTERING_WORLD")
     eq(h12.ns.app.active_flight, nil, "non-taxi login leaves app.active_flight nil")
     eq(s12.db.active_flight, nil, "non-taxi login clears stale db.active_flight")
+end)
+
+local function boot_r2_flight(opts)
+    local now_up = opts.now_up or 8000
+    local now_epoch = opts.now_epoch or (start + 500)
+    local taxi_mode = opts.taxi_mode or (opts.on_taxi and "true" or "false")
+    local timers, hooked = {}, {}
+    local slots = {
+        [1] = {name = "Undercity, Tirisfal", kind = "CURRENT"},
+        [2] = {name = "Hammerfall, Arathi", kind = "REACHABLE"},
+    }
+    local hh, aapi, ss = boot(opts.officer ~= false, opts.saved, function(a)
+        a.GetTime = function() return now_up end
+        a.time = function() return now_epoch end
+        a.UnitOnTaxi = function()
+            if taxi_mode == "error" then error("UnitOnTaxi transient failure") end
+            return taxi_mode == "true"
+        end
+        a.UnitFactionGroup = function() return "Horde" end
+        a.C_Timer = {After = function(delay, fn) timers[#timers + 1] = {delay = delay, fn = fn} end}
+        a.NumTaxiNodes = function() return #slots end
+        a.TaxiNodeGetType = function(i) return slots[i] and slots[i].kind or nil end
+        a.TaxiNodeName = function(i) return slots[i] and slots[i].name or nil end
+        a.C_Traits = {
+            GetConfigIDBySystemID = function() return 42 end,
+            GetNodeInfo = function(cid, nid) return (cid == 42 and nid == 110300) and {activeRank = 1} or nil end,
+        }
+        a.TakeTaxiNode = function(slot) if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end end
+        a.TaxiRequestEarlyLanding = function() if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end end
+        a.hooksecurefunc = function(fn_name, cb) hooked[fn_name] = cb end
+        a.TigerQuartermasterNewsData = {news = opts.news or {}}
+    end)
+    local ctl = {
+        set_time = function(up, ep) now_up, now_epoch = up, ep end,
+        set_taxi = function(mode) taxi_mode = mode end,
+        timers = timers,
+    }
+    return hh, aapi, ss, ctl
+end
+
+check("Astra Round 2 High #1: malformed active_flight route key or safety flags are rejected and never save learned duration", function()
+    local nan = 0 / 0
+    local bad_cases = {
+        {label = "mismatched key", key = "Orgrimmar, Durotar>Crossroads, The Barrens"},
+        {label = "unknown_start = 0/0", unknown_start = nan},
+        {label = "early_landing = yes", early_landing = "yes"},
+        {label = "check_failed = 1", check_failed = 1},
+    }
+    for _, tc in ipairs(bad_cases) do
+        local h_seed, api_seed, _, c_seed = boot_r2_flight({now_up = 9000, now_epoch = start + 1000, taxi_mode = "false"})
+        h_seed:fire("TAXIMAP_OPENED")
+        api_seed.TakeTaxiNode(2)
+        c_seed.set_time(9001, start + 1001)
+        c_seed.set_taxi("true")
+        h_seed:fire("PLAYER_CONTROL_LOST")
+        h_seed:fire("PLAYER_LOGOUT")
+
+        local saved = api_seed.TigerQuartermasterDB
+        if tc.key ~= nil then saved.active_flight.key = tc.key end
+        if tc.unknown_start ~= nil then saved.active_flight.unknown_start = tc.unknown_start end
+        if tc.early_landing ~= nil then saved.active_flight.early_landing = tc.early_landing end
+        if tc.check_failed ~= nil then saved.active_flight.check_failed = tc.check_failed end
+
+        local h_bad, _, s_bad, c_bad = boot_r2_flight({
+            saved = saved,
+            now_up = 9041,
+            now_epoch = start + 1041,
+            taxi_mode = "true",
+        })
+        eq(s_bad.db.active_flight, nil, tc.label .. ": Store.init rejects malformed active_flight")
+        h_bad:fire("PLAYER_ENTERING_WORLD")
+        eq(h_bad.ns.app.active_flight.key, nil, tc.label .. ": reload does not restore malformed route key")
+        eq(h_bad.ns.app.active_flight.unknown_start, true, tc.label .. ": reload falls back to unknown_start")
+        c_bad.set_time(9201, start + 1201)
+        c_bad.set_taxi("false")
+        h_bad:fire("PLAYER_CONTROL_GAINED")
+        assert(not s_bad.db.flight_base_times or next(s_bad.db.flight_base_times) == nil,
+            tc.label .. ": malformed active_flight must never save learned duration")
+    end
+end)
+
+local function deep_copy(value)
+    if type(value) ~= "table" then return value end
+    local out = {}
+    for k, v in pairs(value) do out[k] = deep_copy(v) end
+    return out
+end
+
+local function run_reset(hh, aapi)
+    hh:command("reset")
+    if hh.ns.app.reset_confirm then hh:command("reset confirm") end
+    local cleared = false
+    for _, msg in ipairs(aapi.messages or {}) do
+        if type(msg) == "string" and msg:find("Local addon data cleared.", 1, true) then
+            cleared = true
+            break
+        end
+    end
+    assert(cleared, "/qm reset must actually clear local addon data")
+end
+
+check("Astra Round 2 High #2: /qm reset clears in-memory flight state, stops poll, hides UI, and prevents re-persistence", function()
+    local h_rst, api_rst, s_rst, c_rst = boot_r2_flight({
+        now_up = 8000,
+        now_epoch = start + 500,
+        taxi_mode = "false",
+        news = {{id = "n-rst", title = "Reset News", summary = "Summary.", content = "Body.", published_at = "2026-12-30T18:00:00Z"}},
+    })
+    h_rst:fire("TAXIMAP_OPENED")
+    api_rst.TakeTaxiNode(2)
+    c_rst.set_time(8001, start + 501)
+    c_rst.set_taxi("true")
+    h_rst:fire("PLAYER_CONTROL_LOST")
+    assert(h_rst.ns.app.active_flight ~= nil and s_rst.db.active_flight ~= nil, "mid-flight state active before /qm reset")
+    assert(h_rst.ns.app.flight_poll_active == true, "flight poll active before /qm reset")
+    assert(h_rst.ns.app.flight_timer_bar:is_shown(), "flight timer bar shown before /qm reset")
+
+    run_reset(h_rst, api_rst)
+    eq(h_rst.ns.app.active_flight, nil, "/qm reset clears app.active_flight")
+    eq(h_rst.ns.app.pending_flight, nil, "/qm reset clears app.pending_flight")
+    eq(h_rst.ns.app.flight_prompted, false, "/qm reset clears app.flight_prompted")
+    eq(h_rst.ns.app.flight_poll_active, false, "/qm reset stops flight poll")
+    assert(not h_rst.ns.app.flight_timer_bar:is_shown(), "/qm reset hides flight_timer_bar")
+    eq(h_rst.ns.app.live_state.db.active_flight, nil, "/qm reset clears db.active_flight")
+
+    api_rst.TaxiRequestEarlyLanding()
+    eq(h_rst.ns.app.live_state.db.active_flight, nil, "TaxiRequestEarlyLanding after /qm reset never re-persists deleted route")
+
+    c_rst.set_taxi("error")
+    h_rst.ns.app.on_flight_event(false)
+    eq(h_rst.ns.app.live_state.db.active_flight, nil, "failed taxi check after /qm reset never re-persists deleted route")
+    eq(h_rst.ns.app.active_flight, nil, "failed taxi check after /qm reset keeps app.active_flight nil")
+
+    c_rst.set_taxi("true")
+    h_rst:fire("PLAYER_CONTROL_LOST")
+    eq(h_rst.ns.app.active_flight.origin, nil, "subsequent flight event after /qm reset never restores deleted origin")
+    eq(h_rst.ns.app.active_flight.key, nil, "subsequent flight event after /qm reset never restores deleted key")
+    eq(h_rst.ns.app.live_state.db.active_flight, nil, "subsequent flight event after /qm reset never re-persists deleted route")
+
+    local h_rst_b, api_rst_b, s_rst_b, c_rst_b = boot_r2_flight({
+        now_up = 8100,
+        now_epoch = start + 600,
+        taxi_mode = "false",
+        news = {{id = "n-rst-b", title = "Banner Reset News", summary = "Summary.", content = "Body.", published_at = "2026-12-30T18:00:00Z"}},
+    })
+    s_rst_b.db.ui.flight_timer = false
+    h_rst_b:fire("TAXIMAP_OPENED")
+    api_rst_b.TakeTaxiNode(2)
+    c_rst_b.set_time(8101, start + 601)
+    c_rst_b.set_taxi("true")
+    h_rst_b:fire("PLAYER_CONTROL_LOST")
+    assert(h_rst_b.ns.app.flight_news_banner and h_rst_b.ns.app.flight_news_banner:is_shown(), "fallback banner shown before /qm reset")
+    eq(h_rst_b.ns.app.flight_prompted, true, "flight_prompted true before /qm reset")
+    run_reset(h_rst_b, api_rst_b)
+    assert(not h_rst_b.ns.app.flight_news_banner:is_shown(), "/qm reset hides flight_news_banner")
+    eq(h_rst_b.ns.app.flight_prompted, false, "/qm reset resets flight_prompted in banner mode")
+end)
+
+check("Astra Round 2 Medium #3: failed UnitOnTaxi on PLAYER_ENTERING_WORLD schedules bounded retry poll and restores saved flight on recovery", function()
+    local h_m3_src, api_m3_src, _, c_m3_src = boot_r2_flight({now_up = 8000, now_epoch = start + 500, taxi_mode = "false"})
+    h_m3_src:fire("TAXIMAP_OPENED")
+    api_m3_src.TakeTaxiNode(2)
+    c_m3_src.set_time(8001, start + 501)
+    c_m3_src.set_taxi("true")
+    h_m3_src:fire("PLAYER_CONTROL_LOST")
+    h_m3_src:fire("PLAYER_LOGOUT")
+    local saved_snapshot = deep_copy(api_m3_src.TigerQuartermasterDB)
+
+    local h_m3, _, s_m3, c_m3 = boot_r2_flight({
+        saved = deep_copy(saved_snapshot),
+        now_up = 8046,
+        now_epoch = start + 546,
+        taxi_mode = "error",
+    })
+    local timers_before = #c_m3.timers
+    h_m3:fire("PLAYER_ENTERING_WORLD")
+    eq(h_m3.ns.app.active_flight, nil, "failed login taxi check waits for recovery")
+    assert(s_m3.db.active_flight ~= nil, "failed login taxi check preserves db.active_flight")
+    eq(h_m3.ns.app.flight_poll_active, true, "failed login taxi check schedules bounded retry poll")
+    assert(#c_m3.timers > timers_before, "retry timer queued after failed login taxi check")
+
+    c_m3.set_time(8046.5, start + 546)
+    local t_mid = #c_m3.timers
+    c_m3.timers[t_mid].fn()
+    eq(h_m3.ns.app.active_flight, nil, "still waiting while UnitOnTaxi errors at +0.5s")
+    eq(h_m3.ns.app.flight_poll_active, true, "retry poll remains active while UnitOnTaxi errors within 10s deadline")
+    assert(#c_m3.timers > t_mid, "next retry timer scheduled at +0.5s")
+
+    c_m3.set_time(8047.0, start + 547)
+    c_m3.set_taxi("true")
+    c_m3.timers[#c_m3.timers].fn()
+    local af_m3 = assert(h_m3.ns.app.active_flight, "saved flight restores automatically once UnitOnTaxi recovers")
+    eq(af_m3.origin, "Undercity, Tirisfal")
+    eq(af_m3.dest, "Hammerfall, Arathi")
+    eq(af_m3.started_at, 8001)
+    assert(h_m3.ns.app.flight_timer_bar and h_m3.ns.app.flight_timer_bar:is_shown(), "Flight Timer bar shows automatically on recovery")
+    eq(h_m3.ns.app.flight_poll_active, true, "landing poll continues after airborne recovery")
+
+    local h_m3g, _, s_m3g, c_m3g = boot_r2_flight({
+        saved = deep_copy(saved_snapshot),
+        now_up = 8046,
+        now_epoch = start + 546,
+        taxi_mode = "error",
+    })
+    h_m3g:fire("PLAYER_ENTERING_WORLD")
+    eq(h_m3g.ns.app.flight_poll_active, true, "grounded-recovery case starts retry poll")
+    c_m3g.set_time(8047.0, start + 547)
+    c_m3g.set_taxi("false")
+    c_m3g.timers[#c_m3g.timers].fn()
+    eq(h_m3g.ns.app.active_flight, nil, "grounded recovery leaves app.active_flight nil")
+    eq(s_m3g.db.active_flight, nil, "grounded recovery clears db.active_flight")
+    eq(h_m3g.ns.app.flight_poll_active, false, "grounded recovery stops retry poll immediately")
+
+    local h_m3t, _, _, c_m3t = boot_r2_flight({
+        saved = deep_copy(saved_snapshot),
+        now_up = 8046,
+        now_epoch = start + 546,
+        taxi_mode = "error",
+    })
+    h_m3t:fire("PLAYER_ENTERING_WORLD")
+    eq(h_m3t.ns.app.flight_poll_active, true, "timeout case starts retry poll")
+    local t_up = 8046
+    for _ = 1, 25 do
+        if not h_m3t.ns.app.flight_poll_active then break end
+        t_up = t_up + 0.5
+        c_m3t.set_time(t_up, start + 546 + math.floor(t_up - 8046))
+        c_m3t.timers[#c_m3t.timers].fn()
+    end
+    eq(h_m3t.ns.app.flight_poll_active, false, "retry poll stops after 10s deadline when UnitOnTaxi never recovers")
+end)
+
+check("Astra Round 2 Demo Purity: entering demo mode and PLAYER_LOGOUT leaves live_state.db.active_flight.check_failed unchanged", function()
+    local h_demo, api_demo, s_demo, c_demo = boot_r2_flight({now_up = 8200, now_epoch = start + 700, taxi_mode = "false"})
+    h_demo:fire("TAXIMAP_OPENED")
+    api_demo.TakeTaxiNode(2)
+    c_demo.set_time(8201, start + 701)
+    c_demo.set_taxi("true")
+    h_demo:fire("PLAYER_CONTROL_LOST")
+    eq(s_demo.db.active_flight.check_failed, false, "live db.active_flight.check_failed starts false")
+
+    h_demo:command("demo")
+    eq(h_demo.ns.app.active_flight.check_failed, true, "demo mode marks in-memory active_flight.check_failed true")
+    eq(s_demo.db.active_flight.check_failed, false, "entering demo mode must not mutate live_state.db.active_flight.check_failed")
+    eq(api_demo.TigerQuartermasterDB.active_flight.check_failed, false, "entering demo mode must not mutate SavedVariables active_flight.check_failed")
+
+    h_demo:fire("PLAYER_LOGOUT")
+    eq(api_demo.TigerQuartermasterDB.active_flight.check_failed, false, "PLAYER_LOGOUT during demo leaves SavedVariables active_flight.check_failed unchanged")
+
+    local h_demo2, api_demo2, s_demo2, c_demo2 = boot_r2_flight({now_up = 8300, now_epoch = start + 800, taxi_mode = "false"})
+    h_demo2:fire("TAXIMAP_OPENED")
+    api_demo2.TakeTaxiNode(2)
+    c_demo2.set_time(8301, start + 801)
+    c_demo2.set_taxi("true")
+    h_demo2:fire("PLAYER_CONTROL_LOST")
+    h_demo2:command("demo")
+    c_demo2.set_time(8450, start + 950)
+    c_demo2.set_taxi("false")
+    h_demo2:command("demo off")
+    assert(not s_demo2.db.flight_base_times or next(s_demo2.db.flight_base_times) == nil,
+        "landing during demo still never saves demo-interrupted duration")
 end)
 assert(failed == 0, failed .. " companion regressions")

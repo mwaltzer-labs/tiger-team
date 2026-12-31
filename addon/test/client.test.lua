@@ -10665,6 +10665,70 @@ test("Strategy header at minimum width 240 keeps filter chip >= 4u left of Edit 
     h:command("demo off")
 end)
 
+test("Strategy header keeps title width identical on hover with default All lines filter at width 240 for lead and non-lead", function()
+    for _, role in ipairs({
+        {name = "lead", rank = 2, can_edit = true},
+        {name = "non-lead", rank = 0, can_edit = false},
+    }) do
+        local h = boot({
+            in_raid = true,
+            player = "Brindle",
+            roster = {
+                {name = "Brindle", rank = role.rank, class = "WARRIOR", zone = "Molten Core", online = true, is_ml = role.can_edit},
+                {name = "Blair Oak", rank = role.can_edit and 0 or 2, class = "ROGUE", zone = "Molten Core", online = true, is_ml = not role.can_edit},
+            },
+        })
+        h.api.GetTime = h.api.time
+        h:ready()
+        local app = h.ns.app
+        local view, frame = app.strategy_view, app.strategy_view.frame
+        local item = strategy_item({"Brindle stands at {star}", "Tanks swap at 3 stacks"})
+        item.boss = "Majordomo Executus"
+        view:open(item)
+        view:set_locked(true)
+        view:set_filter("all")
+
+        local function find_title()
+            for _, fs in ipairs(frame.fonts or {}) do
+                if type(fs.text) == "string" and fs.text:find("Majordomo", 1, true) then
+                    return fs
+                end
+            end
+        end
+
+        for _, w in ipairs({240, 248, 256, 260, 280, 320, 420}) do
+            frame:SetWidth(w)
+            frame.mouse_over = false
+            view:update_controls()
+            local title_fs = assert(find_title(), role.name .. ": strategy title font string exists")
+            assert(not button_with(h, "All lines", frame), role.name .. ": All lines chip hidden at rest at width " .. w)
+            local tw_rest = title_fs.w
+
+            frame.mouse_over = true
+            view:update_controls()
+            local chip = assert(button_with(h, "All lines", frame), role.name .. ": All lines chip shown on hover at width " .. w)
+            equal(title_fs.w, tw_rest, role.name .. ": title width must stay identical on hover with All lines filter at width " .. w)
+
+            local title_right = 10 + title_fs.w
+            local chip_left = chip.point[4]
+            local chip_right = chip_left + chip.width
+            assert(title_right <= chip_left - 4, string.format(
+                "%s width %d: title right (%d) must clear chip left (%d) by >= 4u", role.name, w, title_right, chip_left))
+            if role.can_edit then
+                local edit = assert(button_with(h, "Edit", frame), "lead: Edit shown on hover at width " .. w)
+                local edit_left = w + edit.point[4] - edit.width
+                assert(chip_right <= edit_left - 4, string.format(
+                    "lead width %d: chip right (%d) must clear Edit left (%d) by >= 4u", w, chip_right, edit_left))
+            else
+                assert(not button_with(h, "Edit", frame), "non-lead: Edit hidden on hover at width " .. w)
+                local gear_left = w + view.gear.button.point[4] - view.gear.button.width
+                assert(chip_right <= gear_left - 4, string.format(
+                    "non-lead width %d: chip right (%d) must clear Gear left (%d) by >= 4u", w, chip_right, gear_left))
+            end
+        end
+    end
+end)
+
 test("the editor has a tool bar that adds, moves and deletes lines and keeps the cursor on the line", function()
     local h = boot({in_raid = false, player = "Brindle"})
     h.api.GetTime = h.api.time

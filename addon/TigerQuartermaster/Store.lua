@@ -1732,21 +1732,45 @@ local function valid_flight_label(value)
     return type(value) == "string" and value ~= "" and #value <= 80
 end
 
+local function optional_boolean(value)
+    return value == nil or type(value) == "boolean"
+end
+
+function Store.flight_route_key(origin, dest)
+    if not valid_flight_label(origin) or not valid_flight_label(dest) or origin == dest then return nil end
+    if origin:find(">", 1, true) or dest:find(">", 1, true) then return nil end
+    local key = origin .. ">" .. dest
+    return valid_flight_key(key) and key or nil
+end
+
 function Store.clean_active_flight(raw)
     if type(raw) ~= "table" then return nil end
     if not valid_flight_label(raw.char_key) then return nil end
     if not finite_number(raw.started_at) or raw.started_at < 0 then return nil end
     if not finite_number(raw.started_epoch) or raw.started_epoch <= 0 then return nil end
     if not finite_number(raw.speed_mult) or raw.speed_mult <= 0 or raw.speed_mult > 10 then return nil end
+    if not optional_boolean(raw.early_landing)
+        or not optional_boolean(raw.unknown_start)
+        or not optional_boolean(raw.check_failed)
+    then
+        return nil
+    end
+    local key, origin, dest
+    if raw.key ~= nil or raw.origin ~= nil or raw.dest ~= nil then
+        if not valid_flight_label(raw.origin) or not valid_flight_label(raw.dest) then return nil end
+        local expected_key = Store.flight_route_key(raw.origin, raw.dest)
+        if not expected_key or raw.key ~= expected_key then return nil end
+        key, origin, dest = expected_key, raw.origin, raw.dest
+    end
     local duration
     if finite_number(raw.duration) and raw.duration > 0 and raw.duration <= 7200 then
         duration = raw.duration
     end
     return {
         char_key = raw.char_key,
-        key = valid_flight_key(raw.key) and raw.key or nil,
-        origin = valid_flight_label(raw.origin) and raw.origin or nil,
-        dest = valid_flight_label(raw.dest) and raw.dest or nil,
+        key = key,
+        origin = origin,
+        dest = dest,
         duration = duration,
         speed_mult = raw.speed_mult,
         started_at = raw.started_at,
