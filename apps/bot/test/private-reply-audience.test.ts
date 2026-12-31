@@ -66,6 +66,8 @@ function guild(f: LoopFixture, control: Control): typeof fetch {
 
     if (request.method === "GET" && path === `/guilds/${guildId}`) return Response.json({ id: guildId, owner_id: "400000000000000099" });
 
+    if (request.method === "GET" && path.endsWith("/messages") && url.searchParams.has("after")) return Response.json([]);
+
     if (request.method === "POST" && path === "/users/@me/channels") return Response.json({ id: DM_CHANNEL });
 
     if (request.method === "POST" && path.endsWith("/messages")) {
@@ -242,7 +244,7 @@ async function startFailedRun(f: LoopFixture) {
     .run(REQUEST, `${OFFICER_CHAT}:${OFFICER}`, JSON.stringify(DEFAULT_RUN_BUDGET), NOW);
 }
 
-test("the failure reply of a run does not wait out a 28-second limit, because its lease is not renewed", async t => {
+test("the failure reply of a run does not wait out a 28-second limit, and leaves the answer for the next repair", async t => {
   const f = loopFixture();
   t.after(f.close);
   await startFailedRun(f);
@@ -262,11 +264,107 @@ test("the failure reply of a run does not wait out a 28-second limit, because it
     return working(input, init);
   };
 
-  await clock.run(() => failRun(f, transport));
+  await assert.rejects(clock.run(() => failRun(f, transport)), { status: 429 });
 
   assert.equal(reads, 1);
   assert.ok(Date.now() - started < 28_000);
-  assert.ok(control.posts.every(post => !post.content.includes(ANSWER)), "no private text while the audience is unknown");
+  assert.equal(control.posts.length, 0, "nothing is sent while the audience is unknown");
+});
+
+const savedAnswer = (f: LoopFixture) => f.database.prepare("SELECT conversation_text FROM bot_requests WHERE message_id = ?").get(REQUEST)?.["conversation_text"];
+
+const posts = (input: RequestInfo | URL, init?: RequestInit) => {
+  const request = new Request(input, init);
+
+  return request.method === "POST" && request.url.endsWith("/messages");
+};
+
+for (const { name, broken } of [
+  { name: "a 28-second Discord limit", broken: () => Response.json({ retry_after: 28 }, { status: 429 }) },
+  { name: "a Discord server error", broken: () => new Response("{}", { status: 503 }) },
+  { name: "a lost connection", broken: () => { throw new TypeError("fetch failed"); } },
+]) {
+  test(`a failed run keeps the saved answer through ${name}, then the next repair posts it`, async t => {
+    const f = loopFixture();
+    t.after(f.close);
+    await startFailedRun(f);
+    const clock = fakeClock(t);
+    const control: Control = { failReads: () => false, posts: [] };
+    const working = guild(f, control);
+    let down = true;
+    const transport: typeof fetch = async (input, init) => down && posts(input, init) ? broken() : working(input, init);
+
+    await assert.rejects(clock.run(() => failRun(f, transport)));
+    assert.equal(savedAnswer(f), ANSWER);
+    assert.equal(control.posts.length, 0);
+
+    down = false;
+    await clock.run(() => failRun(f, transport));
+    assert.deepEqual(control.posts.map(post => post.channel), [OFFICER_CHAT]);
+    assert.ok(control.posts[0]?.content.endsWith(ANSWER));
+  });
+}
+
+test("a failed run that loses its lease keeps the saved answer for the new worker", async t => {
+  const f = loopFixture();
+  t.after(f.close);
+  await startFailedRun(f);
+  const control: Control = { failReads: () => false, posts: [] };
+  const working = guild(f, control);
+
+  const transport: typeof fetch = async (input, init) => {
+    f.database.prepare("UPDATE bot_runs SET lease_owner = 'other-worker', lease_until = ? WHERE run_id = ?").run(new Date(Date.now() + 40_000).toISOString(), REQUEST);
+
+    return working(input, init);
+  };
+
+  await failRun(f, transport);
+
+  assert.equal(control.posts.length, 0);
+  assert.equal(savedAnswer(f), ANSWER);
+});
+
+test("a refused answer is dropped only while the worker holds the lease", async t => {
+  for (const stolen of [false, true]) {
+    const f = loopFixture();
+    t.after(f.close);
+    await startFailedRun(f);
+    const control: Control = { failReads: () => false, posts: [] };
+    const working = guild(f, control);
+    let refusals = 1;
+
+    const transport: typeof fetch = async (input, init) => {
+      if (refusals === 0 || !posts(input, init)) return working(input, init);
+      refusals -= 1;
+
+      if (stolen) f.database.prepare("UPDATE bot_runs SET lease_owner = 'other-worker' WHERE run_id = ?").run(REQUEST);
+
+      return Response.json({ code: 50035 }, { status: 400 });
+    };
+
+    await failRun(f, transport);
+
+    assert.equal(savedAnswer(f), stolen ? ANSWER : null);
+    assert.equal(control.posts.length, stolen ? 0 : 1);
+
+    if (!stolen) assert.match(control.posts[0]?.content ?? "", /did not go through/u);
+  }
+});
+
+test("an hour after the job failed, a run that still meets a limit on the audience read sends the failure text", async t => {
+  const f = loopFixture();
+  t.after(f.close);
+  await startFailedRun(f);
+  const control: Control = { failReads: () => false, posts: [] };
+  const working = guild(f, control);
+  const transport: typeof fetch = async (input, init) => new Request(input, init).url.endsWith("/roles") ? Response.json({ retry_after: 28 }, { status: 429 }) : working(input, init);
+  const job = { ...failedJob, finished_at: new Date(Date.now() - 3_600_000).toISOString() };
+
+  await run(f.env, failBotRun(f.env, limited(transport), job));
+
+  assert.equal(savedAnswer(f), null);
+  assert.equal(control.posts.length, 1);
+  assert.match(control.posts[0]?.content ?? "", /did not go through/u);
 });
 
 test("the strict audience reader throws on a Discord HTTP failure, a thread lookup failure and a lost lease", async t => {

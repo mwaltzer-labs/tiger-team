@@ -1,4 +1,7 @@
 import { dieOnLeaseStop } from "./lease-stop.ts";
+import { AdminHttpError } from "./discord-admin-http.ts";
+import { toolFailure } from "./store-effects.ts";
+import { LeaseLost, findLeaseLost } from "./capabilities/lease.ts";
 import * as Match from "effect/Match";
 import { sha256Hex } from "@tiger/core/crypto";
 import * as Cause from "effect/Cause";
@@ -40,13 +43,13 @@ import { pinRun, queueRun, type RunnerEnv } from "./bot-run-state.ts";
 import { NOT_A_MEMBER, guildMembership, isDirectChannel, isDmChannel, markDmChannel } from "./bot-dm.ts";
 import { surveyDmReply } from "./survey-dm-reply.ts";
 import { CAPPED_TEXT, runAgent } from "./agent-request.ts";
-import { actionDeadline, waitOutActionLimits } from "./agent-rate-limit.ts";
+import { actionDeadline, isRateLimit, waitOutActionLimits } from "./agent-rate-limit.ts";
 import { createPost, deliverOnce, postedMessage, type DeliverySlot } from "./bot-delivery.ts";
 import { deliverEffects, hasUnsentEffects } from "./bot-effects.ts";
 import type { LinkBrowser } from "./link-reader.ts";
 import type { EventNamespace } from "./events-object.ts";
 import type { ParityBindings } from "./agent-parity-shared.ts";
-import { failureCode, reportDefect } from "./background-failures.ts";
+import { failureCode, isTransientFailure, reportDefect } from "./background-failures.ts";
 import { PrivacyLedger } from "./privacy-ledger.ts";
 import { writeRunEvent } from "./run-log.ts";
 
@@ -370,7 +373,9 @@ function postReply<R>(env: BotRequestEnv, transport: DiscordFetch<R>, channel: s
 
 const FAILED_TEXT = "That request did not go through. Ask the GM to check it.";
 
-const audienceFailed = (cause: Error): D1Failed => cause instanceof D1Failed ? cause : new D1Failed({ operation: "bot-requests.readAudience", cause });
+const READ_AUDIENCE = "bot-requests.readAudience";
+
+const audienceFailed = (cause: Error): D1Failed => cause instanceof D1Failed ? cause : new D1Failed({ operation: READ_AUDIENCE, cause });
 
 function finishRequest<R>(env: RequestEnv, transport: DiscordFetch<R>, row: RequestRecord, owner: string | undefined, limits: "wait" | "fail"): Effect.Effect<void, D1Failed, BotStores | R> {
   return Effect.gen(function* () {
@@ -734,7 +739,17 @@ export function runPersistentRequest(env: RequestEnv, transport: DiscordFetch<Bo
   });
 }
 
-export function failPersistentRequest<R>(env: RequestEnv, transport: DiscordFetch<R>, id: string, owner: string): Effect.Effect<void, D1Failed, BotStores | R> {
+function canSendLater(error: D1Failed): boolean {
+  const failure = toolFailure(error);
+
+  if (error.operation === READ_AUDIENCE) return isRateLimit(failure);
+
+  if (failure instanceof DiscordHttpError || failure instanceof AdminHttpError) return !isDefiniteRefusalStatus(failure.status);
+
+  return isTransientFailure(failureCode(failure));
+}
+
+export function failPersistentRequest<R>(env: RequestEnv, transport: DiscordFetch<R>, id: string, owner: string, lastTry: boolean): Effect.Effect<void, D1Failed, BotStores | R> {
   return Effect.gen(function* () {
     const requests = yield* RequestStore;
     const row = yield* requests.readById(id);
@@ -747,13 +762,16 @@ export function failPersistentRequest<R>(env: RequestEnv, transport: DiscordFetc
     if (failed === null) return;
 
     yield* finishRequest(env, transport, failed, owner, "fail").pipe(Effect.catch(error => {
-      if (failed.conversation_text === null) return Effect.fail(error);
+      if (failed.conversation_text === null || findLeaseLost(error) !== null || (!lastTry && canSendLater(error))) return Effect.fail(error);
 
       return Effect.gen(function* () {
-        yield* requests.discardUndelivered(id);
+        yield* requests.discardUndelivered(id, owner, new Date().toISOString());
         const dropped = yield* requests.readById(id);
 
-        if (dropped !== null) yield* finishRequest(env, transport, dropped, owner, "fail");
+        if (dropped === null) return;
+
+        if (dropped.reply_id === null && dropped.conversation_text !== null) return yield* Effect.fail(new D1Failed({ operation: "bot-requests.discard", cause: new LeaseLost("The lease of the run was taken.") }));
+        yield* finishRequest(env, transport, dropped, owner, "fail");
       });
     }));
   });
@@ -850,7 +868,7 @@ function editRequestReply<R>(env: BotRequestEnv, transport: DiscordFetch<R>, row
       return { id: replyId, message: "edited" };
     }
 
-    if (response.status !== 404) return yield* Effect.fail(new D1Failed({ operation: "bot-requests.editReply", cause: new Error("Request reply edit failed") }));
+    if (response.status !== 404) return yield* Effect.fail(new D1Failed({ operation: "bot-requests.editReply", cause: yield* Effect.promise(() => discordHttpError(response)) }));
 
     const posted = yield* postReply(env, transport, row.channel_id, row.requester_id, content, `progress:${row.message_id}:${replyId}`, row.message_id, true, card, images);
 

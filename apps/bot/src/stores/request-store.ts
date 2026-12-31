@@ -76,7 +76,8 @@ const SAVE_FAILED_REPLY_SQL = "UPDATE bot_requests SET reply_id = ?, conversatio
 const DISCARD_UNDELIVERED_SQL = `UPDATE bot_requests SET conversation_text = NULL, answer_card = NULL,
     state = CASE WHEN state IN ('failed', 'refused', 'capped') THEN state ELSE 'failed' END,
     reason = CASE WHEN state IN ('failed', 'refused', 'capped') THEN reason ELSE 'run_failed' END
-    WHERE message_id = ? AND reply_id IS NULL`;
+    WHERE message_id = ? AND reply_id IS NULL
+      AND EXISTS (SELECT 1 FROM bot_runs WHERE run_id = bot_requests.message_id AND lease_owner = ? AND state = 'running' AND lease_until > ?)`;
 
 const FIND_BY_REPLY_ID_SQL = "SELECT channel_id, state, reason FROM bot_requests WHERE reply_id = ?";
 
@@ -170,7 +171,7 @@ export class RequestStore extends Context.Service<RequestStore, {
   readonly saveReplyNote: (messageId: string, replyId: string, note: string) => Effect.Effect<void, D1Failed>;
   readonly saveReplyId: (messageId: string, replyId: string) => Effect.Effect<void, D1Failed>;
   readonly saveFailedReply: (messageId: string, replyId: string) => Effect.Effect<void, D1Failed>;
-  readonly discardUndelivered: (messageId: string) => Effect.Effect<void, D1Failed>;
+  readonly discardUndelivered: (messageId: string, owner: string, now: string) => Effect.Effect<void, D1Failed>;
   readonly findByReplyId: (replyId: string) => Effect.Effect<ReferencedReply | null, D1Failed>;
   readonly insertIncoming: (input: IncomingRequestInput) => Effect.Effect<void, D1Failed>;
   readonly claimLease: (messageId: string, leaseUntil: string, now: string) => Effect.Effect<boolean, D1Failed>;
@@ -200,8 +201,8 @@ export class RequestStore extends Context.Service<RequestStore, {
       saveFailedReply: (messageId, replyId) => Effect.asVoid(tryD1("request.saveFailedReply", () =>
         db.prepare(SAVE_FAILED_REPLY_SQL).bind(replyId, messageId).run())),
 
-      discardUndelivered: messageId => Effect.asVoid(tryD1("request.discardUndelivered", () =>
-        db.prepare(DISCARD_UNDELIVERED_SQL).bind(messageId).run())),
+      discardUndelivered: (messageId, owner, now) => Effect.asVoid(tryD1("request.discardUndelivered", () =>
+        db.prepare(DISCARD_UNDELIVERED_SQL).bind(messageId, owner, now).run())),
 
       findByReplyId: replyId => tryD1("request.findByReplyId", () =>
         db.prepare(FIND_BY_REPLY_ID_SQL).bind(replyId).first<ReferencedReply>()),

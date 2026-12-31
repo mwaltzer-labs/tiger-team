@@ -622,6 +622,28 @@ test("repair: a start that stopped before the queue gets its job again, and a ru
   assert.equal(f.request()?.["state"], "failed");
 });
 
+test("a server error on the edit of the progress line keeps the saved answer for the next repair", async t => {
+  const f = runnerFixture();
+  t.after(f.close);
+  await f.mention();
+  const progress = withProgress(f);
+  f.database.prepare("UPDATE jobs SET state = 'failed' WHERE id = ?").run(runJobId(REQUEST));
+  f.database.prepare("UPDATE bot_requests SET state = 'gated', reason = 'answer', conversation_text = 'The saved answer.' WHERE message_id = ?").run(REQUEST);
+  let down = true;
+  const transport: typeof fetch = async (input, init) => down && new Request(input, init).method === "PATCH" ? new Response("{}", { status: 503 }) : f.transport(input, init);
+  const repair = () => f.captured(() => runTestEffect(f.env, runBotRunMaintenance(f.env, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()))));
+
+  await repair();
+  assert.equal(f.database.prepare("SELECT conversation_text FROM bot_requests WHERE message_id = ?").get(REQUEST)?.["conversation_text"], "The saved answer.");
+  assert.notEqual(f.run()?.["state"], "done");
+
+  down = false;
+  await repair();
+  assert.equal(f.state.edits.at(-1)?.id, progress);
+  assert.match(String(f.state.edits.at(-1)?.body["content"]), /The saved answer\.$/u);
+  assert.equal(f.run()?.["state"], "done");
+});
+
 test("repair continues after a failure reply throws", async t => {
   const f = runnerFixture();
   t.after(f.close);

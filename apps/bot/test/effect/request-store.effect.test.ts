@@ -6,6 +6,8 @@ import { RequestStore } from "../../src/stores/request-store.ts";
 
 const NOW = "2026-10-18T12:00:00.000Z";
 
+const LEASE_END = "2099-01-01T00:00:00.000Z";
+
 const LEASE = "2026-10-18T12:02:00.000Z";
 
 const CHANNEL = "100000000000000003";
@@ -240,7 +242,14 @@ layer(TestRequestStoreLayer, { buildPerTest: true })("RequestStore", suite => {
         conversationText: "undelivered draft",
         replyId: null,
       });
-      yield* store.discardUndelivered("recover-1");
+      database.prepare("INSERT INTO bot_runs (run_id, owner, conversation_key, state, budget, loop, created_at, lease_owner, lease_until) VALUES (?, 'runner', 'c:u', 'running', '{}', 'agent', ?, 'worker', ?)").run("recover-1", NOW, LEASE_END);
+
+      for (const [owner, now] of [["other-worker", NOW], ["worker", LEASE_END]] as const) {
+        yield* store.discardUndelivered("recover-1", owner, now);
+        assert.strictEqual((yield* store.readById("recover-1"))?.conversation_text, "undelivered draft");
+      }
+
+      yield* store.discardUndelivered("recover-1", "worker", NOW);
       const recovered = yield* store.readById("recover-1");
       assert.deepStrictEqual([recovered?.state, recovered?.reason, recovered?.conversation_text, recovered?.answer_card], ["failed", "run_failed", null, null]);
 
@@ -266,7 +275,8 @@ layer(TestRequestStoreLayer, { buildPerTest: true })("RequestStore", suite => {
         conversationText: "capped text",
         replyId: null,
       });
-      yield* store.discardUndelivered("recover-capped");
+      database.prepare("INSERT INTO bot_runs (run_id, owner, conversation_key, state, budget, loop, created_at, lease_owner, lease_until) VALUES (?, 'runner', 'c:u', 'running', '{}', 'agent', ?, 'worker', ?)").run("recover-capped", NOW, LEASE_END);
+      yield* store.discardUndelivered("recover-capped", "worker", NOW);
       const cappedRecovered = yield* store.readById("recover-capped");
       assert.deepStrictEqual([cappedRecovered?.state, cappedRecovered?.reason, cappedRecovered?.conversation_text], ["capped", "answer_limit", null]);
     }));

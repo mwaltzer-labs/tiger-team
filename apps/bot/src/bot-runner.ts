@@ -56,7 +56,7 @@ class RunQueue extends Context.Service<RunQueue, {
 
 class RunWork extends Context.Service<RunWork, {
   readonly answer: (attempt: RunAttempt) => Effect.Effect<"done" | "busy", RunLeaseLost | WorkFailed>;
-  readonly failReply: (runId: string, claim: string) => Effect.Effect<void, RunLeaseLost | WorkFailed>;
+  readonly failReply: (runId: string, claim: string, lastTry: boolean) => Effect.Effect<void, RunLeaseLost | WorkFailed>;
 }>()("tiger/bot/RunWork") {}
 
 type RunnerServices = RunQueue | RunWork | RunLog | Telemetry;
@@ -126,10 +126,10 @@ function requestWork(env: RequestEnv, transport: DiscordFetch, services: Context
 
       return yield* runPersistentRequest(env, fenced, attempt.run.run_id, { start: attempt.startedMs, budget: runBudgetOf(attempt.run), owner: attempt.worker, around: feedback(env, fenced, attempt) });
     }), services),
-    failReply: (runId, claim) => work(Effect.gen(function* () {
+    failReply: (runId, claim, lastTry) => work(Effect.gen(function* () {
       const fenced = leasedTransport(runId, claim, transport);
 
-      return yield* failPersistentRequest(env, fenced, runId, claim);
+      return yield* failPersistentRequest(env, fenced, runId, claim, lastTry);
     }), services),
   });
 }
@@ -296,7 +296,7 @@ const failRun = Effect.fnUntraced(function* (job: Pick<JobRecord, "id"> & { read
   const report = yield* Telemetry;
   const claim = crypto.randomUUID();
 
-  if (!(yield* store.claimFailure(runId, claim, Date.parse(now)))) return yield* log.emit(runId, { event: "bot_run_failure_reply", outcome: "skipped" });
+  if (!(yield* store.claimFailure(runId, claim, yield* Clock.currentTimeMillis))) return yield* log.emit(runId, { event: "bot_run_failure_reply", outcome: "skipped" });
 
   const ended = Effect.gen(function* () {
     yield* Effect.addFinalizer(() => recoverEffectVoid("bot_runner_recovery", "release_failure_lease", store.releaseLease(runId, claim)));
@@ -305,12 +305,18 @@ const failRun = Effect.fnUntraced(function* (job: Pick<JobRecord, "id"> & { read
     if (run === null) return yield* new RunRecordMissing();
     const expired = Date.parse(now) - Date.parse(job.finished_at ?? now) >= FAILURE_REPLY_MAX_AGE_MS;
 
-    const abandoned = yield* work.failReply(runId, claim).pipe(
-      Effect.as(null),
-      Effect.catchTag("WorkFailed", failure => expired ? Effect.succeed(codeOf(failure)) : Effect.fail(failure)),
-    );
+    const abandoned = yield* Effect.scoped(Effect.gen(function* () {
+      yield* holdLease(runId, claim);
 
-    if (!(yield* store.finishRun(runId, claim, new Date(yield* Clock.currentTimeMillis).toISOString()))) return yield* new RunLeaseLost({ step: "finish" });
+      const failure = yield* work.failReply(runId, claim, expired).pipe(
+        Effect.as(null),
+        Effect.catchTag("WorkFailed", failed => expired ? Effect.succeed(codeOf(failed)) : Effect.fail(failed)),
+      );
+
+      if (!(yield* store.finishRun(runId, claim, new Date(yield* Clock.currentTimeMillis).toISOString()))) return yield* new RunLeaseLost({ step: "finish" });
+
+      return failure;
+    }));
 
     if (abandoned !== null) yield* Effect.sync(() => report.failure("agent-run", "failure reply", "reply_abandoned"));
     yield* wakeNext(run, now);
