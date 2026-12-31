@@ -3601,11 +3601,11 @@ function Main.install(api, name)
             app.defer_folded_item_repaint()
             return
         end
+        app.desk_item_repaint_seq = app.desk_render_seq or 0
         if app.desk_item_repaint_pending then return end
-        local render_seq = app.desk_render_seq or 0
         local scheduled = Client.after(api, 0.15, function()
             app.desk_item_repaint_pending = false
-            if (app.desk_render_seq or 0) ~= render_seq then return end
+            if (app.desk_render_seq or 0) ~= app.desk_item_repaint_seq then return end
             guard("GET_ITEM_INFO_RECEIVED", apply_repaint)
         end)
         if scheduled then

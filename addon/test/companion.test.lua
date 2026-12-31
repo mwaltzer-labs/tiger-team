@@ -9223,6 +9223,42 @@ check("Astra Review Medium #4: GET_ITEM_INFO_RECEIVED repaint defers while Bank 
     eq(render_calls, 1, "selecting Bags renders desk once")
     timers[#timers].fn()
     eq(render_calls, 1, "stale 150ms GET_ITEM_INFO_RECEIVED timer discards itself after Bags selection render")
+
+    -- A NEW item cache event arriving after Bags selection while an earlier 150ms timer is still pending must NOT be lost.
+    local cached_99993 = false
+    api.GetItemInfo = function(id)
+        if id == 99992 then
+            return "Deferred Cache Elixir", "|Hitem:99992|h[Deferred Cache Elixir]|h", 2, 60, 60, "Consumable", "Elixir", 5, "", 134812
+        elseif id == 99993 then
+            if cached_99993 then
+                return "New Elixir", "|Hitem:99993|h[New Elixir]|h", 2, 60, 60, "Consumable", "Elixir", 5, "", 134812
+            end
+            return nil
+        end
+        return orig_info(id)
+    end
+    s.db.local_inventory = {Oak = {bags = {[99992] = 2, [99993] = 3}}}
+    orig_render()
+    h:fire("GET_ITEM_INFO_RECEIVED", 99992, true)
+    ctrl.btn4.button.scripts.OnClick(ctrl.btn4.button)
+    local all_btn
+    for _, child in ipairs(menu.frame.children or {}) do
+        if child.kind == "Button" and child:IsShown() and child.fonts[1] and child.fonts[1].text == "All locations" then
+            all_btn = child; break
+        end
+    end
+    assert(all_btn, "All locations option present")
+    all_btn.scripts.OnClick(all_btn)
+    cached_99993 = true
+    h:fire("GET_ITEM_INFO_RECEIVED", 99993, true)
+    timers[#timers].fn()
+    local saw_new_elixir = false
+    for _, r in ipairs(s.desk.data_rows or {}) do
+        if r.meta and r.meta.cols and r.meta.cols[1] and r.meta.cols[1].text == "New Elixir" then
+            saw_new_elixir = true
+        end
+    end
+    assert(saw_new_elixir, "new GET_ITEM_INFO_RECEIVED event after selection while old timer is pending is preserved and renders New Elixir")
     s.desk.render = orig_render
 
     -- Officer incomplete guild bank scan completing via GET_ITEM_INFO_RECEIVED while Bank dropdown is open must not close it.
@@ -9246,16 +9282,26 @@ check("Astra Review Medium #4: GET_ITEM_INFO_RECEIVED repaint defers while Bank 
         return nil
     end
     s.guild_bank_tabs = {[1] = true}
-    s.guild_bank_loaded_tabs = {[1] = true}
+    s.guild_bank_loaded = {[1] = true}
     s.guild_bank_seen_items = {[1] = true}
     ctrl.btn4.button.scripts.OnClick(ctrl.btn4.button)
     assert(menu.frame:IsShown(), "Bank dropdown open before guild bank completion")
+    local gb_renders = 0
+    s.desk.render = function(...)
+        gb_renders = gb_renders + 1
+        return orig_render(...)
+    end
     local pre_gb_t = #timers
     h:fire("GET_ITEM_INFO_RECEIVED", 99992, true)
+    assert(s.guild_bank_ready == true, "guild bank scan completed on GET_ITEM_INFO_RECEIVED")
     assert(menu.frame:IsShown(), "guild bank scan completion on GET_ITEM_INFO_RECEIVED must not close open Bank dropdown")
+    eq(gb_renders, 0, "no direct render while Bank dropdown is open")
     if #timers > pre_gb_t then timers[#timers].fn() end
     assert(menu.frame:IsShown(), "150ms callback after guild bank completion must not close open Bank dropdown")
+    eq(gb_renders, 0, "still zero renders until Bank dropdown closes")
     menu:hide()
+    eq(gb_renders, 1, "closing Bank dropdown flushes deferred guild bank scan repaint exactly once")
+    s.desk.render = orig_render
 
     api.GetNumGuildBankTabs = orig_num_tabs
     api.GetGuildBankTabInfo = orig_tab_info
