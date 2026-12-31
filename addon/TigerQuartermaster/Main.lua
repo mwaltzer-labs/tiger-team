@@ -2846,8 +2846,8 @@ function Main.install(api, name)
         view.order_scope, view.order_selected, view.order_offset, view.order_reagent_offset = "available", nil, 0, 0
     end
 
-    local function exit_session(resume_live)
-        if app.run_mode == "live" then return end
+    local function exit_session(resume_live, switching)
+        if app.run_mode == "live" then return false end
         if rehearsal_active() then
             finalize_close(Store.close_claim_window(app.state, "manual", Client.now(api)))
         end
@@ -2928,8 +2928,11 @@ function Main.install(api, name)
             local members, info = read_roster()
             sync_live_roster(members, info, Client.now(api), false, true)
             refresh_ui()
+        end
+        if not switching then
             app.on_flight_event(false)
         end
+        return true
     end
 
     local function start_rehearsal(mode, data, members, info, now)
@@ -2980,10 +2983,14 @@ function Main.install(api, name)
             if app.run_mode == "practice_loot" then exit_session() end
         elseif app.run_mode ~= "practice_loot" then
             local members, info = read_roster()
-            exit_session(false)
+            local exited = exit_session(false, true)
             local now = Client.now(api)
             sync_live_roster(members, info, now, false, true)
-            if is_active_writer(info) then start_practice(members, info, now) end
+            if is_active_writer(info) then
+                start_practice(members, info, now)
+            elseif exited then
+                app.on_flight_event(false)
+            end
         end
         Client.message(api, enabled and "Practice loot on. Uncommon or better. No loot records." or "Practice loot is off.")
         refresh_ui()
@@ -3006,7 +3013,7 @@ function Main.install(api, name)
             return
         end
         local now = Client.now(api)
-        exit_session(false)
+        exit_session(false, true)
         sync_live_roster(members, info, now, false, true)
         local fixture = Demo.build_live_test(now, members, app.live_state.data)
         app.practice_loot = false
@@ -3032,6 +3039,7 @@ function Main.install(api, name)
             end
             return
         end
+        local exited_rehearsal = false
         if rehearsal_active() then
             if is_active_writer(info) then
                 Store.on_roster_update(app.state, members, now, force)
@@ -3039,7 +3047,7 @@ function Main.install(api, name)
                 refresh_ui()
                 return
             end
-            exit_session(false)
+            exited_rehearsal = exit_session(false, true)
         end
         sync_live_roster(members, info, now, force)
         if app.practice_loot and is_active_writer(info) and not live_loot_busy(now) then
@@ -3048,6 +3056,9 @@ function Main.install(api, name)
             refresh_open_loot_candidates(now)
         end
         refresh_ui()
+        if exited_rehearsal and app.run_mode == "live" then
+            app.on_flight_event(false)
+        end
     end
 
     local function save_strategy_session()
@@ -3091,7 +3102,7 @@ function Main.install(api, name)
     local function start_demo()
         if not ensure_state() then return end
         if refuse_if_live_loot_busy() then return end
-        exit_session(false)
+        exit_session(false, true)
         app.practice_loot = false
         local now = Client.now(api)
         local ts = now > 0 and now or 1795651300
@@ -3144,7 +3155,7 @@ function Main.install(api, name)
     local function start_raider_demo()
         if not ensure_state() then return end
         if refuse_if_live_loot_busy() then return end
-        exit_session(false)
+        exit_session(false, true)
         app.practice_loot = false
         local now = Client.now(api)
         local ts = now > 0 and now or 1795651300
@@ -5182,13 +5193,16 @@ function Main.install(api, name)
                 stop_practice_for_real_loot(now)
                 if app.practice_loot then
                     local members, info = read_roster()
+                    local exited_practice = false
                     if app.run_mode == "practice_loot" and not is_active_writer(info) then
-                        exit_session(false)
+                        exited_practice = exit_session(false, true)
                     end
                     if app.run_mode == "live" then
                         sync_live_roster(members, info, now, false, true)
                         if is_active_writer(info) and not live_loot_busy(now) then
                             start_practice(members, info, now)
+                        elseif exited_practice then
+                            app.on_flight_event(false)
                         end
                     else
                         if not app.live_state.data then Demo.add_session_members(app.state.data, members) end

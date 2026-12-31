@@ -10861,4 +10861,279 @@ check("Astra Flight Review Medium #3: invalid drag coordinates (NaN, +/-inf, out
     eq(s.db.ui.flight_bar_pos.x, -150, "valid fractional x snaps cleanly")
     eq(s.db.ui.flight_bar_pos.y, 80, "valid fractional y snaps cleanly")
 end)
+
+check("Astra Round 2 High #1: automatic rehearsal exit and exit_session(false) live returns restore flight tracking cleanly without flashing on mode switches", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+
+    local now_up = 9000
+    local on_taxi = false
+    local timers = {}
+    local hooked = {}
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.NumTaxiNodes = function() return 2 end
+    api.TaxiNodeGetType = function(i) return i == 1 and "CURRENT" or "REACHABLE" end
+    api.TaxiNodeName = function(i)
+        return i == 1 and "Kargath, Badlands" or "Flame Crest, Burning Steppes"
+    end
+    api.TakeTaxiNode = function(slot)
+        if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end
+    end
+    api.hooksecurefunc = function(fn_name, cb)
+        hooked[fn_name] = cb
+    end
+    api.C_Timer = {
+        After = function(delay, fn)
+            timers[#timers + 1] = {delay = delay, fn = fn}
+        end,
+    }
+    api.TigerQuartermasterNewsData = {
+        news = {
+            {id = "r2-1", title = "Rehearsal Resume News", summary = "Summary.", content = "Body.", published_at = "2026-12-30T12:00:00Z", classes = {}},
+        },
+    }
+
+    local route_key = "Kargath, Badlands>Flame Crest, Burning Steppes"
+    local function reset_raid_as_ml()
+        if app.practice_loot then h:command("practice off") end
+        if app.run_mode == "live_test" then h:command("test stop") end
+        if app.demo_active then h:command("demo off") end
+        api.mock.in_raid = true
+        api.mock.loot_method = "master"
+        api.mock.master_raid_id = 1
+        api.mock.roster = {
+            {name = "Oak", class = "WARLOCK", rank = 2, online = true, is_ml = true, zone = "Cave"},
+            {name = "Alder", class = "WARRIOR", rank = 0, online = true, is_ml = false, zone = "Town"},
+        }
+        h:fire("GROUP_ROSTER_UPDATE")
+        eq(app.run_mode, "live", "reset_raid_as_ml returns to live")
+    end
+
+    local function leave_raid()
+        api.mock.in_raid = false
+        api.mock.roster = {}
+        h:fire("GROUP_ROSTER_UPDATE")
+    end
+
+    local function hand_ml_to_alder(fire_event)
+        api.mock.in_raid = true
+        api.mock.loot_method = "master"
+        api.mock.master_raid_id = 2
+        api.mock.roster = {
+            {name = "Oak", class = "WARLOCK", rank = 2, online = true, is_ml = false, zone = "Cave"},
+            {name = "Alder", class = "WARRIOR", rank = 0, online = true, is_ml = true, zone = "Town"},
+        }
+        if fire_event ~= false then
+            h:fire("PARTY_LOOT_METHOD_CHANGED")
+        end
+    end
+
+    local function board_flight()
+        h:fire("TAXIMAP_OPENED")
+        api.TakeTaxiNode(2)
+        now_up = now_up + 1
+        on_taxi = true
+        h:fire("PLAYER_CONTROL_LOST")
+    end
+
+    local function enter_mode(mode)
+        if mode == "practice_loot" then
+            h:command("practice on")
+        else
+            h:command("test")
+        end
+        eq(app.run_mode, mode, "entered " .. mode)
+    end
+
+    local function drain_stopped_poll(label)
+        local count = #timers
+        if count > 0 then timers[count].fn() end
+        assert(app.flight_poll_active == false, label .. ": 0.5s flight poll stopped during rehearsal")
+        eq(#timers, count, label .. ": no poll scheduled while in rehearsal")
+        return count
+    end
+
+    local exit_cases = {
+        {mode = "practice_loot", trigger = "leave_raid", run = leave_raid},
+        {mode = "practice_loot", trigger = "ml_change", run = hand_ml_to_alder},
+        {mode = "live_test", trigger = "leave_raid", run = leave_raid},
+        {mode = "live_test", trigger = "ml_change", run = hand_ml_to_alder},
+    }
+    for _, c in ipairs(exit_cases) do
+        local label = c.mode .. "/" .. c.trigger .. " (airborne)"
+        reset_raid_as_ml()
+        s.db.ui.flight_timer = true
+        s.db.flight_base_times = {}
+        board_flight()
+        local fbar = assert(app.flight_timer_bar, label .. ": Flight Timer bar created")
+        assert(fbar:is_shown(), label .. ": Flight Timer bar shown on boarding")
+        assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate ~= nil, label .. ": OnUpdate active on boarding")
+        assert(app.flight_poll_active == true, label .. ": 0.5s flight poll active on boarding")
+
+        enter_mode(c.mode)
+        assert(not fbar:is_shown(), label .. ": entering rehearsal hides Flight Timer bar")
+        assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, label .. ": entering rehearsal clears OnUpdate")
+        local before_exit = drain_stopped_poll(label)
+
+        now_up = now_up + 12
+        c.run()
+        eq(app.run_mode, "live", label .. ": automatic exit returns to live")
+        assert(app.active_flight ~= nil, label .. ": active_flight preserved while still airborne")
+        assert(fbar:is_shown(), label .. ": Flight Timer bar restored on automatic exit")
+        assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate ~= nil, label .. ": 60fps OnUpdate restored on automatic exit")
+        assert(app.flight_poll_active == true, label .. ": 0.5s flight poll restored on automatic exit")
+        assert(#timers > before_exit, label .. ": fresh 0.5s flight poll scheduled on automatic exit")
+
+        now_up = now_up + 68
+        on_taxi = false
+        timers[#timers].fn()
+        assert(app.active_flight == nil, label .. ": restarted poll clears active_flight on landing")
+        assert(not fbar:is_shown(), label .. ": landing hides Flight Timer bar")
+        assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, label .. ": landing clears OnUpdate")
+        assert(app.flight_poll_active == false, label .. ": landing stops 0.5s flight poll")
+        eq(s.db.flight_base_times[route_key], 80, label .. ": accurate flight duration saved after airborne rehearsal")
+    end
+
+    for _, c in ipairs(exit_cases) do
+        local label = c.mode .. "/" .. c.trigger .. " (landed)"
+        reset_raid_as_ml()
+        s.db.ui.flight_timer = true
+        s.db.flight_base_times = {[route_key] = 95}
+        board_flight()
+        local fbar = assert(app.flight_timer_bar)
+        assert(fbar:is_shown() and app.flight_poll_active == true)
+
+        enter_mode(c.mode)
+        local before_exit = drain_stopped_poll(label)
+        on_taxi = false
+        now_up = now_up + 150
+        c.run()
+        eq(app.run_mode, "live", label .. ": automatic exit returns to live")
+        assert(app.active_flight == nil, label .. ": automatic exit clears stale active_flight when already landed")
+        assert(not fbar:is_shown(), label .. ": Flight Timer bar stays hidden when already landed")
+        assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, label .. ": OnUpdate stays nil when already landed")
+        assert(app.flight_poll_active == false, label .. ": flight poll stays stopped when already landed")
+        eq(#timers, before_exit, label .. ": no poll timer scheduled when already landed")
+        eq(s.db.flight_base_times[route_key], 95, label .. ": rehearsal-interrupted landing never saves bogus 150s duration")
+    end
+
+    reset_raid_as_ml()
+    s.db.ui.flight_timer = false
+    s.db.ui.flight_news = true
+    board_flight()
+    local banner = assert(app.flight_news_banner, "fallback banner created")
+    assert(banner:is_shown(), "fallback banner shown on flight")
+    enter_mode("practice_loot")
+    assert(not banner:is_shown(), "entering practice_loot hides fallback banner")
+    local before_fb = drain_stopped_poll("fallback banner")
+    leave_raid()
+    eq(app.run_mode, "live", "fallback banner automatic exit returns to live")
+    assert(banner:is_shown(), "automatic rehearsal exit restores fallback banner while airborne")
+    assert(app.flight_poll_active == true, "automatic rehearsal exit restarts 0.5s flight poll in fallback banner mode")
+    assert(#timers > before_fb, "automatic rehearsal exit schedules poll in fallback banner mode")
+    on_taxi = false
+    timers[#timers].fn()
+    assert(app.active_flight == nil, "landing clears active_flight in fallback banner mode")
+
+    reset_raid_as_ml()
+    s.db.ui.flight_timer = true
+    board_flight()
+    local fbar = assert(app.flight_timer_bar)
+    enter_mode("practice_loot")
+    local before_real = drain_stopped_poll("stop_practice_for_real_loot")
+    api.mock.loot = {{
+        slot = 1, item_id = 42, name = "Band of Accuria",
+        link = "|cffa335ee|Hitem:42::::::::60:::::::|h[Band of Accuria]|h|r",
+        quality = 4, icon = 133345, guid = "Creature-0-1:901",
+    }}
+    h:fire("LOOT_OPENED")
+    eq(app.run_mode, "live", "real raid loot exits practice_loot to live")
+    assert(fbar:is_shown(), "stop_practice_for_real_loot restores Flight Timer bar")
+    assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate ~= nil, "stop_practice_for_real_loot restores OnUpdate")
+    assert(app.flight_poll_active == true, "stop_practice_for_real_loot restarts 0.5s flight poll")
+    assert(#timers > before_real, "stop_practice_for_real_loot schedules poll")
+    h:fire("LOOT_CLOSED")
+    api.mock.loot = {}
+    if app.live_state.claim_window then
+        h.ns.Store.close_claim_window(app.live_state, "manual", api.time())
+        app.live_state.claim_window = nil
+    end
+    on_taxi = false
+    timers[#timers].fn()
+    assert(app.active_flight == nil)
+
+    reset_raid_as_ml()
+    s.db.ui.flight_timer = true
+    board_flight()
+    enter_mode("practice_loot")
+    local before_lost_writer = drain_stopped_poll("LOOT_OPENED lost writer")
+    hand_ml_to_alder(false)
+    api.mock.loot = {{
+        slot = 1, item_id = 9999, name = "Green Bracers",
+        link = "|cff1eff00|Hitem:9999::::::::60:::::::|h[Green Bracers]|h|r",
+        quality = 2, icon = 133345, guid = "Creature-0-1:902",
+    }}
+    h:fire("LOOT_OPENED")
+    eq(app.run_mode, "live", "LOOT_OPENED without writer status exits practice_loot to live")
+    assert(fbar:is_shown(), "LOOT_OPENED lost writer restores Flight Timer bar")
+    assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate ~= nil, "LOOT_OPENED lost writer restores OnUpdate")
+    assert(app.flight_poll_active == true, "LOOT_OPENED lost writer restarts 0.5s flight poll")
+    assert(#timers > before_lost_writer, "LOOT_OPENED lost writer schedules poll")
+    h:fire("LOOT_CLOSED")
+    api.mock.loot = {}
+    on_taxi = false
+    timers[#timers].fn()
+    assert(app.active_flight == nil)
+
+    reset_raid_as_ml()
+    leave_raid()
+    s.db.ui.flight_timer = true
+    board_flight()
+    h:command("demo")
+    eq(app.run_mode, "demo_lm")
+    local before_set_practice = drain_stopped_poll("set_practice not writer")
+    h:command("practice on")
+    eq(app.run_mode, "live", "set_practice(true) when not active writer stays in live")
+    assert(fbar:is_shown(), "set_practice(true) staying in live restores Flight Timer bar")
+    assert(fbar.frame.scripts and fbar.frame.scripts.OnUpdate ~= nil, "set_practice(true) staying in live restores OnUpdate")
+    assert(app.flight_poll_active == true, "set_practice(true) staying in live restarts 0.5s flight poll")
+    assert(#timers > before_set_practice, "set_practice(true) staying in live schedules poll")
+    on_taxi = false
+    timers[#timers].fn()
+    assert(app.active_flight == nil)
+
+    reset_raid_as_ml()
+    s.db.ui.flight_timer = true
+    board_flight()
+    enter_mode("practice_loot")
+    local count_before_switches = drain_stopped_poll("mode switches")
+    local show_calls = 0
+    local orig_show = fbar.frame.Show
+    fbar.frame.Show = function(self, ...)
+        show_calls = show_calls + 1
+        return orig_show(self, ...)
+    end
+    h:command("test")
+    eq(app.run_mode, "live_test", "switched practice_loot -> live_test")
+    h:command("demo")
+    eq(app.run_mode, "demo_lm", "switched live_test -> demo_lm")
+    h:command("demo raider")
+    eq(app.run_mode, "demo_raider", "switched demo_lm -> demo_raider")
+    h:command("practice on")
+    eq(app.run_mode, "practice_loot", "switched demo_raider -> practice_loot as active writer")
+    fbar.frame.Show = orig_show
+    eq(show_calls, 0, "switching directly between non-live modes never flashes Flight Timer bar")
+    assert(not fbar:is_shown(), "Flight Timer bar stays hidden across non-live mode switches")
+    assert(app.flight_poll_active == false, "flight poll stays stopped across non-live mode switches")
+    eq(#timers, count_before_switches, "no wasted flight poll timer scheduled across non-live mode switches")
+
+    leave_raid()
+    eq(app.run_mode, "live")
+    assert(fbar:is_shown(), "automatic exit after non-live switch chain restores Flight Timer bar")
+    assert(app.flight_poll_active == true, "automatic exit after non-live switch chain restarts flight poll")
+    on_taxi = false
+    timers[#timers].fn()
+    assert(app.active_flight == nil)
+end)
 assert(failed == 0, failed .. " companion regressions")
