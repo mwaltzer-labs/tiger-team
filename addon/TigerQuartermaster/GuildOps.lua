@@ -368,28 +368,66 @@ local function vault_scanned_at(at)
     return nil
 end
 
-local function query_unqueried_guild_bank_tabs(self)
+local function all_guild_bank_tabs_loaded(self)
+    if not self.guild_bank_open or not self.guild_bank_loaded then return false end
+    local tabs = Client.guild_bank_viewable_tabs(self.api)
+    if not tabs then return false end
+    for i = 1, #tabs do
+        if not self.guild_bank_loaded[tabs[i]] then return false end
+    end
+    return true
+end
+
+local function snapshot_guild_bank_tabs(self, tabs)
+    self.guild_bank_snaps = self.guild_bank_snaps or {}
+    for i = 1, #tabs do
+        local tab = tabs[i]
+        local fp = Client.guild_bank_tab_snapshot(self.api, tab)
+        if fp ~= nil then self.guild_bank_snaps[tab] = fp end
+    end
+end
+
+local function query_next_guild_bank_tab(self)
     if not self.guild_bank_open or Client.reload_blocked(self.api) or not self:roster() or not self.officer then
-        return 0
+        return nil
     end
-    self.guild_bank_queried = self.guild_bank_queried or {}
-    local newly = Client.query_guild_bank_tabs(self.api, self.guild_bank_queried)
-    if newly and newly > 0 then
-        self.guild_bank_pending = (self.guild_bank_pending or 0) + newly
-        self.guild_bank_ready = false
-        return newly
+    local tabs = Client.guild_bank_viewable_tabs(self.api)
+    if not tabs then return nil end
+    self.guild_bank_loaded = self.guild_bank_loaded or {}
+    if self.guild_bank_active_tab then
+        for i = 1, #tabs do
+            if tabs[i] == self.guild_bank_active_tab and not self.guild_bank_loaded[self.guild_bank_active_tab] then
+                return self.guild_bank_active_tab
+            end
+        end
+        self.guild_bank_active_tab = nil
     end
-    return 0
+    for i = 1, #tabs do
+        local tab = tabs[i]
+        if not self.guild_bank_loaded[tab] then
+            snapshot_guild_bank_tabs(self, tabs)
+            self.guild_bank_active_tab = tab
+            self.guild_bank_ready = false
+            if Client.query_guild_bank_tab(self.api, tab) then
+                return tab
+            end
+            self.guild_bank_active_tab = nil
+            return nil
+        end
+    end
+    return nil
 end
 
 function Ops:scan_guild_bank(auto_push)
     if not self:roster() or not self.officer then return nil end
-    if not self.guild_bank_open or self.guild_bank_pending ~= 0
-        or not self.guild_bank_queried or next(self.guild_bank_queried) == nil then
+    if not self.guild_bank_open or not all_guild_bank_tabs_loaded(self) then
         return nil
     end
     local counts, complete = Client.guild_bank_counts(self.api)
-    if not counts or not complete then return nil end
+    if not counts or not complete then
+        self.guild_bank_ready = false
+        return nil
+    end
     local now = Client.now(self.api)
     local scanned_at = vault_scanned_at(now)
     self.guild_bank_ready = true
@@ -426,12 +464,13 @@ function Ops:stock()
     if not self:roster() or not self.officer then return nil, "Only officers and raid leads can send guild bank stock." end
     local counts, scanned_at
     if self.guild_bank_open then
-        if self.guild_bank_pending ~= 0 or not self.guild_bank_queried or next(self.guild_bank_queried) == nil then
+        if not all_guild_bank_tabs_loaded(self) then
             return nil, "Wait for the guild bank tabs to finish loading."
         end
         local complete
         counts, complete = Client.guild_bank_counts(self.api)
         if not counts or not complete then
+            self.guild_bank_ready = false
             return nil, "Wait for the guild bank tabs to finish loading."
         end
         local now = Client.now(self.api)
@@ -586,36 +625,65 @@ function Ops:event(event, prefix, body, channel, sender)
         or (event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" and Client.is_guild_bank_interaction(api, prefix)) then
         if not self.guild_bank_open then
             self.guild_bank_open = true
-            self.guild_bank_queried = {}
-            self.guild_bank_pending = nil
+            self.guild_bank_loaded = {}
+            self.guild_bank_snaps = {}
+            self.guild_bank_active_tab = nil
             self.guild_bank_ready = false
+            self.guild_bank_last_fp = nil
         end
-        query_unqueried_guild_bank_tabs(self)
+        query_next_guild_bank_tab(self)
     elseif event == "GUILDBANKFRAME_CLOSED"
         or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" and Client.is_guild_bank_interaction(api, prefix)) then
         self.guild_bank_open = false
-        self.guild_bank_queried = nil
-        self.guild_bank_pending = nil
+        self.guild_bank_loaded = nil
+        self.guild_bank_snaps = nil
+        self.guild_bank_active_tab = nil
         self.guild_bank_ready = false
+        self.guild_bank_last_fp = nil
     elseif event == "GUILDBANK_UPDATE_TABS" then
         if self.guild_bank_open and not Client.reload_blocked(api) and self:roster() and self.officer then
-            local newly = query_unqueried_guild_bank_tabs(self)
-            if newly == 0 and self.guild_bank_pending == 0 then
+            local next_tab = query_next_guild_bank_tab(self)
+            if not next_tab and all_guild_bank_tabs_loaded(self) then
                 self:scan_guild_bank(true)
             end
         end
     elseif event == "GUILDBANKBAGSLOTS_CHANGED" then
         if self.guild_bank_open and not Client.reload_blocked(api) and self:roster() and self.officer then
-            if self.guild_bank_pending ~= nil and self.guild_bank_pending > 0 then
-                self.guild_bank_pending = self.guild_bank_pending - 1
-            end
-            query_unqueried_guild_bank_tabs(self)
-            if self.guild_bank_pending == 0 then
-                self:scan_guild_bank(true)
+            local tabs = Client.guild_bank_viewable_tabs(api)
+            if tabs then
+                if not self.guild_bank_active_tab and not all_guild_bank_tabs_loaded(self) then
+                    query_next_guild_bank_tab(self)
+                elseif self.guild_bank_active_tab then
+                    local active = self.guild_bank_active_tab
+                    local active_changed, other_changed = false, false
+                    self.guild_bank_snaps = self.guild_bank_snaps or {}
+                    for i = 1, #tabs do
+                        local tab = tabs[i]
+                        local fp = Client.guild_bank_tab_snapshot(api, tab)
+                        if fp == nil then return end
+                        local prev = self.guild_bank_snaps[tab]
+                        self.guild_bank_snaps[tab] = fp
+                        if prev ~= nil and fp ~= prev then
+                            if tab == active then
+                                active_changed = true
+                            elseif self.guild_bank_loaded[tab] then
+                                other_changed = true
+                            end
+                        end
+                    end
+                    if active_changed or not other_changed then
+                        self.guild_bank_loaded[active] = true
+                        self.guild_bank_active_tab = nil
+                        query_next_guild_bank_tab(self)
+                    end
+                end
+                if all_guild_bank_tabs_loaded(self) then
+                    self:scan_guild_bank(true)
+                end
             end
         end
     elseif event == "GET_ITEM_INFO_RECEIVED" then
-        if self.guild_bank_open and self.guild_bank_pending == 0 and not self.guild_bank_ready
+        if self.guild_bank_open and all_guild_bank_tabs_loaded(self) and not self.guild_bank_ready
             and not Client.reload_blocked(api) and self:roster() and self.officer then
             self:scan_guild_bank(true)
         end

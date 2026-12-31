@@ -3903,6 +3903,58 @@ function Client.is_guild_bank_interaction(api, interaction_type)
     return interaction_type == gb_type
 end
 
+function Client.guild_bank_viewable_tabs(api)
+    if not Client.guild_bank_enabled(api) then return nil end
+    local tabs = checked(api, api.GetNumGuildBankTabs)
+    if not Crafts.integer(tabs, 1, 16) then return nil end
+    local out = {}
+    for tab = 1, tabs do
+        local viewable = true
+        if type(api.GetGuildBankTabInfo) == "function" then
+            local ok, _, _, is_viewable = pcall(api.GetGuildBankTabInfo, tab)
+            if not ok or not accessible_value(api, is_viewable) then return nil end
+            if is_viewable == false then viewable = false end
+        end
+        if viewable then out[#out + 1] = tab end
+    end
+    return #out > 0 and out or nil
+end
+
+function Client.query_guild_bank_tab(api, tab)
+    if not Client.guild_bank_enabled(api) or type(api.QueryGuildBankTab) ~= "function" then return false end
+    if not Crafts.integer(tab, 1, 16) then return false end
+    local ok = pcall(api.QueryGuildBankTab, tab)
+    return ok == true
+end
+
+function Client.guild_bank_tab_snapshot(api, tab)
+    if not Client.guild_bank_enabled(api) or not Crafts.integer(tab, 1, 16) then return nil, false end
+    local raw_slots = api.MAX_GUILDBANK_SLOTS_PER_TAB
+    local slots = (accessible_value(api, raw_slots) and Crafts.integer(raw_slots, 1, 200)) and raw_slots or 98
+    local parts, complete = {}, true
+    for slot = 1, slots do
+        local ok_info, texture, item_count, locked = pcall(api.GetGuildBankItemInfo, tab, slot)
+        if not ok_info or not accessible_value(api, texture) or not accessible_value(api, item_count) or not accessible_value(api, locked) then
+            return nil, false
+        end
+        local has_texture = texture ~= nil and texture ~= false and texture ~= "" and texture ~= 0
+        local occupied = has_texture or (type(item_count) == "number" and item_count > 0)
+        if occupied then
+            local ok_link, link = pcall(api.GetGuildBankItemLink, tab, slot)
+            if not ok_link or not accessible_value(api, link) then return nil, false end
+            local id = readable_string(api, link) and tonumber(link:match("item:(%d+)")) or nil
+            local lock_mark = locked and ":L" or ""
+            if not Crafts.integer(id, 1, 2147483647) or not Crafts.integer(item_count, 1, 2147483647) then
+                complete = false
+                parts[#parts + 1] = tostring(slot) .. ":?:" .. tostring(item_count or 0) .. lock_mark
+            else
+                parts[#parts + 1] = tostring(slot) .. ":" .. tostring(id) .. ":" .. tostring(item_count) .. lock_mark
+            end
+        end
+    end
+    return table.concat(parts, ","), complete
+end
+
 function Client.query_guild_bank_tabs(api, queried)
     if not Client.guild_bank_enabled(api) or type(api.QueryGuildBankTab) ~= "function" then return nil, 0 end
     local tabs = checked(api, api.GetNumGuildBankTabs)

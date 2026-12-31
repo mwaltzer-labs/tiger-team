@@ -444,8 +444,29 @@ test("legacy bank-alt uploads stay isolated from qm:bank:guild, stale vault retr
   })).status, 200);
   assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: vaultNow.reagents }] });
 
+  const vaultNewer = {
+    character: "Oak Warden",
+    designated: true,
+    source: "vault",
+    scanned_at: 2_500,
+    reagents: [{ item_id: 13512, count: 99 }],
+  };
+
+  const [staleRes, untimedRes, newerRes] = await Promise.all([
+    call("guild-bank", { key: standinKey, body: { character: "Stand In", designated: true, source: "vault", scanned_at: 1_500, reagents: [{ item_id: 13512, count: 3 }] } }),
+    call("guild-bank", { key: standinKey, body: { character: "Stand In", designated: true, source: "vault", reagents: [{ item_id: 13512, count: 4 }] } }),
+    call("guild-bank", { key: officerKey, body: vaultNewer }),
+  ]);
+
+  assert.equal(staleRes.status, 200);
+  assert.equal(untimedRes.status, 200);
+  assert.equal(newerRes.status, 200);
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: vaultNewer.reagents }] });
+
   f.database.prepare("UPDATE settings SET value = '{}' WHERE key = 'qm:bank:guild'").run();
   assert.deepEqual(await (await call("guild-bank")).json(), { banks: [] });
+  assert.equal((await call("guild-bank", { key: officerKey, body: vaultNewer })).status, 200);
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: vaultNewer.reagents }] });
 });
 
 test("bounty commands use the caller, preserve the first receipt and reject a changed retry", async t => {

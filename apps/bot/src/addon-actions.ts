@@ -131,19 +131,13 @@ export function deposit(member: string, body: AddonJson, now: string) {
     if (bank === undefined) return refusal("not_owned", 403);
 
     if (parsed.value.source === "vault") {
-      const settings = yield* SettingsStore;
-      const existingRaw = yield* settings.read(SHARED_GUILD_BANK_KEY);
-      const existing = existingRaw === null ? Option.none() : parseStoredBankStock(existingRaw);
-
-      if (
-        Option.isSome(existing)
-        && existing.value.scanned_at !== undefined
-        && (parsed.value.scanned_at === undefined || parsed.value.scanned_at < existing.value.scanned_at)
-      ) {
-        return reply({ ok: true });
-      }
-
-      yield* settings.upsertByActor(SHARED_GUILD_BANK_KEY, JSON.stringify(parsed.value), now, member);
+      yield* (yield* SettingsStore).upsertGuildBankVault(
+        SHARED_GUILD_BANK_KEY,
+        JSON.stringify(parsed.value),
+        parsed.value.scanned_at ?? null,
+        now,
+        member,
+      );
 
       return reply({ ok: true });
     }

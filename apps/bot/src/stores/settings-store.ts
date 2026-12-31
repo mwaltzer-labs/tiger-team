@@ -24,6 +24,19 @@ const UPSERT_BY_ACTOR_IF_CHANGED_SQL = "INSERT INTO settings (key, value, update
 
 const UPDATE_BY_ACTOR_IF_CHANGED_SQL = "UPDATE settings SET value = ?2, updated_at = ?3, updated_by = ?4 WHERE key = ?1 AND value <> ?2";
 
+const UPSERT_GUILD_BANK_VAULT_SQL = `
+    INSERT INTO settings (key, value, updated_at, updated_by)
+    VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT(key) DO UPDATE SET
+      value = excluded.value,
+      updated_at = excluded.updated_at,
+      updated_by = excluded.updated_by
+    WHERE json_valid(settings.value) = 0
+       OR typeof(json_extract(settings.value, '$.scanned_at')) <> 'integer'
+       OR json_extract(settings.value, '$.scanned_at') < 1
+       OR (?5 IS NOT NULL AND json_extract(settings.value, '$.scanned_at') <= ?5)
+  `;
+
 const CLAIM_RUN_SQL = `
     INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, 'maintenance')
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
@@ -76,6 +89,7 @@ export class SettingsStore extends Context.Service<SettingsStore, {
   readonly upsertMaintenance: (key: string, value: string, now: string) => Effect.Effect<void, D1Failed>;
   readonly upsertStandbyStatus: (key: string, value: string, now: string) => Effect.Effect<void, D1Failed>;
   readonly upsertByActor: (key: string, value: string, now: string, actor: string, defaultValue?: string) => Effect.Effect<boolean, D1Failed>;
+  readonly upsertGuildBankVault: (key: string, value: string, scannedAt: number | null, now: string, actor: string) => Effect.Effect<boolean, D1Failed>;
   readonly claimRun: (key: string, value: string, now: string) => Effect.Effect<boolean, D1Failed>;
   readonly claimTrackedRun: (key: string, now: string, until: string) => Effect.Effect<RunClaim, D1Failed>;
   readonly claimWelcomeCreation: (key: string, value: string, now: string) => Effect.Effect<boolean, D1Failed>;
@@ -110,6 +124,9 @@ export class SettingsStore extends Context.Service<SettingsStore, {
 
         return (await db.prepare(sql).bind(key, value, now, actor).run()).meta.changes === 1;
       }),
+
+      upsertGuildBankVault: (key, value, scannedAt, now, actor) => tryD1("settings.upsertGuildBankVault", async () =>
+        (await db.prepare(UPSERT_GUILD_BANK_VAULT_SQL).bind(key, value, now, actor, scannedAt).run()).meta.changes === 1),
 
       claimRun: (key, value, now) => tryD1("settings.claimRun", async () =>
         (await db.prepare(CLAIM_RUN_SQL).bind(key, value, now).run()).meta.changes === 1),

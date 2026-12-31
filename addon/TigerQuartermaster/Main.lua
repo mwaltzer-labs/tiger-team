@@ -4463,7 +4463,7 @@ function Main.install(api, name)
             local waiting = app.state and app.state.raider_window and app.state.raider_window.status == "waiting_info"
             local showing = app.view and (app.view.crafts_open or app.view.orders_open or app.view.order_create) and app.view:is_shown()
             local waiting_bank = app.guild_ops and app.guild_ops.guild_bank_open
-                and app.guild_ops.guild_bank_pending == 0 and not app.guild_ops.guild_bank_ready
+                and app.guild_ops.guild_bank_active_tab == nil and not app.guild_ops.guild_bank_ready
             return not waiting and not showing and not waiting_bank
         end
         if event == "GUILD_ROSTER_UPDATE" then

@@ -6347,13 +6347,14 @@ check("Real Guild Bank vault scanning: multi-tab, 98-slot default, dedup, consum
         if cell then return "|cffffffff|Hitem:" .. tostring(cell.id) .. ":0|h[Item]|h|r" end
     end
 
-    -- Open via PLAYER_INTERACTION_MANAGER_FRAME_SHOW (GuildBanker == 10): queries viewable tabs and waits for both tab loads.
+    -- Open via PLAYER_INTERACTION_MANAGER_FRAME_SHOW (GuildBanker == 10): queries viewable tabs sequentially (1 then 3).
     h:fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 10)
-    eq(#queried, 2, "only viewable tabs 1 and 3 queried")
+    eq(#queried, 1, "first viewable tab 1 queried on open")
     eq(queried[1], 1)
-    eq(queried[2], 3)
     assert(not s.db.guild_bank, "waits for viewable tabs to load before queuing")
     h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    eq(#queried, 2, "second viewable tab 3 queried after tab 1 completes (non-viewable tab 2 skipped)")
+    eq(queried[2], 3)
     assert(not s.db.guild_bank, "waits for second viewable tab before queuing")
     h:fire("GUILDBANKBAGSLOTS_CHANGED")
     eq(#s.db.guild_bank.queue, 1, "initial guild bank scan queued once")
@@ -6586,19 +6587,20 @@ check("Guild Bank completeness: partial tab reload, missing link, 0->2 tabs, emp
     local ok_unopened, err_unopened = s:stock()
     assert(not ok_unopened and err_unopened == "Open the guild bank first, then send stock.", "manual send refuses after closing unloaded bank: " .. tostring(err_unopened))
 
-    -- Reopen with 0 tabs, then GUILDBANK_UPDATE_TABS reveals 2 viewable tabs -> queries both!
+    -- Reopen with 0 tabs, then GUILDBANK_UPDATE_TABS reveals 2 viewable tabs -> queries tab 1 first, then tab 2!
     h:fire("GUILDBANKFRAME_OPENED")
     tab_count = 2
     h:fire("GUILDBANK_UPDATE_TABS")
-    eq(#queried, 2, "0->2 GUILDBANK_UPDATE_TABS queries both viewable tabs")
+    eq(#queried, 1, "0->2 GUILDBANK_UPDATE_TABS starts by querying tab 1")
     eq(queried[1], 1)
-    eq(queried[2], 2)
     assert(not s.db.guild_bank, "still waiting for tab slot data after query")
 
-    -- First GUILDBANKBAGSLOTS_CHANGED (only tab 1 loaded, tab 2 missing): must wait and refuse manual send.
+    -- First GUILDBANKBAGSLOTS_CHANGED (only tab 1 loaded, tab 2 missing): queries tab 2, must wait and refuse manual send.
     local saved_tab2 = vault[2]
     vault[2] = {}
     h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    eq(#queried, 2, "tab 2 queried once tab 1 finishes loading")
+    eq(queried[2], 2)
     assert(not s.db.guild_bank, "partial 1-of-2 tab load does not queue")
     local ok_half, err_half = s:stock()
     assert(not ok_half and err_half == "Wait for the guild bank tabs to finish loading.", "manual send refuses on 1-of-2 tabs")
@@ -6615,15 +6617,23 @@ check("Guild Bank completeness: partial tab reload, missing link, 0->2 tabs, emp
     assert(type(complete_row.scanned_at) == "number" and complete_row.scanned_at > 0, "vault scan sets positive scanned_at")
     local complete_id = complete_row.id
 
-    -- Close via PLAYER_INTERACTION_MANAGER_FRAME_HIDE, reopen with only tab 1 loaded: must NOT clobber 2-item queue.
+    -- Close via PLAYER_INTERACTION_MANAGER_FRAME_HIDE, reopen with only tab 1 loaded:
+    -- even multiple edits on tab 1 while tab 2 is still unloaded must NOT exhaust tab 2 or overwrite 2-item vault!
     h:fire("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", 10)
     queried = {}
     vault[2] = {}
     h:fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 10)
-    eq(#queried, 2, "reopen queries both viewable tabs again")
+    eq(#queried, 1, "reopen queries tab 1 first")
     h:fire("GUILDBANKBAGSLOTS_CHANGED")
-    eq(#s.db.guild_bank.queue[1].reagents, 2, "partial tab 1 reload must not overwrite 2-item vault")
-    eq(s.db.guild_bank.queue[1].id, complete_id, "partial tab 1 reload keeps previous command id")
+    eq(#queried, 2, "reopen advances to query tab 2 after tab 1")
+    vault[1][1].count = 8
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    vault[1][1].count = 9
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    eq(#s.db.guild_bank.queue[1].reagents, 2, "extra tab 1 changes while tab 2 unloaded must not overwrite 2-item vault")
+    eq(s.db.guild_bank.queue[1].id, complete_id, "extra tab 1 changes keep previous command id")
+    local ok_partial, err_partial = s:stock()
+    assert(not ok_partial and err_partial == "Wait for the guild bank tabs to finish loading.", "manual send still refuses while tab 2 is unloaded")
 
     -- Second tab arrives with an occupied slot whose link is nil: complete == false -> must NOT overwrite.
     vault[2] = {[1] = {id = 42, count = 10, link = false}}
@@ -6635,13 +6645,41 @@ check("Guild Bank completeness: partial tab reload, missing link, 0->2 tabs, emp
     local ok_missing, err_missing = s:stock()
     assert(not ok_missing and err_missing == "Wait for the guild bank tabs to finish loading.", "manual send refuses when an occupied slot lacks a link")
 
-    -- Link resolves -> scan completes cleanly; then removing all items while open queues confirmed empty vault {}.
+    -- Link resolves -> scan completes cleanly; then a later missing link clears readiness so GET_ITEM_INFO_RECEIVED retries!
     vault[2] = {[1] = {id = 42, count = 10, link = true}}
+    h:fire("GET_ITEM_INFO_RECEIVED", 42, true)
+    eq(#s.db.guild_bank.queue[1].reagents, 2, "initial link resolution completes scan")
+    vault[1][1] = {id = 41, count = 22, link = false}
     h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    eq(s.db.guild_bank.queue[1].reagents[1].count, 9, "subsequent missing link keeps previous complete count until resolved")
+    vault[1][1] = {id = 41, count = 22, link = true}
+    h:fire("GET_ITEM_INFO_RECEIVED", 41, true)
+    eq(s.db.guild_bank.queue[1].reagents[1].count, 22, "GET_ITEM_INFO_RECEIVED retries after subsequent missing link clears readiness")
+
+    -- Closing and reopening on a new visit with identical stock refreshes scanned_at (not suppressed by prior visit's fingerprint).
+    local prev_time = api.time
+    local t_now = 1795651200
+    api.time = function() return t_now end
+    h:fire("GUILDBANKFRAME_CLOSED")
+    h:fire("GUILDBANKFRAME_OPENED")
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    eq(s.db.guild_bank.queue[1].scanned_at, 1795651200, "first visit records timestamp 1795651200")
+    local visit1_id = s.db.guild_bank.queue[1].id
+    h:fire("GUILDBANKFRAME_CLOSED")
+    t_now = 1795651500
+    h:fire("GUILDBANKFRAME_OPENED")
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    eq(s.db.guild_bank.queue[1].scanned_at, 1795651500, "new visit with identical stock updates queued scanned_at to 1795651500")
+    assert(s.db.guild_bank.queue[1].id ~= visit1_id, "new visit writes fresh command id")
+    api.time = prev_time
+
+    -- Removing all items while open queues confirmed empty vault {}.
     vault[1], vault[2] = {}, {}
     h:fire("GUILDBANKBAGSLOTS_CHANGED")
     eq(#s.db.guild_bank.queue, 1, "empty vault replaces pending row")
-    assert(s.db.guild_bank.queue[1].id ~= complete_id, "confirmed empty vault writes fresh command id")
+    assert(s.db.guild_bank.queue[1].id ~= visit1_id, "confirmed empty vault writes fresh command id")
     eq(#s.db.guild_bank.queue[1].reagents, 0, "confirmed empty vault queues empty reagents")
     eq(s.db.guild_bank.queue[1].source, "vault", "confirmed empty vault keeps source=vault")
 end)
