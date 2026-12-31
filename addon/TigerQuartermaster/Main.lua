@@ -414,6 +414,7 @@ function Main.install(api, name)
             app.pending_flight = nil
             if app.active_flight then
                 app.active_flight.check_failed = true
+                app.active_flight.demo_interrupted = true
             end
             if app.flight_timer_bar and app.flight_timer_bar:is_shown() then
                 app.flight_timer_bar:hide()
@@ -2909,6 +2910,7 @@ function Main.install(api, name)
         end
         if app.active_flight then
             app.active_flight.check_failed = true
+            app.active_flight.demo_interrupted = true
         end
         local was_demo_exit = offline_demo_active()
         set_session("live", app.live_state)
@@ -3598,6 +3600,7 @@ function Main.install(api, name)
             local flight = app.active_flight
             app.active_flight = nil
             if flight.key and not flight.unknown_start and not flight.early_landing and not flight.check_failed
+                and not flight.demo_interrupted
                 and not offline_demo_active() and app.run_mode == "live" and app.live_state then
                 local elapsed = now_up - flight.started_at
                 if Store.save_flight_base_time(app.live_state.db, flight.key, elapsed, flight.speed_mult) then

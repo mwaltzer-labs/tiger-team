@@ -10659,7 +10659,8 @@ check("Astra Flight Review High #1: demo off resumes Flight Timer bar, fallback 
     assert(app.flight_poll_active == true, "demo off restarts 0.5s flight poll")
     assert(#timers > count_after_demo, "demo off schedules a fresh 0.5s flight poll callback")
 
-    -- Landing detected by the restarted 0.5s poll (without PLAYER_CONTROL_GAINED) clears state and saves accurate duration.
+    -- Landing detected by the restarted 0.5s poll (without PLAYER_CONTROL_GAINED) clears state without saving a demo-interrupted duration.
+    s.db.flight_base_times = {[route_key] = 95}
     now_up = now_up + 70
     on_taxi = false
     timers[#timers].fn()
@@ -10667,7 +10668,7 @@ check("Astra Flight Review High #1: demo off resumes Flight Timer bar, fallback 
     assert(not fbar:is_shown(), "landing via restarted poll hides Flight Timer bar")
     assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, "landing clears OnUpdate")
     assert(app.flight_poll_active == false, "landing stops 0.5s flight poll")
-    eq(s.db.flight_base_times and s.db.flight_base_times[route_key], 80, "accurate flight duration saved after airborne demo roundtrip")
+    eq(s.db.flight_base_times[route_key], 95, "demo-interrupted airborne roundtrip preserves existing learned duration")
 
     -- Case B: Already landed during demo mode (without PLAYER_CONTROL_GAINED) -> demo off clears active_flight without saving bogus duration.
     s.db.flight_base_times = {[route_key] = 95}
@@ -11003,7 +11004,7 @@ check("Astra Round 2 High #1: automatic rehearsal exit and exit_session(false) l
         local label = c.mode .. "/" .. c.trigger .. " (airborne)"
         reset_raid_as_ml()
         s.db.ui.flight_timer = true
-        s.db.flight_base_times = {}
+        s.db.flight_base_times = {[route_key] = 95}
         board_flight()
         local fbar = assert(app.flight_timer_bar, label .. ": Flight Timer bar created")
         assert(fbar:is_shown(), label .. ": Flight Timer bar shown on boarding")
@@ -11031,7 +11032,7 @@ check("Astra Round 2 High #1: automatic rehearsal exit and exit_session(false) l
         assert(not fbar:is_shown(), label .. ": landing hides Flight Timer bar")
         assert(not fbar.frame.scripts or not fbar.frame.scripts.OnUpdate, label .. ": landing clears OnUpdate")
         assert(app.flight_poll_active == false, label .. ": landing stops 0.5s flight poll")
-        eq(s.db.flight_base_times[route_key], 80, label .. ": accurate flight duration saved after airborne rehearsal")
+        eq(s.db.flight_base_times[route_key], 95, label .. ": rehearsal-interrupted airborne roundtrip preserves existing learned duration")
     end
 
     for _, c in ipairs(exit_cases) do
