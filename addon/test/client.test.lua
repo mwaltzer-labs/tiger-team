@@ -23148,6 +23148,64 @@ test("Directory News wraps headlines, opens inline reader with Copy link, and fa
     equal(#h.api.frames, frames_before, "opening and switching news articles creates zero new frames")
 end)
 
+test("Guild Bank vault scanner and flight-path WoW news prompt wire cleanly through Client.bind events", function()
+    local h = boot({
+        in_guild = true,
+        officer = true,
+        data = sample_synced_data(),
+        saved_db = {
+            schema = 2,
+            install_id = "gbflight1234567890",
+            next_seq = 1,
+            acked_seq = 0,
+            outbox = {},
+            orders = {v = 1, opt_in = true, binding_id = ("a"):rep(32), queue = {}},
+        },
+    })
+    local api = h.api
+    local on_taxi = false
+    api.UnitOnTaxi = function() return on_taxi end
+    api.C_GuildBank = {IsGuildBankEnabled = function() return true end}
+    api.MAX_GUILDBANK_SLOTS_PER_TAB = nil
+    api.GetNumGuildBankTabs = function() return 1 end
+    api.GetGuildBankTabInfo = function() return "Raid Vault", 1, true, true end
+    api.QueryGuildBankTab = function() end
+    api.GetGuildBankItemInfo = function(_, slot)
+        if slot == 98 then return 134800, 15, false, false end
+        return nil, 0, false, false
+    end
+    api.GetGuildBankItemLink = function(_, slot)
+        if slot == 98 then return "|cffffffff|Hitem:13512:0|h[Flask of Supreme Power]|h|r" end
+    end
+    api.TigerQuartermasterNewsData = {
+        news = {{id = "cl-1", title = "WoW Forever Class Update", summary = "Summary.", content = "Body.", published_at = "2026-12-30T12:00:00Z"}},
+    }
+    h:ready()
+    local app = h.ns.app
+    local ops = assert(app.guild_ops)
+    local player_key = h.ns.ClientAdapter.craft_player(api)
+    ops.db.orders = {v = 1, opt_in = true, binding_id = ("a"):rep(32), queue = {}}
+    ops.app.crafts.key = player_key
+    ops.app.crafts.roster = {
+        name = "Tiger Team",
+        officer = true,
+        members = {[player_key] = {name = h.ns.ClientAdapter.player_name(api), officer = true, online = true}},
+    }
+
+    h:fire("GUILDBANKFRAME_OPENED")
+    assert(ops.db.guild_bank and #ops.db.guild_bank.queue == 1, "GUILDBANKFRAME_OPENED queues shared vault scan")
+    equal(ops.db.guild_bank.queue[1].reagents[1].item_id, 13512)
+    equal(ops.db.guild_bank.queue[1].reagents[1].count, 15)
+
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    local banner = assert(app.flight_news_banner, "flight banner created on PLAYER_CONTROL_LOST")
+    assert(banner:is_shown(), "flight banner shown on taxi")
+    banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
+    assert(not banner:is_shown(), "Read news hides banner")
+    assert(app.view:is_shown() and app.view.directory_open and app.view.sub == "News", "Read news opens Directory -> News")
+end)
+
 if selected then assert(count == 1, "Expected one client test named " .. selected) end
 if filter then assert(count >= 1, "Expected at least one client test matching filter: " .. filter) end
 print(string.format("%d client/UI integration tests passed (%s)", count, root))

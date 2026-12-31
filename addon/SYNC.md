@@ -3880,7 +3880,7 @@ Use JSON bodies of at most 32 KiB. The server escapes WoW text in replies.
 | POST `bounties/action` | Send `command_id` and `op`. Use `add_goal` with `goal`, `clear_goal`, `claim_spot` with `run_id` and `role` (tank or healer), or `complete_run` with `run_id`. |
 | POST `ledger/spec` | Send `op: set_my_character_spec`, `command_id`, `character_id`, `version`, `spec` and optional `role` for your main before the raid lock. |
 | POST `strategies/ready` | Send `op: mark_boss_ready`, `command_id`, `raid_id` and `boss` for your assignment. |
-| GET or POST `guild-bank` | Read shared banks. Officers can send their own confirmed `character`, `designated: true` and `reagents` with item IDs and counts. The officer device token also permits this write. |
+| GET or POST `guild-bank` | Read the shared in-game Guild Bank vault. Any serving officer with a confirmed character can send `character`, `designated: true` and `reagents` (up to 300 unique positive `item_id` entries, count `1..100000`, covering crafting reagents and raid consumables). The officer device token also permits this write. The server stores one shared vault snapshot at `qm:bank:guild` and returns `[{ character: "Guild Bank", reagents }]` (falling back to legacy `qm:bank:<member>:<charId>` officer rows only when `qm:bank:guild` is absent). |
 | POST `gear` | Same request and reply as `gear/sync`. |
 
 ### `GET /api/addon/news` and `NewsData.lua`
@@ -3901,6 +3901,11 @@ adds two optional string fields:
 Older `NewsData.lua` files without `content` or `url` remain valid. The addon
 falls back to `summary` when `content` is missing or empty, and hides
 **Copy link** when `url` is missing or not an `https://` address.
+
+The addon keeps two local-only preferences for the flight-path news prompt
+(never uploaded): `ui.flight_news` (boolean, default `true`; `false` disables
+the prompt) and `db.news_read` (a map of `{ [article_id] = true }`, updated
+when a player opens an article in News and pruned to current feed IDs).
 
 ### `GET` and `POST /api/addon/lockouts`
 
@@ -4318,5 +4323,9 @@ Only the active loot master can announce a live award in GUILD. Save the last
 announced winner for each raid and slot. Check the loot master, guild roster,
 setting and chat restrictions again before delivery. Skip practice, demo
 and QA. Never include private goals, survival details or local bag and bank
-records in a message or upload. A designated officer can send a separate
-stock scan for the current confirmed guild bank character.
+records in a message or upload. Any serving officer can scan the in-game Guild
+Bank vault and queue a single shared `guild_bank` snapshot (`op = "stock"`,
+replacing any earlier pending `guild_bank` row with a fresh `id`) covering up
+to 300 unique positive item IDs (reagents and raid consumables alike). The
+server stores that snapshot under `qm:bank:guild` so multiple officers never
+double-count vault items.

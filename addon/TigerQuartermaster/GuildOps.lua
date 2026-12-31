@@ -287,8 +287,8 @@ function Ops:push(domain, row)
     if not self:roster() then return nil, "Wait for the guild roster." end
     if (domain == "guild_bank" or domain == "bench") and not self.officer then return nil, "Only officers and raid leads can do this." end
     if domain == "bench" and not self.guild[row.character_name] then return nil, "That character is not in the guild." end
-    if domain == "guild_bank" and (row.character ~= self.me or self.db.bank_owner ~= self.me) then
-        return nil, "First turn on Use as guild bank in Settings."
+    if domain == "guild_bank" and row.character ~= self.me then
+        return nil, "Only officers and raid leads can do this."
     end
     local ok, err = Courier.push(self.db, domain, row)
     return ok, err or "Saved. Log out or reload to send it."
@@ -333,30 +333,84 @@ function Ops:bags(bank)
     prune_local_inventory(db, now, self.me, self.guild)
 end
 
--- Keep this list with addon-reagents.ts. The server also accepts recipe inputs.
-local materials = {}
-for _, id in ipairs({
-    13463, 13464, 13465, 13466, 13467, 13468, 8838, 8846, 8925, 12811, 12808, 7080,
-    7078, 7068, 12359, 12360, 12655, 8170, 14047, 14227, 12810, 18512, 18562, 11371,
-    10940, 11083, 11137, 11176, 16204, 10938, 10939, 10998, 11082, 11134, 11135, 11174,
-    11175, 16202, 16203, 10978, 11084, 11138, 11139, 11177, 11178, 14343, 14344, 20725,
-}) do materials[id] = true end
-
-function Ops:stock()
-    if not self:roster() or not self.officer or self.db.bank_owner ~= self.me then return nil, "Only the officer set as guild bank can send stock." end
-    local counts = Client.container_counts(self.api, false)
-    if not counts then return nil, "Wait for the bag scan." end
-    local items, inputs = {}, {}
-    for _, recipe in pairs((self.db.crafts or {}).reagents or {}) do
-        for _, r in ipairs(recipe) do if r.item_id then inputs[r.item_id] = true end end
-    end
+local function build_stock_items(counts)
+    local items = {}
     for id, count in pairs(counts) do
-        if materials[id] or inputs[id] then
-            if #items >= 300 or count > 100000 then return nil, "Too many items." end
-            items[#items + 1] = {item_id = id, count = count}
+        if type(id) == "number" and id >= 1 and id % 1 == 0 and id <= 2147483647
+            and type(count) == "number" and count >= 1 then
+            local clamped = math.min(math.floor(count), 100000)
+            if clamped >= 1 then
+                items[#items + 1] = {item_id = id, count = clamped}
+            end
         end
     end
-    return self:push("guild_bank", {character = self.me, realm = self.realm, designated = true, reagents = items, op = "stock"})
+    if #items > 300 then
+        table.sort(items, function(a, b)
+            if a.count ~= b.count then return a.count > b.count end
+            return a.item_id < b.item_id
+        end)
+        for i = #items, 301, -1 do items[i] = nil end
+    end
+    table.sort(items, function(a, b) return a.item_id < b.item_id end)
+    return items
+end
+
+local function stock_fingerprint(items)
+    local parts = {}
+    for i = 1, #items do
+        parts[i] = tostring(items[i].item_id) .. ":" .. tostring(items[i].count)
+    end
+    return table.concat(parts, ",")
+end
+
+function Ops:scan_guild_bank(auto_push)
+    if not self:roster() or not self.officer then return nil end
+    local counts = Client.guild_bank_counts(self.api)
+    if not counts then return nil end
+    local has_items = next(counts) ~= nil
+    if has_items or not self.guild_bank_counts then
+        self.guild_bank_counts = counts
+        self.db.guild_bank_scan = {counts = counts, at = Client.now(self.api)}
+    end
+    if auto_push and has_items then
+        local items = build_stock_items(counts)
+        local fp = stock_fingerprint(items)
+        if fp ~= self.guild_bank_last_fp then
+            local ok, err = self:push("guild_bank", {
+                character = self.me,
+                realm = self.realm,
+                designated = true,
+                reagents = items,
+                op = "stock",
+            })
+            if ok then
+                self.guild_bank_last_fp = fp
+                if self.desk and self.app and self.app.view and self.app.view.sub == "Bank"
+                    and Client.method(self.desk.frame, "IsVisible") then
+                    self.desk.render()
+                end
+            end
+            return ok, err
+        end
+    end
+    return counts
+end
+
+function Ops:stock()
+    if not self:roster() or not self.officer then return nil, "Only officers and raid leads can send guild bank stock." end
+    local counts = Client.guild_bank_counts(self.api)
+    if not counts or (next(counts) == nil and self.guild_bank_counts and next(self.guild_bank_counts) ~= nil and not self.guild_bank_open) then
+        counts = self.guild_bank_counts
+    end
+    if not counts then return nil, "Open the guild bank first, then send stock." end
+    local items = build_stock_items(counts)
+    local ok, err = self:push("guild_bank", {character = self.me, realm = self.realm, designated = true, reagents = items, op = "stock"})
+    if ok then
+        self.guild_bank_counts = counts
+        self.db.guild_bank_scan = {counts = counts, at = Client.now(self.api)}
+        self.guild_bank_last_fp = stock_fingerprint(items)
+    end
+    return ok, err
 end
 
 function Ops:raid()
@@ -476,6 +530,17 @@ function Ops:event(event, prefix, body, channel, sender)
         self.bank_open = true
         self:bags(true)
     elseif event == "BANKFRAME_CLOSED" then self.bank_open = nil
+    elseif event == "GUILDBANKFRAME_OPENED"
+        or (event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" and Client.is_guild_bank_interaction(api, prefix)) then
+        self.guild_bank_open = true
+        if not Client.reload_blocked(api) and self:roster() and self.officer then
+            Client.query_guild_bank_tabs(api)
+            self:scan_guild_bank(true)
+        end
+    elseif event == "GUILDBANKBAGSLOTS_CHANGED" or event == "GUILDBANK_UPDATE_TABS" then
+        if not Client.reload_blocked(api) and self:roster() and self.officer then
+            self:scan_guild_bank(true)
+        end
     elseif event == "BAG_UPDATE_DELAYED" then
         self.scan_bags = true
         self.closeout_dirty = true

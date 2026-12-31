@@ -106,10 +106,6 @@ function Pages.Settings(s, add)
     add("Share lockouts with guild", s.me, share and "On" or "Off", function() return s:locks(not share) end)
     add("Announce loot wins in guild chat", "Only the active loot master sends a message.", db.guild_wins == false and "Off" or "On",
         function() db.guild_wins = db.guild_wins == false end)
-    if s.officer then
-        add("Use as guild bank", "Share stock only when you click Send stock.", db.bank_owner == s.me and "On" or "Off",
-            function() if s:roster() and s.officer then db.bank_owner = db.bank_owner ~= s.me and s.me or nil end end)
-    end
 end
 
 function Pages.Market(s, add)
@@ -366,25 +362,27 @@ function Pages.Bank(s, add)
                 if s.desk then s.desk.offset = 0 end
             end,
         },
-        button = (s.officer and s.db.bank_owner == s.me) and {
+        button = s.officer and {
             label = "Send stock",
             primary = true,
             action = function() return s:stock() end,
         } or nil,
     })
-    if s.officer and s.db.bank_owner == s.me then
+    if s.officer then
         receipt(s.db, "guild_bank", add, true)
     end
     local items = {}
     local has_shared = false
     for _, bank in ipairs((s.api.TigerQuartermasterGuildBankData or {}).banks or {}) do
+        local where = bank.character == "Guild Bank" and "Guild bank" or ("Guild bank · " .. tostring(bank.character or ""))
+        local where_low = where:lower()
         for _, r in ipairs(bank.reagents or {}) do
             has_shared = true
             local name, quality = item_info(s.api, r.item_id)
             if q_low == "" or tostring(r.item_id) == q_low or name:lower():find(q_low, 1, true)
-                or (bank.character or ""):lower():find(q_low, 1, true) then
+                or where_low:find(q_low, 1, true) then
                 items[#items + 1] = {item_id = r.item_id, name = name, quality = quality,
-                    where = "Guild bank · " .. tostring(bank.character or ""), count = r.count}
+                    where = where, count = r.count}
             end
         end
     end
@@ -429,7 +427,7 @@ function Pages.Bank(s, add)
     elseif q_low ~= "" then
         add("No items match your search.", "Try another item name or character.", nil, nil, false, nil, {kind = "empty_row"})
     elseif not has_shared then
-        add("No shared guild stock yet", "A bank officer shares stock from Settings.", nil, nil, false, nil, {kind = "notice"})
+        add("No shared guild stock yet", "An officer scans the guild bank in game to share stock.", nil, nil, false, nil, {kind = "notice"})
     end
 end
 
@@ -1000,6 +998,45 @@ local function news_article_id(item, index)
     return tostring(item.published_at or "") .. "|" .. tostring(item.title or "") .. "|" .. tostring(index or 0)
 end
 
+Pages.news_article_id = news_article_id
+
+function Pages.mark_news_read(db, aid, list)
+    if type(db) ~= "table" or type(aid) ~= "string" or aid == "" then return end
+    if type(db.news_read) ~= "table" then db.news_read = {} end
+    db.news_read[aid] = true
+    if type(list) == "table" then
+        local current = {}
+        for idx, item in ipairs(list) do
+            if type(item) == "table" then
+                current[news_article_id(item, idx)] = true
+            end
+        end
+        for key in pairs(db.news_read) do
+            if not current[key] then db.news_read[key] = nil end
+        end
+    end
+end
+
+function Pages.unread_news(api, db)
+    local feed = type(api) == "table" and type(api.TigerQuartermasterNewsData) == "table" and api.TigerQuartermasterNewsData or nil
+    local list = feed and type(feed.news) == "table" and feed.news or {}
+    if #list == 0 then return 0, nil end
+    local read = type(db) == "table" and type(db.news_read) == "table" and db.news_read or nil
+    local unread, first_headline = 0, nil
+    for idx, item in ipairs(list) do
+        if type(item) == "table" then
+            local aid = news_article_id(item, idx)
+            if not (read and read[aid]) then
+                unread = unread + 1
+                if not first_headline and type(item.title) == "string" and item.title ~= "" then
+                    first_headline = item.title
+                end
+            end
+        end
+    end
+    return unread, first_headline
+end
+
 local function utf8_len(str)
     local count = 0
     for i = 1, #str do
@@ -1192,6 +1229,7 @@ function Pages.News(s, add)
             end
         end
         if selected then
+            Pages.mark_news_read(s.db, s.news_selected_id, list)
             local mine = is_mine(selected)
             local date_text = format_news_date(selected.published_at)
             local url = valid_news_url(selected.url)
@@ -1259,6 +1297,7 @@ function Pages.News(s, add)
         local aid = news_article_id(n, idx)
         local open_action = function()
             s.news_selected_id = aid
+            Pages.mark_news_read(s.db, aid, list)
             if s.desk then
                 s.desk.offset = 0
                 if s.desk.input_bar then Client.method(s.desk.input_bar, "Hide") end

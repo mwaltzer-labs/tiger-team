@@ -3881,6 +3881,94 @@ function Client.container_counts(api, bank)
     return totals
 end
 
+function Client.guild_bank_enabled(api)
+    if type(api.GetNumGuildBankTabs) ~= "function"
+        or type(api.GetGuildBankItemInfo) ~= "function"
+        or type(api.GetGuildBankItemLink) ~= "function" then
+        return false
+    end
+    if type(api.C_GuildBank) == "table" and type(api.C_GuildBank.IsGuildBankEnabled) == "function" then
+        local ok, enabled = pcall(api.C_GuildBank.IsGuildBankEnabled)
+        if not ok or not accessible_value(api, enabled) or (enabled ~= true and enabled ~= 1) then
+            return false
+        end
+    end
+    return true
+end
+
+function Client.is_guild_bank_interaction(api, interaction_type)
+    if not readable_number(api, interaction_type) then return false end
+    local gb_type = type(api.Enum) == "table" and type(api.Enum.PlayerInteractionType) == "table"
+        and api.Enum.PlayerInteractionType.GuildBanker or 10
+    return interaction_type == gb_type
+end
+
+function Client.query_guild_bank_tabs(api)
+    if not Client.guild_bank_enabled(api) or type(api.QueryGuildBankTab) ~= "function" then return false end
+    local tabs = checked(api, api.GetNumGuildBankTabs)
+    if not Crafts.integer(tabs, 1, 16) then return false end
+    for tab = 1, tabs do
+        local viewable = true
+        if type(api.GetGuildBankTabInfo) == "function" then
+            local ok, _, _, is_viewable = pcall(api.GetGuildBankTabInfo, tab)
+            if not ok or not accessible_value(api, is_viewable) then return false end
+            if is_viewable == false then viewable = false end
+        end
+        if viewable then
+            pcall(api.QueryGuildBankTab, tab)
+        end
+    end
+    return true
+end
+
+function Client.guild_bank_counts(api)
+    if not Client.guild_bank_enabled(api) then return nil end
+    local tabs = checked(api, api.GetNumGuildBankTabs)
+    if not Crafts.integer(tabs, 1, 16) then return nil end
+    local raw_slots = api.MAX_GUILDBANK_SLOTS_PER_TAB
+    local slots = (accessible_value(api, raw_slots) and Crafts.integer(raw_slots, 1, 200)) and raw_slots or 98
+    local totals = {}
+    for tab = 1, tabs do
+        local viewable = true
+        if type(api.GetGuildBankTabInfo) == "function" then
+            local ok, _, _, is_viewable = pcall(api.GetGuildBankTabInfo, tab)
+            if not ok or not accessible_value(api, is_viewable) then return nil end
+            if is_viewable == false then viewable = false end
+        end
+        if viewable then
+            for slot = 1, slots do
+                local ok_info, _, item_count = pcall(api.GetGuildBankItemInfo, tab, slot)
+                if not ok_info or not accessible_value(api, item_count) then return nil end
+                if type(item_count) == "number" and item_count > 0 then
+                    local ok_link, link = pcall(api.GetGuildBankItemLink, tab, slot)
+                    if not ok_link or not accessible_value(api, link) then return nil end
+                    if readable_string(api, link) then
+                        local id = tonumber(link:match("item:(%d+)"))
+                        if Crafts.integer(id, 1, 2147483647) and Crafts.integer(item_count, 1, 2147483647) then
+                            totals[id] = (totals[id] or 0) + item_count
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return totals
+end
+
+function Client.on_taxi(api)
+    if type(api.UnitOnTaxi) ~= "function" then return false end
+    local ok, value = pcall(api.UnitOnTaxi, "player")
+    if not ok or not accessible_value(api, value) then return false end
+    return value == true or value == 1
+end
+
+function Client.after(api, seconds, fn)
+    if type(api.C_Timer) == "table" and type(api.C_Timer.After) == "function" then
+        return pcall(api.C_Timer.After, seconds, fn) == true
+    end
+    return false
+end
+
 function Client.order_items(api, side)
     local totals = {}
     for i = 1, side == "mail" and 12 or 6 do
@@ -3970,6 +4058,8 @@ end
 local WATCHED_EVENTS = {
     "TRADE_TARGET_ITEM_CHANGED", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_SEND_INFO_UPDATE", "MAIL_INBOX_UPDATE",
     "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "UPDATE_INSTANCE_INFO",
+    "GUILDBANKFRAME_OPENED", "GUILDBANKBAGSLOTS_CHANGED", "GUILDBANK_UPDATE_TABS", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
+    "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "TAXIMAP_CLOSED",
     "BOSS_KILL", "ENCOUNTER_START", "ENCOUNTER_END",
     "ADDON_LOADED",
     "PLAYER_LOGIN",

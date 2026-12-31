@@ -333,32 +333,67 @@ test("coaching never returns another member's goal and respects the message opt-
   assert.deepEqual(await (await call("coach")).json(), { member_goals: [], trends: [] });
 });
 
-test("only an officer can designate their own confirmed bank and only confirmed characters can send sets", async t => {
+test("any serving officer can upload the shared guild bank vault including consumables without double-counting", async t => {
   const { f, call, roster } = await fixture(t);
-  const key = (await f.memberInstall("officer")).update_key;
-  const body = { character: "Oak Warden", designated: true, reagents: [{ item_id: 13468, count: 3 }] };
+  const officerKey = (await f.memberInstall("officer")).update_key;
+  const standinKey = (await f.memberInstall("standin")).update_key;
+
+  const firstVault = {
+    character: "Oak Warden",
+    designated: true,
+    reagents: [
+      { item_id: 13512, count: 14 },
+      { item_id: 20520, count: 40 },
+      { item_id: 10646, count: 25 },
+      { item_id: 13468, count: 3 },
+    ],
+  };
 
   const observations = [{ character: "Alder Stone", scanned_at: Date.parse(UPLOAD) / 1000, rows: [],
     resistance_sets: [{ name: "Fire", fire: 100, nature: 0, frost: 5, shadow: 10 }] }];
 
-  assert.equal((await call("guild-bank", { body })).status, 403);
-  assert.equal((await call("guild-bank", { key, body })).status, 403);
+  assert.equal((await call("guild-bank", { body: firstVault })).status, 403);
+  assert.equal((await call("guild-bank", { key: officerKey, body: firstVault })).status, 403);
   assert.match(await (await call("gear", { body: { observations } })).text(), /applied/u);
   assert.equal(f.database.prepare("SELECT count(*) AS n FROM character_gear").get()?.["n"], 1);
   assert.equal(f.database.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'qm:resist:%'").get()?.["n"], 0);
 
   for (const observation of observations) observation.scanned_at++;
   await roster();
-  assert.equal((await call("guild-bank", { key, body: { ...body, character: "Alder Stone" } })).status, 403);
-  assert.equal((await call("guild-bank", { key, body: { ...body, bags: [] } })).status, 400);
-  assert.equal((await call("guild-bank", { key, body: { ...body, reagents: [{ item_id: 99999999, count: 1 }] } })).status, 400);
-  assert.equal((await call("guild-bank", { key, body })).status, 200);
-  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: body.character, reagents: body.reagents }] });
+  assert.equal((await call("guild-bank", { key: officerKey, body: { ...firstVault, character: "Alder Stone" } })).status, 403);
+  assert.equal((await call("guild-bank", { key: officerKey, body: { ...firstVault, bags: [] } })).status, 400);
+  assert.equal((await call("guild-bank", { key: officerKey, body: { ...firstVault, reagents: [{ item_id: 0, count: 1 }] } })).status, 400);
+
+  assert.equal((await call("guild-bank", { key: officerKey, body: firstVault })).status, 200);
+  assert.equal(f.database.prepare("SELECT key FROM settings WHERE key = 'qm:bank:guild'").get()?.["key"], "qm:bank:guild");
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: firstVault.reagents }] });
+
+  const updatedVault = {
+    character: "Stand In",
+    designated: true,
+    reagents: [
+      { item_id: 13512, count: 18 },
+      { item_id: 20520, count: 35 },
+    ],
+  };
+
+  assert.equal((await call("guild-bank", { key: standinKey, body: updatedVault })).status, 200);
+  assert.equal(f.database.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'qm:bank:%'").get()?.["n"], 1);
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: updatedVault.reagents }] });
+
   assert.match(await (await call("gear/sync", { body: { observations } })).text(), /applied/u);
   const text = await (await call("ledger")).text();
 
   assert.match(text, /"fire":100/u);
   assert.match(text, /"character":"Ash Grove","main":"Alder Stone"/u);
+
+  f.database.exec("UPDATE members SET left_at='2026-09-18' WHERE id='standin'");
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: updatedVault.reagents }] });
+
+  f.database.exec("DELETE FROM settings WHERE key = 'qm:bank:guild'");
+  f.database.prepare("INSERT INTO settings (key, value, updated_at, updated_by) VALUES ('qm:bank:officer:20', ?, ?, 'officer')")
+    .run(JSON.stringify({ character: "Oak Warden", designated: true, reagents: [{ item_id: 13468, count: 3 }] }), UPLOAD);
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Oak Warden", reagents: [{ item_id: 13468, count: 3 }] }] });
   f.database.exec("UPDATE members SET left_at='2026-09-18' WHERE id='officer'");
   assert.deepEqual(await (await call("guild-bank")).json(), { banks: [] });
 });
@@ -638,16 +673,16 @@ test("member writes stop when the caller leaves during the body read", async t =
   assert.equal(f.database.prepare("SELECT count(*) AS n FROM bounty_needs").get()?.["n"], 0);
 });
 
-test("departure cleanup removes only that member's feed settings", async t => {
+test("departure cleanup removes only that member's feed settings and preserves shared qm:bank:guild", async t => {
   const { f } = await fixture(t);
 
-  for (const key of ["qm:bundle:m1", "qm:resist:m1:1", "qm:bank:m1:1", "qm:lockouts:m1:1", "qm:bundle:m2", "other"]) {
+  for (const key of ["qm:bundle:m1", "qm:resist:m1:1", "qm:bank:m1:1", "qm:bank:guild", "qm:lockouts:m1:1", "qm:bundle:m2", "other"]) {
     f.database.prepare("INSERT INTO settings (key,value,updated_at,updated_by) VALUES (?, 'saved', ?, ?)").run(key, UPLOAD, key.endsWith("m2") ? "m2" : "m1");
   }
 
   f.database.exec("UPDATE members SET left_at='gone' WHERE id='m1'");
   await run(f.d1, pruneBotHistory(UPLOAD));
-  assert.deepEqual(f.database.prepare("SELECT key FROM settings WHERE value='saved' ORDER BY key").all().map(row => row["key"]), ["other", "qm:bundle:m2"]);
+  assert.deepEqual(f.database.prepare("SELECT key FROM settings WHERE value='saved' ORDER BY key").all().map(row => row["key"]), ["other", "qm:bank:guild", "qm:bundle:m2"]);
 });
 
 test("the officer passport excludes held bench credit", async t => {

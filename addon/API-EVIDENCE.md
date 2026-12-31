@@ -185,3 +185,19 @@ confirm each result and the combat restrictions.
   hub, scroll the list and change raid groups. Check the target after
   each change. Without secure support, copy `/target Name`. Closeout
   copies `/logout`. The player enters the command in chat.
+
+## Guild Bank vault and flight-path APIs (verified in game on Forever 16001)
+
+Live WoW Forever `16001` inspection confirmed these APIs and registerable events:
+
+- **Guild Bank vault.** `C_GuildBank.IsGuildBankEnabled()` returns `true`.
+  `GetNumGuildBankTabs()`, `GetGuildBankTabInfo(tab)` (returning `name, icon, isViewable, canDeposit`),
+  `GetGuildBankItemInfo(tab, slot)` (returning `texture, itemCount, locked, isFiltered`),
+  `GetGuildBankItemLink(tab, slot)`, and `QueryGuildBankTab(tab)` are present.
+  `MAX_GUILDBANK_SLOTS_PER_TAB` is `nil`, so `Client.guild_bank_counts` defaults to `98`
+  (`api.MAX_GUILDBANK_SLOTS_PER_TAB or 98`).
+- **Flight paths.** `UnitOnTaxi("player")` exists as a function and returns a boolean.
+- **Verified registerable events.** `pcall(frame.RegisterEvent, ...)` succeeded for
+  `GUILDBANKFRAME_OPENED`, `GUILDBANKBAGSLOTS_CHANGED`, `GUILDBANK_UPDATE_TABS`,
+  `PLAYER_INTERACTION_MANAGER_FRAME_SHOW` (`Enum.PlayerInteractionType.GuildBanker == 10`),
+  `PLAYER_CONTROL_LOST`, `PLAYER_CONTROL_GAINED`, and `TAXIMAP_CLOSED`.

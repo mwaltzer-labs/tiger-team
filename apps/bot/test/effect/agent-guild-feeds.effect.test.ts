@@ -451,6 +451,29 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
         incomplete: false,
       });
 
+      database.prepare("INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, 'off1')")
+        .run("qm:bank:guild", JSON.stringify({
+          character: "Bank Alpha",
+          designated: true,
+          reagents: [{ item_id: 13512, count: 12 }, { item_id: 1000, count: 5 }],
+        }), NOW);
+      const sharedBank = yield* measureEffect(counted, bankTool.run("{}", { id: "b-shared" }).pipe(Effect.provide(ops)));
+      assert.deepStrictEqual(sharedBank.counts, { statements: 4, batches: 1 });
+      assert.deepStrictEqual(JSON.parse(sharedBank.value), {
+        items: [{ item_id: 1000, count: 5 }, { item_id: 13512, count: 12 }],
+        banks: 1,
+        truncated: false,
+        incomplete: false,
+      });
+      const sharedFiltered = JSON.parse(yield* bankTool.run(JSON.stringify({ item_id: 13512 }), { id: "b-shared-item" }).pipe(Effect.provide(ops)));
+      assert.deepStrictEqual(sharedFiltered, {
+        items: [{ item_id: 13512, count: 12 }],
+        banks: 1,
+        truncated: false,
+        incomplete: false,
+      });
+      database.prepare("DELETE FROM settings WHERE key = 'qm:bank:guild'").run();
+
       const incompleteTool = guildFeedTools("m1", NOW, { maxSettings: 1 }).find(t => t.definition.function.name === "guild_bank_stock");
       assert.ok(incompleteTool !== undefined);
       const incompleteBank = JSON.parse(yield* incompleteTool.run("{}", { id: "b-inc" }).pipe(Effect.provide(ops)));
@@ -965,7 +988,11 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
       const insSet = database.prepare("INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, 'm0')");
 
       for (let i = 0; i < 500; i += 1) {
-        const key = i < 50 ? `qm:bank:m${i % 10}:${i + 1}` : i < 200 ? `qm:lockouts:m${i % 100}:${i + 1}` : `other:${i}`;
+        let key = `other:${i}`;
+
+        if (i === 0) key = "qm:bank:guild";
+        else if (i < 50) key = `qm:bank:m${i % 10}:${i + 1}`;
+        else if (i < 200) key = `qm:lockouts:m${i % 100}:${i + 1}`;
 
         const value = i < 50
           ? JSON.stringify({ character: `Active${i} Char${i}`, designated: true, reagents: [{ item_id: 13468, count: 5 }] })

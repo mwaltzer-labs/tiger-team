@@ -42,10 +42,17 @@ function Courier.push(db, domain, row)
                 return true
             end
         end
+    elseif domain == "guild_bank" then
+        row.id = "guild_bank_" .. Orders.nonce()
+        if #rows > 0 then
+            rows[1] = row
+            for i = #rows, 2, -1 do rows[i] = nil end
+            return true
+        end
     end
     if #rows >= 16 then return nil, "Too many changes are waiting. Log out to send them." end
     if domain == "bench" then row.command_id = "bench_" .. Orders.nonce()
-    elseif domain ~= "lockouts" then row.id = domain .. "_" .. Orders.nonce() end
+    elseif domain ~= "lockouts" and domain ~= "guild_bank" then row.id = domain .. "_" .. Orders.nonce() end
     rows[#rows + 1] = row
     return true
 end

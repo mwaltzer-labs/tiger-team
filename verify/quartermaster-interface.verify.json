@@ -99,7 +99,9 @@
     "A destructive confirm names its action. The dismiss button on order confirms reads Keep it, and Reset positions confirms with Keep positions and Reset positions.",
     "The Legendary offer says before the click that a pass cannot be undone.",
     "Open Profile Character with /qm profile; /qm passport is retired.",
-    "Directory News cards wrap headlines up to two lines clear of the top-right date and class badge and open an inline article reader on click. The reader shows the full wrapped headline, date and class tags, scrollable body paragraphs with a summary fallback for older NewsData files, an All news back button, and a Copy link button only for valid https:// URLs."
+    "Directory News cards wrap headlines up to two lines clear of the top-right date and class badge and open an inline article reader on click. The reader shows the full wrapped headline, date and class tags, scrollable body paragraphs with a summary fallback for older NewsData files, an All news back button, and a Copy link button only for valid https:// URLs.",
+    "Any serving officer scans the real in-game Guild Bank vault across viewable tabs (defaulting to 98 slots per tab when MAX_GUILDBANK_SLOTS_PER_TAB is nil), deduplicating unchanged rescans and replacing pending guild_bank queue rows with up to 300 items including raid consumables so both Professions > Bank and Professions > Market Bank column show shared Guild Bank stock without any bank-alt toggle in Settings.",
+    "Boarding a flight path (UnitOnTaxi with PLAYER_CONTROL_LOST or delayed TAXIMAP_CLOSED check) shows a pooled 380x78 HIGH-strata Carved Stone news banner with zero OnUpdate scripts when unread articles exist, Read news opens Directory > News, Not now dismisses for the current flight, opening articles updates pruned db.news_read, combat and landing hide the banner, and Settings > General Offer news on flight paths controls ui.flight_news."
   ],
   "checks": [
     ["lua", "addon/test/restricted-values.test.lua", "addon/TigerQuartermaster"],

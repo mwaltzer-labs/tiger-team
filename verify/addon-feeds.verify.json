@@ -7,7 +7,7 @@
     "A spec change affects only the caller's main. The raid lock starts thirty minutes before the raid.",
     "Members see only their own boss duties. A held raid stays hidden. A ready command updates the assignment.",
     "The directory uses confirmed game names. The ledger shows approved gear, prized items, worn items, crew, missing enchants and profession shortages.",
-    "Only confirmed guild characters can send resistance sets. Only an officer can designate a confirmed guild bank and send its reagent stock.",
+    "Only confirmed guild characters can send resistance sets. Any serving officer with a confirmed character can upload the shared in-game Guild Bank vault snapshot (including raid consumables, stored at qm:bank:guild) without double-counting across officers.",
     "Bounty commands check the caller's role, update the Discord card and replay a saved result only for the same command.",
     "AuctionHouseOff returns an empty market without auction D1, R2, Blizzard or Wowhead calls. WarcraftLogsOff keeps the caller's saved goals and returns no trends without Warcraft Logs calls. Both rules apply to individual feeds and the sync bundle.",
     "The market contains only aggregate prices, craft savings and disenchant values. The news feed escapes game codes and includes only recent published items.",
@@ -23,7 +23,7 @@
     "Each bundle poll checks guild membership. The bundle reads the calendar when the client does not have it, and otherwise at most once in five minutes, so the polls do not use up the Discord limits that bot runs share.",
     "The market reuses the same snapshot across hour changes. Bounties use confirmed game names and recover after a failed write.",
     "A sync returns changed domains and a sequence for one member. A stale writer cannot move the sequence back.",
-    "Bot read tools guild_bank_stock, raid_lockouts, and my_addon_uploads reuse the confirmed guild roster, feed schemas, and single checked D1 batches with indexed SQL plans. guild_bank_stock sums only designated banks of confirmed serving officers, raid_lockouts hides expired and unconfirmed lockouts, and my_addon_uploads bounds active device summaries, reports totalActiveDevices and truncation, skips raid settlements, and isolates the calling officer's devices, uploads, and held events."
+    "Bot read tools guild_bank_stock, raid_lockouts, and my_addon_uploads reuse the confirmed guild roster, feed schemas, and single checked D1 batches with indexed SQL plans. guild_bank_stock reads the shared qm:bank:guild vault when present (falling back to legacy confirmed serving officer banks), raid_lockouts hides expired and unconfirmed lockouts, and my_addon_uploads bounds active device summaries, reports totalActiveDevices and truncation, skips raid settlements, and isolates the calling officer's devices, uploads, and held events."
   ],
   "checks": [
     ["node", "--test", "--test-concurrency=1", "apps/bot/test/addon-feeds.test.ts", "apps/bot/test/addon-calendar-route.test.ts", "apps/bot/test/warcraftlogs-night-goals.test.ts", "apps/bot/test/agent-guild-feeds.test.ts"],

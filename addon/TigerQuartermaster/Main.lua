@@ -80,6 +80,9 @@ function Main.install(api, name)
         update_popup = nil,
         news_popup = nil,
         news_due = nil,
+        flight_news_banner = nil,
+        flight_prompted = false,
+        flight_timer_pending = false,
         minimap = nil,
         receiver = SyncBus.new_receiver(),
         -- Version data of this game session. /qm reset and the demo never touch it.
@@ -1673,9 +1676,6 @@ function Main.install(api, name)
                 desk_share_locks = (v.settings_open and app.guild_ops and app.guild_ops:roster()
                     and ns.Courier.binding(app.live_state.db)
                     and (app.live_state.db.share_locks or {})[app.guild_ops.me] == ns.Courier.binding(app.live_state.db)) == true,
-                desk_officer = (v.settings_open and officer_now) == true,
-                desk_bank_owner = (v.settings_open and app.guild_ops and app.guild_ops.me
-                    and app.live_state.db.bank_owner == app.guild_ops.me) == true,
             })
             v.settings_focus = nil
             if app.guild_ops then app.guild_ops:hub(v) end
@@ -1692,6 +1692,10 @@ function Main.install(api, name)
             app.compact_standings:render(ledger_model(), now)
         end
         refresh_raider_ui(now)
+        if app.flight_news_banner and app.flight_news_banner:is_shown()
+            and app.view and app.view:is_shown() and app.view.directory_open and app.view.sub == "News" then
+            app.flight_news_banner:hide()
+        end
         sync_update_popup()
         if sync_news_popup then sync_news_popup() end
     end
@@ -3073,6 +3077,9 @@ function Main.install(api, name)
         app.demo_schedule = schedule
         app.demo_opened_at = ts
         app.demo_batch_id = open_res.open_msg and open_res.open_msg.batch_id or fixture.batch_id
+        if app.flight_news_banner and app.flight_news_banner:is_shown() then
+            app.flight_news_banner:hide()
+        end
         close_auxiliary_panels()
         if app.view then app.view:hide() end
         app.show_loot_master()
@@ -3325,6 +3332,56 @@ function Main.install(api, name)
 
     local function guard(context, fn, trigger)
         return guard_call(context, trigger, fn)
+    end
+
+    function app.check_flight_news()
+        if not ensure_state() then return end
+        if not Client.on_taxi(api) then
+            app.flight_prompted = false
+            if app.flight_news_banner and app.flight_news_banner:is_shown() then
+                app.flight_news_banner:hide()
+            end
+            return
+        end
+        if app.flight_prompted or offline_demo_active() or app.run_mode ~= "live" then return end
+        if Client.in_combat(api) or fight_active() then return end
+        local ui = app.live_state and app.live_state.db and app.live_state.db.ui
+        if ui and ui.flight_news == false then return end
+        if app.view and app.view:is_shown() and app.view.directory_open and app.view.sub == "News" then return end
+        if not Client.capabilities(api).ui then return end
+        local unread, headline = 0, nil
+        if ns.MemberPages and ns.MemberPages.unread_news then
+            unread, headline = ns.MemberPages.unread_news(api, app.live_state.db)
+        end
+        if unread <= 0 then return end
+        if not app.flight_news_banner then
+            local banner, banner_err = UI.create_flight_news_banner(api, function()
+                if app.flight_news_banner then app.flight_news_banner:hide() end
+                app.open_route("directory", "news")
+            end, function()
+                if app.flight_news_banner then app.flight_news_banner:hide() end
+            end)
+            if not banner then
+                if banner_err then report_once("news_popup", "PLAYER_CONTROL_LOST", banner_err) end
+                return
+            end
+            app.flight_news_banner = banner
+        end
+        app.flight_prompted = true
+        app.flight_news_banner:render(unread, headline)
+        app.flight_news_banner:show()
+    end
+
+    function app.on_flight_event(schedule_recheck)
+        app.check_flight_news()
+        if schedule_recheck and not offline_demo_active() and not Client.on_taxi(api) and not app.flight_timer_pending then
+            app.flight_timer_pending = true
+            local scheduled = Client.after(api, 0.5, function()
+                app.flight_timer_pending = false
+                guard("PLAYER_CONTROL_LOST", app.check_flight_news)
+            end)
+            if not scheduled then app.flight_timer_pending = false end
+        end
     end
 
     function app:end_raid(now)
@@ -3947,12 +4004,6 @@ function Main.install(api, name)
                     app.guild_ops:locks(not share)
                 end
                 refresh_ui()
-            elseif kind == "toggle_bank_owner" and not offline_demo_active() and app.guild_ops then
-                if app.guild_ops:roster() and app.guild_ops.officer then
-                    local db = app.live_state.db
-                    db.bank_owner = db.bank_owner ~= app.guild_ops.me and app.guild_ops.me or nil
-                end
-                refresh_ui()
             elseif kind == "open_advanced" and app.view then
                 close_auxiliary_panels()
                 open_window()
@@ -4246,6 +4297,14 @@ function Main.install(api, name)
                 Client.bind_tt(api)
                 Client.message(api, "Type /reload to apply the /tt setting.")
                 refresh_ui()
+            elseif kind == "toggle_flight_news" then
+                local ui = cooldown_prefs()
+                ui.flight_news = ui.flight_news == false
+                if not offline_demo_active() and ui.flight_news == false
+                    and app.flight_news_banner and app.flight_news_banner:is_shown() then
+                    app.flight_news_banner:hide()
+                end
+                refresh_ui()
             elseif kind == "raid_scale" and (app.run_mode == "live" or offline_demo_active()) and (a == nil or (type(a) == "number" and a >= 0.8 and a <= 1.6)) then
                 if Client.in_combat(api) then
                     Client.message(api, "Wait for combat to end.")
@@ -4449,6 +4508,18 @@ function Main.install(api, name)
                 end
                 return
             end
+            if event == "GUILDBANKFRAME_OPENED" or event == "GUILDBANKBAGSLOTS_CHANGED"
+                or event == "GUILDBANK_UPDATE_TABS" or event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
+                return
+            end
+            if event == "PLAYER_CONTROL_LOST" or event == "TAXIMAP_CLOSED" then
+                app.on_flight_event(true)
+                return
+            end
+            if event == "PLAYER_CONTROL_GAINED" then
+                app.on_flight_event(false)
+                return
+            end
             if event == "PLAYER_EQUIPMENT_CHANGED" or event == "UNIT_INVENTORY_CHANGED" then
                 gear_changed()
                 return
@@ -4583,6 +4654,9 @@ function Main.install(api, name)
                     refresh_ui()
                 end
             elseif event == "PLAYER_REGEN_DISABLED" then
+                if app.flight_news_banner and app.flight_news_banner:is_shown() then
+                    app.flight_news_banner:hide()
+                end
                 if app.orders_reload_pending or app.calendar_reload_pending then refresh_ui() end
                 sync_update_popup()
                 sync_news_popup()

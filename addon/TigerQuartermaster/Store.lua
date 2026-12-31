@@ -179,6 +179,7 @@ local function default_ui(existing)
         sf.look = 4
     end
     if type(ui.disable_tt) ~= "boolean" then ui.disable_tt = nil end
+    if type(ui.flight_news) ~= "boolean" then ui.flight_news = true end
     if type(ui.auto_open) ~= "boolean" then ui.auto_open = true end
     if type(ui.auto_close) ~= "boolean" then ui.auto_close = true end
     -- LibDBIcon's saved table. The old minimap_angle and minimap_hidden move into it once.
@@ -1705,6 +1706,18 @@ function Store.init(saved_db, raw_data, opts)
     db.crafts = Crafts.saved(db.crafts)
     db.talents = Talents.saved(db.talents)
     db.gear = Gear.saved(db.gear)
+    if type(db.news_read) == "table" then
+        local kept, n = {}, 0
+        for k, v in pairs(db.news_read) do
+            if type(k) == "string" and k ~= "" and v == true and n < 200 then
+                kept[k] = true
+                n = n + 1
+            end
+        end
+        db.news_read = n > 0 and kept or nil
+    else
+        db.news_read = nil
+    end
     -- Clear upload permission until a complete Tiger Team roster is confirmed this session.
     db.guild_sync = nil
     Store.clean_diagnostics(db)

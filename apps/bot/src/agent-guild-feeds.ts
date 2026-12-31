@@ -11,7 +11,7 @@ import {
   type GuildBankStockRead,
   type RaidLockoutsRead,
 } from "./capabilities/guild-feeds.ts";
-import { parseStoredBankStock, parseStoredLockoutSharing } from "./domain/addon-feed-schemas.ts";
+import { parseStoredBankStock, parseStoredLockoutSharing, SHARED_GUILD_BANK_KEY } from "./domain/addon-feed-schemas.ts";
 import type { BotOperation } from "./operation-layer.ts";
 import { BountyStore } from "./stores/bounty-store.ts";
 import type { D1Failed } from "./stores/d1.ts";
@@ -28,27 +28,39 @@ function aggregateBankStock(
   settingsTruncated: boolean,
   itemId: number | undefined,
 ): GuildBankStockRead {
-  const officersBySlot = new Map<string, ConfirmedIdentity>();
-
-  for (const row of confirmed) {
-    if (row.officer === 1) officersBySlot.set(`qm:bank:${row.member_id}:${row.id}`, row);
-  }
-
   const totals = new Map<number, number>();
   let banks = 0;
 
-  for (const slot of settings) {
-    const owner = officersBySlot.get(slot.key);
+  const sharedSlot = settings.find(slot => slot.key === SHARED_GUILD_BANK_KEY);
+  const shared = sharedSlot === undefined ? Option.none() : parseStoredBankStock(sharedSlot.value);
 
-    if (owner === undefined) continue;
-    const saved = parseStoredBankStock(slot.value);
+  if (Option.isSome(shared)) {
+    banks = 1;
 
-    if (Option.isNone(saved) || owner.name !== saved.value.character) continue;
-    banks += 1;
-
-    for (const reagent of saved.value.reagents) {
+    for (const reagent of shared.value.reagents) {
       if (itemId !== undefined && reagent.item_id !== itemId) continue;
       totals.set(reagent.item_id, (totals.get(reagent.item_id) ?? 0) + reagent.count);
+    }
+  } else {
+    const officersBySlot = new Map<string, ConfirmedIdentity>();
+
+    for (const row of confirmed) {
+      if (row.officer === 1) officersBySlot.set(`qm:bank:${row.member_id}:${row.id}`, row);
+    }
+
+    for (const slot of settings) {
+      const owner = officersBySlot.get(slot.key);
+
+      if (owner === undefined) continue;
+      const saved = parseStoredBankStock(slot.value);
+
+      if (Option.isNone(saved) || owner.name !== saved.value.character) continue;
+      banks += 1;
+
+      for (const reagent of saved.value.reagents) {
+        if (itemId !== undefined && reagent.item_id !== itemId) continue;
+        totals.set(reagent.item_id, (totals.get(reagent.item_id) ?? 0) + reagent.count);
+      }
     }
   }
 
@@ -61,7 +73,7 @@ function aggregateBankStock(
     items: sorted.slice(0, BANK_ITEM_LIMIT),
     banks,
     truncated: sorted.length > BANK_ITEM_LIMIT,
-    incomplete: settingsTruncated,
+    incomplete: Option.isSome(shared) ? false : settingsTruncated,
   };
 }
 

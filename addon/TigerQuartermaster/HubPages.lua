@@ -24,7 +24,7 @@ local EMPTY_SPEC = {
     Bounties = {title = "Nobody has posted a goal", body = "Post the first one. Guildmates can join your run.", cta = "Add a goal"},
     Coach = {title = "No coach goals yet", body = "Your 28-day goals and your last three raids show here."},
     Market = {title = "No prices yet", body = "Prices arrive after the next guild data update."},
-    Bank = {title = "No shared stock", body = "A bank officer shares stock from Settings."},
+    Bank = {title = "No shared stock", body = "An officer scans the guild bank in game to share stock."},
     Lockouts = {title = "Nobody has shared a lockout", body = "Share yours, and the guild can plan a run around it.", cta = "Share my lockouts"},
     Directory = {title = "No directory yet", body = "Mains and alts arrive after the next guild data update."},
     News = {title = "Nothing new", body = "Class changes and guild news show here."},

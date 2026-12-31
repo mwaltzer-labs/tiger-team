@@ -6,12 +6,10 @@ import * as Schema from "effect/Schema";
 import type { DiscordFetch } from "@tiger/core/discord";
 import { positiveInt, strictFields } from "@tiger/core/schema";
 import type { AddonServicesEnv } from "./addon-api.ts";
-import { reagents } from "./capabilities/addon-reagents.ts";
-import { CraftStore } from "./stores/craft-store.ts";
 import { refusal, reply } from "./addon-http.ts";
 import { escapeWowText } from "./addon-strategies.ts";
 import { changeBountyGoal, claimBounty, finishBounty, type BountyEnv } from "./bounty-board.ts";
-import { parseBankStock, parseStoredBankStock } from "./domain/addon-feed-schemas.ts";
+import { parseBankStock, parseStoredBankStock, SHARED_GUILD_BANK_KEY } from "./domain/addon-feed-schemas.ts";
 import { isServingOfficer } from "./domain/members.ts";
 import { commandId, runAddonCommand } from "./addon-command.ts";
 import type { AddonClaim } from "./stores/addon-calendar-store.ts";
@@ -86,6 +84,16 @@ export function guildBank(snapshot?: readonly ConfirmedCharacter[]) {
       Effect.flatMap(SettingsStore, store => store.listByPrefix("qm:bank:")),
     ], { concurrency: "unbounded" });
 
+    const sharedSlot = slots.find(slot => slot.key === SHARED_GUILD_BANK_KEY);
+
+    if (sharedSlot !== undefined) {
+      const saved = parseStoredBankStock(sharedSlot.value);
+
+      if (Option.isSome(saved)) {
+        return { banks: [{ character: "Guild Bank", reagents: saved.value.reagents }] };
+      }
+    }
+
     const officersBySlot = new Map<string, ConfirmedCharacter>();
 
     for (const row of rows) {
@@ -119,17 +127,7 @@ export function deposit(member: string, body: AddonJson, now: string) {
     const bank = roster.find(row => row.officer === 1 && row.member_id === member && row.name === parsed.value.character);
 
     if (bank === undefined) return refusal("not_owned", 403);
-    const allowed = new Set(reagents);
-    const recipes = yield* (yield* CraftStore).listRecipeReagents(null);
-
-    for (const recipe of recipes) {
-      for (const line of recipe.reagents) {
-        if (line.item_id !== undefined) allowed.add(line.item_id);
-      }
-    }
-
-    if (parsed.value.reagents.some(row => !allowed.has(row.item_id))) return refusal("not_reagent", 400);
-    yield* (yield* SettingsStore).upsertByActor(`qm:bank:${member}:${bank.id}`, JSON.stringify(parsed.value), now, member);
+    yield* (yield* SettingsStore).upsertByActor(SHARED_GUILD_BANK_KEY, JSON.stringify(parsed.value), now, member);
 
     return reply({ ok: true });
   });

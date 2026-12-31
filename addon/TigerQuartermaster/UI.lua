@@ -172,6 +172,9 @@ UI.MAIN_FRAME_NAME = "TigerQuartermasterMainFrame"
 UI.CLAIM_FRAME_NAME = "TigerQuartermasterClaimFrame"
 UI.CLAIM_RETRY_NAME = "TigerQuartermasterClaimRetry"
 UI.UPDATE_POPUP_NAME = "TigerQuartermasterUpdatePopup"
+UI.FLIGHT_NEWS_NAME = "TigerQuartermasterFlightNewsBanner"
+UI.FLIGHT_NEWS_WIDTH = 380
+UI.FLIGHT_NEWS_HEIGHT = 78
 UI.WIDTH = T.width.hub
 -- A page starts at the top of the hub. Its tabs take the header row and end on the carved rule; HEAD_RIGHT px at the
 -- right stay free for the settings icon and the close button. A page without tabs shows its title there and starts at TITLED.
@@ -2586,7 +2589,7 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     local page_adv = Client.create_frame(api, "Frame", nil, content)
     Client.method(page_main, "SetPoint", "TOPLEFT", content, "TOPLEFT", 1, -1)
     Client.method(page_main, "SetPoint", "BOTTOMRIGHT", content, "BOTTOMRIGHT", -1, 1)
-    local general_height = 172
+    local general_height = 204
     local windows_height = 472
     Client.method(page_pref, "SetPoint", "TOPLEFT", page_main, "TOPLEFT", 0, 0)
     Client.method(page_pref, "SetSize", inner_w, general_height)
@@ -2704,20 +2707,20 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
     local w = {}
 
     -- Tab 1: General (Loot and interface + Guild sharing, zero scrolling).
-    local pref_card = card(0, 166)
+    local pref_card = card(0, 198)
     section_title(pref_card, "Loot and interface")
     w.auto_open = toggle_row("Auto-open on boss loot", "toggle_auto_open", 34)
     w.auto_close = toggle_row("Auto-close when done", "toggle_auto_close", 66)
     w.minimap = toggle_row("Show minimap button", "toggle_minimap", 98)
     w.alias = toggle_row("Use /tt if available", "toggle_tt", 130)
+    w.flight_news = toggle_row("Offer news on flight paths", "toggle_flight_news", 162)
 
     local right_x = UI.PAGE.COLUMNS[2][1] + UI.PAGE.GAP
-    w.desk_card = card(0, 166, right_x)
+    w.desk_card = card(0, 134, right_x)
     section_title(w.desk_card, "Guild sharing")
     w.share_crafts = toggle_row("Share crafts with guild", "toggle_share_crafts", 34, nil, right_x + 8, 262)
     w.guild_wins = toggle_row("Announce loot wins in guild chat", "toggle_guild_wins", 66, nil, right_x + 8, 262)
     w.share_locks = toggle_row("Share lockouts with guild", "toggle_share_locks", 98, nil, right_x + 8, 262)
-    w.bank_owner = toggle_row("Use as guild bank", "toggle_bank_owner", 130, nil, right_x + 8, 262)
 
     -- Tab 2: Windows & HUD (Layout and scale, HUD appearance, Strategy window, Raid trackers).
     target = page_windows
@@ -3143,6 +3146,7 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
         style_toggle(w.auto_open, prefs.auto_open and "On" or "Off")
         style_toggle(w.auto_close, prefs.auto_close and "On" or "Off")
         style_toggle(w.minimap, prefs.minimap.hide and "Off" or "On")
+        style_toggle(w.flight_news, prefs.flight_news == false and "Off" or "On")
         local sharing = extra.craft_session and extra.craft_session.own.share_crafts
         local craft_off = (extra.run_mode == "demo_lm" or extra.run_mode == "demo_raider") and "Off in demo"
             or (extra.run_mode == "live_test" and "Off in a test raid")
@@ -3156,14 +3160,6 @@ local function build_settings_panel(api, parent, content_x, inner_w, on_action, 
         Client.method(w.guild_wins.button, "SetAlpha", desk_live and 1 or 0.45)
         Client.method(w.share_locks.button, desk_live and "Enable" or "Disable")
         Client.method(w.share_locks.button, "SetAlpha", desk_live and 1 or 0.45)
-        local show_bank = desk_live and extra.desk_officer == true
-        Client.method(w.bank_owner.button, show_bank and "Show" or "Hide")
-        Client.method(w.desk_card, "SetHeight", show_bank and 166 or 134)
-        if show_bank then
-            style_toggle(w.bank_owner, extra.desk_bank_owner == true and "On" or "Off")
-            Client.method(w.bank_owner.button, "Enable")
-            Client.method(w.bank_owner.button, "SetAlpha", 1)
-        end
         style_toggle(w.practice, extra.practice_loot and "On" or "Off")
         Client.method(w.practice_hint, "SetText", demo and "Exit demo to use practice and testing." or extra.live_loot_busy or "Never changes real standings or saved data.")
         if demo then
@@ -12426,6 +12422,136 @@ function UI.create_update_popup(api, on_dismiss)
 
     if not ok then
         return nil, type(built) == "string" and built or "update_popup_build_failed"
+    end
+    return built
+end
+
+local function utf8_cut_banner(str, cut)
+    if cut >= #str then return #str end
+    while cut > 0 do
+        local next_b = str:byte(cut + 1)
+        if not next_b or next_b < 128 or next_b >= 192 then break end
+        cut = cut - 1
+    end
+    return cut
+end
+
+local function trim_odd_pipe_banner(str)
+    local pipes, pos = 0, #str
+    while pos >= 1 and str:sub(pos, pos) == "|" do
+        pipes = pipes + 1
+        pos = pos - 1
+    end
+    return (pipes % 2 == 1) and str:sub(1, #str - 1) or str
+end
+
+local function fit_banner_subtitle(fs, text, max_w)
+    Client.method(fs, "SetText", text)
+    local measured = Client.method(fs, "GetUnboundedStringWidth") or Client.method(fs, "GetStringWidth")
+    local function fits(candidate)
+        Client.method(fs, "SetText", candidate)
+        local w = Client.method(fs, "GetUnboundedStringWidth") or Client.method(fs, "GetStringWidth")
+        if type(w) == "number" and w > 0 then
+            return (w * 1.07) <= max_w
+        end
+        return (#candidate * 6.5) <= max_w
+    end
+    if type(measured) == "number" and measured > 0 then
+        if (measured * 1.07) <= max_w then return text end
+    elseif (#text * 6.5) <= max_w then
+        return text
+    end
+    local lo, hi, best = 0, #text, "..."
+    while lo <= hi do
+        local mid = math.floor((lo + hi) / 2)
+        local cut = utf8_cut_banner(text, mid)
+        local prefix = trim_odd_pipe_banner((text:sub(1, cut):gsub("%s+$", "")))
+        local candidate = prefix .. "..."
+        if fits(candidate) then
+            best = candidate
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+    Client.method(fs, "SetText", best)
+    return best
+end
+
+function UI.create_flight_news_banner(api, on_read, on_dismiss)
+    if not api.UIParent then return nil, "ui_parent_unavailable" end
+    local frame = Client.create_frame(api, "Frame", UI.FLIGHT_NEWS_NAME, api.UIParent)
+    if not frame then return nil, "flight_news_unavailable" end
+
+    local ok, built = Client.xcall(function()
+        local w, h, pad = UI.FLIGHT_NEWS_WIDTH, UI.FLIGHT_NEWS_HEIGHT, 12
+        local inner_w = w - (pad * 2)
+
+        Client.method(frame, "SetSize", w, h)
+        -- Stay below DIALOG so loot claims and claim retry always sit above this prompt.
+        Client.method(frame, "SetFrameStrata", "HIGH")
+        Client.method(frame, "EnableMouse", true)
+        Client.method(frame, "SetPoint", "TOP", api.UIParent, "TOP", 0, -110)
+
+        local bg = Client.safe_color_texture(frame, "BACKGROUND", unpack(C.panel))
+        if bg then Client.method(bg, "SetAllPoints", frame) end
+        local border = add_border(frame, Client.channels(C.brand, 1))
+
+        local title_fs = make_font(api, frame, "GameFontHighlight", "LEFT")
+        Client.apply_font(title_fs, T.type.body, true)
+        Client.method(title_fs, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -8)
+        Client.method(title_fs, "SetWidth", inner_w)
+        Client.method(title_fs, "SetWordWrap", false)
+        Client.method(title_fs, "SetMaxLines", 1)
+        Client.method(title_fs, "SetText", "On a flight path — read the latest WoW news?")
+        Client.safe_text_color(title_fs, unpack(C.ink))
+
+        local sub_fs = make_font(api, frame, "GameFontHighlightSmall", "LEFT")
+        Client.apply_font(sub_fs, T.type.small)
+        Client.method(sub_fs, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -26)
+        Client.method(sub_fs, "SetWidth", inner_w)
+        Client.method(sub_fs, "SetWordWrap", false)
+        Client.method(sub_fs, "SetMaxLines", 1)
+        Client.safe_text_color(sub_fs, unpack(C.mut))
+
+        local read_btn = make_button(api, frame, 96, UI.PAGE.ACTION_H, "Read news", "GameFontNormal", function()
+            if on_read then on_read() end
+        end)
+        Client.method(read_btn.button, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -pad, 8)
+        UI.set_primary(read_btn)
+
+        local dismiss_btn = make_button(api, frame, 84, UI.PAGE.ACTION_H, "Not now", "GameFontNormalSmall", function()
+            if on_dismiss then on_dismiss() end
+        end)
+        Client.method(dismiss_btn.button, "SetPoint", "RIGHT", read_btn.button, "LEFT", -8, 0)
+
+        Client.method(frame, "Hide")
+        UI.kit.dismissible(api, frame, on_dismiss)
+
+        local view = {
+            frame = frame,
+            bg = bg,
+            border = border,
+            title_fs = title_fs,
+            sub_fs = sub_fs,
+            read_btn = read_btn,
+            dismiss_btn = dismiss_btn,
+        }
+
+        function view:show() Client.method(frame, "Show") end
+        function view:hide() Client.method(frame, "Hide") end
+        function view:is_shown() return Client.method(frame, "IsShown") == true end
+        function view:render(unread, headline)
+            local prefix = tostring(unread or 0) .. " unread"
+            local line = (type(headline) == "string" and headline ~= "") and (prefix .. " · " .. headline) or prefix
+            fit_banner_subtitle(sub_fs, line, inner_w)
+        end
+
+        return view
+    end)
+
+    if not ok then
+        return nil, type(built) == "string" and built or "flight_news_build_failed"
     end
     return built
 end

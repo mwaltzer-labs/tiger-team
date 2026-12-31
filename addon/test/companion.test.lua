@@ -166,22 +166,48 @@ api.C_Container = {GetContainerNumSlots = function(bag) return bag <= 0 and 2 or
 s:bags(true)
 s:bags(false)
 eq(db.local_inventory.Oak.bank[11], 4)
-assert(not db.guild_bank and not s:stock())
-db.bank_owner = "Oak"
+local stock_ok, stock_err = s:stock()
+assert(not db.guild_bank and not stock_ok and stock_err == "Open the guild bank first, then send stock.")
+api.C_GuildBank = {IsGuildBankEnabled = function() return true end}
+api.MAX_GUILDBANK_SLOTS_PER_TAB = nil
+api.GetNumGuildBankTabs = function() return 2 end
+api.GetGuildBankTabInfo = function(tab)
+    if tab == 1 then return "Consumables", 1, true, true end
+    return "Officer", 1, false, false
+end
+api.GetGuildBankItemInfo = function(tab, slot)
+    if tab == 1 and slot == 1 then return 134800, 12, false, false end
+    if tab == 1 and slot == 98 then return 134801, 20, false, false end
+    if tab == 2 and slot == 1 then return 134802, 99, false, false end
+    return nil, 0, false, false
+end
+api.GetGuildBankItemLink = function(tab, slot)
+    if tab == 1 and slot == 1 then return "|cffffffff|Hitem:13512:0|h[Flask of Supreme Power]|h|r" end
+    if tab == 1 and slot == 98 then return "|cffffffff|Hitem:20520:0|h[Dark Rune]|h|r" end
+    if tab == 2 and slot == 1 then return "|cffffffff|Hitem:13468:0|h[Black Lotus]|h|r" end
+end
 assert(s:stock())
 local stock = db.guild_bank.queue[1]
-eq(#stock.reagents, 1)
-eq(stock.reagents[1].item_id, 13463)
+eq(#stock.reagents, 2)
+eq(stock.reagents[1].item_id, 13512)
+eq(stock.reagents[1].count, 12)
+eq(stock.reagents[2].item_id, 20520)
+eq(stock.reagents[2].count, 20)
 assert(stock.designated and not stock.bank and not stock.local_inventory)
-api.TigerQuartermasterGuildBankData = {banks = {stock}}
+api.TigerQuartermasterGuildBankData = {banks = {{character = "Guild Bank", reagents = stock.reagents}}}
 contains(page(s, "Bank"), "Guild bank")
+assert(not page(s, "Settings"):find("Use as guild bank", 1, true))
 local other, foreign, member = boot(false)
-member.db.bank_owner = "Alder"
+foreign.C_GuildBank = api.C_GuildBank
+foreign.GetNumGuildBankTabs = api.GetNumGuildBankTabs
+foreign.GetGuildBankTabInfo = api.GetGuildBankTabInfo
+foreign.GetGuildBankItemInfo = api.GetGuildBankItemInfo
+foreign.GetGuildBankItemLink = api.GetGuildBankItemLink
 assert(not member:stock() and not member:bench("Birch") and not member.db.bench)
 foreign.GetGuildInfo = function() return "Other" end
 assert(not member:locks(true) and not member.db.lockouts)
 assert(not other.ns.Store.is_confirmed_guild_roster(foreign, "Alder"))
-print("PASS resistance sets, restricted reads, lockout withdrawal, local bags and officer stock")
+print("PASS resistance sets, restricted reads, lockout withdrawal, local bags and guild bank vault stock")
 
 api.TigerQuartermasterCoachData = {member_goals = {{character = "Oak", boss = "Bear", metric = "casts", state = "open"},
     {character = "Birch", boss = "Private", state = "open"}}, trends = {{character = "Oak", raid_id = 512, kills = 2, deaths = 1}}}
@@ -1240,8 +1266,7 @@ check("Opus #1: all 240 ordered Desk page pairs have zero reset_slot style leaka
                 return fr
             end
         end)
-        -- Populate rich data for all 16 Desk pages (including bank_owner so Bank renders primary btn1).
-        ss.db.bank_owner = "Oak"
+        -- Populate rich data for all 16 Desk pages (any serving officer renders Bank primary btn1).
         aapi.C_Item = {GetItemCount = function(id) return id == 6265 and 7 or 2 end}
         aapi.GetItemInfo = function(id)
             if id == 19019 then return "Thunderfury, Blessed Blade of the Windseeker", "|Hitem:19019|h[Thunderfury, Blessed Blade of the Windseeker]|h", 5, 80, 60, "Weapon", "Sword", 1, "", 135349 end
@@ -5327,7 +5352,7 @@ check("Microcopy rewrite 1.07x real TTF width fit across buttons, confirm pairs,
     local toggle_specs = {
         {"Auto-open boss strategy", 262 - 40},
         {"Show interrupts", 134 - 40},
-        {"Use as guild bank", 262 - 40},
+        {"Offer news on flight paths", 262 - 40},
         {"Show last pull notice", 262 - 40},
         {"Pull check on ready check", 262 - 40},
     }
@@ -6282,5 +6307,236 @@ check("Review R2 #1 & #2: Mouse wheel clears stale page stack and valid_news_url
         end
         assert(copy_act == nil, "rejected URL hides Copy link: " .. u)
     end
+end)
+
+check("Real Guild Bank vault scanning: multi-tab, 98-slot default, dedup, consumables in Market Bank column, and officer gate", function()
+    local h, api, s = boot_measured()
+    local queried = {}
+    local vault = {
+        [1] = {
+            [1] = {id = 13512, count = 14}, -- Flask of Supreme Power (consumable)
+            [2] = {id = 13512, count = 6},  -- second stack sums to 20
+            [98] = {id = 20520, count = 40}, -- slot 98 (MAX_GUILDBANK_SLOTS_PER_TAB is nil on Forever 16001)
+        },
+        [2] = {
+            [1] = {id = 99999, count = 50}, -- non-viewable tab must be skipped
+        },
+        [3] = {
+            [5] = {id = 10646, count = 150000}, -- Goblin Sapper Charge, clamped to 100000
+        },
+    }
+    api.C_GuildBank = {IsGuildBankEnabled = function() return true end}
+    api.MAX_GUILDBANK_SLOTS_PER_TAB = nil
+    api.Enum = {TooltipDataType = {Item = 0}, PlayerInteractionType = {GuildBanker = 10}}
+    api.GetNumGuildBankTabs = function() return 3 end
+    api.GetGuildBankTabInfo = function(tab)
+        if tab == 2 then return "Officers Only", 1, false, false end
+        return "Tab " .. tostring(tab), 1, true, true
+    end
+    api.QueryGuildBankTab = function(tab) queried[#queried + 1] = tab end
+    api.GetGuildBankItemInfo = function(tab, slot)
+        local cell = vault[tab] and vault[tab][slot]
+        if cell then return 134800, cell.count, false, false end
+        return nil, 0, false, false
+    end
+    api.GetGuildBankItemLink = function(tab, slot)
+        local cell = vault[tab] and vault[tab][slot]
+        if cell then return "|cffffffff|Hitem:" .. tostring(cell.id) .. ":0|h[Item]|h|r" end
+    end
+
+    -- Open via PLAYER_INTERACTION_MANAGER_FRAME_SHOW (GuildBanker == 10): queries viewable tabs and queues once.
+    h:fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 10)
+    eq(#queried, 2, "only viewable tabs 1 and 3 queried")
+    eq(queried[1], 1)
+    eq(queried[2], 3)
+    eq(#s.db.guild_bank.queue, 1, "initial guild bank scan queued once")
+    local first_id = s.db.guild_bank.queue[1].id
+    local regs = s.db.guild_bank.queue[1].reagents
+    eq(#regs, 3, "non-viewable tab 2 skipped; 3 unique items scanned across tabs 1 and 3")
+    eq(regs[1].item_id, 10646); eq(regs[1].count, 100000, "count clamped at 100000")
+    eq(regs[2].item_id, 13512); eq(regs[2].count, 20, "stacks summed across slots")
+    eq(regs[3].item_id, 20520); eq(regs[3].count, 40, "slot 98 read when MAX_GUILDBANK_SLOTS_PER_TAB is nil")
+
+    -- Repeated GUILDBANKBAGSLOTS_CHANGED burst with identical vault does NOT rewrite or duplicate queue.
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    h:fire("GUILDBANK_UPDATE_TABS")
+    eq(#s.db.guild_bank.queue, 1)
+    eq(s.db.guild_bank.queue[1].id, first_id, "unchanged rescan deduped cleanly")
+
+    -- Modifying vault updates snapshot in place (queue stays length 1 with fresh id).
+    vault[1][1].count = 24
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    eq(#s.db.guild_bank.queue, 1, "updated scan replaces pending guild_bank row")
+    assert(s.db.guild_bank.queue[1].id ~= first_id, "updated scan writes fresh command id")
+    eq(s.db.guild_bank.queue[1].reagents[2].count, 30)
+
+    -- Guild bank closes (GetNumGuildBankTabs returns 0): manual Send stock uses cached session scan.
+    s.guild_bank_open = false
+    api.GetNumGuildBankTabs = function() return 0 end
+    local ok_cached = s:stock()
+    assert(ok_cached, "manual Send stock works from cached session scan after closing guild bank")
+
+    -- Shared vault displays "Guild bank" in Bank and raid consumables in Market's Bank column.
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Guild Bank", reagents = s.db.guild_bank.queue[1].reagents}}}
+    local bank_txt = page(s, "Bank")
+    contains(bank_txt, "Guild bank")
+    assert(not bank_txt:find("Guild bank · Guild Bank", 1, true), "Guild Bank renders cleanly as 'Guild bank'")
+    api.TigerQuartermasterMarketData = {
+        items = {
+            {item_id = 13512, item_name = "Flask of Supreme Power", buyout = 1500000},
+            {item_id = 20520, item_name = "Dark Rune", buyout = 250000},
+        },
+        disenchant = {},
+    }
+    local market_txt = page(s, "Market")
+    contains(market_txt, "Bank 30")
+    contains(market_txt, "Bank 40")
+
+    -- Cap at 300 distinct items when guild bank holds 320 unique IDs.
+    local big = {}
+    for i = 1, 320 do big[i] = {id = 50000 + i, count = i} end
+    api.GetNumGuildBankTabs = function() return 4 end
+    api.GetGuildBankTabInfo = function(tab) return "Tab " .. tab, 1, true, true end
+    api.GetGuildBankItemInfo = function(tab, slot)
+        local idx = (tab - 1) * 98 + slot
+        if big[idx] then return 134800, big[idx].count, false, false end
+        return nil, 0, false, false
+    end
+    api.GetGuildBankItemLink = function(tab, slot)
+        local idx = (tab - 1) * 98 + slot
+        if big[idx] then return "|cffffffff|Hitem:" .. tostring(big[idx].id) .. ":0|h[Item]|h|r" end
+    end
+    assert(s:stock())
+    eq(#s.db.guild_bank.queue[1].reagents, 300, "vault upload capped at 300 distinct items")
+end)
+
+check("Flight-path WoW news prompt: taxi detection, delayed C_Timer, Read news, Not now, unread tracking, Settings toggle, combat/landing hide, zero OnUpdate, 1.07x TTF fit", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local T = UI.kit.tokens
+    local on_taxi = false
+    local pending_timers = {}
+    api.UnitOnTaxi = function() return on_taxi end
+    api.C_Timer = {
+        After = function(delay, fn)
+            pending_timers[#pending_timers + 1] = {delay = delay, fn = fn}
+        end,
+    }
+    api.TigerQuartermasterNewsData = {
+        news = {
+            {id = "fn-1", title = "This Forgotten WoW Forever Enchant Is Dominating Molten Core Logs", summary = "Enchant notes.", content = "Detailed enchant breakdown.", published_at = "2026-12-29T18:00:00Z", classes = {"warlock"}},
+            {id = "fn-2", title = "Second Weekly Patch Hotfix", summary = "Hotfix notes.", content = "Full hotfix body.", published_at = "2026-12-28T18:00:00Z", classes = {}},
+        },
+    }
+
+    -- TAXIMAP_CLOSED before UnitOnTaxi flips schedules one 0.5s check; delayed check shows banner when taxi starts.
+    h:fire("TAXIMAP_CLOSED")
+    assert(not app.flight_news_banner, "no banner before UnitOnTaxi is true")
+    eq(#pending_timers, 1, "one 0.5s C_Timer.After scheduled")
+    eq(pending_timers[1].delay, 0.5)
+    -- Duplicate event while timer pending does not schedule a second timer.
+    h:fire("PLAYER_CONTROL_LOST")
+    eq(#pending_timers, 1, "no duplicate timer scheduled while pending")
+
+    on_taxi = true
+    pending_timers[1].fn()
+    local banner = assert(app.flight_news_banner, "pooled flight banner created on taxi")
+    assert(banner:is_shown(), "flight banner visible when on taxi with unread news")
+    eq(banner.title_fs.text, "On a flight path — read the latest WoW news?")
+    assert(banner.sub_fs.text:find("2 unread", 1, true), "subtitle reports 2 unread articles")
+    assert(not banner.frame.scripts or not banner.frame.scripts.OnUpdate, "banner has zero OnUpdate script")
+
+    -- 1.07x real TTF width check on title, subtitle, and both action buttons.
+    local title_w107 = measure_ttf_width("QuartermasterSans-SemiBold.ttf", banner.title_fs.text, T.type.body.size) * 1.07
+    assert(title_w107 <= 356, string.format("flight title 1.07x width %.1f exceeds 356", title_w107))
+    local sub_w107 = measure_ttf_width("QuartermasterSans-Regular.ttf", banner.sub_fs.text, T.type.small.size) * 1.07
+    assert(sub_w107 <= 356, string.format("flight subtitle 1.07x width %.1f exceeds 356", sub_w107))
+    local read_w107 = measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Read news", T.type.action.size) * 1.07
+    local not_now_w107 = measure_ttf_width("QuartermasterSans-SemiBold.ttf", "Not now", T.type.action.size) * 1.07
+    assert(read_w107 <= 96 - 12, "Read news fits 96u button at 1.07x TTF")
+    assert(not_now_w107 <= 84 - 12, "Not now fits 84u button at 1.07x TTF")
+
+    -- Not now dismisses for current flight; repeat PLAYER_CONTROL_LOST mid-flight does not re-show.
+    banner.dismiss_btn.button.scripts.OnClick(banner.dismiss_btn.button)
+    assert(not banner:is_shown(), "Not now hides banner")
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(not banner:is_shown(), "mid-flight repeat event stays quiet after dismissal")
+
+    -- Landing resets flight_prompted; next flight reuses the exact same pooled frame (zero new frames!).
+    local frames_before_flight2 = #api.frames
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(banner:is_shown(), "second flight shows banner again while unread articles remain")
+    eq(#api.frames, frames_before_flight2, "repeat flight reuses pooled banner with zero new frames")
+
+    -- Combat hides banner immediately.
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(not banner:is_shown(), "combat hides flight banner immediately")
+    api.mock.in_combat = false
+
+    -- Landing hides an open banner automatically.
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(banner:is_shown(), "third flight shows banner")
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    assert(not banner:is_shown(), "landing hides flight banner")
+
+    -- Read news hides banner and opens Directory -> News directly.
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(banner:is_shown())
+    banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
+    assert(not banner:is_shown(), "Read news hides banner")
+    assert(app.view:is_shown() and app.view.directory_open and app.view.sub == "News", "Read news opens Directory -> News")
+
+    -- Opening both articles marks them read in db.news_read; next flight stays quiet until a new article arrives.
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
+    assert(s.db.news_read["fn-1"] == true, "opening article 1 marks fn-1 read")
+    s.desk.slots[1].btn1.button.scripts.OnClick(s.desk.slots[1].btn1.button)
+    s.desk.slots[2].card_btn.scripts.OnClick(s.desk.slots[2].card_btn)
+    assert(s.db.news_read["fn-2"] == true, "opening article 2 marks fn-2 read")
+    app.view:hide()
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(not banner:is_shown(), "banner stays quiet once all articles are read")
+
+    -- A new article syncing triggers the banner again with "1 unread" and prunes stale IDs on read.
+    api.TigerQuartermasterNewsData = {
+        news = {
+            {id = "fn-3", title = "Brand New Raid Tuning Live", summary = "Fresh news.", content = "Fresh body.", published_at = "2026-12-30T18:00:00Z", classes = {}},
+            {id = "fn-2", title = "Second Weekly Patch Hotfix", summary = "Hotfix notes.", content = "Full hotfix body.", published_at = "2026-12-28T18:00:00Z", classes = {}},
+        },
+    }
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(banner:is_shown(), "new unread article re-enables flight prompt")
+    assert(banner.sub_fs.text:find("1 unread", 1, true) and banner.sub_fs.text:find("Brand New Raid Tuning Live", 1, true),
+        "subtitle names 1 unread and the fresh headline")
+
+    -- Settings -> General toggle disables flight prompt and hides open banner immediately.
+    app.handle_action("toggle_flight_news")
+    eq(s.db.ui.flight_news, false, "toggle_flight_news sets ui.flight_news = false")
+    assert(not banner:is_shown(), "disabling Offer news on flight paths hides open banner")
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(not banner:is_shown(), "disabled setting suppresses future flight prompts")
+
+    -- Opening fn-3 prunes removed fn-1 from db.news_read.
+    open_folded(h, "News")
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
+    assert(s.db.news_read["fn-3"] == true and s.db.news_read["fn-1"] == nil, "news_read prunes IDs dropped from feed")
 end)
 assert(failed == 0, failed .. " companion regressions")

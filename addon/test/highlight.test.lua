@@ -165,7 +165,6 @@ end
 
 local function make_rich_desk(officer, setup)
     local hh, aapi, ss = boot(officer, nil, setup)
-    ss.db.bank_owner = "Oak"
     aapi.C_Item = {GetItemCount = function(id) return id == 6265 and 7 or 2 end}
     aapi.GetItemInfo = function(id)
         if id == 19019 then
@@ -1432,6 +1431,49 @@ check("Pass 2B #5: list rows use fill-only hover with zero stray HIGHLIGHT borde
     end
     app.command("demo off")
     assert(#bad == 0, "Pass 2B #5 list hover violations:\n  " .. table.concat(bad, "\n  "))
+end)
+
+check("Flight-path news banner and General Settings card keep pixel-snapped borders, zero overlap, and AAA contrast", function()
+    local h, api = make_rich_desk(true)
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local C = UI.kit.tokens.color
+    local function lum(rgb)
+        local function ch(c) return c <= 0.04045 and (c / 12.92) or (((c + 0.055) / 1.055) ^ 2.4) end
+        return 0.2126 * ch(rgb[1]) + 0.7152 * ch(rgb[2]) + 0.0722 * ch(rgb[3])
+    end
+    local function ratio(a, b)
+        local l1, l2 = lum(a), lum(b)
+        if l1 < l2 then l1, l2 = l2, l1 end
+        return (l1 + 0.05) / (l2 + 0.05)
+    end
+    assert(ratio(C.ink, C.panel) >= 7.0, "flight banner title meets WCAG AAA contrast")
+    assert(ratio(C.mut, C.panel) >= 7.0, "flight banner subtitle meets WCAG AAA contrast")
+
+    api.UnitOnTaxi = function() return true end
+    h:fire("PLAYER_CONTROL_LOST")
+    local banner = assert(app.flight_news_banner, "flight banner created on taxi")
+    assert(banner:is_shown(), "flight banner shown on taxi")
+    assert(banner.frame.width == 380 and banner.frame.height == 78, "flight banner dimensions 380x78")
+    assert(banner.frame.strata == "HIGH", "flight banner sits on HIGH strata below DIALOG loot claims")
+    assert(not banner.frame.scripts or not banner.frame.scripts.OnUpdate, "flight banner has zero OnUpdate scripts")
+    for side, edge in pairs(banner.border) do
+        assert(edge._snap == true and edge._bias == 0, "flight banner border pixel-snapped on " .. side)
+    end
+
+    -- Check General Settings card renders Offer news on flight paths and retires Use as guild bank cleanly.
+    h:command("settings")
+    local sp = app.view.settings.panel
+    local found_flight, found_bank_owner = false, false
+    for _, f in ipairs(api.frames) do
+        if f.kind == "Button" and f:IsVisible() and f.fonts[1] then
+            if f.fonts[1].text == "Offer news on flight paths" then found_flight = true end
+            if f.fonts[1].text == "Use as guild bank" then found_bank_owner = true end
+        end
+    end
+    assert(found_flight, "Settings -> General shows Offer news on flight paths toggle")
+    assert(not found_bank_owner, "Settings -> General retired Use as guild bank toggle")
+    assert(sp:IsShown(), "Settings panel visible")
 end)
 
 assert(failures == 0, failures .. " highlight checks failed")

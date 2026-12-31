@@ -3726,4 +3726,25 @@ test("HUD settings validation, scale clamping, and look 3 to 4 migration", funct
     equal(already_v4.window_bg.strategy, nil)
 end)
 
+test("flight_news defaults to true, persists false, and news_read survives reloads while dropping invalid entries", function()
+    local fresh = assert(Store.init(nil, nil))
+    equal(fresh.db.ui.flight_news, true)
+    equal(fresh.db.news_read, nil)
+
+    fresh.db.ui.flight_news = false
+    fresh.db.news_read = { ["n-1"] = true, ["n-2"] = true, bad_val = "yes", [""] = true }
+    local reloaded = assert(Store.init(fresh.db, nil))
+    equal(reloaded.db.ui.flight_news, false)
+    equal(reloaded.db.news_read["n-1"], true)
+    equal(reloaded.db.news_read["n-2"], true)
+    equal(reloaded.db.news_read.bad_val, nil)
+    equal(reloaded.db.news_read[""], nil)
+
+    reloaded.db.ui.flight_news = "not-a-bool"
+    reloaded.db.news_read = "corrupt"
+    local sanitized = assert(Store.init(reloaded.db, nil))
+    equal(sanitized.db.ui.flight_news, true)
+    equal(sanitized.db.news_read, nil)
+end)
+
 print(string.format("%d store tests passed", count))

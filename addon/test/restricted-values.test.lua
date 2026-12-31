@@ -4,6 +4,7 @@ local restricted = {}
 for name in ([[
     GetNumSavedInstances GetSavedInstanceInfo GetSavedInstanceEncounterInfo RequestRaidInfo
     GetContainerNumSlots GetContainerItemInfo GetContainerItemID GetSendMailItem GetInboxHeaderInfo
+    GetNumGuildBankTabs GetGuildBankTabInfo GetGuildBankItemInfo GetGuildBankItemLink QueryGuildBankTab UnitOnTaxi
     SetSendMailCOD GetTradeTargetItemLink GetTradeTargetItemInfo LoadAddOn Logout TargetUnit
     UnitGUID UnitName UnitFullName GetNumGroupMembers GetRaidRosterInfo GetMasterLootCandidate
     GetItemInfo GetNumLootItems GetLootSourceInfo GetLootSlotInfo GetLootSlotLink GetLootMethod
@@ -110,4 +111,21 @@ local reagent = client.get_recipe_reagents(api, 1)[1]
 assert(reagent.name == "Cloth" and reagent.quality == nil, "hidden reagent quality")
 assert(client.item_basics(api, 42).quality == nil)
 assert(client.read_item_usability_info(api, 42).quality == nil)
+
+api.C_GuildBank = {IsGuildBankEnabled = function() return true end}
+api.GetNumGuildBankTabs = function() return 17 end
+api.GetGuildBankItemInfo = function() return nil, 0 end
+api.GetGuildBankItemLink = function() return nil end
+assert(client.guild_bank_counts(api) == nil, "hidden tab count rejected")
+api.GetNumGuildBankTabs = function() return 1 end
+api.GetGuildBankTabInfo = function() return "Tab 1", 1, 17, true end
+assert(client.guild_bank_counts(api) == nil, "hidden tab visibility rejected")
+api.GetGuildBankTabInfo = function() return "Tab 1", 1, true, true end
+api.GetGuildBankItemInfo = function(_, slot) return slot == 1 and 123 or nil, slot == 1 and 17 or 0 end
+assert(client.guild_bank_counts(api) == nil, "hidden guild bank count rejected")
+api.GetGuildBankItemInfo = function(_, slot) return slot == 1 and 123 or nil, slot == 1 and 4 or 0 end
+api.GetGuildBankItemLink = function() return "Hidden" end
+assert(client.guild_bank_counts(api) == nil, "hidden guild bank link rejected")
+api.UnitOnTaxi = function() return 17 end
+assert(client.on_taxi(api) == false, "hidden UnitOnTaxi rejected")
 print("Restricted game API checks passed")
