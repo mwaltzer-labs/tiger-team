@@ -7115,4 +7115,382 @@ check("News read vs unread visual indicators render cleanly and persist db.news_
     eq(reader.slots[2].tag.color[1], C.dim[1], "read card without date uses C.dim")
     reader:hide()
 end)
+
+check("Long structured h2 and h3 headings split cleanly without overflowing across all 5 viewports at 1.07x shipped TTF widths", function()
+    local function boot_ttf107()
+        local names = {"Oak", "Alder", "Blair", "Birch"}
+        local classes = {"WARLOCK", "WARRIOR", "PRIEST", "MAGE"}
+        return boot(true, nil, function(a)
+            a.GetGuildRosterInfo = function(i)
+                return names[i], "Guild", ({1, 2, 0, 2})[i], 60, nil, nil, nil, nil, i ~= 3, nil, classes[i]
+            end
+            local orig_create = a.CreateFrame
+            a.CreateFrame = function(...)
+                local fr = orig_create(...)
+                local orig_fs = fr.CreateFontString
+                if orig_fs then
+                    fr.CreateFontString = function(self, ...)
+                        local fs = orig_fs(self, ...)
+                        fs.wrap = false
+                        fs.justify_v = "MIDDLE"
+                        function fs:SetWordWrap(v) self.wrap = v == true end
+                        function fs:SetJustifyV(v) self.justify_v = v end
+                        local function plain(v)
+                            return tostring(v or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+                        end
+                        local function font_face(f)
+                            local bold = (f.weight and f.weight >= 600)
+                                or (f.font_path and f.font_path:find("Bold"))
+                                or f.font_flags == "THICKOUTLINE"
+                            return bold and "QuartermasterSans-SemiBold.ttf" or "QuartermasterSans-Regular.ttf"
+                        end
+                        local function width107(f, str)
+                            return measure_ttf_width(font_face(f), str, f.font_size or 12) * 1.07
+                        end
+                        function fs:GetUnboundedStringWidth()
+                            return width107(self, plain(self.text))
+                        end
+                        function fs:GetStringWidth()
+                            local uw = self:GetUnboundedStringWidth()
+                            return (self.w and self.w < uw) and self.w or uw
+                        end
+                        function fs:GetStringHeight()
+                            local sz = self.font_size or 12
+                            local line_h = sz >= 16 and 20 or (sz <= 11 and 14 or 16)
+                            local txt = plain(self.text)
+                            if txt == "" then return 0 end
+                            if not self.wrap or not self.w or self.w <= 0 then return line_h end
+                            local sp_w = width107(self, " ")
+                            local lines = 0
+                            for seg in (txt .. "\n"):gmatch("([^\n]*)\n") do
+                                if seg == "" then
+                                    lines = lines + 1
+                                else
+                                    local used = 0
+                                    lines = lines + 1
+                                    for word in seg:gmatch("%S+") do
+                                        local ww = width107(self, word)
+                                        if used > 0 and used + sp_w + ww > self.w then
+                                            lines = lines + 1
+                                            used = ww
+                                        else
+                                            used = used > 0 and (used + sp_w + ww) or ww
+                                        end
+                                        while used > self.w do
+                                            lines = lines + 1
+                                            used = used - self.w
+                                        end
+                                    end
+                                end
+                            end
+                            return lines * line_h
+                        end
+                        return fs
+                    end
+                end
+                return fr
+            end
+        end)
+    end
+
+    local h, api, s = boot_ttf107()
+    local app = h.ns.app
+    local on_taxi = false
+    api.UnitOnTaxi = function() return on_taxi end
+
+    local long_heading = ("Warcraft "):rep(210)
+    local unbroken_heading = ("W"):rep(500)
+    local pipe_and_utf8_heading = ("Warcraft — "):rep(14) .. "||" .. ("World "):rep(40)
+    api.TigerQuartermasterNewsData = {
+        news = {
+            {
+                id = "long-headings",
+                title = "Long Structured Headings Overflow Regression",
+                summary = "Tests long h2 and h3 heading splitting.",
+                url = "https://www.wowhead.com/news=9001",
+                published_at = "2026-12-30T18:00:00Z",
+                classes = {},
+                blocks = {
+                    {kind = "h2", text = long_heading},
+                    {kind = "h3", text = long_heading},
+                    {kind = "h2", text = unbroken_heading},
+                    {kind = "h3", text = unbroken_heading},
+                    {kind = "h2", text = pipe_and_utf8_heading},
+                    {kind = "p", text = "Closing paragraph."},
+                },
+            },
+        },
+    }
+
+    local function assert_viewport_clean(label, vp, max_h)
+        local function check_visible(step_tag)
+            for si, sl in ipairs(vp.slots) do
+                if sl.frame:IsShown() and sl.frame.point then
+                    local bottom = (-sl.frame.point[5]) + sl.frame.height
+                    assert(bottom <= max_h, string.format(
+                        "%s [%s] slot %d bottom %.1f exceeds viewport height %d (kind=%s)",
+                        label, step_tag, si, bottom, max_h,
+                        tostring(sl.row and sl.row.meta and sl.row.meta.kind)))
+                end
+            end
+        end
+        check_visible("start")
+        -- Mixed navigation: wheel down 1, page forward through entire article, wheel up 1, page back to start.
+        vp.frame.scripts.OnMouseWheel(vp.frame, -1)
+        check_visible("wheel_down_1")
+        local steps = 0
+        while vp.next_btn.button:IsShown() and vp.next_btn.button:IsEnabled() do
+            steps = steps + 1
+            assert(steps <= 60, label .. " forward paging must terminate")
+            vp.next_btn.button.scripts.OnClick(vp.next_btn.button)
+            check_visible("next_" .. steps)
+            if steps % 3 == 0 then
+                vp.frame.scripts.OnMouseWheel(vp.frame, 1)
+                check_visible("wheel_up_mid_" .. steps)
+                vp.frame.scripts.OnMouseWheel(vp.frame, -1)
+                check_visible("wheel_down_mid_" .. steps)
+            end
+        end
+        local back_steps = 0
+        while vp.prev_btn.button:IsShown() and vp.prev_btn.button:IsEnabled() do
+            back_steps = back_steps + 1
+            assert(back_steps <= 60, label .. " backward paging must terminate")
+            vp.prev_btn.button.scripts.OnClick(vp.prev_btn.button)
+            check_visible("prev_" .. back_steps)
+        end
+    end
+
+    -- Viewport 1: Hub (499)
+    open_folded(h, "News")
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
+    eq(s.desk.body_h, 499, "Hub News body_h is 499")
+    assert_viewport_clean("Hub (499)", s.desk, 499)
+
+    -- Verify continuation heading metadata, pipe preservation, and UTF-8 validity.
+    local h2_rows, h3_rows = {}, {}
+    for _, r in ipairs(s.desk.data_rows) do
+        local m = r.meta or {}
+        if m.kind == "news_h2" then h2_rows[#h2_rows + 1] = m end
+        if m.kind == "news_h3" then h3_rows[#h3_rows + 1] = m end
+    end
+    assert(#h2_rows > 3, "long h2 blocks split into multiple rows")
+    assert(#h3_rows > 2, "long h3 blocks split into multiple rows")
+    assert(h2_rows[1].cont ~= true and h2_rows[2].cont == true, "h2 continuation rows carry cont=true")
+    assert(h2_rows[1].more == true, "first chunk of split h2 carries more=true")
+    assert(h3_rows[1].cont ~= true and h3_rows[2].cont == true, "h3 continuation rows carry cont=true")
+    for _, m in ipairs(h2_rows) do
+        assert(not m.text:gsub("||", ""):find("|", 1, true), "h2 split preserves || pairs: " .. m.text)
+    end
+    -- Verify continuation h2 omits extra top gap and hides mid-heading hairline while final chunk shows hairline.
+    local saw_h2_first, saw_h2_cont, saw_h2_last = false, false, false
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "news_h2" then
+            if not sl.row.meta.cont and sl.row.meta.more then
+                saw_h2_first = true
+                assert(not sl.div:IsShown(), "first chunk of split h2 hides mid-heading hairline")
+            elseif sl.row.meta.cont and sl.row.meta.more then
+                saw_h2_cont = true
+                eq(sl.title.point[5], -2, "continuation h2 omits extra top-section gap")
+                assert(not sl.div:IsShown(), "middle chunk of split h2 hides mid-heading hairline")
+            elseif sl.row.meta.cont and not sl.row.meta.more then
+                saw_h2_last = true
+                assert(sl.div:IsShown(), "final chunk of split h2 shows bottom hairline")
+            end
+        end
+    end
+    if not saw_h2_last then
+        local scan = 0
+        while not saw_h2_last and s.desk.next_btn.button:IsShown() and s.desk.next_btn.button:IsEnabled() do
+            scan = scan + 1
+            assert(scan <= 20)
+            s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
+            for _, sl in ipairs(s.desk.slots) do
+                if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.kind == "news_h2" then
+                    if sl.row.meta.cont and sl.row.meta.more then
+                        saw_h2_cont = true
+                        eq(sl.title.point[5], -2, "continuation h2 omits extra top-section gap")
+                        assert(not sl.div:IsShown(), "middle chunk of split h2 hides mid-heading hairline")
+                    elseif sl.row.meta.cont and not sl.row.meta.more then
+                        saw_h2_last = true
+                        eq(sl.title.point[5], -2, "final continuation h2 omits extra top-section gap")
+                        assert(sl.div:IsShown(), "final chunk of split h2 shows bottom hairline")
+                    end
+                end
+            end
+        end
+        s.desk.offset = 0
+        s.desk.render()
+    end
+    assert(saw_h2_first and saw_h2_cont and saw_h2_last, "verified first, continuation, and final split h2 chunks")
+
+    -- Viewport 2: Hub + Copy link (avail <= 435, actual 427)
+    s.desk.slots[1].btn2.button.scripts.OnClick(s.desk.slots[1].btn2.button)
+    assert(s.desk.input_bar:IsShown(), "Hub Copy link box open")
+    assert_viewport_clean("Hub + Copy link (435)", s.desk, 435)
+    app.view:hide()
+
+    -- Viewport 3: Flight reader while flying (424)
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    s.db.news_read = nil
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader, "standalone flight reader open")
+    eq(reader.body_h, 424, "Flight reader body_h while flying is 424")
+    assert_viewport_clean("Flight reader (424)", reader, 424)
+
+    -- Viewport 4: Flight reader + Copy link while flying (360)
+    reader.slots[1].btn2.button.scripts.OnClick(reader.slots[1].btn2.button)
+    assert(reader.input_bar:IsShown(), "Flight reader Copy link box open")
+    assert_viewport_clean("Flight reader + Copy link (360)", reader, 360)
+
+    -- Viewport 5: After landing + Copy link (404)
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    eq(reader.body_h, 468, "After landing reader body_h restored to 468")
+    assert(reader.input_bar:IsShown(), "Copy link box remains open after landing")
+    assert_viewport_clean("After landing + Copy link (404)", reader, 404)
+    reader:hide()
+end)
+
+check("TaxiRequestEarlyLanding before delayed 0.5s promotion preserves learned flight duration", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local now_up = 2000
+    local on_taxi = false
+    local timers = {}
+    local hooked = {}
+    local route_key = "Kargath, Badlands>Flame Crest, Burning Steppes"
+    s.db.flight_times = {[route_key] = 150}
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.C_Timer = {After = function(delay, fn) timers[#timers + 1] = {delay = delay, fn = fn} end}
+    api.NumTaxiNodes = function() return 2 end
+    api.TaxiNodeGetType = function(i) return ({[1] = "CURRENT", [2] = "REACHABLE"})[i] end
+    api.TaxiNodeName = function(i) return ({[1] = "Kargath, Badlands", [2] = "Flame Crest, Burning Steppes"})[i] end
+    api.TakeTaxiNode = function(slot) if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end end
+    api.TaxiRequestEarlyLanding = function() if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end end
+    api.hooksecurefunc = function(fn_name, cb) hooked[fn_name] = cb end
+
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(app.active_flight == nil and app.pending_flight ~= nil, "flight stays pending while UnitOnTaxi is still false")
+    assert(#timers >= 1, "delayed 0.5s promotion timer scheduled")
+
+    -- UnitOnTaxi flips true and player requests early landing BEFORE the 0.5s timer fires.
+    on_taxi = true
+    api.TaxiRequestEarlyLanding()
+    timers[#timers].fn()
+
+    now_up = now_up + 32
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    eq(s.db.flight_times[route_key], 150, "early landing before delayed promotion must not overwrite 150s with 32s")
+end)
+
+check("Mid-flight login or reload on PLAYER_ENTERING_WORLD shows flight-news banner and respects all guards", function()
+    local function boot_midflight(extra)
+        extra = extra or {}
+        local on_taxi = extra.on_taxi ~= false
+        local hh, aapi, ss = boot(true, extra.saved, function(a)
+            a.UnitOnTaxi = function() return on_taxi end
+            a.TigerQuartermasterNewsData = {
+                news = extra.news or {
+                    {id = "mf-1", title = "Mid-Flight Reload Article", summary = "Summary.", content = "Body.", published_at = "2026-12-30T18:00:00Z", classes = {}},
+                },
+            }
+        end)
+        if extra.in_combat then aapi.mock.in_combat = true end
+        hh:fire("PLAYER_ENTERING_WORLD")
+        return hh, aapi, ss
+    end
+
+    -- Fresh session booting mid-flight with 1 unread article and flight_news enabled shows banner immediately.
+    local h1, _, s1 = boot_midflight()
+    local app1 = h1.ns.app
+    assert(app1.active_flight and app1.active_flight.unknown_start == true, "mid-flight PEW creates unknown_start active_flight")
+    assert(app1.flight_news_banner and app1.flight_news_banner:is_shown(), "mid-flight PEW shows flight-news banner without extra PLAYER_CONTROL_LOST")
+    app1.flight_news_banner.read_btn.button.scripts.OnClick(app1.flight_news_banner.read_btn.button)
+    assert(app1.flight_news_reader and app1.flight_news_reader:is_shown(), "clicking Read news opens standalone reader")
+    assert(app1.flight_news_reader.flight_strip:IsShown(), "standalone reader shows flight strip after mid-flight reload")
+    eq(app1.flight_news_reader.flight_dest_fs.text, "On a flight path")
+    app1.flight_news_reader:hide()
+    -- Repeat PEW on same flight does not re-prompt.
+    h1:fire("PLAYER_ENTERING_WORLD")
+    assert(not app1.flight_news_banner:is_shown(), "repeat PEW respects flight_prompted guard")
+    eq(s1.db.news_read["mf-1"], true)
+
+    -- Guard: ui.flight_news == false suppresses banner while still syncing active_flight.
+    local h2 = boot_midflight({saved = {schema = 2, install_id = "mfguard00000000001", next_seq = 1, acked_seq = 0, outbox = {}, ui = {flight_news = false}}})
+    assert(h2.ns.app.active_flight and h2.ns.app.active_flight.unknown_start == true, "disabled flight_news still tracks active_flight")
+    assert(not h2.ns.app.flight_news_banner or not h2.ns.app.flight_news_banner:is_shown(), "disabled flight_news suppresses PEW banner")
+
+    -- Guard: combat suppresses banner while still syncing active_flight.
+    local h3 = boot_midflight({in_combat = true})
+    assert(h3.ns.app.active_flight and h3.ns.app.active_flight.unknown_start == true, "combat mid-flight still tracks active_flight")
+    assert(not h3.ns.app.flight_news_banner or not h3.ns.app.flight_news_banner:is_shown(), "combat suppresses PEW banner")
+
+    -- Guard: zero unread articles suppresses banner.
+    local h4 = boot_midflight({saved = {schema = 2, install_id = "mfguard00000000002", next_seq = 1, acked_seq = 0, outbox = {}, news_read = {["mf-1"] = true}}})
+    assert(not h4.ns.app.flight_news_banner or not h4.ns.app.flight_news_banner:is_shown(), "zero unread suppresses PEW banner")
+end)
+
+check("Failed taxi map refresh clears stale app.taxi_map and pending_flight so reverse route is never saved", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local now_up = 3000
+    local on_taxi = false
+    local map_available = true
+    local slots = {
+        [1] = {name = "Kargath, Badlands", kind = "CURRENT"},
+        [2] = {name = "Flame Crest, Burning Steppes", kind = "REACHABLE"},
+    }
+    local hooked = {}
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.NumTaxiNodes = function()
+        if not map_available then return nil end
+        return #slots
+    end
+    api.TaxiNodeGetType = function(i) return slots[i] and slots[i].kind or nil end
+    api.TaxiNodeName = function(i) return slots[i] and slots[i].name or nil end
+    api.TakeTaxiNode = function(slot) if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end end
+    api.TaxiRequestEarlyLanding = function() if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end end
+    api.hooksecurefunc = function(fn_name, cb) hooked[fn_name] = cb end
+
+    -- Initial map at Kargath captured cleanly.
+    h:fire("TAXIMAP_OPENED")
+    assert(app.taxi_map and app.taxi_map.origin == "Kargath, Badlands", "initial Kargath map captured")
+    api.TakeTaxiNode(2)
+    assert(app.pending_flight ~= nil, "stale pending_flight created before next map open")
+
+    -- Return map at Flame Crest: slots reversed, but NumTaxiNodes() is unavailable.
+    slots = {
+        [1] = {name = "Kargath, Badlands", kind = "REACHABLE"},
+        [2] = {name = "Flame Crest, Burning Steppes", kind = "CURRENT"},
+    }
+    map_available = false
+    h:fire("TAXIMAP_OPENED")
+
+    -- Click current slot 2, then reachable slot 1, and complete the 55s return flight.
+    api.TakeTaxiNode(2)
+    api.TakeTaxiNode(1)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    now_up = now_up + 55
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    local reverse_saved = s.db.flight_times and s.db.flight_times["Kargath, Badlands>Flame Crest, Burning Steppes"] or nil
+    eq(reverse_saved, nil, "failed return map refresh must not save 55s under reverse Kargath>Flame Crest route")
+    eq(app.taxi_map, nil, "failed TAXIMAP_OPENED cleared stale app.taxi_map")
+    eq(app.pending_flight, nil, "failed TAXIMAP_OPENED cleared stale app.pending_flight")
+
+    -- Fallback safety: partial cached map without slot 3 must not pair live TaxiNodeName(3) with cached origin when live snapshot fails.
+    app.taxi_map = {origin = "Kargath, Badlands", nodes = {[1] = {name = "Kargath, Badlands", kind = "CURRENT"}}}
+    slots[3] = {name = "Booty Bay, Stranglethorn", kind = "REACHABLE"}
+    map_available = false
+    api.TakeTaxiNode(3)
+    eq(app.pending_flight, nil, "TakeTaxiNode fallback refuses live node info without confirmed live origin")
+end)
 assert(failed == 0, failed .. " companion regressions")

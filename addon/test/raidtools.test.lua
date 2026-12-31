@@ -3968,6 +3968,65 @@ test("controller: legacy saved pulls with log_on == false and no Layer 2 log are
     equal(empty_card.actions[1].label, "Auto-log")
 end)
 
+test("controller: unlogged encounter does not corrupt a prior logged wipe via settle_late_pull while mid-fight reload still settles", function()
+    local prior_wipe = {
+        id = 1, number = 1, boss = "Onyxia", result = "live", deaths = {}, bres = {},
+        key = RaidTools.pull_key(1084, 9), started_at = 1700000000 - 60, log_on = true,
+    }
+    local c = recap_client("Lead", {prefs = {recap = {next = 2, pulls = {prior_wipe}}}})
+    c.api.time = function() return 1700000000 end
+    equal(pulls_of(c)[1].result, "wipe", "loaded pull closes as a late wipe")
+
+    -- Turn combat logging off and run a fresh Onyxia kill; it must not rewrite the prior logged wipe.
+    local logging = false
+    c.api.LoggingCombat = function() return logging end
+    start(c)
+    equal(c.rt.live_pull, nil, "unlogged pull creates no live_pull")
+    finish(c, true)
+    equal(#pulls_of(c), 1, "unlogged kill adds no pull")
+    equal(pulls_of(c)[1].result, "wipe", "unlogged ENCOUNTER_END must not settle prior logged wipe as kill")
+    equal(c.rt.encounter, nil, "encounter flag cleared after unlogged ENCOUNTER_END")
+    equal(c.rt.skipped_encounter, nil, "skipped_encounter cleared after ENCOUNTER_END")
+
+    -- Releasing out of the raid during an unlogged pull still must not corrupt the prior logged wipe on kill.
+    c.inside = true
+    c.api.IsInInstance = function() return c.inside, "raid" end
+    start(c)
+    c.rt:on_event("PLAYER_DEAD")
+    c.rt:on_event("PLAYER_REGEN_ENABLED")
+    c.inside = false
+    c.rt:on_event("PLAYER_ENTERING_WORLD")
+    finish(c, true)
+    equal(pulls_of(c)[1].result, "wipe", "unlogged pull with spirit release must not corrupt prior logged wipe")
+
+    -- An unlogged pull that never received ENCOUNTER_END must not break late settlement of a later logged pull.
+    c.inside = true
+    start(c)
+    logging = true
+    start(c)
+    assert(c.rt.live_pull ~= nil, "subsequent logged pull starts cleanly")
+    step(c, 30)
+    c.inside = false
+    c.rt:on_event("PLAYER_ENTERING_WORLD")
+    local logged_pull = pulls_of(c)[2]
+    equal(logged_pull.result, "wipe", "logged pull closed late on spirit release")
+    finish(c, true)
+    equal(logged_pull.result, "kill", "later logged pull still settles late kill cleanly")
+    equal(pulls_of(c)[1].result, "wipe", "earlier wipe remains untouched")
+
+    -- Genuine mid-fight reload (no ENCOUNTER_START after load) still settles cleanly even if LoggingCombat() is off.
+    local reload_pull = {
+        id = 1, number = 1, boss = "Onyxia", result = "live", deaths = {}, bres = {},
+        key = RaidTools.pull_key(1084, 9), started_at = 1700000000 - 60, log_on = true,
+    }
+    local rel = recap_client("Lead", {prefs = {recap = {next = 2, pulls = {reload_pull}}}})
+    rel.api.time = function() return 1700000000 end
+    rel.api.LoggingCombat = function() return false end
+    equal(pulls_of(rel)[1].result, "wipe", "reloaded pull starts closed as late wipe")
+    finish(rel, true)
+    equal(pulls_of(rel)[1].result, "kill", "genuine mid-fight reload still settles to kill")
+end)
+
 -- ----- Planned raid groups
 local function plan_event(list, extra)
     local options, order = {}, {}

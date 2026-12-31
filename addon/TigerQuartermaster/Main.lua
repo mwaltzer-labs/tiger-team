@@ -3360,20 +3360,18 @@ function Main.install(api, name)
                 local node = snap and snap.nodes and snap.nodes[slot] or nil
                 local dest = node and node.name or nil
                 local kind = node and node.kind or nil
-                if not dest or not kind then
-                    local live_name, live_kind = Client.taxi_node_info(api, slot)
-                    dest = dest or live_name
-                    kind = kind or live_kind
-                end
-                if not origin then
+                if not origin or not dest or not kind then
                     local fresh = Client.taxi_map_snapshot(api)
-                    if fresh then
-                        app.taxi_map = fresh
-                        origin = fresh.origin
-                        if not dest and fresh.nodes[slot] then
-                            dest = fresh.nodes[slot].name
-                            kind = kind or fresh.nodes[slot].kind
-                        end
+                    if not fresh or not fresh.origin or fresh.origin == "" then return end
+                    app.taxi_map = fresh
+                    origin = fresh.origin
+                    local fresh_node = fresh.nodes and fresh.nodes[slot] or nil
+                    dest = fresh_node and fresh_node.name or nil
+                    kind = fresh_node and fresh_node.kind or nil
+                    if not dest or not kind then
+                        local live_name, live_kind = Client.taxi_node_info(api, slot)
+                        dest = dest or live_name
+                        kind = kind or live_kind
                     end
                 end
                 if not origin or origin == "" or not dest or dest == "" or origin == dest then return end
@@ -3390,6 +3388,7 @@ function Main.install(api, name)
         end, function()
             guard_call("ui_callback", nil, function()
                 if app.active_flight then app.active_flight.early_landing = true end
+                if app.pending_flight then app.pending_flight.early_landing = true end
             end)
         end)
     end
@@ -3398,6 +3397,7 @@ function Main.install(api, name)
         if not ensure_state() then return end
         local now_up = Client.uptime(api)
         if Client.on_taxi(api) then
+            app.taxi_map = nil
             if not app.active_flight then
                 local p = app.pending_flight
                 app.pending_flight = nil
@@ -3411,7 +3411,7 @@ function Main.install(api, name)
                         started_at = now_up,
                         duration = dur,
                         unknown_start = false,
-                        early_landing = false,
+                        early_landing = p.early_landing == true,
                     }
                 else
                     app.active_flight = {
@@ -4663,8 +4663,8 @@ function Main.install(api, name)
             end
             if event == "TAXIMAP_OPENED" then
                 app.ensure_taxi_hooks()
-                local snap = Client.taxi_map_snapshot(api)
-                if snap then app.taxi_map = snap end
+                app.pending_flight = nil
+                app.taxi_map = Client.taxi_map_snapshot(api)
                 return
             end
             if event == "PLAYER_CONTROL_LOST" or event == "TAXIMAP_CLOSED" then
@@ -4683,7 +4683,7 @@ function Main.install(api, name)
                 -- Wait for refresh_craft_roster below so talent scans only run after guild confirmation.
                 app.talents_due = true
                 app.ensure_taxi_hooks()
-                if Client.on_taxi(api) then app.sync_flight_state() end
+                if Client.on_taxi(api) then app.check_flight_news() end
                 gear_changed()
                 app.news_due = Client.now(api) + 3
                 if update_version and not session.hello_first_at then

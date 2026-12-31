@@ -349,7 +349,8 @@ local function news_h2_layout(row, width, title_fs)
     local m = row and row.meta or {}
     local inner_w = width - 24
     local text = m.text or (row and row.text) or ""
-    local top_pad = m.first and 8 or 12
+    local top_pad = m.cont and 2 or (m.first and 8 or 12)
+    local bottom_pad = m.more and 2 or 7
     local text_h
     if title_fs then
         Client.apply_font(title_fs, T.type.title, false, true)
@@ -362,14 +363,15 @@ local function news_h2_layout(row, width, title_fs)
     else
         text_h = wrap_lines(text, inner_w, 8.0) * 20
     end
-    return math.max(32, top_pad + text_h + 7), top_pad, text
+    return math.max(m.cont and 24 or 32, top_pad + text_h + bottom_pad), top_pad, text
 end
 
 local function news_h3_layout(row, width, title_fs)
     local m = row and row.meta or {}
     local inner_w = width - 24
     local text = m.text or (row and row.text) or ""
-    local top_pad = m.first and 6 or 8
+    local top_pad = m.cont and 2 or (m.first and 6 or 8)
+    local bottom_pad = m.more and 2 or 4
     local text_h
     if title_fs then
         Client.apply_font(title_fs, T.type.body, true, true)
@@ -382,7 +384,7 @@ local function news_h3_layout(row, width, title_fs)
     else
         text_h = wrap_lines(text, inner_w, 6.2) * 16
     end
-    return math.max(26, top_pad + text_h + 4), top_pad, text
+    return math.max(m.cont and 20 or 26, top_pad + text_h + bottom_pad), top_pad, text
 end
 
 local function news_bullet_layout(row, width, body_fs)
@@ -1885,7 +1887,7 @@ local function paint_slot(api, slot, row, width, desk_render)
     elseif k == "news_h2" then
         K.set_bg_color(slot.bg, unpack(C.panel))
         K.set_border_color(slot.border, Client.channels(C.black, 0))
-        call(slot.div, "Show")
+        call(slot.div, m.more and "Hide" or "Show")
         local h2_h, top_pad, text = news_h2_layout(row, width, slot.title)
         call(slot.frame, "SetSize", width, h2_h)
         place(slot.title, 12, top_pad, width - 24)

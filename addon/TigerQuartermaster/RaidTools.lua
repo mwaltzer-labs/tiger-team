@@ -10702,7 +10702,11 @@ function RaidTools.install(api, ctx)
     end
     local function start_pull(boss, encounter_id, difficulty)
         if ctx.demo() then return end
-        if Client.combat_logging(api) ~= true then return end
+        if Client.combat_logging(api) ~= true then
+            rt.skipped_encounter = RaidTools.pull_key(encounter_id, difficulty)
+            return
+        end
+        rt.skipped_encounter = nil
         local store = recap_store()
         local t = now()
         local date, date_label = Client.date_stamp(api)
@@ -10797,7 +10801,7 @@ function RaidTools.install(api, ctx)
         elseif live and live.boss_pct then
             p.boss_pct = live.boss_pct
         end
-        rt.live_pull, rt.live = nil, nil
+        rt.live_pull, rt.live, rt.skipped_encounter = nil, nil, nil
         return p
     end
     -- A raid cooldown used in this pull. Each player and ability counts once.
@@ -13544,6 +13548,7 @@ function RaidTools.install(api, ctx)
     function rt:reset_demo()
         if self.checks then self.checks.demo_ran = {} end
         self.demo_pull_length = nil
+        self.skipped_encounter = nil
         self._tick_dirty = true
         self.demo_totems, self.demo_groups = nil, nil
     end
@@ -14046,11 +14051,13 @@ function RaidTools.install(api, ctx)
                 if info().in_raid then queue_send(RaidTools.encode_death(self.live_pull.key, secs)) end
             end
         elseif event == "ENCOUNTER_START" then
+            local encounter_id, name, difficulty = ...
             if ctx.enabled("recap") then
-                local encounter_id, name, difficulty = ...
                 -- The old pull never got its end: it was a wipe.
                 end_pull(false, true)
                 start_pull(type(name) == "string" and name or nil, encounter_id, difficulty)
+            elseif not ctx.demo() then
+                self.skipped_encounter = RaidTools.pull_key(encounter_id, difficulty)
             end
             self.pending_notice = nil
             if self.pull_notice then self.pull_notice.until_t = nil; Client.method(self.pull_notice.frame, "Hide") end
@@ -14062,8 +14069,10 @@ function RaidTools.install(api, ctx)
         elseif event == "ENCOUNTER_END" then
             local encounter_id, _, difficulty, _, success = ...
             local won = success == 1 or success == true
+            local skipped = self.skipped_encounter
+            self.skipped_encounter = nil
             if self.live_pull then self:announce_pull(end_pull(won))
-            elseif won then self:settle_late_pull(encounter_id, difficulty) end
+            elseif won and skipped ~= RaidTools.pull_key(encounter_id, difficulty) then self:settle_late_pull(encounter_id, difficulty) end
             self.encounter = nil
             self.encounter_in_raid = nil
             if self.state.fight then self.state.fight.stopped = now() end
@@ -14085,6 +14094,7 @@ function RaidTools.install(api, ctx)
     -- It was a wipe. It ends at the last thing that was saved in it.
     function rt:close_old_pulls()
         if ctx.demo() then return end
+        self.skipped_encounter = nil
         local list = recap_store().pulls
         RaidTools.prune_unlogged_pulls(api, list)
         for _, p in ipairs(list) do

@@ -1163,26 +1163,29 @@ local function trim_odd_pipe(str)
     return (pipes % 2 == 1) and str:sub(1, #str - 1) or str
 end
 
-local function split_news_segment(text)
+local function split_news_segment(text, max_len)
     if type(text) ~= "string" or text == "" then return {} end
+    local limit = max_len or 320
+    local min_sent = math.floor(limit * 0.56)
+    local min_space = math.floor(limit * 0.375)
     local out = {}
     local seg = text:match("^%s*(.-)%s*$")
-    while #seg > 320 do
+    while #seg > limit do
         local cut
-        local window = seg:sub(1, 321)
-        local pos = 180
+        local window = seg:sub(1, limit + 1)
+        local pos = min_sent
         while true do
             local s_idx = window:find("[.!?]%s", pos)
-            if not s_idx or s_idx > 320 then break end
+            if not s_idx or s_idx > limit then break end
             cut = s_idx
             pos = s_idx + 1
         end
         if not cut then
             local sp = window:match("^.*()%s")
-            if sp and sp >= 120 and sp <= 321 then cut = sp - 1 end
+            if sp and sp >= min_space and sp <= limit + 1 then cut = sp - 1 end
         end
-        cut = utf8_safe_cut(seg, cut or 320)
-        if cut < 1 then cut = 320 end
+        cut = utf8_safe_cut(seg, cut or limit)
+        if cut < 1 then cut = limit end
         local raw_chunk = seg:sub(1, cut):match("^%s*(.-)%s*$")
         local chunk = trim_odd_pipe(raw_chunk)
         if chunk == "" then chunk = raw_chunk end
@@ -1200,9 +1203,15 @@ local function append_news_block(out, kind, text)
     local clean = text:match("^%s*(.-)%s*$")
     if clean == "" then return end
     if kind == "h2" then
-        out[#out + 1] = {kind = "news_h2", text = clean}
+        local chunks = split_news_segment(clean, 160)
+        for ci, chunk in ipairs(chunks) do
+            out[#out + 1] = {kind = "news_h2", text = chunk, cont = ci > 1, more = ci < #chunks}
+        end
     elseif kind == "h3" then
-        out[#out + 1] = {kind = "news_h3", text = clean}
+        local chunks = split_news_segment(clean, 220)
+        for ci, chunk in ipairs(chunks) do
+            out[#out + 1] = {kind = "news_h3", text = chunk, cont = ci > 1, more = ci < #chunks}
+        end
     elseif kind == "li" then
         for ci, chunk in ipairs(split_news_segment(clean)) do
             out[#out + 1] = {kind = "news_bullet", text = chunk, cont = ci > 1}
@@ -1330,6 +1339,7 @@ function Pages.News(s, add)
                         kind = blk.kind,
                         text = blk.text,
                         cont = blk.cont,
+                        more = blk.more,
                         first = bi == 1,
                     })
                 end
