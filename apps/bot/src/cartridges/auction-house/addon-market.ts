@@ -17,6 +17,10 @@ const enchants = [3824, 3829, 15564, 20748, 20749, 20750, 252487, 252488];
 
 const BASE_MARKET_IDS: readonly number[] = [...consumables, ...enchants, ...reagents];
 
+const RECIPES_WITH_A_GAME_COOLDOWN: ReadonlySet<number> = new Set([
+  11479, 11480, 17187, 17559, 17560, 17561, 17562, 17563, 17564, 17565, 17566, 18560, 19566, 25146, 1317279,
+]);
+
 const publicSnapshots = AuctionTableCache.of(createAuctionTableCache());
 
 export function readAddonMarket(bucket: AuctionBucket | undefined) {
@@ -59,7 +63,7 @@ export function readAddonMarket(bucket: AuctionBucket | undefined) {
     for (const recipe of recipes) {
       const result = CRAFT_ITEMS.get(recipe.recipeId);
 
-      if (result === undefined || !ids.has(result.itemId) || recipe.reagents.length === 0) continue;
+      if (result === undefined || RECIPES_WITH_A_GAME_COOLDOWN.has(recipe.recipeId) || !ids.has(result.itemId) || recipe.reagents.length === 0) continue;
       let totalCost = 0;
       let craftable = true;
 

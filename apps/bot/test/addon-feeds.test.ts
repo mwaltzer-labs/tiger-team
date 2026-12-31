@@ -652,6 +652,46 @@ test("the market exports public snapshot prices, trends and disenchant values wi
   assert.match(await (await call("market", { etag: response.headers.get("etag") })).text(), /"item_id":13444,"buyout":190/u);
 });
 
+test("the market gives no craft cost for a recipe that waits on a cooldown", async t => {
+  const { call, bucket, f } = await fixture(t);
+  const price = (copper: number) => ({ kind: "commodity", minPrice: copper, medianPrice: copper, listings: 3, quantity: 20 }) as const;
+
+  const listed = new Map([
+    ...[7076, 7078, 7080, 7082, 12360, 12808].map(id => [id, price(10_000)] as const),
+    ...[10620, 12359, 12363, 13452, 13465, 13466].map(id => [id, price(100)] as const),
+  ]);
+
+  const version = await stageAuctionSnapshot(bucket, null, "market-cooldowns", UPLOAD, new Set(["commodity"]), listed);
+
+  f.database.prepare("UPDATE ah_sync_state SET snapshot_version=?, last_synced_at=? WHERE id=1").run(version, UPLOAD);
+
+  const save = f.database.prepare(`INSERT INTO addon_recipe_reagents (recipe_id, profession, recipe_name, item_name, reagents, observed_at, member_id)
+    VALUES (?, 'alchemy', ?, ?, ?, 1795651200, 'm1')`);
+
+  for (const [recipeId, name, reagentIds] of [
+    [17559, "Transmute: Air to Fire", [7082]],
+    [17561, "Transmute: Earth to Water", [7076]],
+    [17564, "Transmute: Water to Undeath", [7080]],
+    [17187, "Transmute: Arcanite", [12359, 12363]],
+    [16153, "Smelt Thorium", [10620]],
+    [17571, "Elixir of the Mongoose", [13465, 13466]],
+  ] as const) save.run(recipeId, name, name, JSON.stringify(reagentIds.map(id => ({ item_id: id, name: `Reagent ${id}`, count: 1 }))));
+
+  const market = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
+    item_id: Schema.Finite, craft_cost: Schema.NullOr(Schema.Finite), savesByCrafting: Schema.NullOr(Schema.Finite),
+  })) }))(await (await call("market")).json());
+
+  const craft = (id: number) => {
+    const item = market.items.find(row => row.item_id === id);
+
+    return [item?.craft_cost, item?.savesByCrafting];
+  };
+
+  for (const id of [7078, 7080, 12808, 12360]) assert.deepEqual(craft(id), [null, null], `item ${id} comes only from a cooldown recipe`);
+  assert.deepEqual(craft(12359), [100, 0], "a smelt with no cooldown keeps its cost");
+  assert.deepEqual(craft(13452), [200, -100], "an elixir with no cooldown keeps its cost");
+});
+
 test("the bundle returns each changed domain once and gives each member their own sequence", async t => {
   const { call, postNews, other } = await fixture(t);
   const decode = Schema.decodeUnknownSync(Schema.Struct({ seq: Schema.Int, slices: Schema.Record(Schema.String, Schema.Unknown) }));

@@ -21,6 +21,8 @@ export const CONTENT_LIMIT = 8_000;
 
 const MAX_PAGE_BYTES = 3_000_000;
 
+const INLINE_TAG = /<\/?(?:a|span|strong|b|em|i|u|s|del|ins|code|kbd|samp|var|small|big|sub|sup|mark|abbr|acronym|time|cite|q|font|wbr|label|data|bdi|bdo)\b[^>]*>/giu;
+
 const categorySchema = looseStruct({ category: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.sync(() => []))) });
 
 const itemSchema = looseStruct({
@@ -63,17 +65,19 @@ function safeSlicePrefix(text: string, maxUnits: number): string {
   return text.slice(0, end);
 }
 
+function stripTags(html: string): string {
+  return html.replace(INLINE_TAG, "").replace(/<[^>]*>/gu, " ");
+}
+
 function plainText(html: string): string {
-  return decodeHTML(html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, " ")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, " ")
-    .replace(/<[^>]*>/gu, " "))
-    .replace(/<[^>]*>/gu, " ")
+  return stripTags(decodeHTML(stripTags(html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, " "))))
     .replace(/Continue reading\s*»\s*$/iu, "")
     .replace(/[\s\u200B-\u200D\u2060]+/gu, " ").trim();
 }
 
 function flattenHeadingInner(inner: string): string {
-  return inner.replace(/<[^>]*>/gu, " ").replace(/[\s\u200B-\u200D\u2060]+/gu, " ").trim();
+  return stripTags(inner).replace(/[\s\u200B-\u200D\u2060]+/gu, " ").trim();
 }
 
 export function structuredArticleText(html: string): string {
@@ -97,10 +101,9 @@ export function structuredArticleText(html: string): string {
     .replace(/<li\b[^>]*>\s*(?:<p\b[^>]*>\s*)*/giu, "\n- ")
     .replace(/<\/li>/giu, "\n")
     .replace(/<br\s*\/?>/giu, "\n")
-    .replace(/<\/?(?:p|div|blockquote|section|article|header|footer|ul|ol|dl|dt|dd|tr|table|hr|h[56]|summary|details)\b[^>]*>/giu, "\n\n")
-    .replace(/<[^>]*>/gu, " ");
+    .replace(/<\/?(?:p|div|blockquote|section|article|header|footer|ul|ol|dl|dt|dd|tr|table|hr|h[56]|summary|details)\b[^>]*>/giu, "\n\n");
 
-  const decoded = decodeHTML(work).replace(/<\/?[a-z!][^>]*>/giu, " ");
+  const decoded = decodeHTML(stripTags(work)).replace(INLINE_TAG, "").replace(/<\/?[a-z!][^>]*>/giu, " ");
 
   const cleanedLines = decoded.split("\n").map(rawLine =>
     rawLine
@@ -316,6 +319,10 @@ function entryEnd(starts: readonly number[], from: number, end: number): number 
   return starts.find(start => start > from) ?? end;
 }
 
+function separateCssSpacedLabels(html: string): string {
+  return html.replace(/<!--[\s\S]*?-->/gu, "").replace(/(<\/[a-z][a-z0-9]*>)(?=<[a-z])/giu, "$1 ");
+}
+
 export function parseForeverChangesNews(html: string): readonly PatchbotItem[] {
   const list = buildsListBody(html);
   const items = new Map<string, PatchbotItem>();
@@ -333,7 +340,7 @@ export function parseForeverChangesNews(html: string): readonly PatchbotItem[] {
       id,
       title: `ForeverChanges: ${plainText(label)}, ${plainText(dateText)}`.slice(0, 256),
       summary: plainText(summary).slice(0, 300),
-      content: structuredArticleText(list.slice(match.index + whole.indexOf(ENTRY_BODY), entryEnd(starts, match.index, list.length))),
+      content: structuredArticleText(separateCssSpacedLabels(list.slice(match.index + whole.indexOf(ENTRY_BODY), entryEnd(starts, match.index, list.length)))),
       url: `https://foreverchanges.pro/patch-notes#${entry}`,
       published_at: new Date(published).toISOString(),
     });

@@ -49,6 +49,34 @@ test("Icy Veins asks for the content field and keeps structured headings and par
   assert.equal(parseIcyForeverNews(icyList(icyPost(2)))[0]?.content, "", "a post without content still parses");
 });
 
+test("an inline tag does not split a word or move punctuation, and a table cell still separates words", () => {
+  const sentence = '<span class="dropcap">A</span>nother wave of <a href="/npc">Winter Reveler</a>s.</p>'
+    + '<p><strong>Note</strong>: bring <a href="/item">Arcanums</a>, &lt;b&gt;Dread&lt;/b&gt;naught too.</p>'
+    + "<table><tr><td>Foo</td><td>Bar</td></tr></table>";
+
+  const post = {
+    ...icyPost(1),
+    title: { rendered: "<em>Winter Reveler</em>s return" },
+    excerpt: { rendered: `<p>${sentence}` },
+    content: { rendered: `<h2><span>A</span>nother <a href="/e">Reveler</a>s event</h2><p>${sentence}` },
+  };
+
+  const [item] = parseIcyForeverNews(icyList(post));
+
+  assert.equal(item?.title, "Winter Revelers return");
+  assert.equal(item?.summary, "Another wave of Winter Revelers. Note: bring Arcanums, Dreadnaught too. Foo Bar");
+  assert.equal(item?.content, "## Another Revelers event\n\nAnother wave of Winter Revelers.\n\nNote: bring Arcanums, Dreadnaught too.\n\nFoo Bar");
+});
+
+test("ForeverChanges keeps side by side labels apart, because only its style sheet separates them", () => {
+  const row = '<div role="row"><span class="pn-rc-boss">Chillhowl</span><span role="cell"><span class="pn-rc-num">−14%</span></span>'
+    + '<span role="cell"><span class="pn-rc-num">−10%</span></span><!-- --><span>Blizzard</span></div>';
+
+  const [item] = parseForeverChangesNews(changesPage(changesEntry("hotfix-2026-10-04", "2026-10-04", "Hotfix", `The <a href="/w">Wild</a>s. </p>${row}<p>End.`)));
+
+  assert.ok(item?.content.startsWith("The Wilds.\n\nChillhowl −14% −10% Blizzard\n\nEnd."), item?.content);
+});
+
 test("ForeverChanges keeps the whole entry text, not only the first 300 characters", () => {
   const long = "A long note. ".repeat(60);
   const [item] = parseForeverChangesNews(changesPage(changesEntry("hotfix-2026-10-04", "2026-10-04", "Hotfix", long)));
@@ -71,7 +99,7 @@ test("ForeverChanges keeps structured headings and bullet points in the folds of
 
   const [first, second] = parseForeverChangesNews(page);
 
-  assert.equal(first?.summary, "Try these changes in the talent tree: Druid .", "the short summary is still the first paragraph");
+  assert.equal(first?.summary, "Try these changes in the talent tree: Druid.", "the short summary is still the first paragraph");
   assert.equal(
     first?.content,
     "Try these changes in the talent tree: Druid.\n\nA hotfix to the client.\n\nDruid\n\n### Restoration\n\n- Changes Swiftmend: Its tooltip no longer says it consumes the effect.",

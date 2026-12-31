@@ -2335,13 +2335,16 @@ local function mine_rows(card, mine, more_hint)
     local gear_line = #card.lines
     if mine.kit then
         local k = mine.kit
+        -- No value means that the effect is absent. These effects are optional, so absent is not a warning.
         local function info(label, value)
-            card.lines[#card.lines + 1] = two_col(label, CODE.warn .. value .. "|r")
+            card.lines[#card.lines + 1] = value and row(true, label, value, CODE.ink)
+                or two_col(RaidTools.READY_ICONS.none .. " " .. label, muted("None"))
         end
-        info("Flask", k.flask and "yes" or k.elixirs > 0 and k.elixirs .. " elixirs" or "no")
-        info("Food", k.food and "yes" or "no")
-        info("Weapon buff", weapon_text(k))
-        if k.sacrifice then info("Demonic Sacrifice", "active") end
+        local weapon = weapon_text(k)
+        info("Flask", k.flask and "Yes" or k.elixirs > 0 and k.elixirs .. " elixirs" or nil)
+        info("Food", k.food and "Yes" or nil)
+        info("Weapon buff", weapon ~= "none" and weapon:gsub("^%l", string.upper) or nil)
+        if k.sacrifice then info("Demonic Sacrifice", "Active") end
     end
     for _, line in ipairs(passed) do card.lines[#card.lines + 1] = row(true, line.label, line.value) end
     card.more = {n = math.max(0, #failed - 3), text = function(n) return "+ " .. n .. " more." .. (more_hint or "") end}

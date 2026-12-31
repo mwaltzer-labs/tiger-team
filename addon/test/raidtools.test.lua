@@ -564,6 +564,24 @@ test("Demonic Sacrifice shows only when its buff is seen and is no weapon buff",
     assert(RaidTools.encode_kit("0421", kit):match("|%-|%-|0$"))
 end)
 
+test("views: my readiness kit rows line up, and an active effect never reads as a warning", function()
+    local function rows_of(facts)
+        local card = RaidTools.checks_cards({view = "me", mine = {title = "Ready", lines = {}, ok = true,
+            gear = {ok = true, label = "Gear", value = ""}, kit = RaidTools.kit_facts(facts)}, now = 1})[1]
+        local found = {}
+        for i = 3, #card.lines do found[#found + 1] = card.lines[i].left .. " = " .. card.lines[i].right end
+        return table.concat(found, "\n")
+    end
+    local icons, ink, mut = RaidTools.READY_ICONS, "|cffe8e6e1", "|cffb8b4ab"
+    local function on(label, value) return icons.ready .. " " .. label .. " = " .. ink .. value .. "|r" end
+    local function off(label) return icons.none .. " " .. label .. " = " .. mut .. "None|r" end
+    equal(rows_of({buffs = {"Supreme Power", "Well Fed", "Touch of Shadow"}, buff_ids = {[3] = 18791},
+        weapons = {main = {id = 8060, minutes = 25}}}), table.concat({on("Flask", "Yes"), on("Food", "Yes"),
+        on("Weapon buff", "Main hand Spellstone 25 min"), on("Demonic Sacrifice", "Active")}, "\n"))
+    equal(rows_of({}), table.concat({off("Flask"), off("Food"), off("Weapon buff")}, "\n"))
+    equal(rows_of({buffs = {"Elixir of the Mongoose", "Greater Arcane Elixir"}}):match("^[^\n]+"), on("Flask", "2 elixirs"))
+end)
+
 test("controller: a Warlock reply brings the stone and the sacrifice to the lead", function()
     local lead, bee = make_client("Lead"), make_client("Bee")
     bee.api.GetWeaponEnchantInfo = function() return true, 30000, 0, 8061 end
