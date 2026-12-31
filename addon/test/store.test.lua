@@ -3816,4 +3816,63 @@ test("flight_times validates 5..1800 integers, drops bad entries, and determinis
     equal(clean.db.flight_times, nil)
 end)
 
+test("flight_duration resolves learned routes first, then faction Dijkstra Classic seed graph, then nil", function()
+    local db = {flight_times = {}}
+    local sec, src = Store.flight_duration(db, "Undercity, Tirisfal", "Tarren Mill, Hillsbrad", "Horde")
+    equal(sec, 140)
+    equal(src, "seed")
+    sec, src = Store.flight_duration(db, "Tarren Mill, Hillsbrad", "Undercity, Tirisfal", "Horde")
+    equal(sec, 140)
+    equal(src, "seed")
+    sec, src = Store.flight_duration(db, "Kargath, Badlands", "Flame Crest, Burning Steppes", "Horde")
+    equal(sec, 68)
+    equal(src, "seed")
+    sec, src = Store.flight_duration(db, "Orgrimmar, Durotar", "Crossroads, The Barrens", "Horde")
+    equal(sec, 110)
+    equal(src, "seed")
+    sec, src = Store.flight_duration(db, "Stormwind, Elwynn", "Ironforge, Dun Morogh", "Alliance")
+    equal(sec, 210)
+    equal(src, "seed")
+
+    -- Multi-hop shortest path across EK and Kalimdor (case/space insensitive, zone suffix stripped).
+    local h_multi, h_src = Store.flight_duration(db, "  ORGRIMMAR, Durotar ", "Gadgetzan, Tanaris", "Horde")
+    assert(type(h_multi) == "number" and h_multi > 200 and h_multi < 700, "Horde multi-hop Orgrimmar->Gadgetzan seeded")
+    equal(h_src, "seed")
+    local a_multi, a_src = Store.flight_duration(db, "Stormwind, Elwynn", "Light's Hope Chapel, Eastern Plaguelands", "Alliance")
+    assert(type(a_multi) == "number" and a_multi > 300 and a_multi < 900, "Alliance multi-hop Stormwind->LHC seeded")
+    equal(a_src, "seed")
+
+    -- Faction isolation: explicit faction never crosses to opposite faction; nil faction falls back.
+    local wrong_sec, wrong_src = Store.flight_duration(db, "Stormwind, Elwynn", "Ironforge, Dun Morogh", "Horde")
+    equal(wrong_sec, nil)
+    equal(wrong_src, nil)
+    wrong_sec, wrong_src = Store.flight_duration(db, "Undercity, Tirisfal", "Tarren Mill, Hillsbrad", "Alliance")
+    equal(wrong_sec, nil)
+    equal(wrong_src, nil)
+    local fb_sec, fb_src = Store.flight_duration(db, "Stormwind, Elwynn", "Ironforge, Dun Morogh", nil)
+    equal(fb_sec, 210)
+    equal(fb_src, "seed")
+    fb_sec, fb_src = Store.flight_duration(db, "Undercity, Tirisfal", "Tarren Mill, Hillsbrad", nil)
+    equal(fb_sec, 140)
+    equal(fb_src, "seed")
+
+    -- Disconnected continents, same-node, and unknown nodes return nil, nil.
+    local dc_sec, dc_src = Store.flight_duration(db, "Orgrimmar, Durotar", "Undercity, Tirisfal", "Horde")
+    equal(dc_sec, nil); equal(dc_src, nil)
+    local same_sec, same_src = Store.flight_duration(db, "Orgrimmar, Durotar", "Orgrimmar, Durotar", "Horde")
+    equal(same_sec, nil); equal(same_src, nil)
+    local unk_sec, unk_src = Store.flight_duration(db, "Custom Keep, Nowhere", "Hidden Perch, Nowhere", "Horde")
+    equal(unk_sec, nil); equal(unk_src, nil)
+
+    -- Exact learned time overrides seed time; invalid learned time falls back to seed.
+    db.flight_times["Kargath, Badlands>Flame Crest, Burning Steppes"] = 95
+    sec, src = Store.flight_duration(db, "Kargath, Badlands", "Flame Crest, Burning Steppes", "Horde")
+    equal(sec, 95)
+    equal(src, "learned")
+    db.flight_times["Kargath, Badlands>Flame Crest, Burning Steppes"] = 3
+    sec, src = Store.flight_duration(db, "Kargath, Badlands", "Flame Crest, Burning Steppes", "Horde")
+    equal(sec, 68)
+    equal(src, "seed")
+end)
+
 print(string.format("%d store tests passed", count))

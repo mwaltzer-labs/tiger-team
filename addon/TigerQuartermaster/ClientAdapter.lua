@@ -4041,6 +4041,14 @@ function Client.on_taxi(api)
     return value == true or value == 1
 end
 
+function Client.player_faction(api)
+    if type(api.UnitFactionGroup) ~= "function" then return nil end
+    local ok, faction = pcall(api.UnitFactionGroup, "player")
+    if not ok or not readable_string(api, faction) then return nil end
+    if faction == "Horde" or faction == "Alliance" then return faction end
+    return nil
+end
+
 function Client.taxi_map_snapshot(api)
     if type(api.NumTaxiNodes) ~= "function" or type(api.TaxiNodeGetType) ~= "function"
         or type(api.TaxiNodeName) ~= "function" then

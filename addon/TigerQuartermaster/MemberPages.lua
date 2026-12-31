@@ -242,6 +242,7 @@ function Pages.Market(s, add)
     local boss_filter_lbl = pick ~= nil and "For this boss" or "Raid list"
     add(hero_fig .. " " .. hero_lbl, "", nil, nil, false, nil, {
         kind = "hero",
+        pinned = true,
         figure = hero_fig,
         label = hero_lbl,
         toggles = {
@@ -309,14 +310,15 @@ function Pages.Market(s, add)
         if #shown > 0 then
             add("Item", "Bags   Bank   Buy   Craft   7 days   Best price", nil, nil, false, nil, {
                 kind = "section",
+                pinned = true,
                 cols = {
-                    {text = "Item", x = 26, w = 185, align = "LEFT"},
-                    {text = "Bags", x = 214, w = 29, align = "RIGHT"},
-                    {text = "Bank", x = 246, w = 29, align = "RIGHT"},
-                    {text = "Buy", x = 278, w = 60, align = "RIGHT"},
-                    {text = "Craft", x = 341, w = 60, align = "RIGHT"},
-                    {text = "7 days", x = 404, w = 41, align = "RIGHT"},
-                    {text = "Best price", x = 448, w = 112, align = "RIGHT"},
+                    {text = "Item", x = 21, w = 184, align = "LEFT"},
+                    {text = "Bags", x = 208, w = 29, align = "RIGHT"},
+                    {text = "Bank", x = 240, w = 29, align = "RIGHT"},
+                    {text = "Buy", x = 272, w = 60, align = "RIGHT"},
+                    {text = "Craft", x = 335, w = 60, align = "RIGHT"},
+                    {text = "7 days", x = 398, w = 41, align = "RIGHT"},
+                    {text = "Best price", x = 442, w = 112, align = "RIGHT"},
                 },
             })
             for _, entry in ipairs(shown) do emit_price(entry) end
@@ -325,6 +327,7 @@ function Pages.Market(s, add)
     if (mode == "de" or mode == "all") and #de_rows > 0 then
         add("Disenchant value", "Armor   Weapon", nil, nil, false, nil, {
             kind = "section",
+            pinned = mode == "de",
             cols = {
                 {text = "Disenchant · Average value", x = 8, w = 310, align = "LEFT"},
                 {text = "Armor", x = 324, w = 108, align = "RIGHT"},
@@ -441,6 +444,7 @@ function Pages.Duties(s, add)
     local hero_lbl = pending == 1 and "boss to prepare" or "bosses to prepare"
     add(hero_fig .. " " .. hero_lbl, "", nil, nil, false, nil, {
         kind = "hero",
+        pinned = true,
         figure = hero_fig,
         label = hero_lbl,
     })

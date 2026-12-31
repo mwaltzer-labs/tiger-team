@@ -1720,7 +1720,7 @@ check("Opus R2 #4: Market Greater Nature Protection Potion fits with clean gutte
     local hdr_row = s.desk.slots[2]
     local mkt_row = s.desk.slots[3]
     local hi_row = s.desk.slots[4]
-    assert(mkt_row.cols[1].w >= 185, "Market item column >= 185, got " .. tostring(mkt_row.cols[1].w))
+    assert(mkt_row.cols[1].w >= 184, "Market item column >= 184, got " .. tostring(mkt_row.cols[1].w))
     assert(mkt_row.cols[2].w >= 29, "Market Bags column >= 29, got " .. tostring(mkt_row.cols[2].w))
     assert(mkt_row.cols[3].w >= 29, "Market Bank column >= 29, got " .. tostring(mkt_row.cols[3].w))
     assert(mkt_row.cols[4].w >= 60, "Market Buy column >= 60, got " .. tostring(mkt_row.cols[4].w))
@@ -1741,7 +1741,7 @@ check("Opus R2 #4: Market Greater Nature Protection Potion fits with clean gutte
         local right_start = mkt_row.cols[ci + 1].point[4]
         assert(right_start - left_end >= 3, "Market gutter " .. ci .. " >= 3, got " .. (right_start - left_end))
     end
-    assert(mkt_row.cols[7].point[4] + mkt_row.cols[7].w <= UI.PAGE.W - 4, "Market fits within page right margin")
+    assert(mkt_row.cols[7].point[4] + mkt_row.cols[7].w <= UI.PAGE.W - 10, "Market clears 4px scrollbar by >= 4u")
 end)
 
 check("Opus R2 #5: Unified tab strip x-position and width stay invariant across all tab selections", function()
@@ -1750,9 +1750,10 @@ check("Opus R2 #5: Unified tab strip x-position and width stay invariant across 
         {page = "loot", tabs = {"tonight", "catalog", "closeout"}},
         {page = "standings", tabs = {"standings", "simulator"}},
         {page = "passport", tabs = {"passport", "coach"}},
+        {page = "overview", tabs = {"raid", "tank", "healer", "me", "market"}},
         {page = "checks", tabs = {"pull", "gear", "mine", "addons", "summons"}},
         {page = "groups", tabs = {"now", "planned", "totems", "bench"}},
-        {page = "crafts", tabs = {"browse", "recipes", "crafters", "market", "bank"}},
+        {page = "crafts", tabs = {"browse", "recipes", "crafters", "bank"}},
         {page = "directory", tabs = {"directory", "news"}},
     }
     for _, grp in ipairs(host_tabs) do
@@ -1980,7 +1981,7 @@ check("Unified IA: every one of the 16 folded pages has exactly one canonical ro
         Bench = {page = "groups", key = "bench", word = "bench", officer = true},
         Autopsy = {page = "recap", key = "autopsy", word = "autopsy", officer = false},
         Survival = {page = "recap", key = "survival", word = "survival", officer = false},
-        Market = {page = "crafts", key = "market", word = "market", officer = false},
+        Market = {page = "overview", key = "market", word = "market", officer = false},
         Bank = {page = "crafts", key = "bank", word = "bank", officer = false},
         Lockouts = {page = "calendar", key = "lockouts", word = "lockouts", officer = false},
         Bounties = {page = "calendar", key = "bounties", word = "bounties", officer = false},
@@ -2124,9 +2125,13 @@ check("Unified IA: officer rail <= 502, raider rail <= 474, 8u rail marks, and z
     assert(cal_strip_right + 4 <= leftmost_cal_btn,
         string.format("Events strip (%d) clears right buttons (%d)", cal_strip_right, leftmost_cal_btn))
 
-    -- Host right controls hide when a folded tab opens on Professions and Events.
-    h.ns.app.open_route("crafts", "market")
-    assert(not cp.panel:IsShown(), "Professions host body and header controls hide on Market")
+    -- Host right controls hide when a folded tab opens on Overview, Professions, and Events.
+    h.ns.app.open_route("overview")
+    assert(v.overview_panel and v.overview_panel:IsShown(), "Overview host panel shown before switching to Market")
+    h.ns.app.open_route("overview", "market")
+    assert(not v.overview_panel:IsShown(), "Overview host body and counts hide on Market")
+    h.ns.app.open_route("crafts", "bank")
+    assert(not cp.panel:IsShown(), "Professions host body and header controls hide on Bank")
     hc.ns.app.open_route("calendar", "bounties")
     assert(not cal.panel:IsShown(), "Events host body and header controls hide on Bounties")
 end)
@@ -2146,7 +2151,7 @@ check("Unified IA: every new /qm word routes accurately, keeps /qm news and /qm 
         {"bench", "groups", "Bench"},
         {"autopsy", "recap", "Autopsy"},
         {"survival", "recap", "Survival"},
-        {"market", "crafts", "Market"},
+        {"market", "overview", "Market"},
         {"bank", "crafts", "Bank"},
         {"stock", "crafts", "Bank"},
         {"lockouts", "calendar", "Lockouts"},
@@ -2774,7 +2779,7 @@ check("Round 1 Astra M3: Demoting guild officer on native Loot and Groups immedi
     assert(not app.view.rail_marks_ui.loot.badge:IsShown(), "Loot officer badge disappears immediately on native Groups after demotion")
 end)
 
-check("Round 1 Astra L4: Leaving Work Orders New order clears order_recipe_browse so Bank and Market tabs appear", function()
+check("Round 1 Astra L4: Leaving Work Orders New order clears order_recipe_browse so Bank tab appears on Professions and /qm market opens Overview", function()
     local h = boot_measured()
     local app = h.ns.app
     local function strip_has(label)
@@ -2788,20 +2793,21 @@ check("Round 1 Astra L4: Leaving Work Orders New order clears order_recipe_brows
     app.handle_action("open_orders")
     app.handle_action("orders_browse_recipes")
     assert(app.view.order_recipe_browse == true, "New order sets order_recipe_browse")
-    assert(not strip_has("Market") and not strip_has("Bank"), "New order recipe picker hides Market and Bank tabs")
+    assert(not strip_has("Bank"), "New order recipe picker hides Bank tab")
 
     app.handle_action("open_loot")
     assert(not app.view.order_recipe_browse, "Leaving New order to Loot clears order_recipe_browse")
     h:command("stock")
     eq(app.view.sub, "Bank")
-    assert(strip_has("Bank") and strip_has("Market"), "/qm stock shows Bank and Market tabs in hub.strip")
+    assert(strip_has("Bank") and not strip_has("Market"), "/qm stock shows Professions Bank tab without retired Market tab")
 
     app.handle_action("open_orders")
     app.handle_action("orders_browse_recipes")
     h:command("market")
+    eq(app.view.active_page, "overview")
     eq(app.view.sub, "Market")
     assert(not app.view.order_recipe_browse, "/qm market clears order_recipe_browse")
-    assert(strip_has("Bank") and strip_has("Market"), "/qm market shows Bank and Market tabs in hub.strip")
+    assert(strip_has("Market") and strip_has("Me"), "/qm market shows Overview unified strip with Market tab")
 end)
 
 check("Round 2 Opus N1: Loot Tonight clears Open claim window button with and without standing row", function()
@@ -6964,7 +6970,7 @@ check("Flight timer strip attached only to standalone News reader, learns/counts
     h:fire("PLAYER_CONTROL_GAINED")
     eq(s.db.flight_times, nil, "failed click never writes flight_times")
 
-    -- Real takeoff: TakeTaxiNode(2) followed by UnitOnTaxi=true promotes pending to active_flight.
+    -- Real takeoff: TakeTaxiNode(2) (Kargath -> Flame Crest, Classic seed = 68s) promotes pending to active_flight.
     api.TakeTaxiNode(2)
     now_up = now_up + 1
     on_taxi = true
@@ -6976,8 +6982,8 @@ check("Flight timer strip attached only to standalone News reader, learns/counts
     assert(reader.flight_strip and reader.flight_strip:IsShown(), "flight strip shown on standalone reader")
     eq(reader.flight_origin_fs.text, "Kargath", "short origin strips zone")
     eq(reader.flight_dest_fs.text, "Flame Crest", "short destination strips zone")
-    eq(reader.flight_timer_fs.text, "0:00", "learning route starts elapsed at 0:00")
-    eq(reader.flight_timer_fs.color[1], C.mut[1], "learning elapsed uses C.mut")
+    eq(reader.flight_timer_fs.text, "1:08", "seeded route starts countdown at 1:08")
+    eq(reader.flight_timer_fs.color[1], C.brand[1], "seeded countdown uses C.brand")
     assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate, "throttled OnUpdate attached while flying")
     assert(reader.body_h < UI.FLIGHT_NEWS_READER_HEIGHT - UI.HEAD_H - 8 - 44, "body_h reduced when flight strip shown")
 
@@ -6986,10 +6992,10 @@ check("Flight timer strip attached only to standalone News reader, learns/counts
     assert(s.desk.flight_strip == nil, "Hub desk never mounts a flight timer strip")
     app.view:hide()
 
-    -- Tick forward 95 seconds while flying; verify elapsed updates cleanly.
+    -- Tick forward 95 seconds while flying (exceeds 68s seed -> clamps at 0:00); landing learns real 95s!
     now_up = now_up + 95
     reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
-    eq(reader.flight_timer_fs.text, "1:35", "elapsed updates to 1:35")
+    eq(reader.flight_timer_fs.text, "0:00", "seeded countdown clamps at 0:00 past estimate")
 
     -- Normal landing: hides flight strip, restores full body_h, keeps standalone reader open, clears OnUpdate, saves 95s!
     local full_body_h = UI.FLIGHT_NEWS_READER_HEIGHT - (UI.HEAD_H + 8) - 44
@@ -7329,19 +7335,19 @@ check("Long structured h2 and h3 headings split cleanly without overflowing acro
     assert_viewport_clean("Hub + Copy link (435)", s.desk, 435)
     app.view:hide()
 
-    -- Viewport 3: Flight reader while flying (424)
+    -- Viewport 3: Flight reader while flying (414)
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
     s.db.news_read = nil
     app.open_flight_news_reader()
     local reader = assert(app.flight_news_reader, "standalone flight reader open")
-    eq(reader.body_h, 424, "Flight reader body_h while flying is 424")
-    assert_viewport_clean("Flight reader (424)", reader, 424)
+    eq(reader.body_h, 414, "Flight reader body_h while flying is 414")
+    assert_viewport_clean("Flight reader (414)", reader, 414)
 
-    -- Viewport 4: Flight reader + Copy link while flying (360)
+    -- Viewport 4: Flight reader + Copy link while flying (350)
     reader.slots[1].btn2.button.scripts.OnClick(reader.slots[1].btn2.button)
     assert(reader.input_bar:IsShown(), "Flight reader Copy link box open")
-    assert_viewport_clean("Flight reader + Copy link (360)", reader, 360)
+    assert_viewport_clean("Flight reader + Copy link (350)", reader, 350)
 
     -- Viewport 5: After landing + Copy link (404)
     on_taxi = false
@@ -7492,5 +7498,191 @@ check("Failed taxi map refresh clears stale app.taxi_map and pending_flight so r
     map_available = false
     api.TakeTaxiNode(3)
     eq(app.pending_flight, nil, "TakeTaxiNode fallback refuses live node info without confirmed live origin")
+end)
+
+check("Live-test upgrade 1: Carved Stone 54u flight strip shows seed countdown in 16pt C.brand and gliding faction mount badge", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local T = UI.kit.tokens
+    local C = T.color
+    local now_up = 5000
+    local on_taxi = false
+    local faction = "Horde"
+    local hooked = {}
+    local slots = {
+        [1] = {name = "Undercity, Tirisfal", kind = "CURRENT"},
+        [2] = {name = "Tarren Mill, Hillsbrad", kind = "REACHABLE"},
+        [3] = {name = "Custom Keep, Nowhere", kind = "REACHABLE"},
+    }
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.UnitFactionGroup = function() return faction end
+    api.NumTaxiNodes = function() return #slots end
+    api.TaxiNodeGetType = function(i) return slots[i] and slots[i].kind or nil end
+    api.TaxiNodeName = function(i) return slots[i] and slots[i].name or nil end
+    api.TakeTaxiNode = function(slot) if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end end
+    api.TaxiRequestEarlyLanding = function() if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end end
+    api.hooksecurefunc = function(fn_name, cb) hooked[fn_name] = cb end
+    api.TigerQuartermasterNewsData = {
+        news = {{id = "badge-1", title = "Flight Badge Article", summary = "Summary.", content = "Body.", published_at = "2026-12-30T18:00:00Z", classes = {}}},
+    }
+
+    eq(UI.FLIGHT_STRIP_HEIGHT, 54, "flight strip height upgraded to 54u")
+
+    -- Horde seeded flight (Undercity -> Tarren Mill = 140s): shows 2:20 in 16pt C.brand + Wyvern badge gliding smoothly.
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader, "standalone reader open")
+    assert(reader.flight_badge and reader.flight_badge:IsShown(), "faction mount badge visible on seeded flight")
+    eq(reader.flight_badge.width, 20, "mount badge width 20")
+    eq(reader.flight_badge.height, 20, "mount badge height 20")
+    eq(reader.flight_badge_icon.texture, "Interface\\Icons\\Ability_Mount_Wyvern_01", "Horde shows Wyvern mount icon")
+    eq(reader.flight_bar.height, 6, "progress track height is 6u")
+    eq(reader.flight_timer_fs.font_size, T.type.title.size, "known countdown uses 16pt token")
+    eq(reader.flight_timer_fs.color[1], C.brand[1], "known countdown uses C.brand")
+    eq(reader.flight_timer_fs.text, "2:20", "Undercity -> Tarren Mill starts at 2:20 seed countdown")
+
+    -- Tick halfway (70s of 140s) with zero frame allocations and verify badge glides to midpoint.
+    local frames_before = #api.frames
+    now_up = now_up + 70
+    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.12)
+    eq(#api.frames, frames_before, "flight tick allocates zero frames")
+    eq(reader.flight_timer_fs.text, "1:10", "countdown reaches 1:10 at midpoint")
+    eq(reader.flight_badge.point[4], math.floor(0.5 * UI.PAGE.W), "mount badge centered at midpoint of track")
+
+    -- Land after 120s -> learns 120s; next flight as Alliance uses Gryphon icon and learned 2:00.
+    now_up = now_up + 50
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    assert(not reader.flight_badge:IsShown(), "mount badge hides on landing")
+    eq(s.db.flight_times["Undercity, Tirisfal>Tarren Mill, Hillsbrad"], 120, "landing learns exact 120s")
+
+    faction = "Alliance"
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    reader:sync_flight(app.active_flight)
+    eq(reader.flight_badge_icon.texture, "Interface\\Icons\\Ability_Mount_Gryphon_01", "Alliance shows Gryphon mount icon")
+    eq(reader.flight_timer_fs.text, "2:00", "learned 120s overrides 140s seed")
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+
+    -- Unseeded custom route hides mount badge and uses 12pt C.mut elapsed clock.
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(3)
+    now_up = now_up + 1
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    reader:sync_flight(app.active_flight)
+    assert(not reader.flight_badge:IsShown(), "mount badge hidden when duration unknown")
+    eq(reader.flight_timer_fs.font_size, T.type.body.size, "unknown duration uses 12pt body token")
+    eq(reader.flight_timer_fs.color[1], C.mut[1], "unknown duration uses C.mut")
+    eq(reader.flight_timer_fs.text, "0:00", "unknown route starts elapsed at 0:00")
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    reader:hide()
+end)
+
+check("Live-test upgrade 2: Market pins filter hero and column header, mounts 4px draggable scrollbar on Hub and flight reader with zero idle OnUpdate", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    local C = UI.kit.tokens.color
+    local many = {}
+    for i = 1, 30 do
+        many[i] = {item_id = 2000 + i, item_name = "Consumable " .. i, buyout = 11875000, craft_cost = 9845000, trend_pct = 5, savesByCrafting = 2030000}
+    end
+    api.TigerQuartermasterMarketData = {items = many}
+    open_folded(h, "Market")
+    local desk = assert(s.desk, "desk mounted")
+    assert(desk.scrollbar and desk.scrollbar.track:IsShown(), "4px scrollbar shown when Market overflows")
+    eq(desk.scrollbar.track.width, 4, "scrollbar width is 4u")
+    eq(desk.scrollbar.track.point[1], "TOPRIGHT", "scrollbar anchored TOPRIGHT")
+    eq(desk.scrollbar.track.point[4], -2, "scrollbar right inset is -2u")
+    eq(#desk.pinned_rows, 2, "Market pins BOTH filter hero and column header")
+    eq(#desk.data_rows, 30, "Market scrollable data_rows excludes pinned hero and header")
+    assert(desk.slots[1].row.meta.kind == "hero" and desk.slots[2].row.meta.kind == "section", "top 2 slots hold pinned hero and column header")
+    assert(desk.slots[3].frame.width <= UI.PAGE.W - 10, "scrollable rows clear 4px scrollbar by >= 4u")
+    eq(desk.status.text, string.format("1 to %d of 30", desk.shown_data), "status reflects scrollable data rows")
+
+    -- Scroll via scrollbar drag (attach OnUpdate only during drag, clear on mouse up), verifying hero + header remain pinned!
+    local sb = desk.scrollbar
+    local track = sb.track
+    assert(not track.scripts or not track.scripts.OnUpdate, "scrollbar has zero idle OnUpdate")
+    local cursor_y = 200
+    api.GetCursorPosition = function() return 560, cursor_y end
+    track.GetEffectiveScale = function() return 1 end
+    track.GetTop = function() return 400 end
+    -- Hover highlights thumb in C.brand; leave restores C.bevel.
+    track.scripts.OnEnter(track)
+    eq(sb.thumb._qm_bg_r, C.brand[1], "scrollbar thumb highlights C.brand on hover")
+    track.scripts.OnLeave(track)
+    eq(sb.thumb._qm_bg_r, C.bevel[1], "scrollbar thumb restores C.bevel on leave")
+    -- MouseDown near bottom of track jumps offset and attaches drag OnUpdate.
+    cursor_y = 400 - sb.track_h + 4
+    track.scripts.OnMouseDown(track, "LeftButton")
+    assert(track.scripts.OnUpdate ~= nil, "active drag attaches OnUpdate")
+    assert(desk.offset > 0, "clicking/dragging scrollbar advances offset")
+    assert(desk.slots[1].row.meta.kind == "hero" and desk.slots[2].row.meta.kind == "section", "hero and column header stay pinned after scroll")
+    assert(desk.slots[3].row.meta.p_name ~= "Consumable 1", "scrollable rows advance underneath pinned headers")
+    -- Drag back toward top via OnUpdate, then release mouse -> OnUpdate cleared to nil.
+    cursor_y = 398
+    track.scripts.OnUpdate(track, 0.05)
+    eq(desk.offset, 0, "dragging thumb to top restores offset 0")
+    track.scripts.OnMouseUp(track, "LeftButton")
+    assert(track.scripts.OnUpdate == nil, "mouse up clears scrollbar drag OnUpdate")
+
+    -- When rows fit on one page, scrollbar hides cleanly.
+    api.TigerQuartermasterMarketData = {items = {many[1], many[2]}}
+    desk.render()
+    assert(not sb.track:IsShown(), "scrollbar hides when rows fit on one page")
+
+    -- Standalone Flight News reader also mounts pooled 4px scrollbar on overflow and hides when fitting.
+    local big_news = {}
+    for i = 1, 15 do
+        big_news[i] = {id = "sb-n-" .. i, title = "News Item " .. i, summary = "Summary text for item " .. i, content = "Body.", published_at = "2026-12-30T18:00:00Z", classes = {}}
+    end
+    api.TigerQuartermasterNewsData = {news = big_news}
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader)
+    reader.slots[1].btn1.button.scripts.OnClick(reader.slots[1].btn1.button)
+    assert(reader.scrollbar and reader.scrollbar.track:IsShown(), "standalone flight news reader shows 4px scrollbar on overflow")
+    assert(not reader.scrollbar.track.scripts or not reader.scrollbar.track.scripts.OnUpdate, "standalone reader scrollbar has zero idle OnUpdate")
+    reader:hide()
+end)
+
+check("Live-test upgrade 3: Market lives under Raid -> Overview unified strip and Professions has 4 tabs", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local UI = h.ns.UI
+    eq(UI.ROUTE_BY_VIEW.Market.page, "overview", "Market canonical host is overview")
+    eq(UI.ROUTE_BY_WORD.market.page, "overview", "/qm market resolves to overview")
+    local craft_tabs = {}
+    for _, t in ipairs(UI.ROUTE_BY_PAGE.crafts.tabs) do craft_tabs[#craft_tabs + 1] = t.key end
+    eq(table.concat(craft_tabs, ","), "browse,recipes,crafters,bank", "Professions trimmed to 4 tabs")
+
+    app.open_route("overview")
+    local v = app.view
+    assert(v.strip.frame:IsShown(), "Overview renders unified header tab strip")
+    local shown_labels = {}
+    for _, tb in ipairs(v.strip.buttons) do
+        if tb.button:IsShown() then shown_labels[#shown_labels + 1] = tb.label.text end
+    end
+    eq(shown_labels[#shown_labels], "Market", "Market appears as tab in Overview unified strip")
+    assert(app.raid_tools.overview.chips == nil or next(app.raid_tools.overview.chips) == nil, "duplicate internal overview chips retired")
+
+    -- Clicking Market via /qm market opens Overview -> Market and hides overview_panel (including counts).
+    h:command("market")
+    eq(v.active_page, "overview", "/qm market selects Overview in sidebar")
+    eq(v.sub, "Market", "/qm market opens Market folded view")
+    assert(not v.overview_panel:IsShown(), "Overview native panel and counts hide on Market tab")
+    assert(s.desk.frame:IsShown(), "Market view visible in HubPages")
 end)
 assert(failed == 0, failed .. " companion regressions")

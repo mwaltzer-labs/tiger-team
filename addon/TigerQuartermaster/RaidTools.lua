@@ -9089,14 +9089,10 @@ local function create_overview(api, parent, ctx)
     Client.method(panel, "SetPoint", "BOTTOMRIGHT", parent, "BOTTOMRIGHT", -16, K.PAGE.BOTTOM)
     Client.method(panel, "SetFrameLevel", (Client.method(parent, "GetFrameLevel") or 1) + 2)
     local view = {panel = panel}
-    view.chips = {}
-    for _, spec in ipairs(RaidTools.VIEWS) do
-        local chip = K.make_view_tab(api, panel, spec.label, function() ctx.pick_view(spec.key) end)
-        view.chips[spec.key] = chip
-    end
     local counts = K.make_font(api, panel, "GameFontHighlightSmall", "RIGHT")
     Client.method(counts, "SetPoint", "RIGHT", panel, "TOPRIGHT", -K.PAGE.HEAD_RIGHT, K.PAGE.TOP - K.PAGE.HEAD_MID)
     Client.method(counts, "SetWidth", 260)
+    view.counts = counts
     view.pool = create_card_pool(api, panel, 4, {open = ctx.open, action = ctx.card_action}, view)
     view.draw_roster = RaidTools.create_roster(api, panel)
     view.draw_pulls = RaidTools.create_pull_bars(api, panel, function(tab) ctx.open(tab) end)
@@ -9161,23 +9157,6 @@ local function create_overview(api, parent, ctx)
 
     function view:render()
         local d = ctx.overview()
-        local x = 0
-        for _, spec in ipairs(RaidTools.VIEWS) do
-            local chip = view.chips[spec.key]
-            local shown = false
-            for _, c in ipairs(d.chips) do
-                if c.key == spec.key then
-                    shown = true
-                    K.style_choice_button(chip, "segment", c.active)
-                end
-            end
-            Client.method(chip.button, shown and "Show" or "Hide")
-            if shown then
-                Client.method(chip.button, "ClearAllPoints")
-                Client.method(chip.button, "SetPoint", "TOPLEFT", panel, "TOPLEFT", x, K.PAGE.HEAD_TAB_OFF)
-                x = x + (Client.method(chip.button, "GetWidth") or 72)
-            end
-        end
         Client.method(counts, "SetText", d.counts_text or "")
         view.view = d.view
         local parts, bottom = d.parts, nil
@@ -12428,6 +12407,16 @@ function RaidTools.install(api, ctx)
     function rt:render_overview()
         if self.overview then self.overview:render() end
     end
+    function rt:overview_tabs()
+        local view, _, lead = view_state()
+        local out = {}
+        for _, spec in ipairs(RaidTools.VIEWS) do
+            if spec.key ~= "raid" or lead then
+                out[#out + 1] = {key = spec.key, label = spec.label}
+            end
+        end
+        return out, view
+    end
     function rt:attach_groups(parent)
         if self.groups then return self.groups.panel end
         self.groups = create_groups_panel(api, parent, {groups = group_data, open_calendar = ctx.open_calendar, prefs = prefs,
@@ -13159,12 +13148,13 @@ function RaidTools.install(api, ctx)
             self._cd_roster_demo = is_demo
             self._cd_roster_ver = roster_ver
             for k in pairs(cd_roster_buf) do cd_roster_buf[k] = nil end
+            local online
             if is_demo then
                 for _, m in ipairs(rt.cd_demo_roster or EMPTY_LIST) do cd_roster_buf[m.name] = m.class end
             else
                 local _, raid, ri = read_roster()
                 for _, m in ipairs(raid or EMPTY_LIST) do cd_roster_buf[m.name] = m.class end
-                local online = ri.member_online or EMPTY_LIST
+                online = ri.member_online or EMPTY_LIST
                 for id, row in pairs(rt.cds) do
                     if row.player ~= me and not cd_roster_buf[row.player] then
                         rt.cds[id] = nil
@@ -13175,7 +13165,13 @@ function RaidTools.install(api, ctx)
                 end
             end
             for name, class in pairs(cd_roster_buf) do
-                for _, key in ipairs(CLASS_DEFAULTS[class] or EMPTY_LIST) do cd_row(name, class, key) end
+                for _, key in ipairs(CLASS_DEFAULTS[class] or EMPTY_LIST) do
+                    local row = cd_row(name, class, key)
+                    if online and row then
+                        if not row._player_lower then row._player_lower = name:lower() end
+                        row.offline = online[row._player_lower] == false
+                    end
+                end
             end
         else
             me = self._cd_self_name or nil
@@ -13225,7 +13221,9 @@ function RaidTools.install(api, ctx)
                 v.name = caster
                 v.detail = detail
                 v.has_target = has_target and true or false
-                v.tooltip = row.player .. "  " .. a.name .. (has_target and (" on " .. row.target) or "")
+                local tip_suffix = state == "unknown" and " — No Quartermaster report yet"
+                    or state == "offline" and " — Offline" or ""
+                v.tooltip = row.player .. "  " .. a.name .. (has_target and (" on " .. row.target) or "") .. tip_suffix
                 v.state = state
                 v.ratio = ratio
                 v.text = text

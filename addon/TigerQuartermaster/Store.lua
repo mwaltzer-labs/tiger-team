@@ -1690,6 +1690,238 @@ function Store.save_flight_time(db, key, seconds)
     return true
 end
 
+-- Classic Azeroth direct-hop flight durations (seconds) used as fallback before local learning.
+local FLIGHT_SEED = {
+    edges = {
+        Horde = {
+            -- Eastern Kingdoms
+            {"undercity", "the sepulcher", 106},
+            {"undercity", "tarren mill", 140},
+            {"undercity", "hammerfall", 260},
+            {"undercity", "light's hope chapel", 261},
+            {"the sepulcher", "tarren mill", 95},
+            {"tarren mill", "hammerfall", 118},
+            {"tarren mill", "revantusk village", 159},
+            {"revantusk village", "hammerfall", 93},
+            {"revantusk village", "light's hope chapel", 140},
+            {"hammerfall", "kargath", 259},
+            {"kargath", "thorium point", 56},
+            {"kargath", "flame crest", 68},
+            {"kargath", "stonard", 226},
+            {"kargath", "grom'gol", 252},
+            {"kargath", "booty bay", 297},
+            {"thorium point", "flame crest", 60},
+            {"flame crest", "stonard", 196},
+            {"flame crest", "grom'gol", 216},
+            {"flame crest", "booty bay", 260},
+            {"stonard", "grom'gol", 179},
+            {"stonard", "booty bay", 230},
+            {"grom'gol", "booty bay", 79},
+            -- Kalimdor
+            {"orgrimmar", "crossroads", 110},
+            {"orgrimmar", "ratchet", 125},
+            {"orgrimmar", "splintertree post", 89},
+            {"orgrimmar", "valormok", 97},
+            {"orgrimmar", "thunder bluff", 207},
+            {"orgrimmar", "everlook", 240},
+            {"orgrimmar", "bloodvenom post", 244},
+            {"orgrimmar", "brackenwall village", 229},
+            {"crossroads", "ratchet", 52},
+            {"crossroads", "camp taurajo", 73},
+            {"crossroads", "thunder bluff", 110},
+            {"crossroads", "splintertree post", 160},
+            {"crossroads", "zoram'gar outpost", 230},
+            {"crossroads", "sun rock retreat", 149},
+            {"crossroads", "brackenwall village", 162},
+            {"crossroads", "valormok", 168},
+            {"crossroads", "freewind post", 184},
+            {"ratchet", "camp taurajo", 90},
+            {"ratchet", "brackenwall village", 110},
+            {"camp taurajo", "thunder bluff", 114},
+            {"camp taurajo", "freewind post", 125},
+            {"camp taurajo", "brackenwall village", 110},
+            {"thunder bluff", "sun rock retreat", 183},
+            {"thunder bluff", "shadowprey village", 159},
+            {"thunder bluff", "camp mojache", 252},
+            {"thunder bluff", "freewind post", 204},
+            {"thunder bluff", "brackenwall village", 238},
+            {"thunder bluff", "nighthaven", 400},
+            {"splintertree post", "zoram'gar outpost", 166},
+            {"splintertree post", "valormok", 95},
+            {"splintertree post", "bloodvenom post", 164},
+            {"valormok", "everlook", 131},
+            {"valormok", "bloodvenom post", 232},
+            {"everlook", "bloodvenom post", 195},
+            {"everlook", "moonglade", 134},
+            {"bloodvenom post", "moonglade", 166},
+            {"sun rock retreat", "shadowprey village", 143},
+            {"sun rock retreat", "zoram'gar outpost", 195},
+            {"shadowprey village", "camp mojache", 196},
+            {"freewind post", "camp mojache", 124},
+            {"freewind post", "gadgetzan", 93},
+            {"freewind post", "brackenwall village", 156},
+            {"brackenwall village", "gadgetzan", 214},
+            {"camp mojache", "gadgetzan", 200},
+            {"camp mojache", "cenarion hold", 130},
+            {"camp mojache", "marshal's refuge", 174},
+            {"gadgetzan", "marshal's refuge", 104},
+            {"gadgetzan", "cenarion hold", 190},
+            {"marshal's refuge", "cenarion hold", 96},
+        },
+        Alliance = {
+            -- Eastern Kingdoms
+            {"stormwind", "ironforge", 210},
+            {"stormwind", "sentinel hill", 78},
+            {"stormwind", "lakeshire", 113},
+            {"stormwind", "darkshire", 116},
+            {"stormwind", "morgan's vigil", 157},
+            {"stormwind", "nethergarde keep", 176},
+            {"stormwind", "booty bay", 245},
+            {"sentinel hill", "darkshire", 97},
+            {"sentinel hill", "lakeshire", 130},
+            {"sentinel hill", "booty bay", 184},
+            {"darkshire", "lakeshire", 60},
+            {"darkshire", "nethergarde keep", 97},
+            {"darkshire", "booty bay", 171},
+            {"lakeshire", "morgan's vigil", 61},
+            {"lakeshire", "nethergarde keep", 151},
+            {"morgan's vigil", "thorium point", 96},
+            {"morgan's vigil", "ironforge", 172},
+            {"morgan's vigil", "nethergarde keep", 208},
+            {"thorium point", "ironforge", 93},
+            {"ironforge", "thelsamar", 101},
+            {"ironforge", "menethil harbor", 111},
+            {"ironforge", "southshore", 206},
+            {"ironforge", "refuge pointe", 253},
+            {"ironforge", "aerie peak", 297},
+            {"thelsamar", "menethil harbor", 152},
+            {"thelsamar", "refuge pointe", 164},
+            {"menethil harbor", "southshore", 107},
+            {"menethil harbor", "refuge pointe", 113},
+            {"southshore", "refuge pointe", 99},
+            {"southshore", "aerie peak", 71},
+            {"southshore", "chillwind camp", 81},
+            {"refuge pointe", "aerie peak", 72},
+            {"aerie peak", "chillwind camp", 54},
+            {"aerie peak", "light's hope chapel", 163},
+            {"chillwind camp", "light's hope chapel", 147},
+            -- Kalimdor
+            {"rut'theran village", "auberdine", 84},
+            {"rut'theran village", "nighthaven", 152},
+            {"auberdine", "astranaar", 167},
+            {"auberdine", "stonetalon peak", 181},
+            {"auberdine", "talonbranch glade", 190},
+            {"auberdine", "moonglade", 151},
+            {"auberdine", "nijel's point", 291},
+            {"auberdine", "talrendis point", 301},
+            {"astranaar", "stonetalon peak", 153},
+            {"astranaar", "talrendis point", 149},
+            {"astranaar", "ratchet", 283},
+            {"talonbranch glade", "moonglade", 67},
+            {"talonbranch glade", "everlook", 121},
+            {"talonbranch glade", "talrendis point", 289},
+            {"moonglade", "everlook", 131},
+            {"everlook", "talrendis point", 178},
+            {"talrendis point", "ratchet", 135},
+            {"talrendis point", "theramore", 241},
+            {"stonetalon peak", "nijel's point", 126},
+            {"nijel's point", "feathermoon", 232},
+            {"nijel's point", "theramore", 308},
+            {"ratchet", "theramore", 106},
+            {"theramore", "thalanaar", 160},
+            {"theramore", "gadgetzan", 157},
+            {"theramore", "feathermoon", 341},
+            {"feathermoon", "thalanaar", 179},
+            {"feathermoon", "cenarion hold", 176},
+            {"thalanaar", "gadgetzan", 171},
+            {"gadgetzan", "marshal's refuge", 104},
+            {"gadgetzan", "cenarion hold", 216},
+            {"marshal's refuge", "cenarion hold", 96},
+        },
+    },
+    adj = {},
+}
+
+function FLIGHT_SEED.norm(name)
+    if type(name) ~= "string" then return "" end
+    local base = name:match("^([^,]+)") or name
+    return (base:gsub("^%s+", ""):gsub("%s+$", "")):lower()
+end
+
+function FLIGHT_SEED.graph(faction)
+    local cached = FLIGHT_SEED.adj[faction]
+    if cached then return cached end
+    local edges = FLIGHT_SEED.edges[faction]
+    if not edges then return nil end
+    local g = {}
+    for i = 1, #edges do
+        local e = edges[i]
+        local a, b, sec = e[1], e[2], e[3]
+        local ga = g[a]
+        if not ga then ga = {}; g[a] = ga end
+        ga[b] = sec
+        local gb = g[b]
+        if not gb then gb = {}; g[b] = gb end
+        gb[a] = sec
+    end
+    FLIGHT_SEED.adj[faction] = g
+    return g
+end
+
+function FLIGHT_SEED.shortest(faction, src, dst)
+    local g = FLIGHT_SEED.graph(faction)
+    if not g or not g[src] or not g[dst] then return nil end
+    local direct = g[src][dst]
+    local dist = {[src] = 0}
+    local visited = {}
+    while true do
+        local u, best = nil, nil
+        for node, d in pairs(dist) do
+            if not visited[node] and (best == nil or d < best) then
+                u, best = node, d
+            end
+        end
+        if not u then break end
+        if u == dst then return best end
+        if direct and best >= direct then return direct end
+        visited[u] = true
+        for v, w in pairs(g[u]) do
+            if not visited[v] then
+                local alt = best + w
+                if dist[v] == nil or alt < dist[v] then
+                    dist[v] = alt
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function Store.flight_duration(db, origin, dest, faction)
+    if type(origin) ~= "string" or origin == "" or type(dest) ~= "string" or dest == "" then
+        return nil, nil
+    end
+    local ft = type(db) == "table" and type(db.flight_times) == "table" and db.flight_times or nil
+    if ft then
+        local learned = ft[origin .. ">" .. dest]
+        if valid_flight_seconds(learned) then
+            return learned, "learned"
+        end
+    end
+    local o, d = FLIGHT_SEED.norm(origin), FLIGHT_SEED.norm(dest)
+    if o == "" or d == "" or o == d then return nil, nil end
+    if faction == "Horde" or faction == "Alliance" then
+        local sec = FLIGHT_SEED.shortest(faction, o, d)
+        if sec and sec > 0 then return sec, "seed" end
+        return nil, nil
+    end
+    if faction == nil then
+        local sec = FLIGHT_SEED.shortest("Horde", o, d) or FLIGHT_SEED.shortest("Alliance", o, d)
+        if sec and sec > 0 then return sec, "seed" end
+    end
+    return nil, nil
+end
+
 function Store.init(saved_db, raw_data, opts)
     opts = opts or {}
     local db

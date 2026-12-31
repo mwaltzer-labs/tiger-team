@@ -2,8 +2,8 @@ local _, ns = ...
 local Ops, Client, UI = ns.GuildOps, ns.ClientAdapter, ns.UI
 local K, call = UI.kit, Client.method
 local C, T = K.tokens.color, K.tokens
-local PRICE_X = {26, 214, 246, 278, 341, 404, 448}
-local PRICE_W = {185, 29, 29, 60, 60, 41, 112}
+local PRICE_X = {21, 208, 240, 272, 335, 398, 442}
+local PRICE_W = {184, 29, 29, 60, 60, 41, 112}
 
 local ICONS = {
     Closeout = "checks", Bench = "groups", Summons = "timer", Duties = "strategy", Autopsy = "recap", Survival = "recap",
@@ -1156,8 +1156,9 @@ local function paint_slot(api, slot, row, width, desk_render)
         if m.item_id or m.price then
             slot._d_icons = true
             call(slot.icon, "ClearAllPoints")
-            call(slot.icon, "SetPoint", "LEFT", slot.frame, "LEFT", 6, 0)
-            call(slot.icon, "SetSize", 18, 18)
+            call(slot.icon, "SetPoint", "LEFT", slot.frame, "LEFT", m.price and 3 or 6, 0)
+            local icon_sz = m.price and T.icon.inline or 18
+            call(slot.icon, "SetSize", icon_sz, icon_sz)
             set_item_icon(api, slot.icon, m.item_id, "loot", m.p_name)
             call(slot.icon, "Show")
         end
@@ -1627,12 +1628,13 @@ local function paint_slot(api, slot, row, width, desk_render)
         slot._d_cards = true
         K.set_bg_color(slot.bg, unpack(C.base))
         call(slot.div, "Hide")
+        local card_gap = math.max(4, math.floor((width - 540) / 2))
         for i = 1, 3 do
             local c = m.cards and m.cards[i]
             local card = slot.cards[i]
             if c and card then
                 call(card.frame, "ClearAllPoints")
-                call(card.frame, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", (i - 1) * 192, -4)
+                call(card.frame, "SetPoint", "TOPLEFT", slot.frame, "TOPLEFT", (i - 1) * (180 + card_gap), -4)
                 call(card.label, "SetText", c.label)
                 Client.safe_text_color(card.label, unpack(C.mut))
                 call(card.rank, "SetText", "#" .. tostring(c.rank) .. " of " .. tostring(c.total))
@@ -2080,30 +2082,191 @@ local function page_step_paged(vp, dir, fallback_h)
     vp.render()
 end
 
+local function max_scroll_offset(vp)
+    local data = vp.data_rows or {}
+    local total = #data
+    if total <= 1 then return 0 end
+    local avail = vp.data_avail_h or vp.body_h or 400
+    local used, count = 0, 0
+    for idx = total, 1, -1 do
+        local r = data[idx]
+        local h = (vp._measured_h and vp._measured_h[idx]) or row_height(r)
+        local gap = count > 0 and row_gap(r) or 0
+        if count > 0 and used + h + gap > avail then break end
+        used = used + h + gap
+        count = count + 1
+    end
+    return math.max(0, total - math.max(1, count))
+end
+
+local function create_paged_scrollbar(api, parent, vp)
+    local track = Client.create_frame(api, "Frame", nil, parent)
+    call(track, "SetPoint", "TOPRIGHT", parent, "TOPRIGHT", -2, 0)
+    call(track, "SetSize", 4, 24)
+    call(track, "SetFrameLevel", (call(parent, "GetFrameLevel") or 1) + 6)
+    call(track, "EnableMouse", true)
+    local tbg = Client.safe_color_texture(track, "BACKGROUND", unpack(C.lift))
+    if tbg then call(tbg, "SetAllPoints", track) end
+    local thumb = Client.safe_color_texture(track, "ARTWORK", unpack(C.bevel))
+    if thumb then
+        call(thumb, "SetPoint", "TOPLEFT", track, "TOPLEFT", 0, 0)
+        call(thumb, "SetSize", 4, 24)
+    end
+    call(track, "Hide")
+
+    local sb = {
+        parent = parent,
+        track = track,
+        tbg = tbg,
+        thumb = thumb,
+        top_y = 0,
+        track_h = 24,
+        thumb_h = 24,
+        thumb_y = 0,
+        max_offset = 0,
+        hovered = false,
+        dragging = false,
+        drag_grab = 0,
+    }
+
+    local function paint_thumb()
+        if sb.thumb then
+            K.set_bg_color(sb.thumb, unpack((sb.hovered or sb.dragging) and C.brand or C.bevel))
+        end
+    end
+
+    function sb:stop_drag()
+        if sb.dragging then
+            sb.dragging = false
+            call(track, "SetScript", "OnUpdate", nil)
+            paint_thumb()
+        end
+    end
+
+    function sb:hide()
+        sb:stop_drag()
+        sb.hovered = false
+        paint_thumb()
+        call(track, "Hide")
+    end
+
+    local function scroll_to_cursor(is_down)
+        if sb.max_offset <= 0 or sb.track_h <= 16 then return end
+        local _, cy = Client.cursor_position(api, track)
+        local top = call(track, "GetTop")
+        if type(cy) ~= "number" or type(top) ~= "number" then return end
+        local rel_y = top - cy
+        if is_down then
+            if rel_y >= sb.thumb_y and rel_y <= sb.thumb_y + sb.thumb_h then
+                sb.drag_grab = rel_y - sb.thumb_y
+            else
+                sb.drag_grab = sb.thumb_h * 0.5
+            end
+        end
+        local travel = math.max(1, sb.track_h - sb.thumb_h)
+        local thumb_top = math.max(0, math.min(travel, rel_y - sb.drag_grab))
+        local ratio = thumb_top / travel
+        local next_off = math.max(0, math.min(sb.max_offset, math.floor(ratio * sb.max_offset + 0.5)))
+        if next_off ~= (vp.offset or 0) then
+            vp.offset = next_off
+            vp._page_stack = {}
+            vp.note = nil
+            vp.render()
+        end
+    end
+
+    local function on_drag_update()
+        if not sb.dragging or call(track, "IsShown") ~= true then
+            sb:stop_drag()
+            return
+        end
+        scroll_to_cursor(false)
+    end
+
+    call(track, "SetScript", "OnEnter", function()
+        sb.hovered = true
+        paint_thumb()
+    end)
+    call(track, "SetScript", "OnLeave", function()
+        sb.hovered = false
+        paint_thumb()
+    end)
+    call(track, "SetScript", "OnMouseDown", function(_, button)
+        if button ~= "LeftButton" or sb.max_offset <= 0 then return end
+        sb.dragging = true
+        paint_thumb()
+        scroll_to_cursor(true)
+        if sb.dragging then
+            call(track, "SetScript", "OnUpdate", on_drag_update)
+        end
+    end)
+    call(track, "SetScript", "OnMouseUp", function(_, button)
+        if button == "LeftButton" then sb:stop_drag() end
+    end)
+    call(track, "SetScript", "OnHide", function()
+        sb:stop_drag()
+    end)
+    return sb
+end
+
+local function update_paged_scrollbar(vp, sb, top_y, track_h, shown, total)
+    if not sb then return end
+    track_h = math.max(0, math.floor(track_h or 0))
+    top_y = math.max(0, math.floor(top_y or 0))
+    local overflowing = total > 0 and ((vp.offset or 0) > 0 or (vp.offset or 0) + shown < total)
+    if not overflowing or track_h <= 16 then
+        sb.max_offset = 0
+        sb:hide()
+        return
+    end
+    if top_y ~= sb.top_y or track_h ~= sb.track_h then
+        sb.top_y, sb.track_h = top_y, track_h
+        call(sb.track, "ClearAllPoints")
+        call(sb.track, "SetPoint", "TOPRIGHT", sb.parent, "TOPRIGHT", -2, -top_y)
+        call(sb.track, "SetHeight", track_h)
+    end
+    local max_off = max_scroll_offset(vp)
+    if (vp.offset or 0) > max_off then max_off = vp.offset or 0 end
+    sb.max_offset = max_off
+    local thumb_h = math.min(track_h, math.max(24, math.floor(track_h * (math.max(1, shown) / total))))
+    local ratio = max_off > 0 and math.max(0, math.min(1, (vp.offset or 0) / max_off)) or 0
+    local thumb_y = math.floor((track_h - thumb_h) * ratio + 0.5)
+    sb.thumb_h, sb.thumb_y = thumb_h, thumb_y
+    if sb.thumb then
+        call(sb.thumb, "ClearAllPoints")
+        call(sb.thumb, "SetPoint", "TOPLEFT", sb.track, "TOPLEFT", 0, -thumb_y)
+        call(sb.thumb, "SetHeight", thumb_h)
+    end
+    call(sb.track, "Show")
+end
+
 local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, ensure_slot, prev_btn, next_btn, status_fs)
     local pinned_rows, data_rows = {}, {}
+    local pinning = true
     for i = 1, #vp.rows do
         local r = vp.rows[i]
-        if r.meta and r.meta.pinned then
+        if pinning and r.meta and r.meta.pinned then
             pinned_rows[#pinned_rows + 1] = r
         else
+            pinning = false
             data_rows[#data_rows + 1] = r
         end
     end
     vp.pinned_rows, vp.data_rows = pinned_rows, data_rows
 
-    local y, slot_used = 0, 0
+    local y, pinned_used = 0, 0
     for i = 1, #pinned_rows do
         local row = pinned_rows[i]
-        slot_used = slot_used + 1
-        local slot = ensure_slot(slot_used)
+        pinned_used = pinned_used + 1
+        local slot = ensure_slot(pinned_used)
         call(slot.frame, "ClearAllPoints")
         call(slot.frame, "SetPoint", "TOPLEFT", list_area, "TOPLEFT", 0, -y)
         paint_slot(api, slot, row, width, vp.render)
         local actual_h = call(slot.frame, "GetHeight") or row_height(row)
         y = y + actual_h + row_gap(row)
     end
-    vp.data_avail_h = math.max(20, avail_h - y)
+    local sb_top = y
+    vp.data_avail_h = math.max(20, avail_h - sb_top)
 
     local total = #data_rows
     local key = page_key .. ":" .. tostring(total)
@@ -2116,6 +2279,27 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
         vp._page_stack = {}
         vp._page_stack_avail = vp.data_avail_h
     end
+
+    local est_overflow = (vp.offset or 0) > 0
+    if not est_overflow and total > 1 then
+        local est = 0
+        for i = 1, total do
+            local r = data_rows[i]
+            local rh = (vp._measured_h and vp._measured_h[i]) or row_height(r)
+            if i > 1 and est + rh > vp.data_avail_h then
+                est_overflow = true
+                break
+            end
+            est = est + rh + row_gap(r)
+        end
+    end
+    local row_w = (vp.scrollbar and est_overflow) and (width - 10) or width
+    if vp._row_w ~= row_w then
+        vp._row_w = row_w
+        vp._measured_h = {}
+        vp._page_stack = {}
+    end
+
     if total == 0 then
         vp.offset = 0
         vp._page_stack = {}
@@ -2139,29 +2323,41 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
         vp._page_stack = {}
     end
 
-    local shown = 0
-    local max_visible = math.max(1, math.ceil(vp.data_avail_h / 20))
-    for i = 1, max_visible do
-        local idx = vp.offset + i
-        local row = data_rows[idx]
-        if not row then break end
-        local rh = row_height(row)
-        if shown > 0 and y + rh > avail_h then break end
-        slot_used = slot_used + 1
-        local slot = ensure_slot(slot_used)
-        call(slot.frame, "ClearAllPoints")
-        call(slot.frame, "SetPoint", "TOPLEFT", list_area, "TOPLEFT", 0, -y)
-        paint_slot(api, slot, row, width, vp.render)
-        local actual_h = call(slot.frame, "GetHeight") or rh
-        vp._measured_h[idx] = actual_h
-        if shown > 0 and y + actual_h > avail_h then
-            reset_slot(slot)
-            call(slot.frame, "Hide")
-            slot_used = slot_used - 1
-            break
+    local function paint_data(w)
+        local cur_y, used_slots, count = sb_top, pinned_used, 0
+        local max_visible = math.max(1, math.ceil(vp.data_avail_h / 20))
+        for i = 1, max_visible do
+            local idx = vp.offset + i
+            local row = data_rows[idx]
+            if not row then break end
+            local rh = row_height(row)
+            if count > 0 and cur_y + rh > avail_h then break end
+            used_slots = used_slots + 1
+            local slot = ensure_slot(used_slots)
+            call(slot.frame, "ClearAllPoints")
+            call(slot.frame, "SetPoint", "TOPLEFT", list_area, "TOPLEFT", 0, -cur_y)
+            paint_slot(api, slot, row, w, vp.render)
+            local actual_h = call(slot.frame, "GetHeight") or rh
+            vp._measured_h[idx] = actual_h
+            if count > 0 and cur_y + actual_h > avail_h then
+                reset_slot(slot)
+                call(slot.frame, "Hide")
+                used_slots = used_slots - 1
+                break
+            end
+            cur_y = cur_y + actual_h + row_gap(row)
+            count = count + 1
         end
-        y = y + actual_h + row_gap(row)
-        shown = shown + 1
+        return used_slots, count
+    end
+
+    local slot_used, shown = paint_data(row_w)
+    if vp.scrollbar and row_w == width and (vp.offset > 0 or vp.offset + shown < total) then
+        row_w = width - 10
+        vp._row_w = row_w
+        vp._measured_h = {}
+        vp._page_stack = {}
+        slot_used, shown = paint_data(row_w)
     end
     vp.shown_data = shown
     for i = slot_used + 1, #vp.slots do
@@ -2178,6 +2374,7 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
         call(prev_btn.button, "Hide")
         call(next_btn.button, "Hide")
     end
+    update_paged_scrollbar(vp, vp.scrollbar, sb_top, avail_h - sb_top, shown, total)
     local range_text = (can_prev or can_next)
         and string.format("%d to %d of %d", vp.offset + 1, math.min(total, vp.offset + shown), total)
         or ""
@@ -2211,6 +2408,7 @@ local function mount(s, hub, hub_view)
     call(hub, "HookScript", "OnShow", align_targets)
     call(frame, "HookScript", "OnHide", function()
         s.news_selected_id = nil
+        if desk.scrollbar then desk.scrollbar:stop_drag() end
         if desk.input_bar then call(desk.input_bar, "Hide") end
         for _, slot in ipairs(desk.slots) do
             slot.target_active = nil
@@ -2239,12 +2437,13 @@ local function mount(s, hub, hub_view)
     call(body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", 0, -BODY_TOP_PLAIN)
     call(body, "SetSize", width, BODY_H)
 
-    -- Row viewport + centered empty/sync card.
+    -- Row viewport + centered empty/sync card + pooled Carved Stone 4px scrollbar.
     local list_area = Client.create_frame(api, "Frame", nil, body)
     call(list_area, "SetAllPoints", body)
     local empty_card = K.make_empty_state(api, list_area, width, 160)
     call(empty_card.frame, "SetPoint", "TOP", list_area, "TOP", 0, 0)
     desk.empty_card = empty_card
+    desk.scrollbar = create_paged_scrollbar(api, list_area, desk)
 
     local function run_action(fn)
         if not fn or not s:live() or Client.reload_blocked(api) then return end
@@ -2378,6 +2577,7 @@ local function mount(s, hub, hub_view)
                 sync = true,
                 body = "Waiting for the guild roster. Try again after combat ends.",
             })
+            if desk.scrollbar then desk.scrollbar:hide() end
             call(prev_btn.button, "Hide")
             call(next_btn.button, "Hide")
             call(desk.status, "SetText", desk.note or "")
@@ -2386,6 +2586,7 @@ local function mount(s, hub, hub_view)
 
         if #desk.rows == 0 then
             for _, slot in ipairs(desk.slots) do reset_slot(slot); call(slot.frame, "Hide") end
+            if desk.scrollbar then desk.scrollbar:hide() end
             local spec = desk.empty_override or EMPTY_SPEC[active] or {title = "Nothing here yet", body = "Data arrives after the next guild data update."}
             local cta_action
             if not desk.empty_override and active == "Bounties" then
@@ -2505,6 +2706,9 @@ local function mount_flight_news_reader(s)
         flight_dest_fs = shell.flight_dest_fs,
         flight_timer_fs = shell.flight_timer_fs,
         flight_bar = shell.flight_bar,
+        flight_badge = shell.flight_badge,
+        flight_badge_border = shell.flight_badge_border,
+        flight_badge_icon = shell.flight_badge_icon,
         status = shell.status,
         prev_btn = shell.prev_btn,
         next_btn = shell.next_btn,
@@ -2517,11 +2721,13 @@ local function mount_flight_news_reader(s)
         _measured_h = {},
         _page_stack = {},
     }
+    reader.scrollbar = create_paged_scrollbar(api, list_area, reader)
 
     local flight_state = {
         active = nil,
         last_flight = nil,
         last_sec = nil,
+        last_badge_x = nil,
         strip_shown = false,
         tick_active = false,
         tick_acc = 0,
@@ -2533,6 +2739,16 @@ local function mount_flight_news_reader(s)
         call(shell.flight_strip, "SetScript", "OnUpdate", nil)
     end
 
+    local function position_flight_badge(ratio)
+        if not shell.flight_badge or not shell.flight_bar then return end
+        local bx = math.max(0, math.min(width, math.floor(ratio * width)))
+        if bx ~= flight_state.last_badge_x then
+            flight_state.last_badge_x = bx
+            call(shell.flight_badge, "ClearAllPoints")
+            call(shell.flight_badge, "SetPoint", "CENTER", shell.flight_bar.frame, "LEFT", bx, 0)
+        end
+    end
+
     local function update_flight_display()
         local f = flight_state.active
         if not f then return end
@@ -2540,9 +2756,11 @@ local function mount_flight_news_reader(s)
         local dur = f.duration
         if dur and dur > 0 then
             local rem = math.max(0, math.ceil(dur - elapsed_s))
+            local ratio = math.max(0, math.min(1, elapsed_s / dur))
             if shell.flight_bar then
-                shell.flight_bar:set_ratio(math.min(1, elapsed_s / dur))
+                shell.flight_bar:set_ratio(ratio)
             end
+            position_flight_badge(ratio)
             if rem ~= flight_state.last_sec then
                 flight_state.last_sec = rem
                 call(shell.flight_timer_fs, "SetText", string.format("%d:%02d", math.floor(rem / 60), rem % 60))
@@ -2655,6 +2873,7 @@ local function mount_flight_news_reader(s)
     end)
     call(frame, "HookScript", "OnHide", function()
         stop_flight_tick()
+        if reader.scrollbar then reader.scrollbar:stop_drag() end
         call(input_bar, "Hide")
     end)
 
@@ -2683,6 +2902,7 @@ local function mount_flight_news_reader(s)
             if flight ~= flight_state.last_flight then
                 flight_state.last_flight = flight
                 flight_state.last_sec = nil
+                flight_state.last_badge_x = nil
                 local has_route = not flight.unknown_start and type(flight.origin) == "string" and flight.origin ~= ""
                     and type(flight.dest) == "string" and flight.dest ~= ""
                 call(shell.flight_dest_fs, "ClearAllPoints")
@@ -2700,15 +2920,36 @@ local function mount_flight_news_reader(s)
                 else
                     call(shell.flight_origin_fs, "Hide")
                     call(shell.flight_arrow_fs, "Hide")
-                    call(shell.flight_dest_fs, "SetPoint", "TOPLEFT", shell.flight_strip, "TOPLEFT", shell.pad - 1, -8)
-                    call(shell.flight_dest_fs, "SetWidth", width - 64)
+                    call(shell.flight_dest_fs, "SetPoint", "TOPLEFT", shell.flight_strip, "TOPLEFT", shell.pad - 1, -10)
+                    call(shell.flight_dest_fs, "SetWidth", width - 76)
                     call(shell.flight_dest_fs, "SetText", "On a flight path")
                 end
                 local has_dur = type(flight.duration) == "number" and flight.duration > 0
-                Client.safe_text_color(shell.flight_timer_fs, unpack(has_dur and C.brand or C.mut))
+                call(shell.flight_timer_fs, "ClearAllPoints")
+                if has_dur then
+                    Client.apply_font(shell.flight_timer_fs, T.type.title, false, true)
+                    call(shell.flight_timer_fs, "SetPoint", "TOPRIGHT", shell.flight_strip, "TOPRIGHT", -(shell.pad - 1), -7)
+                    Client.safe_text_color(shell.flight_timer_fs, unpack(C.brand))
+                else
+                    Client.apply_font(shell.flight_timer_fs, T.type.body, false, true)
+                    call(shell.flight_timer_fs, "SetPoint", "TOPRIGHT", shell.flight_strip, "TOPRIGHT", -(shell.pad - 1), -10)
+                    Client.safe_text_color(shell.flight_timer_fs, unpack(C.mut))
+                end
                 if shell.flight_bar then
                     shell.flight_bar:set_fill_shown(has_dur)
                     if not has_dur then shell.flight_bar:set_ratio(0) end
+                end
+                if shell.flight_badge then
+                    if has_dur then
+                        local faction = flight.faction or Client.player_faction(api)
+                        local icon_path = faction == "Horde"
+                            and "Interface\\Icons\\Ability_Mount_Wyvern_01"
+                            or "Interface\\Icons\\Ability_Mount_Gryphon_01"
+                        if shell.flight_badge_icon then call(shell.flight_badge_icon, "SetTexture", icon_path) end
+                        call(shell.flight_badge, "Show")
+                    else
+                        call(shell.flight_badge, "Hide")
+                    end
                 end
             end
             update_flight_display()
@@ -2726,6 +2967,12 @@ local function mount_flight_news_reader(s)
         flight_state.active = nil
         flight_state.last_flight = nil
         flight_state.last_sec = nil
+        flight_state.last_badge_x = nil
+        if shell.flight_badge then call(shell.flight_badge, "Hide") end
+        if shell.flight_bar then
+            shell.flight_bar:set_fill_shown(false)
+            shell.flight_bar:set_ratio(0)
+        end
         if flight_state.strip_shown then
             flight_state.strip_shown = false
             call(shell.flight_strip, "Hide")
@@ -2754,6 +3001,7 @@ local function mount_flight_news_reader(s)
         local avail_h = reader.body_h - (input_open and 64 or 0)
         if #reader.rows == 0 then
             for _, slot in ipairs(reader.slots) do reset_slot(slot); call(slot.frame, "Hide") end
+            if reader.scrollbar then reader.scrollbar:hide() end
             local spec = EMPTY_SPEC.News
             empty_card:set({icon = ICONS.News, title = spec.title, body = spec.body})
             call(shell.prev_btn.button, "Hide")

@@ -1498,7 +1498,17 @@ function Main.install(api, name)
     end
 
     restore_host_after_sub = function(v)
-        if v.strategy_open then
+        if v.overview_open then
+            if app.raid_tools and settings_db() and (Store.module_enabled(settings_db(), "strategy")
+                or Store.module_enabled(settings_db(), "pull_check") or Store.module_enabled(settings_db(), "gear_check")
+                or Store.module_enabled(settings_db(), "recap") or Store.module_enabled(settings_db(), "groups")) then
+                if not v.overview_panel then v.overview_panel = app.raid_tools:attach_overview(v.frame) end
+                if v.overview_panel then Client.method(v.overview_panel, "Show") end
+                app.raid_tools:render_overview()
+            else
+                v.overview_open = false
+            end
+        elseif v.strategy_open then
             if module_enabled("strategy") and app.strategy_view then
                 if not v.strategy_panel then app.strategy_view:attach(v.frame); v.strategy_panel = app.strategy_view.panel end
                 app.strategy_view:render_panel()
@@ -1607,6 +1617,12 @@ function Main.install(api, name)
             app._rail_marks = app._rail_marks or {loot = 0, strategy = 0, passport = false}
             if live_now then app.guild_ops:rail_marks(app._rail_marks, officer_now)
             else app._rail_marks.loot, app._rail_marks.strategy, app._rail_marks.passport = 0, 0, false end
+            local overview_tabs, overview_active
+            if v.overview_open and app.raid_tools and settings_db() and (Store.module_enabled(settings_db(), "strategy")
+                or Store.module_enabled(settings_db(), "pull_check") or Store.module_enabled(settings_db(), "gear_check")
+                or Store.module_enabled(settings_db(), "recap") or Store.module_enabled(settings_db(), "groups")) then
+                overview_tabs, overview_active = app.raid_tools:overview_tabs()
+            end
             local strategy_tabs, strategy_active, strategy_editing
             if v.strategy_open and module_enabled("strategy") and app.strategy_view then
                 if not v.strategy_panel then
@@ -1676,6 +1692,8 @@ function Main.install(api, name)
                 desk_live = live_now,
                 guild_officer = officer_now,
                 rail_marks = app._rail_marks,
+                overview_tabs = overview_tabs,
+                overview_active = overview_active,
                 strategy_tabs = strategy_tabs,
                 strategy_active = strategy_active,
                 strategy_editing = strategy_editing,
@@ -1729,7 +1747,9 @@ function Main.install(api, name)
         if page == "orders" or page == "crafts" or page == "calendar" then return app.run_mode == "live" or offline_demo_active() end
         if page == "loot" or page == "guide" then return true end
         if page == "passport" or page == "directory" then return live_now end
-        if page == "overview" then return raid_tools_on() end
+        if page == "overview" then
+            return raid_tools_on() or UI.route_has_folded(UI.ROUTE_BY_PAGE.overview, live_now, officer_now)
+        end
         if page == "strategy" then
             return (app.raid_tools ~= nil and Store.module_enabled(db, "strategy"))
                 or UI.route_has_folded(UI.ROUTE_BY_PAGE.strategy, live_now, officer_now)
@@ -1834,7 +1854,7 @@ function Main.install(api, name)
         if #(app.state.active_batch or {}) > 0 or Store.raider_rolls_open(window) then return end
         local saved = app.live_state.db.ui.last_page
         local page = saved
-        if page == nil then page = "overview" end
+        if page == nil then page = raid_tools_on() and "overview" or "loot" end
         if not page_available(page) then page = "loot" end
         if page == "loot" then return end
         app.handle_action("open_" .. page)
@@ -3402,20 +3422,23 @@ function Main.install(api, name)
                 local p = app.pending_flight
                 app.pending_flight = nil
                 if p and type(p.clicked_at) == "number" and now_up >= p.clicked_at and (now_up - p.clicked_at) <= 12 then
-                    local ft = app.live_state and app.live_state.db and app.live_state.db.flight_times
-                    local dur = type(ft) == "table" and ft[p.key] or nil
+                    local faction = Client.player_faction(api)
+                    local dur, dur_src = Store.flight_duration(app.live_state and app.live_state.db, p.origin, p.dest, faction)
                     app.active_flight = {
                         origin = p.origin,
                         dest = p.dest,
                         key = p.key,
                         started_at = now_up,
                         duration = dur,
+                        duration_source = dur_src,
+                        faction = faction,
                         unknown_start = false,
                         early_landing = p.early_landing == true,
                     }
                 else
                     app.active_flight = {
                         started_at = now_up,
+                        faction = Client.player_faction(api),
                         unknown_start = true,
                         early_landing = false,
                     }
@@ -3572,6 +3595,9 @@ function Main.install(api, name)
             if route.live_only then
                 folded = UI.first_folded_tab(route, live_now, officer_now)
                 if not folded then return false, "Exit demo or practice mode to use this feature." end
+            elseif page == "overview" and not raid_tools_on() then
+                folded = UI.first_folded_tab(route, live_now, officer_now)
+                if not folded then return false, "Raid Tools are off. Turn them on in Settings, Raid Tools." end
             elseif page == "strategy" and not module_enabled("strategy") then
                 folded = UI.first_folded_tab(route, live_now, officer_now)
                 if not folded then return false, "Boss strategy is off. Turn it on in Settings, Raid Tools." end
@@ -3601,6 +3627,7 @@ function Main.install(api, name)
             close_auxiliary_panels()
             if page == "standings" then app.view.standings_open = true
             elseif page == "passport" then app.view.passport_open = true
+            elseif page == "overview" then app.view.overview_open = true
             elseif page == "strategy" then app.view.strategy_open = true
             elseif page == "checks" then app.view.checks_open = true
             elseif page == "groups" then app.view.groups_open = true
@@ -3651,7 +3678,7 @@ function Main.install(api, name)
             remember_page()
             return true
         elseif page == "overview" then
-            if not app.raid_tools then return false end
+            if not app.raid_tools or not raid_tools_on() then return false, "Raid Tools are off. Turn them on in Settings, Raid Tools." end
             if not app.view or not app.view:is_shown() then open_window() end
             if not app.view then return false end
             close_auxiliary_panels()

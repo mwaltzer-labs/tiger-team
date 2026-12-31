@@ -11,7 +11,7 @@ for name in ([[
     GetItemInfo GetNumLootItems GetLootSourceInfo GetLootSlotInfo GetLootSlotLink GetLootMethod
     GetSpellName GetSpellInfo GetSpellCooldown GetSpellTexture UnitCastingInfo UnitChannelInfo
     UnitBuff UnitDebuff GetAuraDataByIndex UnitHealth UnitHealthMax UnitPower UnitPowerMax
-    UnitAffectingCombat UnitClass UnitClassification UnitExists UnitGroupRolesAssigned
+    UnitAffectingCombat UnitClass UnitClassification UnitExists UnitFactionGroup UnitGroupRolesAssigned
     UnitInRange UnitIsDeadOrGhost UnitIsGroupLeader UnitIsConnected UnitResistance GetReadyCheckStatus
 ]]):gmatch("%S+") do
     restricted[name] = true
@@ -141,4 +141,12 @@ api.TaxiNodeName = function(i) return i == 1 and "Kargath, Badlands" or "Hidden"
 local snap = assert(client.taxi_map_snapshot(api), "taxi snapshot returns accessible nodes")
 assert(snap.origin == "Kargath, Badlands", "accessible CURRENT node recorded")
 assert(snap.nodes[2] == nil, "hidden taxi node dropped")
+api.UnitFactionGroup = function() return "Hidden" end
+assert(client.player_faction(api) == nil, "hidden UnitFactionGroup rejected")
+api.UnitFactionGroup = function() return "Horde" end
+assert(client.player_faction(api) == "Horde", "accessible Horde faction returned")
+api.UnitFactionGroup = function() return "Alliance" end
+assert(client.player_faction(api) == "Alliance", "accessible Alliance faction returned")
+api.UnitFactionGroup = function() return "Neutral" end
+assert(client.player_faction(api) == nil, "non-Horde/Alliance faction returns nil")
 print("Restricted game API checks passed")

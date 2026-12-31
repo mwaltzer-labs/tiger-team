@@ -1310,7 +1310,25 @@ check("Pass 2B #3: every overflow scrollable list clears its 4u scrollbar by >= 
     check_scrollbars("checks:addons")
     api, mf = orig_api, orig_mf
 
-    assert(checked_tracks >= 11, "expected >= 11 overflow scrollbars verified, got " .. checked_tracks)
+    -- Overflow folded Hub views (Market, Bank, Directory, News) clear their pooled 4u scrollbar by >= 4.0u.
+    local big_market, big_reagents, big_news = {}, {}, {}
+    for i = 1, 30 do
+        big_market[i] = {item_id = 3000 + i, item_name = "Greater Shadow Protection Potion", buyout = 11875000, craft_cost = 9845000, trend_pct = 100, savesByCrafting = 2030000}
+        big_reagents[i] = {item_id = 4000 + i, name = "Black Lotus " .. i, count = 25}
+    end
+    for i = 1, 16 do
+        big_news[i] = {id = "ov-n-" .. i, title = "Forever News Update " .. i, summary = "Patch notes summary " .. i, content = "Paragraph.", published_at = "2026-12-30T18:00:00Z", classes = {}}
+    end
+    api.TigerQuartermasterMarketData = {items = big_market}
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "BankA", reagents = big_reagents}}}
+    api.TigerQuartermasterNewsData = {news = big_news}
+    for _, view_name in ipairs({"Market", "Bank", "News"}) do
+        local hit = h.ns.UI.ROUTE_BY_VIEW[view_name]
+        app.handle_action("open_route", hit.page, hit.tab.key)
+        check_scrollbars("hub:" .. view_name)
+    end
+
+    assert(checked_tracks >= 14, "expected >= 14 overflow scrollbars verified, got " .. checked_tracks)
     assert(#bad == 0, "Pass 2B #3 scrollbar clearance violations:\n  " .. table.concat(bad, "\n  "))
 end)
 
@@ -1484,6 +1502,9 @@ check("Flight-path news banner and General Settings card keep pixel-snapped bord
     assert(ratio(C.accent, C.panel) >= 7.0, "news_h2 accent meets WCAG AAA on C.panel")
     for side, edge in pairs(reader.border) do
         assert(edge._snap == true and edge._bias == 0, "standalone reader border pixel-snapped on " .. side)
+    end
+    for side, edge in pairs(reader.flight_badge_border) do
+        assert(edge._snap == true and edge._bias == 0, "flight mount badge border pixel-snapped on " .. side)
     end
     reader:hide()
     assert(not reader.flight_strip.scripts or not reader.flight_strip.scripts.OnUpdate, "OnHide clears flight strip OnUpdate")

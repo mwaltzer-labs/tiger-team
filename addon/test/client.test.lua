@@ -11254,7 +11254,7 @@ test("totem controls edit and share a draft, and Me shows the shared picks", fun
     assert(not button_with(h, "Share again", panel))
     state.can_edit = true
     h.ns.app.handle_action("open_overview")
-    h:click_matching("Me", h.ns.app.view.overview_panel)
+    h:click_matching("Me", h.ns.app.view.strip.frame)
     local text = h:visible_text(h.ns.app.view.overview_panel)
     for _, wanted in ipairs({"Your totems", "Shared by Lead", "Earth: Stoneskin", "Fire: None", "Water: None", "Air: None"}) do
         assert(text:find(wanted, 1, true), wanted .. ": " .. text)
@@ -11347,7 +11347,7 @@ test("demo totems: /qm demo raider shows the own totems on Me, and the Totems pa
     equal(app.run_mode, "demo_raider")
     app.handle_action("open_overview")
     local overview = app.view.overview_panel
-    h:click_matching("Me", overview)
+    h:click_matching("Me", app.view.strip.frame)
     local text = h:visible_text(overview)
     for _, wanted in ipairs({"Your totems", "Shared by Blair Oak", "Earth: Strength of Earth", "Fire: None", "Water: Mana Spring", "Air: Windfury"}) do
         assert(text:find(wanted, 1, true), wanted .. ": " .. text)
@@ -11700,31 +11700,34 @@ test("demo totems: a live share waits while a demo runs and goes on after it", f
     equal(live:state().shared_by, "Lead")
 end)
 
-test("the Overview has a chip row: a raider sees three chips, a lead four, and a click saves the view", function()
+test("the Overview uses the unified header tab strip: a raider sees Tanks, Healers, Me, a lead adds Raid, and a click saves the view", function()
     local lead = boot({in_raid = true, player = "Lead", roster = RAID_ROSTER})
     lead.api.GetTime = lead.api.time
     lead:ready()
     lead.ns.app.handle_action("open_overview")
     local panel = lead.ns.app.view.overview_panel
-    for _, label in ipairs({"Raid", "Tanks", "Healers", "Me"}) do assert(button_with(lead, label, panel), "lead chip " .. label) end
+    local lstrip = lead.ns.app.view.strip.frame
+    assert(not button_with(lead, "Raid", panel), "Overview retires duplicate internal chips inside overview_panel")
+    for _, label in ipairs({"Raid", "Tanks", "Healers", "Me"}) do assert(button_with(lead, label, lstrip), "lead header tab " .. label) end
     local raider = boot({in_raid = true, player = "Brindle", roster = RAID_ROSTER})
     raider.api.GetTime = raider.api.time
     raider:ready()
     raider.ns.app.handle_action("open_overview")
     local rpanel = raider.ns.app.view.overview_panel
-    assert(not button_with(raider, "Raid", rpanel), "a raider has no Raid chip")
-    for _, label in ipairs({"Tanks", "Healers", "Me"}) do assert(button_with(raider, label, rpanel), "raider chip " .. label) end
+    local rstrip = raider.ns.app.view.strip.frame
+    assert(not button_with(raider, "Raid", rstrip), "a raider has no Raid tab")
+    for _, label in ipairs({"Tanks", "Healers", "Me"}) do assert(button_with(raider, label, rstrip), "raider header tab " .. label) end
     local ui = raider.api.TigerQuartermasterDB.ui
-    raider:click_matching("Healers", rpanel)
+    raider:click_matching("Healers", rstrip)
     equal(ui.raid_view, "healer")
-    assert(raider:visible_text(rpanel):find("Healer mana", 1, true), "the page follows the chip")
-    raider:click_matching("Me", rpanel)
-    equal(ui.raid_view, nil, "the automatic chip clears the choice")
+    assert(raider:visible_text(rpanel):find("Healer mana", 1, true), "the page follows the header tab")
+    raider:click_matching("Me", rstrip)
+    equal(ui.raid_view, nil, "the automatic tab clears the choice")
     assert(raider:visible_text(rpanel):find("My readiness", 1, true))
     local lead_ui = lead.api.TigerQuartermasterDB.ui
-    lead:click_matching("Tanks", panel)
+    lead:click_matching("Tanks", lstrip)
     equal(lead_ui.raid_view, "tank")
-    lead:click_matching("Raid", panel)
+    lead:click_matching("Raid", lstrip)
     equal(lead_ui.raid_view, nil)
 end)
 
@@ -12044,16 +12047,15 @@ test("every sub-tab row has the secondary style, and the main tabs of the hub ke
     local app = h.ns.app
     local rt = app.raid_tools
     app.handle_action("open_overview")
-    local panel = app.view.overview_panel
-    assert_view_tab(button_with(h, "Raid", panel), true, "Overview, Raid")
-    assert_view_tab(button_with(h, "Tanks", panel), false, "Overview, Tanks")
+    local strip = app.view.strip.frame
+    assert_view_tab(button_with(h, "Raid", strip), true, "Overview, Raid")
+    assert_view_tab(button_with(h, "Tanks", strip), false, "Overview, Tanks")
     local nav_overview = button_with(h, "Overview", h:main_frame())
     assert(nav_overview and nav_overview:IsShown(), "Overview is in the sidebar")
-    local chip = button_with(h, "Tanks", panel)
+    local chip = button_with(h, "Tanks", strip)
     chip.scripts.OnEnter(chip)
     assert(not (h.api.GameTooltip and h.api.GameTooltip.shown), "a chip has no tooltip, so nothing covers the cards")
     app.handle_action("open_checks")
-    local strip = app.view.strip.frame
     assert_view_tab(button_with(h, "Pull check", strip), true, "Checks, Pull check")
     for _, lbl in ipairs({"Gear check", "My gear", "Addons"}) do assert_view_tab(button_with(h, lbl, strip), false, "Checks, " .. lbl) end
     h:click_matching("Gear check", strip)

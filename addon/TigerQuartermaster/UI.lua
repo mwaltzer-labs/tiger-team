@@ -178,7 +178,7 @@ UI.FLIGHT_NEWS_HEIGHT = 104
 UI.FLIGHT_NEWS_READER_NAME = "TigerQuartermasterFlightNewsReader"
 UI.FLIGHT_NEWS_READER_WIDTH = T.width.content + 28
 UI.FLIGHT_NEWS_READER_HEIGHT = 560
-UI.FLIGHT_STRIP_HEIGHT = 44
+UI.FLIGHT_STRIP_HEIGHT = 54
 UI.WIDTH = T.width.hub
 -- A page starts at the top of the hub. Its tabs take the header row and end on the carved rule; HEAD_RIGHT px at the
 -- right stay free for the settings icon and the close button. A page without tabs shows its title there and starts at TITLED.
@@ -236,7 +236,10 @@ UI.ROUTES = {
         {key = "simulator", label = "Simulator", view = "Simulator", word = "simulator"},
     }},
     {page = "history", label = "History", icon = "history", group = "Loot", tabs = {}},
-    {page = "overview", label = "Overview", icon = "overview", group = "Raid", private_tabs = true, tabs = {}},
+    {page = "overview", label = "Overview", icon = "overview", group = "Raid",
+        native_tabs = "overview", tabs = {
+        {key = "market", label = "Market", view = "Market", word = "market"},
+    }},
     {page = "strategy", label = "Strategy", icon = "strategy", group = "Raid", module = "strategy",
         native_tabs = "strategy_nights", tabs = {
         {key = "duties", label = "Duties", view = "Duties", word = "duties"},
@@ -259,7 +262,6 @@ UI.ROUTES = {
         {key = "browse", label = "Browse"},
         {key = "recipes", label = "Recipes"},
         {key = "crafters", label = "Crafters"},
-        {key = "market", label = "Market", view = "Market", word = "market"},
         {key = "bank", label = "Bank", view = "Bank", word = "bank", aliases = {"stock"}},
     }},
     {page = "orders", label = "Orders", icon = "workorders", group = "Guild", guild_row = true,
@@ -8010,7 +8012,7 @@ function UI.create_main(api, ui_prefs, on_action)
             local any_raid_module = se or ce or re or ge
             local function route_shown(route)
                 if route.group == "Foot" then return false end
-                if route.page == "overview" then return any_raid_module end
+                if route.page == "overview" then return any_raid_module or UI.route_has_folded(route, lv, of) end
                 if route.page == "strategy" then return se or UI.route_has_folded(route, lv, of) end
                 if route.page == "checks" then return ce or UI.route_has_folded(route, lv, of) end
                 if route.page == "groups" then return ge or UI.route_has_folded(route, lv, of) end
@@ -8131,6 +8133,10 @@ function UI.create_main(api, ui_prefs, on_action)
                     local cv = v.calendar_view or (extra.ui_prefs and extra.ui_prefs.calendar_view) or "list"
                     active_key = cv == "month" and has_data and "month" or "list"
                 end
+            elseif active_page == "overview" then
+                local list = extra.overview_tabs
+                if list then for i = 1, #list do push("overview", list[i].key, list[i].label) end end
+                if not v.sub then active_key = extra.overview_active end
             elseif active_page == "strategy" then
                 local list = extra.strategy_tabs
                 if list then for i = 1, #list do push("strategy", list[i].key, list[i].label) end end
@@ -12611,16 +12617,16 @@ function UI.create_flight_news_reader(api, on_close)
         local flight_line = make_line(flight_strip, "bottom", 1, C.line, "BORDER")
 
         local flight_timer_fs = make_font(api, flight_strip, "GameFontHighlight", "RIGHT")
-        Client.apply_font(flight_timer_fs, T.type.body, true)
-        Client.method(flight_timer_fs, "SetPoint", "TOPRIGHT", flight_strip, "TOPRIGHT", -(pad - 1), -8)
-        Client.method(flight_timer_fs, "SetWidth", 56)
+        Client.apply_font(flight_timer_fs, T.type.body)
+        Client.method(flight_timer_fs, "SetPoint", "TOPRIGHT", flight_strip, "TOPRIGHT", -(pad - 1), -10)
+        Client.method(flight_timer_fs, "SetWidth", 68)
         Client.method(flight_timer_fs, "SetWordWrap", false)
         Client.method(flight_timer_fs, "SetMaxLines", 1)
         Client.safe_text_color(flight_timer_fs, unpack(C.mut))
 
         local flight_origin_fs = make_font(api, flight_strip, "GameFontHighlight", "LEFT")
         Client.apply_font(flight_origin_fs, T.type.body)
-        Client.method(flight_origin_fs, "SetPoint", "TOPLEFT", flight_strip, "TOPLEFT", pad - 1, -8)
+        Client.method(flight_origin_fs, "SetPoint", "TOPLEFT", flight_strip, "TOPLEFT", pad - 1, -10)
         Client.method(flight_origin_fs, "SetWordWrap", false)
         Client.method(flight_origin_fs, "SetMaxLines", 1)
         Client.safe_text_color(flight_origin_fs, unpack(C.mut))
@@ -12641,13 +12647,30 @@ function UI.create_flight_news_reader(api, on_close)
         Client.method(flight_dest_fs, "SetMaxLines", 1)
         Client.safe_text_color(flight_dest_fs, unpack(C.ink))
 
-        local flight_bar = UI.make_bar(api, flight_strip, UI.PAGE.W, 5, {track = C.lift})
+        local flight_bar = UI.make_bar(api, flight_strip, UI.PAGE.W, 6, {track = C.lift})
         if flight_bar then
             flight_bar:set_color(unpack(C.brand))
-            Client.method(flight_bar.frame, "SetPoint", "TOPLEFT", flight_strip, "TOPLEFT", pad - 1, -30)
+            Client.method(flight_bar.frame, "SetPoint", "TOPLEFT", flight_strip, "TOPLEFT", pad - 1, -37)
             flight_bar:set_fill_shown(false)
             flight_bar:set_ratio(0)
         end
+
+        local flight_badge = Client.create_frame(api, "Frame", nil, flight_strip)
+        Client.method(flight_badge, "SetSize", 20, 20)
+        Client.method(flight_badge, "SetFrameLevel", ((flight_bar and Client.method(flight_bar.frame, "GetFrameLevel")) or 1) + 2)
+        if flight_bar then
+            Client.method(flight_badge, "SetPoint", "CENTER", flight_bar.frame, "LEFT", 0, 0)
+        end
+        local flight_badge_bg = Client.safe_color_texture(flight_badge, "BACKGROUND", unpack(C.panel))
+        if flight_badge_bg then Client.method(flight_badge_bg, "SetAllPoints", flight_badge) end
+        local flight_badge_border = add_border(flight_badge, unpack(C.brand))
+        local flight_badge_icon = Client.safe_icon_texture(flight_badge, "ARTWORK")
+        if flight_badge_icon then
+            Client.method(flight_badge_icon, "SetPoint", "TOPLEFT", flight_badge, "TOPLEFT", 1, -1)
+            Client.method(flight_badge_icon, "SetPoint", "BOTTOMRIGHT", flight_badge, "BOTTOMRIGHT", -1, 1)
+            Client.method(flight_badge_icon, "SetTexCoord", 0.08, 0.92, 0.08, 0.92)
+        end
+        Client.method(flight_badge, "Hide")
         Client.method(flight_strip, "Hide")
 
         local body = Client.create_frame(api, "Frame", nil, frame)
@@ -12682,6 +12705,9 @@ function UI.create_flight_news_reader(api, on_close)
             flight_dest_fs = flight_dest_fs,
             flight_timer_fs = flight_timer_fs,
             flight_bar = flight_bar,
+            flight_badge = flight_badge,
+            flight_badge_border = flight_badge_border,
+            flight_badge_icon = flight_badge_icon,
             body = body,
             status = status,
             prev_btn = prev_btn,

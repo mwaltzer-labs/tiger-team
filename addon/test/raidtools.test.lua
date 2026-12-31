@@ -6191,4 +6191,52 @@ test("controller: live pull polling handles a nil roster list without crashing o
     equal(#rt.live._members, 0)
 end)
 
+test("cooldowns: tooltips explain unknown ? and offline states while ready keeps base text", function()
+    local roster = {
+        {name = "Lead", rank = 2, class = "WARRIOR", online = true},
+        {name = "Blue Paw", rank = 0, class = "DRUID", online = true},
+        {name = "Dusk Fen", rank = 0, class = "DRUID", online = false},
+        {name = "Fern Ash", rank = 0, class = "DRUID", online = true},
+    }
+    local c = make_client("Lead", {roster = roster})
+    -- Fern Ash reports ready Innervate; Blue Paw has no report (unknown); Dusk Fen is offline.
+    c.rt:on_message("K2|innervate.0", "RAID", "Fern Ash")
+    local found = {}
+    for _, group in ipairs(c.rt:cooldown_groups(c.clock, true)) do
+        for _, r in ipairs(group.rows or {}) do
+            if r.tooltip and r.tooltip:find("Innervate", 1, true) then
+                found[r.player] = r
+            end
+        end
+    end
+    assert(found["Blue Paw"], "unknown Innervate row present")
+    equal(found["Blue Paw"].state, "unknown")
+    equal(found["Blue Paw"].text, "?")
+    equal(found["Blue Paw"].tooltip, "Blue Paw  Innervate — No Quartermaster report yet")
+
+    assert(found["Dusk Fen"], "offline Innervate row present")
+    equal(found["Dusk Fen"].state, "offline")
+    equal(found["Dusk Fen"].tooltip, "Dusk Fen  Innervate — Offline")
+
+    assert(found["Fern Ash"], "ready Innervate row present")
+    equal(found["Fern Ash"].state, "ready")
+    equal(found["Fern Ash"].tooltip, "Fern Ash  Innervate")
+end)
+
+test("overview_tabs exposes active native Overview tabs for leads and raiders", function()
+    local lead = group_client("Lead")
+    local ltabs, lactive = lead.rt:overview_tabs()
+    equal(#ltabs, 4, "lead gets Raid, Tanks, Healers, Me")
+    equal(ltabs[1].key, "raid")
+    equal(ltabs[4].key, "me")
+    equal(lactive, "raid")
+
+    local bee = group_client("Bee")
+    local rtabs, ractive = bee.rt:overview_tabs()
+    equal(#rtabs, 3, "raider gets Tanks, Healers, Me without Raid")
+    equal(rtabs[1].key, "tank")
+    equal(rtabs[3].key, "me")
+    equal(ractive, "me")
+end)
+
 print(string.format("%d raid tools tests passed", count))

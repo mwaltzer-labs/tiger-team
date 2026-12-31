@@ -34,7 +34,7 @@ export const LOOT_GUIDE_SECTIONS: readonly LootGuideSection[] = [
       },
       {
         "heading": "What every page is for",
-        "text": "- Me: Profile shows your Character (spec, attendance, enchants, resists) and Coach (28-day goals and raid trends).\n- Loot: Drops holds Tonight, Catalog (prized items, BiS, and owners), and officer Closeout and Records. Standings adds Simulator and Queue rules; History shows settled awards.\n- Raid: Overview, Strategy (plus Duties), Checks (plus Summons), Groups (plus officer Bench), and Recap (plus Autopsy and Survival).\n- Guild: Professions (Browse, Recipes, Crafters, Market, Guild Bank), Orders, Events (List, Calendar, Lockouts, Bounties), and Directory (mains, alts, and Forever News).\n- Footer: Guide opens this help, and Settings -> Windows & HUD holds opacity and scale sliders and shared HUD fonts. Full page guide: https://tigerteam.gg/addon."
+        "text": "- Me: Profile shows your Character (spec, attendance, enchants, resists) and Coach (28-day goals and raid trends).\n- Loot: Drops holds Tonight, Catalog (prized items, BiS, and owners), and officer Closeout and Records. Standings adds Simulator and Queue rules; History shows settled awards.\n- Raid: Overview (plus Market), Strategy (plus Duties), Checks (plus Summons), Groups (plus officer Bench), and Recap (plus Autopsy and Survival).\n- Guild: Professions (Browse, Recipes, Crafters, Guild Bank), Orders, Events (List, Calendar, Lockouts, Bounties), and Directory (mains, alts, and Forever News).\n- Footer: Guide opens this help, and Settings -> Windows & HUD holds opacity and scale sliders and shared HUD fonts. Full page guide: https://tigerteam.gg/addon."
       },
       {
         "heading": "Resize windows and HUD",
@@ -70,7 +70,7 @@ export const LOOT_GUIDE_SECTIONS: readonly LootGuideSection[] = [
       },
       {
         "heading": "Hub shortcuts",
-        "text": "- Loot: `/qm drops` (or `/qm loot`), `/qm catalog`, `/qm closeout` (officers), `/qm records` (officers), `/qm simulator`.\n- Me and Guild: `/qm profile`, `/qm coach`, `/qm directory`, `/qm market`, `/qm bank` (or `/qm stock`), `/qm lockouts`, `/qm bounties`.\n- Raid: `/qm duties`, `/qm summons`, `/qm bench` (officers), `/qm autopsy`, `/qm survival`, `/qm strategy` (floating window).\n- Help: `/qm guide` and `/qm news`."
+        "text": "- Loot: `/qm drops` (or `/qm loot`), `/qm catalog`, `/qm closeout` (officers), `/qm records` (officers), `/qm simulator`.\n- Me and Guild: `/qm profile`, `/qm coach`, `/qm directory`, `/qm bank` (or `/qm stock`), `/qm lockouts`, `/qm bounties`.\n- Raid: `/qm market`, `/qm duties`, `/qm summons`, `/qm bench` (officers), `/qm autopsy`, `/qm survival`, `/qm strategy` (floating window).\n- Help: `/qm guide` and `/qm news`."
       }
     ]
   },
