@@ -319,8 +319,10 @@ function entryEnd(starts: readonly number[], from: number, end: number): number 
   return starts.find(start => start > from) ?? end;
 }
 
+const ADJACENT_CSS_LABELS = /(<\/(?:span|small|a|time|data|label)>)(?=<(?:span|small|a|time|data|label)\b)/giu;
+
 function separateCssSpacedLabels(html: string): string {
-  return html.replace(/<!--[\s\S]*?-->/gu, "").replace(/(<\/[a-z][a-z0-9]*>)(?=<[a-z])/giu, "$1 ");
+  return html.replace(/<!--[\s\S]*?-->/gu, "").replace(ADJACENT_CSS_LABELS, "$1 ");
 }
 
 export function parseForeverChangesNews(html: string): readonly PatchbotItem[] {
@@ -339,7 +341,7 @@ export function parseForeverChangesNews(html: string): readonly PatchbotItem[] {
     items.set(id, {
       id,
       title: `ForeverChanges: ${plainText(label)}, ${plainText(dateText)}`.slice(0, 256),
-      summary: plainText(summary).slice(0, 300),
+      summary: plainText(separateCssSpacedLabels(summary)).slice(0, 300),
       content: structuredArticleText(separateCssSpacedLabels(list.slice(match.index + whole.indexOf(ENTRY_BODY), entryEnd(starts, match.index, list.length)))),
       url: `https://foreverchanges.pro/patch-notes#${entry}`,
       published_at: new Date(published).toISOString(),

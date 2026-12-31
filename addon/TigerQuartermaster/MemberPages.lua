@@ -28,6 +28,30 @@ local function money(copper)
     return copper == nil and "?" or (tostring(copper) .. "c")
 end
 
+local function exact_money(copper)
+    if type(copper) ~= "number" then return "?" end
+    local neg = copper < 0
+    local n = math.floor(math.abs(copper) + 0.5)
+    local g = math.floor(n / 10000)
+    local s = math.floor((n % 10000) / 100)
+    local c = n % 100
+    local out
+    if g > 0 then
+        if c > 0 then
+            out = g .. "g " .. s .. "s " .. c .. "c"
+        elseif s > 0 then
+            out = g .. "g " .. s .. "s"
+        else
+            out = g .. "g"
+        end
+    elseif s > 0 then
+        out = c > 0 and (s .. "s " .. c .. "c") or (s .. "s")
+    else
+        out = c .. "c"
+    end
+    return neg and ("-" .. out) or out
+end
+
 local function compact_money(copper, whole_gold_at, compact_gold_at)
     if type(copper) == "number" and whole_gold_at and math.abs(copper) >= whole_gold_at then
         local g = math.floor(math.abs(copper) / 10000 + 0.5)
@@ -306,17 +330,19 @@ function Pages.Market(s, add)
         local title = entry.boss and (entry.boss .. " · " .. entry.name) or entry.name
         local tip = {}
         if has_buy then
-            tip[#tip + 1] = {left = "Buy", right = money(p.buyout), tone = "mut", right_tone = "ink"}
+            tip[#tip + 1] = {left = "Buy", right = exact_money(p.buyout), tone = "mut", right_tone = "ink"}
         end
         if has_craft then
-            tip[#tip + 1] = {left = "Craft", right = money(p.craft_cost), tone = "mut", right_tone = "ink"}
+            tip[#tip + 1] = {left = "Craft", right = exact_money(p.craft_cost), tone = "mut", right_tone = "ink"}
         end
         if trend ~= nil then
             tip[#tip + 1] = {left = "7 days", right = trend_txt, tone = "mut", right_tone = trend > 10 and "warn" or "ink"}
         end
         if craft_better then
-            tip[#tip + 1] = {left = "Craft saves " .. money(save_n), tone = "ok"}
-        elseif has_buy and (has_craft or (type(save_n) == "number" and save_n <= 0)) then
+            tip[#tip + 1] = {left = "Craft saves " .. exact_money(save_n), tone = "ok"}
+        elseif type(save_n) == "number" and save_n == 0 and (has_buy or has_craft) then
+            tip[#tip + 1] = {left = "Same price to buy or craft", tone = "mut"}
+        elseif has_buy and (has_craft or (type(save_n) == "number" and save_n < 0)) then
             tip[#tip + 1] = {left = "Buy is the better price", tone = "mut"}
         end
         if #tip > 0 then tip[#tip + 1] = {left = " "} end
@@ -1671,12 +1697,19 @@ function Pages.News(s, add)
             if mine then meta_parts[#meta_parts + 1] = "Your class" end
             local meta_text = table.concat(meta_parts, " · ")
 
-            add(selected.title or "", meta_text, nil, nil, mine, nil, {
-                kind = "news_head",
-                headline = selected.title or "",
-                meta_text = meta_text,
-                mine = mine,
-            })
+            local head_chunks = split_news_segment(selected.title or "", 120)
+            if #head_chunks == 0 then head_chunks = {""} end
+            for hi, chunk in ipairs(head_chunks) do
+                local is_last = hi == #head_chunks
+                add(chunk, is_last and meta_text or "", nil, nil, mine, nil, {
+                    kind = "news_head",
+                    headline = chunk,
+                    meta_text = is_last and meta_text or "",
+                    mine = mine,
+                    cont = hi > 1,
+                    more = not is_last,
+                })
+            end
 
             local blocks = parse_news_article_blocks(selected)
             if #blocks == 0 then

@@ -2249,16 +2249,33 @@ end
 
 -- The one menu of the addon. It opens below or above an anchor. Rows are {text, action, header?, active?}.
 local menus = setmetatable({}, {__mode = "k"})
+function UI.menu_open(api)
+    local menu = menus[api]
+    return menu ~= nil and Client.method(menu.frame, "IsShown") == true
+end
 function UI.menu(api)
     if menus[api] then return menus[api] end
     local K = UI.kit
     local frame = Client.create_frame(api, "Frame", "TigerQuartermasterLeadMenu", api.UIParent)
     local catcher = Client.create_frame(api, "Button", nil, api.UIParent)
+    local hide_listeners = {}
+    local menu = {frame = frame, catcher = catcher}
+    local function notify_hide()
+        if Client.method(frame, "IsShown") == true or #hide_listeners == 0 then return end
+        local pending = hide_listeners
+        hide_listeners = {}
+        for i = 1, #pending do
+            pending[i]()
+        end
+    end
     Client.method(catcher, "SetAllPoints", api.UIParent)
     Client.method(catcher, "SetFrameStrata", "FULLSCREEN")
     Client.method(catcher, "RegisterForClicks", "LeftButtonUp", "RightButtonUp")
     Client.method(catcher, "SetScript", "OnClick", function() Client.method(frame, "Hide"); Client.method(catcher, "Hide") end)
-    Client.method(frame, "SetScript", "OnHide", function() Client.method(catcher, "Hide") end)
+    Client.method(frame, "SetScript", "OnHide", function()
+        Client.method(catcher, "Hide")
+        if not menu._picking then notify_hide() end
+    end)
     Client.method(catcher, "Hide")
     Client.method(frame, "SetFrameStrata", "FULLSCREEN_DIALOG")
     Client.method(frame, "SetToplevel", true)
@@ -2267,8 +2284,14 @@ function UI.menu(api)
     K.make_lift_surface(frame)
     local buttons = {}
     K.dismissible(api, frame, function() Client.method(frame, "Hide") end, true)
-    local menu = {frame = frame, catcher = catcher}
     local hooked = {}
+    function menu:after_hide(fn)
+        if type(fn) ~= "function" then return end
+        for i = 1, #hide_listeners do
+            if hide_listeners[i] == fn then return end
+        end
+        hide_listeners[#hide_listeners + 1] = fn
+    end
     function menu:open(anchor, rows, width, align, offset)
         local all = rows
         offset = math.max(0, math.min(offset or 0, #all - 12))
@@ -2307,9 +2330,12 @@ function UI.menu(api)
             else
                 K.style_menu_item(button, row.active, false)
                 Client.method(button.button, "SetScript", "OnClick", function()
+                    menu._picking = true
                     Client.method(frame, "Hide")
                     Client.method(catcher, "Hide")
+                    menu._picking = nil
                     if row.action then row.action() end
+                    notify_hide()
                 end)
             end
             Client.method(button.button, "Show")

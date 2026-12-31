@@ -133,7 +133,20 @@ api.GetGuildBankItemInfo = function(_, slot) return slot == 1 and 123 or nil, sl
 api.GetGuildBankItemLink = function() return "Hidden" end
 assert(client.guild_bank_counts(api) == nil, "hidden guild bank link rejected")
 api.UnitOnTaxi = function() return 17 end
-assert(client.on_taxi(api) == false, "hidden UnitOnTaxi rejected")
+local taxi_hidden, taxi_hidden_ok = client.on_taxi(api)
+assert(taxi_hidden == false and taxi_hidden_ok == false, "hidden UnitOnTaxi rejected with ok == false")
+api.UnitOnTaxi = function() error("taxi api failed") end
+local taxi_err, taxi_err_ok = client.on_taxi(api)
+assert(taxi_err == false and taxi_err_ok == false, "erroring UnitOnTaxi rejected with ok == false")
+api.UnitOnTaxi = nil
+local taxi_nil, taxi_nil_ok = client.on_taxi(api)
+assert(taxi_nil == false and taxi_nil_ok == false, "missing UnitOnTaxi returns ok == false")
+api.UnitOnTaxi = function() return true end
+local taxi_yes, taxi_yes_ok = client.on_taxi(api)
+assert(taxi_yes == true and taxi_yes_ok == true, "accessible true UnitOnTaxi returns true, true")
+api.UnitOnTaxi = function() return false end
+local taxi_no, taxi_no_ok = client.on_taxi(api)
+assert(taxi_no == false and taxi_no_ok == true, "accessible false UnitOnTaxi returns false, true")
 api.NumTaxiNodes = function() return 17 end
 api.TaxiNodeGetType = function() return "REACHABLE" end
 api.TaxiNodeName = function() return "Kargath, Badlands" end

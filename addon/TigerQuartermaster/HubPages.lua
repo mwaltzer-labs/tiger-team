@@ -432,6 +432,8 @@ local function news_head_layout(row, width, title_fs, body_fs)
     local inner_w = width - 24
     local headline = m.headline or (row and row.title) or ""
     local meta_text = m.meta_text or (row and row.text) or ""
+    local top_pad = m.cont and 2 or 12
+    local bottom_pad = m.more and 2 or 12
     local title_h
     if title_fs then
         Client.apply_font(title_fs, T.type.title, false, true)
@@ -457,9 +459,9 @@ local function news_head_layout(row, width, title_fs, body_fs)
             meta_h = wrap_lines(meta_text, inner_w, 5.4) * 14
         end
     end
-    local meta_y = 12 + title_h + 4
-    local head_h = meta_h > 0 and (meta_y + meta_h + 12) or (12 + title_h + 12)
-    return head_h, meta_y, headline, meta_text
+    local meta_y = top_pad + title_h + 4
+    local head_h = meta_h > 0 and (meta_y + meta_h + bottom_pad) or (top_pad + title_h + bottom_pad)
+    return head_h, top_pad, meta_y, headline, meta_text
 end
 
 local function news_h2_layout(row, width, title_fs)
@@ -580,7 +582,9 @@ local function row_height(row)
 end
 
 local function row_gap(row)
-    local k = row and row.meta and row.meta.kind
+    local m = row and row.meta
+    local k = m and m.kind
+    if k == "news_head" and m.more then return 0 end
     return (k == "hero" or k == "swap_bar" or k == "bounty_card" or k == "news_card" or k == "news_read_toggle" or k == "news_head" or k == "passport_alert") and 6 or 0
 end
 
@@ -2161,9 +2165,9 @@ local function paint_slot(api, slot, row, width, desk_render)
         if m.mine then K.set_bg_color(slot.bg, unpack(C.sel)) end
         K.set_border_color(slot.border, unpack(C.stroke))
         call(slot.div, "Hide")
-        local head_h, meta_y, headline, meta_text = news_head_layout(row, width, slot.title, slot.body)
+        local head_h, top_pad, meta_y, headline, meta_text = news_head_layout(row, width, slot.title, slot.body)
         call(slot.frame, "SetSize", width, head_h)
-        place(slot.title, 12, 12, width - 24)
+        place(slot.title, 12, top_pad, width - 24)
         Client.apply_font(slot.title, T.type.title, false, true)
         call(slot.title, "SetWordWrap", true)
         call(slot.title, "SetMaxLines", 0)
@@ -2941,6 +2945,7 @@ local function mount(s, hub, hub_view)
     end
 
     function desk.render()
+        if s.app then s.app.desk_item_repaint_deferred = false end
         local active = (hub_view and hub_view.sub) or desk.page
         if not active then
             call(frame, "Hide")
@@ -3191,9 +3196,18 @@ local function mount_flight_news_reader(s)
     end
 
     local function on_flight_tick()
-        if call(frame, "IsShown") ~= true or not Client.on_taxi(api) or not flight_state.active then
+        if call(frame, "IsShown") ~= true or not flight_state.active then
             stop_flight_tick()
-            if not Client.on_taxi(api) and s.app and s.app.check_flight_news then
+            return
+        end
+        local on_taxi, taxi_ok = Client.on_taxi(api)
+        if not taxi_ok then
+            update_flight_display()
+            return
+        end
+        if not on_taxi then
+            stop_flight_tick()
+            if s.app and s.app.check_flight_news then
                 s.app.check_flight_news()
             end
             return
@@ -3305,7 +3319,8 @@ local function mount_flight_news_reader(s)
     end
 
     function reader:sync_flight(flight)
-        local want = flight ~= nil and call(frame, "IsShown") == true and Client.on_taxi(api) == true
+        local on_taxi, taxi_ok = Client.on_taxi(api)
+        local want = flight ~= nil and call(frame, "IsShown") == true and (on_taxi == true or not taxi_ok)
         if want then
             local layout_changed = false
             flight_state.active = flight

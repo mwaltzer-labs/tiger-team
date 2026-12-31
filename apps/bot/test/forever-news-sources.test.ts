@@ -77,6 +77,21 @@ test("ForeverChanges keeps side by side labels apart, because only its style she
   assert.ok(item?.content.startsWith("The Wilds.\n\nChillhowl −14% −10% Blizzard\n\nEnd."), item?.content);
 });
 
+test("ForeverChanges keeps inline word formatting whole and separates adjacent CSS labels in both summary and content", () => {
+  const summaryHtml = '<span>A</span><em>nother</em> update: <span>Items</span><span>2</span> '
+    + '<span class="pn-rc-boss">Chillhowl</span><span role="cell"><span class="pn-rc-num">−14%</span></span>'
+    + '<span role="cell"><span class="pn-rc-num">−10%</span></span><span>Blizzard</span> '
+    + '<span class="pn-rc-boss">Frost</span><!-- --><span>Nova</span>';
+
+  const [item] = parseForeverChangesNews(changesPage(changesEntry("hotfix-2026-10-05", "2026-10-05", "Hotfix", summaryHtml)));
+
+  assert.equal(item?.summary, "Another update: Items 2 Chillhowl −14% −10% Blizzard Frost Nova talents");
+  assert.ok(
+    item?.content.startsWith("Another update: Items 2 Chillhowl −14% −10% Blizzard Frost Nova talents"),
+    item?.content,
+  );
+});
+
 test("ForeverChanges keeps the whole entry text, not only the first 300 characters", () => {
   const long = "A long note. ".repeat(60);
   const [item] = parseForeverChangesNews(changesPage(changesEntry("hotfix-2026-10-04", "2026-10-04", "Hotfix", long)));

@@ -4093,10 +4093,13 @@ function Client.guild_bank_counts(api)
 end
 
 function Client.on_taxi(api)
-    if type(api.UnitOnTaxi) ~= "function" then return false end
+    if type(api.UnitOnTaxi) ~= "function" then return false, false end
     local ok, value = pcall(api.UnitOnTaxi, "player")
-    if not ok or not accessible_value(api, value) then return false end
-    return value == true or value == 1
+    if not ok or not accessible_value(api, value) then return false, false end
+    if value ~= nil and type(value) ~= "boolean" and value ~= 0 and value ~= 1 then
+        return false, false
+    end
+    return value == true or value == 1, true
 end
 
 function Client.player_faction(api)

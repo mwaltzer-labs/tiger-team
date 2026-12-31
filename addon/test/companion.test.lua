@@ -8432,12 +8432,13 @@ check("Final UX Polish Part 1: structured tooltips, no-tooltip default, missing-
     assert(measure_ttf_width("QuartermasterSans-Regular.ttf", "Guild", T.type.small.size) * 1.07 <= mhdr.cols[3].w, "Guild fits 29u at 1.07x TTF")
     hover(mrow_item.frame)
     assert(tip_state.shown and tip_state.link == "item:5002", "Market item row shows item tooltip")
-    eq(assert(find_line("Buy")).right, UI.format_money(123456), "Market Buy uses full money() precision")
-    eq(assert(find_line("Craft")).right, UI.format_money(100000), "Market Craft uses full money() precision")
+    eq(assert(find_line("Buy")).right, "12g 34s 56c", "Market Buy preserves exact copper")
+    eq(assert(find_line("Craft")).right, "10g", "Market Craft uses exact gold")
     local t7 = assert(find_line("7 days"))
     eq(t7.right, "+15%")
     rgb_near({t7.rr, t7.rg, t7.rb}, C.warn, "Market 7 days > 10 uses warn color")
     local save_line = assert(find_line("Craft saves "))
+    eq(save_line.left, "Craft saves 2g 34s 56c", "Market Craft saves preserves exact copper")
     rgb_near({save_line.r, save_line.g, save_line.b}, C.ok, "Craft saves line uses ok color")
     eq(assert(find_line("In your bags")).right, "5")
     eq(assert(find_line("In your bank")).right, "Not scanned")
@@ -8459,7 +8460,7 @@ check("Final UX Polish Part 1: structured tooltips, no-tooltip default, missing-
 
     hover(mrow_noid.frame)
     assert(tip_state.shown and tip_state.link == nil and tip_state.title == "Unlinked Flask", "Market row without item_id shows info_tooltip")
-    assert(find_line("Buy is the better price"), "Market verdict says Buy is the better price when buyout <= craft_cost")
+    assert(find_line("Buy is the better price"), "Market verdict says Buy is the better price when buyout < craft_cost")
 
     -- 4. Catalog tooltip footer: Prized, From, up to 6 BiS + "+N more", Worn by.
     local bis = {}
@@ -8941,5 +8942,472 @@ check("Final UX Polish Part 3: News unread-first + collapsible Read (N) archive,
     reader.box.scripts.OnEscapePressed(reader.box)
     assert(not reader.input_bar:IsShown() and reader.box.height == 28, "standalone reader Esc shrinks box back cleanly")
     reader:hide()
+end)
+
+check("Astra Review High #1: flight boarding timeout at 10s clears pending_flight so an unrelated taxi at 11s cannot promote it", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local now_up = 5000
+    local on_taxi = false
+    local timers = {}
+    local hooked = {}
+    local slots = {
+        [1] = {name = "Undercity, Tirisfal", kind = "CURRENT"},
+        [2] = {name = "Hammerfall, Arathi", kind = "REACHABLE"},
+    }
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.UnitFactionGroup = function() return "Horde" end
+    api.C_Timer = {After = function(delay, fn) timers[#timers + 1] = {delay = delay, fn = fn} end}
+    api.NumTaxiNodes = function() return #slots end
+    api.TaxiNodeGetType = function(i) return slots[i] and slots[i].kind or nil end
+    api.TaxiNodeName = function(i) return slots[i] and slots[i].name or nil end
+    api.TakeTaxiNode = function(slot) if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end end
+    api.TaxiRequestEarlyLanding = function() if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end end
+    api.hooksecurefunc = function(fn_name, cb) hooked[fn_name] = cb end
+
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    assert(app.pending_flight ~= nil, "pending_flight captured on TakeTaxiNode")
+
+    -- Let the 10s boarding poll time out without UnitOnTaxi ever becoming true.
+    for _ = 1, 20 do
+        now_up = now_up + 0.5
+        timers[#timers].fn()
+    end
+    assert(app.pending_flight == nil, "boarding timeout at 10s clears stale pending_flight")
+
+    -- At 11s, an unrelated taxi begins without TakeTaxiNode.
+    now_up = 5011
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(app.active_flight ~= nil and app.active_flight.unknown_start == true,
+        "unrelated taxi at 11s starts as unknown_start instead of promoting expired pending_flight")
+    assert(app.active_flight.key == nil, "expired pending_flight route key must not attach at 11s")
+
+    -- Landing must NOT save any duration under the expired route key.
+    now_up = 5070
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    local key = "Undercity, Tirisfal>Hammerfall, Arathi"
+    assert(not s.db.flight_base_times or s.db.flight_base_times[key] == nil,
+        "landing after unrelated taxi at 11s must not save expired route duration")
+end)
+
+check("Astra Review High #2: failed UnitOnTaxi error after 20s in flight with Frequent Flier does not record a false landing", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local now_up = 6000
+    local taxi_mode = "false"
+    local timers = {}
+    local hooked = {}
+    local slots = {
+        [1] = {name = "Undercity, Tirisfal", kind = "CURRENT"},
+        [2] = {name = "Hammerfall, Arathi", kind = "REACHABLE"},
+    }
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function()
+        if taxi_mode == "error" then error("UnitOnTaxi transient failure") end
+        return taxi_mode == "true"
+    end
+    api.UnitFactionGroup = function() return "Horde" end
+    api.C_Timer = {After = function(delay, fn) timers[#timers + 1] = {delay = delay, fn = fn} end}
+    api.NumTaxiNodes = function() return #slots end
+    api.TaxiNodeGetType = function(i) return slots[i] and slots[i].kind or nil end
+    api.TaxiNodeName = function(i) return slots[i] and slots[i].name or nil end
+    api.C_Traits = {
+        GetConfigIDBySystemID = function() return 42 end,
+        GetNodeInfo = function(cid, nid) return (cid == 42 and nid == 110300) and {activeRank = 1} or nil end,
+    }
+    api.TakeTaxiNode = function(slot) if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end end
+    api.TaxiRequestEarlyLanding = function() if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end end
+    api.hooksecurefunc = function(fn_name, cb) hooked[fn_name] = cb end
+    api.TigerQuartermasterNewsData = {
+        news = {{id = "err-fl", title = "Error Taxi News", summary = "Sum.", content = "Body.", published_at = "2026-12-30T18:00:00Z"}},
+    }
+
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = 6001
+    taxi_mode = "true"
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(app.active_flight ~= nil and app.active_flight.speed_mult == 1.2, "flight active with Frequent Flier 1.2x")
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader)
+    assert(reader.flight_strip:IsShown(), "flight strip shown in flight")
+
+    -- After 20s in flight, UnitOnTaxi raises an error.
+    now_up = 6021
+    taxi_mode = "error"
+    local before_timers = #timers
+    timers[#timers].fn()
+
+    local key = "Undercity, Tirisfal>Hammerfall, Arathi"
+    assert(app.active_flight ~= nil, "failed UnitOnTaxi keeps active_flight alive")
+    assert(not s.db.flight_base_times or s.db.flight_base_times[key] == nil,
+        "failed UnitOnTaxi must never record 24s false landing in db.flight_base_times")
+    assert(#timers > before_timers, "failed UnitOnTaxi keeps landing poll alive")
+    assert(reader.flight_strip:IsShown(), "failed UnitOnTaxi keeps flight strip shown")
+    assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate ~= nil,
+        "failed UnitOnTaxi keeps flight strip OnUpdate active")
+    reader.flight_strip.scripts.OnUpdate(reader.flight_strip, 0.016)
+    assert(app.active_flight ~= nil and reader.flight_strip:IsShown(),
+        "OnUpdate during UnitOnTaxi error keeps flight alive and strip shown")
+
+    -- If UnitOnTaxi recovers cleanly as true while still airborne, normal landing later saves accurate duration.
+    now_up = 6022
+    taxi_mode = "true"
+    timers[#timers].fn()
+    now_up = 6201
+    taxi_mode = "false"
+    timers[#timers].fn()
+    assert(app.active_flight == nil, "confirmed UnitOnTaxi == false lands cleanly")
+    eq(s.db.flight_base_times[key], 240, "accurate base duration saved after clean recovery (200 * 1.2 = 240)")
+
+    -- If player lands during an error window (error -> false directly without intermediate true), never save skewed time.
+    s.db.flight_base_times = nil
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = 6300
+    taxi_mode = "true"
+    h:fire("PLAYER_CONTROL_LOST")
+    now_up = 6320
+    taxi_mode = "error"
+    timers[#timers].fn()
+    now_up = 6500
+    taxi_mode = "false"
+    timers[#timers].fn()
+    assert(app.active_flight == nil, "confirmed landing after error window clears active_flight")
+    assert(not s.db.flight_base_times or s.db.flight_base_times[key] == nil,
+        "landing after blind UnitOnTaxi error window does not corrupt db.flight_base_times")
+    reader:hide()
+end)
+
+check("Astra Review Medium #3: PLAYER_LOGOUT during flight cancels flight poll, clears OnUpdate, clears flight state, and stops scroll drags", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local now_up = 7000
+    local on_taxi = false
+    local timers = {}
+    local hooked = {}
+    local slots = {
+        [1] = {name = "Undercity, Tirisfal", kind = "CURRENT"},
+        [2] = {name = "Hammerfall, Arathi", kind = "REACHABLE"},
+    }
+    api.GetTime = function() return now_up end
+    api.UnitOnTaxi = function() return on_taxi end
+    api.UnitFactionGroup = function() return "Horde" end
+    api.C_Timer = {After = function(delay, fn) timers[#timers + 1] = {delay = delay, fn = fn} end}
+    api.NumTaxiNodes = function() return #slots end
+    api.TaxiNodeGetType = function(i) return slots[i] and slots[i].kind or nil end
+    api.TaxiNodeName = function(i) return slots[i] and slots[i].name or nil end
+    api.TakeTaxiNode = function(slot) if hooked.TakeTaxiNode then hooked.TakeTaxiNode(slot) end end
+    api.TaxiRequestEarlyLanding = function() if hooked.TaxiRequestEarlyLanding then hooked.TaxiRequestEarlyLanding() end end
+    api.hooksecurefunc = function(fn_name, cb) hooked[fn_name] = cb end
+    api.TigerQuartermasterNewsData = {
+        news = {{id = "lo-1", title = "Logout Flight News", summary = "Sum.", content = ("Paragraph. "):rep(40), published_at = "2026-12-30T18:00:00Z"}},
+    }
+
+    h:fire("TAXIMAP_OPENED")
+    api.TakeTaxiNode(2)
+    now_up = 7001
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader)
+    assert(reader.flight_strip.scripts and reader.flight_strip.scripts.OnUpdate ~= nil, "flight strip OnUpdate active during flight")
+
+    -- Also start a scrollbar drag on desk to verify PLAYER_LOGOUT stops scroll drags.
+    local reagents = {}
+    for i = 1, 30 do reagents[i] = {item_id = 8000 + i, count = i} end
+    api.TigerQuartermasterGuildBankData = {banks = {{character = "Banker", reagents = reagents}}}
+    open_folded(h, "Bank")
+    local sb = s.desk.scrollbar
+    api.GetCursorPosition = function() return 560, 350 end
+    sb.track.GetEffectiveScale = function() return 1 end
+    sb.track.GetTop = function() return 400 end
+    sb.track.scripts.OnMouseDown(sb.track, "LeftButton")
+    assert(sb.dragging == true, "scrollbar drag active before logout")
+
+    local seq_before = app.flight_seq
+    local pending_cb = timers[#timers].fn
+    local timers_before = #timers
+
+    h:fire("PLAYER_LOGOUT")
+
+    assert(app.flight_seq > seq_before, "PLAYER_LOGOUT increments app.flight_seq")
+    assert(app.flight_poll_active == false, "PLAYER_LOGOUT clears flight_poll_active")
+    assert(app.pending_flight == nil, "PLAYER_LOGOUT clears pending_flight")
+    assert(app.active_flight == nil, "PLAYER_LOGOUT clears active_flight")
+    assert(not reader.flight_strip.scripts or reader.flight_strip.scripts.OnUpdate == nil,
+        "PLAYER_LOGOUT clears flight strip OnUpdate")
+    assert(sb.dragging == false and sb.track.scripts.OnUpdate == nil,
+        "PLAYER_LOGOUT stops active scrollbar drags")
+
+    -- Firing the previously queued 0.5s callback must NOT reschedule another timer!
+    pending_cb()
+    eq(#timers, timers_before, "stale 0.5s flight poll callback after PLAYER_LOGOUT schedules zero new timers")
+end)
+
+check("Astra Review Medium #4: GET_ITEM_INFO_RECEIVED repaint defers while Bank dropdown menu is open and flushes on close", function()
+    local h, api, s = boot_measured()
+    local UI = h.ns.UI
+    local timers = {}
+    local orig_ct = api.C_Timer
+    local orig_info = api.GetItemInfo
+    api.C_Timer = {After = function(delay, fn) timers[#timers + 1] = {delay = delay, fn = fn} end}
+
+    local cached_99992 = false
+    api.GetItemInfo = function(id)
+        if id == 99992 then
+            if cached_99992 then
+                return "Deferred Cache Elixir", "|Hitem:99992|h[Deferred Cache Elixir]|h", 2, 60, 60, "Consumable", "Elixir", 5, "", 134812
+            end
+            return nil
+        end
+        return orig_info(id)
+    end
+    api.TigerQuartermasterGuildBankData = {
+        banks = {{character = "Guild Bank", reagents = {{item_id = 99992, count = 7}}}},
+    }
+    s.db.local_inventory = {Oak = {bags = {[99992] = 2}}}
+    open_folded(h, "Bank")
+    local ctrl = s.desk.slots[1]
+    assert(ctrl.btn4 and ctrl.btn4.button:IsShown(), "Bank location dropdown rendered")
+    eq(s.desk.slots[3].cols[1].text, "Item #99992", "uncached item initially displays Item #99992")
+
+    -- Open Bank location dropdown menu.
+    ctrl.btn4.button.scripts.OnClick(ctrl.btn4.button)
+    local menu = UI.menu(api)
+    assert(menu.frame:IsShown(), "Bank dropdown menu is open")
+
+    -- Item cache event arrives and 150ms callback fires while dropdown is open.
+    cached_99992 = true
+    local before_t = #timers
+    h:fire("GET_ITEM_INFO_RECEIVED", 99992, true)
+    assert(menu.frame:IsShown(), "GET_ITEM_INFO_RECEIVED event must not close open Bank dropdown")
+    if #timers > before_t then
+        timers[#timers].fn()
+    end
+    assert(menu.frame:IsShown(), "150ms GET_ITEM_INFO_RECEIVED repaint must not close open Bank dropdown")
+
+    -- Dismiss dropdown without choosing an option: deferred item repaint flushes cleanly!
+    menu:hide()
+    assert(not menu.frame:IsShown(), "dropdown closed")
+    eq(s.desk.slots[3].cols[1].text, "Deferred Cache Elixir", "closing dropdown flushes deferred item cache repaint")
+
+    api.C_Timer = orig_ct
+    api.GetItemInfo = orig_info
+end)
+
+check("Astra Review Medium #6: oversized 246-char 13x18 W title with Copy text open during flight never overflows Hub or Standalone reader at 1.07x TTF", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local T = h.ns.UI.kit.tokens
+
+    local function attach_ttf107(fs)
+        if not fs or fs._ttf107_m6 then return end
+        fs._ttf107_m6 = true
+        local function face_for(f)
+            local bold = (f.weight and f.weight >= 600) or (f.font_path and f.font_path:find("Bold"))
+            return bold and "QuartermasterSans-SemiBold.ttf" or "QuartermasterSans-Regular.ttf"
+        end
+        function fs:GetUnboundedStringWidth()
+            return measure_ttf_width(face_for(self), self.text or "", self.font_size or T.type.body.size) * 1.07
+        end
+        function fs:GetStringHeight()
+            local sz = self.font_size or T.type.body.size
+            local line_h = sz >= 16 and 20 or (sz <= 11 and 14 or 16)
+            local txt = tostring(self.text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            if txt == "" then return 0 end
+            if not self.wrap or not self.w or self.w <= 0 then return line_h end
+            local face = face_for(self)
+            local space_w = measure_ttf_width(face, " ", sz) * 1.07
+            local lines = 0
+            for seg in (txt .. "\n"):gmatch("([^\n]*)\n") do
+                if seg == "" then
+                    lines = lines + 1
+                else
+                    local used = 0
+                    lines = lines + 1
+                    for word in seg:gmatch("%S+") do
+                        local ww = measure_ttf_width(face, word, sz) * 1.07
+                        if used > 0 and used + space_w + ww > self.w then
+                            lines = lines + 1
+                            used = ww
+                        else
+                            used = used > 0 and (used + space_w + ww) or ww
+                        end
+                        while used > self.w do
+                            lines = lines + 1
+                            used = used - self.w
+                        end
+                    end
+                end
+            end
+            if self.max_lines and self.max_lines > 0 and lines > self.max_lines then lines = self.max_lines end
+            return lines * line_h
+        end
+        local orig_max = fs.SetMaxLines
+        function fs:SetMaxLines(n)
+            self.max_lines = n
+            if orig_max then orig_max(self, n) end
+        end
+    end
+    local function patch_all()
+        for _, fr in ipairs(api.frames) do
+            for _, fs in ipairs(fr.fonts or {}) do attach_ttf107(fs) end
+        end
+    end
+
+    local groups = {}
+    for i = 1, 13 do groups[i] = ("W"):rep(18) end
+    local wide_title = table.concat(groups, " ")
+    eq(#wide_title, 246, "repro title is exact 246 chars (13 x 18 W)")
+
+    api.UnitOnTaxi = function() return true end
+    api.UnitFactionGroup = function() return "Horde" end
+    api.TigerQuartermasterNewsData = {
+        news = {{
+            id = "wide-title",
+            title = wide_title,
+            summary = "Short summary.",
+            content = "Body paragraph one.\n\nBody paragraph two.",
+            url = "https://example.org/wide-title",
+            published_at = "2026-12-30T18:00:00Z",
+            classes = {"warlock"},
+        }},
+    }
+
+    local function check_all_pages(vp, avail_h, label)
+        local pages = 0
+        while true do
+            pages = pages + 1
+            assert(pages <= 20, label .. " pagination must terminate")
+            for _, sl in ipairs(vp.slots) do
+                if sl.frame:IsShown() and sl.frame.point then
+                    local bot = -sl.frame.point[5] + sl.frame.height
+                    assert(bot <= avail_h,
+                        string.format("%s page %d row (%s) bottom %d exceeds avail_h %d",
+                            label, pages, tostring(sl.row and sl.row.meta and sl.row.meta.kind), bot, avail_h))
+                end
+            end
+            if not (vp.next_btn.button:IsShown() and vp.next_btn.button:IsEnabled()) then break end
+            vp.next_btn.button.scripts.OnClick(vp.next_btn.button)
+            patch_all()
+        end
+    end
+
+    -- 1. Standalone Flight News Reader during flight with tall Copy text (136u) open.
+    h:fire("PLAYER_CONTROL_LOST")
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader)
+    patch_all()
+    reader.render()
+    assert(reader.flight_strip:IsShown(), "flight strip active during flight")
+    local rcopy
+    for _, b in ipairs(reader.slots[1]._btns) do
+        if b.button:IsShown() and b.label.text == "Copy text" then rcopy = b; break end
+    end
+    assert(rcopy, "standalone reader Copy text button shown")
+    rcopy.button.scripts.OnClick(rcopy.button)
+    patch_all()
+    reader.render()
+    assert(reader.input_bar:IsShown() and reader.input_bar.height == 136, "Copy text opens 136u input_bar")
+    assert(reader.box:GetText():find(wide_title, 1, true), "Copy text still preserves full unsplit title")
+    local reader_avail = reader.body_h - (reader.input_bar.height + 10)
+    check_all_pages(reader, reader_avail, "Standalone flight reader + Copy text")
+    reader:hide()
+
+    -- 2. Hub Directory -> News with tall Copy text (136u) open.
+    s.db.news_read = nil
+    open_folded(h, "News")
+    patch_all()
+    s.desk.render()
+    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
+    patch_all()
+    s.desk.render()
+    local hcopy
+    for _, b in ipairs(s.desk.slots[1]._btns) do
+        if b.button:IsShown() and b.label.text == "Copy text" then hcopy = b; break end
+    end
+    assert(hcopy, "Hub News Copy text button shown")
+    hcopy.button.scripts.OnClick(hcopy.button)
+    patch_all()
+    s.desk.render()
+    assert(s.desk.input_bar:IsShown() and s.desk.input_bar.height == 136, "Hub Copy text opens 136u input_bar")
+    local hub_avail = s.desk.body_h - (s.desk.input_bar.height + 18)
+    check_all_pages(s.desk, hub_avail, "Hub News + Copy text")
+end)
+
+check("Astra Review Medium #7: Market tooltips preserve exact copper and show neutral copy for equal prices", function()
+    local h, api, s = boot_measured()
+    local C = h.ns.UI.kit.tokens.color
+
+    local tip_state = {shown = false, lines = {}}
+    api.GameTooltip = {
+        SetOwner = function() tip_state.shown = false; tip_state.lines = {} end,
+        GetOwner = function() return nil end,
+        IsOwned = function() return false end,
+        IsShown = function() return tip_state.shown end,
+        SetText = function() tip_state.lines = {} end,
+        SetHyperlink = function() tip_state.lines = {} end,
+        AddLine = function(_, left, r, g, b) tip_state.lines[#tip_state.lines + 1] = {left = left, r = r, g = g, b = b} end,
+        AddDoubleLine = function(_, left, right, lr, lg, lb, rr, rg, rb)
+            tip_state.lines[#tip_state.lines + 1] = {left = left, right = right, r = lr, g = lg, b = lb, rr = rr, rg = rg, rb = rb}
+        end,
+        Show = function() tip_state.shown = true end,
+        Hide = function() tip_state.shown = false end,
+    }
+    local function hover(frame)
+        tip_state.shown = false
+        tip_state.lines = {}
+        if frame.scripts and frame.scripts.OnEnter then frame.scripts.OnEnter(frame) end
+    end
+    local function find_line(substr)
+        for _, l in ipairs(tip_state.lines) do
+            if type(l.left) == "string" and l.left:find(substr, 1, true) then return l end
+        end
+        return nil
+    end
+
+    api.TigerQuartermasterMarketData = {
+        items = {
+            {item_id = 6001, item_name = "Copper Diff Potion", buyout = 10099, craft_cost = 10001},
+            {item_id = 6002, item_name = "Equal Price Potion", buyout = 10000, craft_cost = 10000},
+            {item_id = 6003, item_name = "Exact Silver Potion", buyout = 10500, craft_cost = 10000},
+        },
+        disenchant = {},
+    }
+    s.app.strategy_pick = nil
+    s.market_mode = "all"
+    open_folded(h, "Market")
+
+    local rows_by_id = {}
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta and sl.row.meta.price then
+            rows_by_id[sl.row.meta.item_id] = sl
+        end
+    end
+    assert(rows_by_id[6001] and rows_by_id[6002] and rows_by_id[6003], "all 3 test Market rows rendered")
+
+    hover(rows_by_id[6001].frame)
+    eq(assert(find_line("Buy")).right, "1g 0s 99c", "buyout 10099 preserves exact copper")
+    eq(assert(find_line("Craft")).right, "1g 0s 1c", "craft_cost 10001 preserves exact copper")
+    eq(assert(find_line("Craft saves")).left, "Craft saves 98c", "savings reconciles exact copper (1g 0s 99c - 1g 0s 1c = 98c)")
+
+    hover(rows_by_id[6002].frame)
+    eq(assert(find_line("Buy")).right, "1g", "exact gold omits zero silver and copper")
+    eq(assert(find_line("Craft")).right, "1g", "exact gold omits zero silver and copper")
+    local eq_line = assert(find_line("Same price to buy or craft"), "equal prices show 'Same price to buy or craft'")
+    rgb_near({eq_line.r, eq_line.g, eq_line.b}, C.mut, "equal price line uses muted tone")
+    assert(not find_line("Buy is the better price"), "equal prices must not say Buy is the better price")
+
+    hover(rows_by_id[6003].frame)
+    eq(assert(find_line("Buy")).right, "1g 5s", "exact silver omits zero copper")
+    eq(assert(find_line("Craft")).right, "1g", "exact gold omits zero silver/copper")
+    eq(assert(find_line("Craft saves")).left, "Craft saves 5s", "silver savings reconciles cleanly")
+
+    s.market_mode = nil
 end)
 assert(failed == 0, failed .. " companion regressions")
