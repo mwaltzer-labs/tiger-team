@@ -644,6 +644,100 @@ test("a server error on the edit of the progress line keeps the saved answer for
   assert.equal(f.run()?.["state"], "done");
 });
 
+test("a long saved answer whose progress line was deleted is completed by the next repair, without a second first part", async t => {
+  const f = runnerFixture();
+  t.after(f.close);
+  await f.mention();
+  withProgress(f);
+  f.database.prepare("UPDATE jobs SET state = 'failed' WHERE id = ?").run(runJobId(REQUEST));
+  f.database.prepare("UPDATE bot_requests SET state = 'gated', reason = 'answer', conversation_text = ? WHERE message_id = ?").run(`First. ${"Raid word. ".repeat(250)}End.`, REQUEST);
+  let down = true;
+
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+
+    if (down && request.method === "PATCH") return new Response("{}", { status: 404 });
+
+    if (down && request.method === "POST" && request.url.endsWith("/messages") && f.state.posts.length === 1) return new Response("{}", { status: 503 });
+
+    return f.transport(request);
+  };
+
+  const repair = () => f.captured(() => runTestEffect(f.env, runBotRunMaintenance(f.env, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()))));
+
+  await repair();
+  assert.equal(f.state.posts.length, 1);
+  assert.equal(f.request()?.["reply_id"], null);
+  assert.notEqual(f.run()?.["state"], "done");
+
+  down = false;
+  await repair();
+  assert.equal(f.state.posts.length, 2);
+  assert.match(f.content(0), /First\./u);
+  assert.ok(f.content(1).endsWith("End."));
+  assert.equal(f.run()?.["state"], "done");
+});
+
+test("a refused failure reply leaves the pending reactions to the worker that took the lease and sent the answer", async t => {
+  const f = runnerFixture();
+  t.after(f.close);
+  await f.mention();
+  f.database.prepare("UPDATE bot_requests SET state = 'gated', reason = 'answer', conversation_text = 'The saved answer.' WHERE message_id = ?").run(REQUEST);
+  await runTestEffect(f.env, queueReaction({ requestId: REQUEST, callId: "react-1", channelId: CHANNEL, memberId: MEMBER, messageId: REQUEST }, "😂", NOW));
+  const effects = () => f.database.prepare("SELECT status FROM bot_effects WHERE request_id = ?").all(REQUEST);
+  const before = effects();
+
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+
+    if (request.method !== "POST" || !request.url.endsWith("/messages")) return f.transport(request);
+    stealLease(f);
+    f.database.prepare("UPDATE bot_requests SET reply_id = '800000000000000777' WHERE message_id = ?").run(REQUEST);
+
+    return Response.json({ code: 50035 }, { status: 400 });
+  };
+
+  await f.captured(async () => runTestEffect(f.env, failBotRun(f.env, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), await f.job())));
+
+  assert.equal(before.length, 1);
+  assert.deepEqual(effects(), before);
+  assert.deepEqual(f.state.reactions, []);
+});
+
+test("a failure reply that a repair starts late has a full lease, renews it, and stops the renewal at the end", async t => {
+  const f = runnerFixture();
+  t.after(f.close);
+  await f.mention();
+  f.database.prepare("UPDATE jobs SET state = 'failed' WHERE id = ?").run(runJobId(REQUEST));
+  const passStarted = new Date(Date.now() - 60_000).toISOString();
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: Date.now() });
+  const lease = () => Date.parse(String(f.run()?.["lease_until"]));
+  let limited = false;
+
+  const transport: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+
+    if (limited || request.method !== "POST" || !request.url.endsWith("/messages")) return f.transport(request);
+    limited = true;
+
+    return Response.json({ retry_after: 12 }, { status: 429 });
+  };
+
+  const repairing = runTestEffect(f.env, runBotRunMaintenance(f.env, withDiscordGlobalLimit(transport, createDiscordGlobalLimit()), passStarted));
+  await until(() => limited, "the failure reply meets a limit");
+  await flush();
+  const first = lease();
+  assert.ok(first > Date.now());
+  t.mock.timers.tick(HEARTBEAT_MS);
+  await until(() => lease() === first + HEARTBEAT_MS, "the heartbeat renews the lease");
+  t.mock.timers.tick(3_000);
+  await repairing;
+  assert.equal(f.run()?.["state"], "done");
+  t.mock.timers.tick(HEARTBEAT_MS * 2);
+  await flush();
+  assert.equal(f.run()?.["lease_until"], null);
+});
+
 test("repair continues after a failure reply throws", async t => {
   const f = runnerFixture();
   t.after(f.close);

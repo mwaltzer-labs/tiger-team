@@ -269,6 +269,7 @@ test("the failure reply of a run does not wait out a 28-second limit, and leaves
   assert.equal(reads, 1);
   assert.ok(Date.now() - started < 28_000);
   assert.equal(control.posts.length, 0, "nothing is sent while the audience is unknown");
+  assert.equal(savedAnswer(f), ANSWER);
 });
 
 const savedAnswer = (f: LoopFixture) => f.database.prepare("SELECT conversation_text FROM bot_requests WHERE message_id = ?").get(REQUEST)?.["conversation_text"];
@@ -305,12 +306,26 @@ for (const { name, broken } of [
   });
 }
 
-test("a failed run that loses its lease keeps the saved answer for the new worker", async t => {
+test("a failed run keeps the saved answer when the waits for a limit use up the retry budget", async t => {
+  const f = loopFixture();
+  t.after(f.close);
+  await startFailedRun(f);
+  const clock = fakeClock(t, 1_000);
+  const control: Control = { failReads: () => false, posts: [] };
+  const working = guild(f, control);
+  const transport: typeof fetch = async (input, init) => posts(input, init) ? Response.json({ retry_after: 14.5 }, { status: 429 }) : working(input, init);
+
+  await assert.rejects(clock.run(() => failRun(f, transport)), /retry budget/u);
+  assert.equal(savedAnswer(f), ANSWER);
+});
+
+for (const age of [0, 3_600_000]) test(`a failed run that loses its lease ${age / 60_000} minutes after the job failed keeps the saved answer for the new worker`, async t => {
   const f = loopFixture();
   t.after(f.close);
   await startFailedRun(f);
   const control: Control = { failReads: () => false, posts: [] };
   const working = guild(f, control);
+  const job = { ...failedJob, finished_at: new Date(Date.now() - age).toISOString() };
 
   const transport: typeof fetch = async (input, init) => {
     f.database.prepare("UPDATE bot_runs SET lease_owner = 'other-worker', lease_until = ? WHERE run_id = ?").run(new Date(Date.now() + 40_000).toISOString(), REQUEST);
@@ -318,7 +333,7 @@ test("a failed run that loses its lease keeps the saved answer for the new worke
     return working(input, init);
   };
 
-  await failRun(f, transport);
+  await run(f.env, failBotRun(f.env, limited(transport), job));
 
   assert.equal(control.posts.length, 0);
   assert.equal(savedAnswer(f), ANSWER);

@@ -40,6 +40,12 @@ export class DiscordRateLimitError extends DiscordHttpError {
   }
 }
 
+export class DiscordWaitBudgetError extends Error {
+  constructor() {
+    super("Discord request exceeded the retry budget");
+  }
+}
+
 export async function discordHttpError(response: Response): Promise<DiscordHttpError> {
   const body: unknown = await response.json().catch(() => null);
   const parsed = decodeDiscordError(body);
@@ -88,7 +94,7 @@ export function aroundDiscordFetch<R0, R>(transport: DiscordFetch<R0>, around: D
 
 export const discordFailureError = (failed: DiscordTransportFailure): Error => Match.value(failed).pipe(
   Match.tag("DiscordGlobalRateLimitError", limited => new DiscordRateLimitError(limited.retryAfterMs)),
-  Match.tag("DiscordRetryBudgetError", () => new Error("Discord request exceeded the retry budget")),
+  Match.tag("DiscordRetryBudgetError", () => new DiscordWaitBudgetError()),
   Match.orElse(wrapped => toError(wrapped.cause)),
 );
 

@@ -18,6 +18,7 @@ export {
   createDiscordGlobalLimit,
   DiscordHttpError,
   DiscordRateLimitError,
+  DiscordWaitBudgetError,
   discordFetchWithRetry,
   discordHttpError,
   withDiscordGlobalLimit,
