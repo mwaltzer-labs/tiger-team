@@ -434,6 +434,17 @@ function Ops:scan_guild_bank(auto_push)
     self.guild_bank_counts = counts
     self.guild_bank_scanned_at = scanned_at
     self.db.guild_bank_scan = {counts = counts, at = now}
+    local tabs = Client.guild_bank_viewable_tabs(self.api)
+    if tabs then
+        self.guild_bank_seen_items = self.guild_bank_seen_items or {}
+        for i = 1, #tabs do
+            local tab = tabs[i]
+            local fp = Client.guild_bank_tab_snapshot(self.api, tab)
+            if fp ~= nil then
+                self.guild_bank_seen_items[tab] = fp ~= "" and true or nil
+            end
+        end
+    end
     if auto_push then
         local items = build_stock_items(counts)
         local fp = stock_fingerprint(items)
@@ -671,7 +682,12 @@ function Ops:event(event, prefix, body, channel, sender)
                             end
                         end
                     end
-                    if active_changed or not other_changed then
+                    local active_fp = self.guild_bank_snaps[active]
+                    local cur_tab = Client.current_guild_bank_tab(api)
+                    local needs_confirm = active_fp == "" and not active_changed
+                        and self.guild_bank_seen_items and self.guild_bank_seen_items[active] == true
+                        and cur_tab ~= active
+                    if (active_changed or not other_changed) and not needs_confirm then
                         self.guild_bank_loaded[active] = true
                         self.guild_bank_active_tab = nil
                         query_next_guild_bank_tab(self)

@@ -4,7 +4,7 @@ local restricted = {}
 for name in ([[
     GetNumSavedInstances GetSavedInstanceInfo GetSavedInstanceEncounterInfo RequestRaidInfo
     GetContainerNumSlots GetContainerItemInfo GetContainerItemID GetSendMailItem GetInboxHeaderInfo
-    GetNumGuildBankTabs GetGuildBankTabInfo GetGuildBankItemInfo GetGuildBankItemLink QueryGuildBankTab UnitOnTaxi
+    GetNumGuildBankTabs GetGuildBankTabInfo GetGuildBankItemInfo GetGuildBankItemLink QueryGuildBankTab GetCurrentGuildBankTab UnitOnTaxi
     SetSendMailCOD GetTradeTargetItemLink GetTradeTargetItemInfo LoadAddOn Logout TargetUnit
     UnitGUID UnitName UnitFullName GetNumGroupMembers GetRaidRosterInfo GetMasterLootCandidate
     GetItemInfo GetNumLootItems GetLootSourceInfo GetLootSlotInfo GetLootSlotLink GetLootMethod

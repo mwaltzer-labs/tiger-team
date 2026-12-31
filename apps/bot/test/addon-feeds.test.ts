@@ -467,6 +467,11 @@ test("legacy bank-alt uploads stay isolated from qm:bank:guild, stale vault retr
   assert.deepEqual(await (await call("guild-bank")).json(), { banks: [] });
   assert.equal((await call("guild-bank", { key: officerKey, body: vaultNewer })).status, 200);
   assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: vaultNewer.reagents }] });
+
+  f.database.prepare("UPDATE settings SET value = '{\"scanned_at\":9999}' WHERE key = 'qm:bank:guild'").run();
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [] });
+  assert.equal((await call("guild-bank", { key: officerKey, body: vaultNewer })).status, 200);
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: vaultNewer.reagents }] });
 });
 
 test("bounty commands use the caller, preserve the first receipt and reject a changed retry", async t => {

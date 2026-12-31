@@ -3920,6 +3920,12 @@ function Client.guild_bank_viewable_tabs(api)
     return #out > 0 and out or nil
 end
 
+function Client.current_guild_bank_tab(api)
+    if type(api.GetCurrentGuildBankTab) ~= "function" then return nil end
+    local tab = checked(api, api.GetCurrentGuildBankTab)
+    return Crafts.integer(tab, 1, 16) and tab or nil
+end
+
 function Client.query_guild_bank_tab(api, tab)
     if not Client.guild_bank_enabled(api) or type(api.QueryGuildBankTab) ~= "function" then return false end
     if not Crafts.integer(tab, 1, 16) then return false end
@@ -3944,11 +3950,13 @@ function Client.guild_bank_tab_snapshot(api, tab)
             if not ok_link or not accessible_value(api, link) then return nil, false end
             local id = readable_string(api, link) and tonumber(link:match("item:(%d+)")) or nil
             local lock_mark = locked and ":L" or ""
+            local raw_link = readable_string(api, link) and link or ""
+            local raw_tex = tostring(texture or "")
             if not Crafts.integer(id, 1, 2147483647) or not Crafts.integer(item_count, 1, 2147483647) then
                 complete = false
-                parts[#parts + 1] = tostring(slot) .. ":?:" .. tostring(item_count or 0) .. lock_mark
+                parts[#parts + 1] = tostring(slot) .. ":?:" .. raw_tex .. ":" .. tostring(item_count or 0) .. ":" .. raw_link .. lock_mark
             else
-                parts[#parts + 1] = tostring(slot) .. ":" .. tostring(id) .. ":" .. tostring(item_count) .. lock_mark
+                parts[#parts + 1] = tostring(slot) .. ":" .. tostring(id) .. ":" .. raw_tex .. ":" .. tostring(item_count) .. ":" .. raw_link .. lock_mark
             end
         end
     end

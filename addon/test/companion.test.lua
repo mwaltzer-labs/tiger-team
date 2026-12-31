@@ -6572,7 +6572,9 @@ check("Guild Bank completeness: partial tab reload, missing link, 0->2 tabs, emp
     end
     api.GetGuildBankItemLink = function(tab, slot)
         local cell = vault[tab] and vault[tab][slot]
-        if cell and cell.link then return "|cffffffff|Hitem:" .. tostring(cell.id) .. ":0|h[Item]|h|r" end
+        if cell and cell.link then
+            return "|cffffffff|Hitem:" .. tostring(cell.id) .. ":" .. tostring(cell.suffix or 0) .. "|h[Item]|h|r"
+        end
     end
 
     -- Open with 0 tabs loaded: does not auto-send, manual Send stock refuses while loading.
@@ -6626,12 +6628,16 @@ check("Guild Bank completeness: partial tab reload, missing link, 0->2 tabs, emp
     eq(#queried, 1, "reopen queries tab 1 first")
     h:fire("GUILDBANKBAGSLOTS_CHANGED")
     eq(#queried, 2, "reopen advances to query tab 2 after tab 1")
+    -- Duplicate no-op event AND tab 1 link-suffix change (same item ID & count) while tab 2 unloaded must NOT confirm tab 2!
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    vault[1][1].suffix = 7
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
     vault[1][1].count = 8
     h:fire("GUILDBANKBAGSLOTS_CHANGED")
     vault[1][1].count = 9
     h:fire("GUILDBANKBAGSLOTS_CHANGED")
-    eq(#s.db.guild_bank.queue[1].reagents, 2, "extra tab 1 changes while tab 2 unloaded must not overwrite 2-item vault")
-    eq(s.db.guild_bank.queue[1].id, complete_id, "extra tab 1 changes keep previous command id")
+    eq(#s.db.guild_bank.queue[1].reagents, 2, "duplicate event, tab 1 link change, and count changes while tab 2 unloaded must not overwrite 2-item vault")
+    eq(s.db.guild_bank.queue[1].id, complete_id, "partial reopen events keep previous command id")
     local ok_partial, err_partial = s:stock()
     assert(not ok_partial and err_partial == "Wait for the guild bank tabs to finish loading.", "manual send still refuses while tab 2 is unloaded")
 

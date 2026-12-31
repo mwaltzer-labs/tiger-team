@@ -32,6 +32,11 @@ const UPSERT_GUILD_BANK_VAULT_SQL = `
       updated_at = excluded.updated_at,
       updated_by = excluded.updated_by
     WHERE json_valid(settings.value) = 0
+       OR json_type(settings.value) <> 'object'
+       OR typeof(json_extract(settings.value, '$.character')) <> 'text'
+       OR length(trim(json_extract(settings.value, '$.character'))) = 0
+       OR json_extract(settings.value, '$.designated') IS NOT 1
+       OR json_type(settings.value, '$.reagents') <> 'array'
        OR typeof(json_extract(settings.value, '$.scanned_at')) <> 'integer'
        OR json_extract(settings.value, '$.scanned_at') < 1
        OR (?5 IS NOT NULL AND json_extract(settings.value, '$.scanned_at') <= ?5)
