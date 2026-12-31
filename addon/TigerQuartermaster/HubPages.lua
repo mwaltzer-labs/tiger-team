@@ -270,6 +270,7 @@ local function news_card_layout(row, width, title_fs, body_fs, tag_fs)
     local tag_w = 0
     if badge ~= "" then
         if tag_fs then
+            Client.apply_font(tag_fs, T.type.small, false, true)
             call(tag_fs, "SetText", badge)
             tag_w = math.min(144, math.max(46, math.ceil(measure_width(tag_fs, badge, 5.8) * 1.07) + 4))
         else
@@ -295,6 +296,7 @@ local function news_card_layout(row, width, title_fs, body_fs, tag_fs)
     local summary_h = 0
     if summary ~= "" then
         if body_fs then
+            Client.apply_font(body_fs, T.type.small, false, true)
             call(body_fs, "SetWidth", width - 24)
             call(body_fs, "SetWordWrap", true)
             call(body_fs, "SetText", summary)
@@ -331,6 +333,7 @@ local function news_head_layout(row, width, title_fs, body_fs)
     local meta_h = 0
     if meta_text ~= "" then
         if body_fs then
+            Client.apply_font(body_fs, T.type.small, false, true)
             call(body_fs, "SetWidth", inner_w)
             call(body_fs, "SetWordWrap", true)
             call(body_fs, "SetText", meta_text)
@@ -2022,6 +2025,76 @@ local function paint_slot(api, slot, row, width, desk_render)
     call(slot.frame, "Show")
 end
 
+-- Hidden FontStrings on list_area measure unrendered variable-height rows without frame allocations.
+local function create_measurer(api, parent)
+    local function fs(role, token)
+        local t = K.make_font(api, parent, role, "LEFT")
+        Client.apply_font(t, token, false, true)
+        call(t, "SetWordWrap", false)
+        call(t, "Hide")
+        return t
+    end
+    return {
+        title = fs("GameFontNormal", T.type.section),
+        body = fs("GameFontHighlightSmall", T.type.small),
+        tag = fs("GameFontHighlightSmall", T.type.small),
+    }
+end
+
+local function measure_row_height(vp, idx, row, width)
+    local cached = vp._measured_h and vp._measured_h[idx]
+    if cached then return cached end
+    local m = row and row.meta or {}
+    local k = m.kind or "default"
+    local ms = vp._measurer
+    local h
+    if ms then
+        if k == "news_card" then
+            h = news_card_layout(row, width, ms.title, ms.body, ms.tag)
+        elseif k == "news_head" then
+            h = news_head_layout(row, width, ms.title, ms.body)
+        elseif k == "news_h2" then
+            h = news_h2_layout(row, width, ms.title)
+        elseif k == "news_h3" then
+            h = news_h3_layout(row, width, ms.title)
+        elseif k == "news_bullet" then
+            h = news_bullet_layout(row, width, ms.body)
+        elseif k == "news_body" then
+            h = news_body_layout(row, width, ms.body)
+        elseif k == "duty" then
+            local text_w = width - 132
+            Client.apply_font(ms.body, T.type.small, false, true)
+            call(ms.body, "SetWidth", text_w)
+            call(ms.body, "SetWordWrap", true)
+            local body_txt = m.body or row.text or ""
+            call(ms.body, "SetText", body_txt)
+            local body_h = measure_wrapped_height(ms.body, body_txt, text_w, 14, 5.4)
+            h = math.max(74, 28 + body_h + 8 + 24)
+        elseif k == "passport_metrics" then
+            local list = m.enchants or {}
+            local ly = 68
+            if #list > 0 then
+                local inner_w = math.floor((width - 8) / 2) - 20
+                Client.apply_font(ms.body, T.type.small, false, true)
+                call(ms.body, "SetWidth", inner_w)
+                call(ms.body, "SetWordWrap", true)
+                ly = 52
+                for i = 1, #list do
+                    local line_txt = (list[i].slot or "") .. ": " .. (list[i].name or "")
+                    call(ms.body, "SetText", line_txt)
+                    local raw_h = measure_wrapped_height(ms.body, line_txt, inner_w, 14, 5.4)
+                    ly = ly + math.max(1, math.ceil(raw_h / 14)) * 14 + 2
+                end
+            end
+            h = math.max(110, (ly - 2) + 14) + 8
+        end
+    end
+    h = h or row_height(row)
+    if not vp._measured_h then vp._measured_h = {} end
+    vp._measured_h[idx] = h
+    return h
+end
+
 local function scroll_paged(vp, delta)
     local data = vp.data_rows or vp.rows or {}
     local total = #data
@@ -2051,11 +2124,12 @@ local function page_back_offset_paged(vp, fallback_h)
     end
     local data = vp.data_rows or {}
     local avail = vp.data_avail_h or vp.body_h or fallback_h
+    local row_w = vp._row_w or vp._width or UI.PAGE.W
     local used, count = 0, 0
     for idx = cur, 1, -1 do
         local r = data[idx]
         if not r then break end
-        local h = (vp._measured_h and vp._measured_h[idx]) or row_height(r)
+        local h = measure_row_height(vp, idx, r, row_w)
         local gap = count > 0 and row_gap(r) or 0
         if count > 0 and used + h + gap > avail then break end
         used = used + h + gap
@@ -2087,10 +2161,11 @@ local function max_scroll_offset(vp)
     local total = #data
     if total <= 1 then return 0 end
     local avail = vp.data_avail_h or vp.body_h or 400
+    local row_w = vp._row_w or vp._width or UI.PAGE.W
     local used, count = 0, 0
     for idx = total, 1, -1 do
         local r = data[idx]
-        local h = (vp._measured_h and vp._measured_h[idx]) or row_height(r)
+        local h = measure_row_height(vp, idx, r, row_w)
         local gap = count > 0 and row_gap(r) or 0
         if count > 0 and used + h + gap > avail then break end
         used = used + h + gap
@@ -2176,7 +2251,13 @@ local function create_paged_scrollbar(api, parent, vp)
     end
 
     local function on_drag_update()
-        if not sb.dragging or call(track, "IsShown") ~= true then
+        if not sb.dragging
+            or Client.in_combat(api)
+            or call(track, "IsShown") ~= true
+            or call(track, "IsVisible") == false
+            or (vp.frame and call(vp.frame, "IsShown") ~= true)
+            or Client.left_mouse_down(api) == false
+        then
             sb:stop_drag()
             return
         end
@@ -2192,7 +2273,7 @@ local function create_paged_scrollbar(api, parent, vp)
         paint_thumb()
     end)
     call(track, "SetScript", "OnMouseDown", function(_, button)
-        if button ~= "LeftButton" or sb.max_offset <= 0 then return end
+        if button ~= "LeftButton" or sb.max_offset <= 0 or Client.in_combat(api) then return end
         sb.dragging = true
         paint_thumb()
         scroll_to_cursor(true)
@@ -2266,6 +2347,7 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
         y = y + actual_h + row_gap(row)
     end
     local sb_top = y
+    vp._width = width
     vp.data_avail_h = math.max(20, avail_h - sb_top)
 
     local total = #data_rows
@@ -2310,7 +2392,7 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
             local used, count = 0, 0
             while idx <= total do
                 local r = data_rows[idx]
-                local rh = (vp._measured_h and vp._measured_h[idx]) or row_height(r)
+                local rh = measure_row_height(vp, idx, r, row_w)
                 if count > 0 and used + rh > vp.data_avail_h then break end
                 used = used + rh + row_gap(r)
                 count = count + 1
@@ -2330,7 +2412,7 @@ local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, e
             local idx = vp.offset + i
             local row = data_rows[idx]
             if not row then break end
-            local rh = row_height(row)
+            local rh = (vp._measured_h and vp._measured_h[idx]) or row_height(row)
             if count > 0 and cur_y + rh > avail_h then break end
             used_slots = used_slots + 1
             local slot = ensure_slot(used_slots)
@@ -2443,7 +2525,11 @@ local function mount(s, hub, hub_view)
     local empty_card = K.make_empty_state(api, list_area, width, 160)
     call(empty_card.frame, "SetPoint", "TOP", list_area, "TOP", 0, 0)
     desk.empty_card = empty_card
+    desk._measurer = create_measurer(api, list_area)
     desk.scrollbar = create_paged_scrollbar(api, list_area, desk)
+    function desk:stop_drag()
+        if desk.scrollbar then desk.scrollbar:stop_drag() end
+    end
 
     local function run_action(fn)
         if not fn or not s:live() or Client.reload_blocked(api) then return end
@@ -2627,6 +2713,7 @@ local function mount(s, hub, hub_view)
     function desk.open(name)
         if not s:live() or not name then return false end
         s.news_selected_id = nil
+        desk:stop_drag()
         desk.page, desk.offset, desk.note = name, 0, nil
         desk._page_key, desk._measured_h, desk._page_stack = nil, {}, {}
         call(input_bar, "Hide")
@@ -2721,7 +2808,11 @@ local function mount_flight_news_reader(s)
         _measured_h = {},
         _page_stack = {},
     }
+    reader._measurer = create_measurer(api, list_area)
     reader.scrollbar = create_paged_scrollbar(api, list_area, reader)
+    function reader:stop_drag()
+        if reader.scrollbar then reader.scrollbar:stop_drag() end
+    end
 
     local flight_state = {
         active = nil,
@@ -3018,11 +3109,13 @@ local function mount_flight_news_reader(s)
     function reader:show() call(frame, "Show") end
     function reader:hide()
         stop_flight_tick()
+        reader:stop_drag()
         call(frame, "Hide")
     end
     function reader:is_shown() return call(frame, "IsShown") == true end
     function reader:open(article_id, flight)
         ctx.news_selected_id = article_id
+        reader:stop_drag()
         reader.offset, reader.note = 0, nil
         reader._page_key, reader._measured_h, reader._page_stack = nil, {}, {}
         call(input_bar, "Hide")
@@ -3035,6 +3128,11 @@ local function mount_flight_news_reader(s)
     end
 
     return reader
+end
+
+function Ops:stop_scroll_drags()
+    if self.desk and self.desk.stop_drag then self.desk:stop_drag() end
+    if self.flight_reader and self.flight_reader.stop_drag then self.flight_reader:stop_drag() end
 end
 
 function Ops:open_flight_news(article_id, flight)

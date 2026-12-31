@@ -240,15 +240,25 @@ function Pages.Market(s, add)
         hero_lbl = "tracked items"
     end
     local boss_filter_lbl = pick ~= nil and "For this boss" or "Raid list"
+    local function set_mode(next_mode)
+        s.market_mode = next_mode
+        if s.desk then
+            if s.desk.stop_drag then s.desk:stop_drag() end
+            s.desk.offset = 0
+            s.desk._page_stack = {}
+            s.desk._page_key = nil
+        end
+        return true
+    end
     add(hero_fig .. " " .. hero_lbl, "", nil, nil, false, nil, {
         kind = "hero",
         pinned = true,
         figure = hero_fig,
         label = hero_lbl,
         toggles = {
-            {label = "All", active = mode == "all", action = function() s.market_mode = "all"; return true end},
-            {label = boss_filter_lbl, active = mode == "boss", action = function() s.market_mode = "boss"; return true end},
-            {label = "Disenchant", active = mode == "de", action = function() s.market_mode = "de"; return true end},
+            {label = "All", active = mode == "all", action = function() return set_mode("all") end},
+            {label = boss_filter_lbl, active = mode == "boss", action = function() return set_mode("boss") end},
+            {label = "Disenchant", active = mode == "de", action = function() return set_mode("de") end},
         },
     })
 
@@ -301,6 +311,7 @@ function Pages.Market(s, add)
         })
     end
 
+    local has_prices = false
     if mode ~= "de" then
         local shown = {}
         for _, r in ipairs(boss_rows) do shown[#shown + 1] = r end
@@ -308,6 +319,7 @@ function Pages.Market(s, add)
             for _, r in ipairs(other_rows) do shown[#shown + 1] = r end
         end
         if #shown > 0 then
+            has_prices = true
             add("Item", "Bags   Bank   Buy   Craft   7 days   Best price", nil, nil, false, nil, {
                 kind = "section",
                 pinned = true,
@@ -327,7 +339,7 @@ function Pages.Market(s, add)
     if (mode == "de" or mode == "all") and #de_rows > 0 then
         add("Disenchant value", "Armor   Weapon", nil, nil, false, nil, {
             kind = "section",
-            pinned = mode == "de",
+            pinned = mode == "de" or not has_prices,
             cols = {
                 {text = "Disenchant · Average value", x = 8, w = 310, align = "LEFT"},
                 {text = "Armor", x = 324, w = 108, align = "RIGHT"},

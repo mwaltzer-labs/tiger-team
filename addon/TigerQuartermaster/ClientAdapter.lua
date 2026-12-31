@@ -1049,6 +1049,14 @@ function Client.mouse_over(frame)
     return Client.method(frame, "IsMouseOver") == true
 end
 
+-- Whether the left mouse button is held down, or nil when the client lacks IsMouseButtonDown.
+function Client.left_mouse_down(api)
+    if type(api.IsMouseButtonDown) ~= "function" then return nil end
+    local ok, down = pcall(api.IsMouseButtonDown, "LeftButton")
+    if not ok or not accessible_value(api, down) then return false end
+    return down == true or down == 1
+end
+
 function Client.before_lockdown(api)
     if type(api.InCombatLockdown) ~= "function" then return false end
     local ok, locked = pcall(api.InCombatLockdown)

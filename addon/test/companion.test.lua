@@ -7685,4 +7685,305 @@ check("Live-test upgrade 3: Market lives under Raid -> Overview unified strip an
     assert(not v.overview_panel:IsShown(), "Overview native panel and counts hide on Market tab")
     assert(s.desk.frame:IsShown(), "Market view visible in HubPages")
 end)
+
+check("Review #1: backward paging < measures unmeasured variable-height News cards at 1.07x TTF width without skipping rows", function()
+    local function boot_ttf107_news()
+        local names = {"Oak", "Alder", "Blair", "Birch"}
+        local classes = {"WARLOCK", "WARRIOR", "PRIEST", "MAGE"}
+        return boot(true, nil, function(a)
+            a.GetGuildRosterInfo = function(i)
+                return names[i], "Guild", ({1, 2, 0, 2})[i], 60, nil, nil, nil, nil, i ~= 3, nil, classes[i]
+            end
+            local orig_create = a.CreateFrame
+            a.CreateFrame = function(...)
+                local fr = orig_create(...)
+                local orig_fs = fr.CreateFontString
+                if orig_fs then
+                    fr.CreateFontString = function(self, ...)
+                        local fs = orig_fs(self, ...)
+                        fs.wrap = false
+                        fs.justify_v = "MIDDLE"
+                        function fs:SetWordWrap(v) self.wrap = v == true end
+                        function fs:SetJustifyV(v) self.justify_v = v end
+                        local function plain(v)
+                            return tostring(v or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+                        end
+                        local function font_face(f)
+                            local bold = (f.weight and f.weight >= 600)
+                                or (f.font_path and f.font_path:find("Bold"))
+                                or f.font_flags == "THICKOUTLINE"
+                            return bold and "QuartermasterSans-SemiBold.ttf" or "QuartermasterSans-Regular.ttf"
+                        end
+                        local function width107(f, str)
+                            return measure_ttf_width(font_face(f), str, f.font_size or 12) * 1.07
+                        end
+                        function fs:GetUnboundedStringWidth()
+                            return width107(self, plain(self.text))
+                        end
+                        function fs:GetStringWidth()
+                            local uw = self:GetUnboundedStringWidth()
+                            return (self.w and self.w < uw) and self.w or uw
+                        end
+                        function fs:GetStringHeight()
+                            local sz = self.font_size or 12
+                            local line_h = sz >= 16 and 20 or (sz <= 11 and 14 or 16)
+                            local txt = plain(self.text)
+                            if txt == "" then return 0 end
+                            if not self.wrap or not self.w or self.w <= 0 then return line_h end
+                            local sp_w = width107(self, " ")
+                            local lines = 0
+                            for seg in (txt .. "\n"):gmatch("([^\n]*)\n") do
+                                if seg == "" then
+                                    lines = lines + 1
+                                else
+                                    local used = 0
+                                    lines = lines + 1
+                                    for word in seg:gmatch("%S+") do
+                                        local ww = width107(self, word)
+                                        if used > 0 and used + sp_w + ww > self.w then
+                                            lines = lines + 1
+                                            used = ww
+                                        else
+                                            used = used > 0 and (used + sp_w + ww) or ww
+                                        end
+                                        while used > self.w do
+                                            lines = lines + 1
+                                            used = used - self.w
+                                        end
+                                    end
+                                end
+                            end
+                            return lines * line_h
+                        end
+                        return fs
+                    end
+                end
+                return fr
+            end
+        end)
+    end
+
+    local h, api, s = boot_ttf107_news()
+    local app = h.ns.app
+    local articles = {}
+    local summary = ("WoW "):rep(40)
+    for i = 1, 30 do
+        articles[i] = {
+            id = "rev1-" .. i,
+            title = "Note " .. i,
+            summary = summary,
+            content = "Body " .. i,
+            published_at = "2026-12-30T18:00:00Z",
+            classes = {},
+        }
+    end
+    api.TigerQuartermasterNewsData = {news = articles}
+
+    local function verify_drag_bottom_then_page_back(label, vp, max_h)
+        local sb = assert(vp.scrollbar, label .. " has scrollbar")
+        local track = sb.track
+        assert(track:IsShown(), label .. " scrollbar shown for 30 variable-height news cards")
+        local cursor_y = 400
+        api.GetCursorPosition = function() return 560, cursor_y end
+        track.GetEffectiveScale = function() return 1 end
+        track.GetTop = function() return 400 end
+
+        -- Drag scrollbar to the bottom.
+        cursor_y = 400 - sb.track_h
+        track.scripts.OnMouseDown(track, "LeftButton")
+        if track.scripts.OnUpdate then track.scripts.OnUpdate(track, 0.05) end
+        track.scripts.OnMouseUp(track, "LeftButton")
+
+        local visited = {}
+        local function record_and_check(step_tag)
+            for si, sl in ipairs(vp.slots) do
+                if sl.frame:IsShown() and sl.frame.point then
+                    local bottom = (-sl.frame.point[5]) + sl.frame.height
+                    assert(bottom <= max_h, string.format(
+                        "%s [%s] slot %d bottom %.1f exceeds %d", label, step_tag, si, bottom, max_h))
+                end
+            end
+            local first_row = vp.offset + 1
+            local last_row = vp.offset + vp.shown_data
+            for idx = first_row, last_row do visited[idx] = true end
+            return first_row, last_row
+        end
+
+        local prev_first, prev_last = record_and_check("bottom")
+        eq(prev_last, 30, label .. " drag to bottom reaches article 30")
+        local frames_before = #api.frames
+        local steps = 0
+        while vp.offset > 0 do
+            steps = steps + 1
+            assert(steps <= 30, label .. " backward paging must terminate")
+            assert(vp.prev_btn.button:IsShown() and vp.prev_btn.button:IsEnabled(), label .. " < button enabled")
+            vp.prev_btn.button.scripts.OnClick(vp.prev_btn.button)
+            local first_row, last_row = record_and_check("prev_" .. steps)
+            assert(first_row < prev_first, string.format(
+                "%s step %d did not move backward (%d -> %d)", label, steps, prev_first, first_row))
+            assert(last_row >= prev_first - 1, string.format(
+                "%s step %d skipped row(s): %d..%d -> %d..%d", label, steps, prev_first, prev_last, first_row, last_row))
+            prev_first, prev_last = first_row, last_row
+        end
+        eq(#api.frames, frames_before, label .. " backward paging allocates zero frames")
+        for idx = 1, 30 do
+            assert(visited[idx], string.format("%s missed article %d during backward paging", label, idx))
+        end
+    end
+
+    open_folded(h, "News")
+    verify_drag_bottom_then_page_back("Hub News", s.desk, s.desk.body_h)
+    app.view:hide()
+
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader)
+    reader.slots[1].btn1.button.scripts.OnClick(reader.slots[1].btn1.button)
+    verify_drag_bottom_then_page_back("Standalone Flight News", reader, reader.body_h)
+    reader:hide()
+end)
+
+check("Review #2: scrollbar drag stops synchronously on PLAYER_REGEN_DISABLED, combat OnUpdate, and lost OnMouseUp after OnLeave", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local many = {}
+    for i = 1, 30 do
+        many[i] = {item_id = 81000 + i, item_name = "Drag Item " .. i, buyout = 10000 * i, craft_cost = 9000 * i}
+    end
+    api.TigerQuartermasterMarketData = {items = many}
+    open_folded(h, "Market")
+
+    local desk = s.desk
+    local sb = assert(desk.scrollbar)
+    local track = sb.track
+    local cursor_y = 300
+    local left_down = true
+    api.GetCursorPosition = function() return 560, cursor_y end
+    api.IsMouseButtonDown = function(btn) return btn == "LeftButton" and left_down end
+    track.GetEffectiveScale = function() return 1 end
+    track.GetTop = function() return 400 end
+
+    -- Case A: PLAYER_REGEN_DISABLED immediately stops drag and clears OnUpdate without waiting for OnUpdate.
+    track.scripts.OnMouseDown(track, "LeftButton")
+    assert(sb.dragging == true and track.scripts.OnUpdate ~= nil, "drag active before combat")
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(sb.dragging == false, "PLAYER_REGEN_DISABLED synchronously clears dragging")
+    assert(track.scripts.OnUpdate == nil, "PLAYER_REGEN_DISABLED synchronously clears OnUpdate")
+
+    -- Starting a drag while in combat does not attach OnUpdate.
+    track.scripts.OnMouseDown(track, "LeftButton")
+    assert(sb.dragging == false and track.scripts.OnUpdate == nil, "drag refuses to start during combat")
+
+    -- Case B: combat entering before OnUpdate cancels drag on next tick.
+    api.mock.in_combat = false
+    track.scripts.OnMouseDown(track, "LeftButton")
+    assert(sb.dragging == true and track.scripts.OnUpdate ~= nil, "drag active out of combat")
+    api.mock.in_combat = true
+    track.scripts.OnUpdate(track, 0.05)
+    assert(sb.dragging == false and track.scripts.OnUpdate == nil, "OnUpdate stops drag when combat is active")
+
+    -- Case C: OnLeave followed by released LeftButton without OnMouseUp cancels stranded drag.
+    api.mock.in_combat = false
+    left_down = true
+    track.scripts.OnMouseDown(track, "LeftButton")
+    assert(sb.dragging == true and track.scripts.OnUpdate ~= nil, "drag active before OnLeave")
+    track.scripts.OnLeave(track)
+    left_down = false
+    track.scripts.OnUpdate(track, 0.05)
+    assert(sb.dragging == false and track.scripts.OnUpdate == nil, "released LeftButton after OnLeave cancels stranded drag")
+
+    -- Case D: standalone flight reader scrollbar also stops drag on PLAYER_REGEN_DISABLED.
+    local big_news = {}
+    for i = 1, 20 do
+        big_news[i] = {id = "drag-n-" .. i, title = "News " .. i, summary = "Summary " .. i, content = "Body.", published_at = "2026-12-30T18:00:00Z", classes = {}}
+    end
+    api.TigerQuartermasterNewsData = {news = big_news}
+    left_down = true
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader)
+    reader.slots[1].btn1.button.scripts.OnClick(reader.slots[1].btn1.button)
+    local rsb = assert(reader.scrollbar)
+    rsb.track.GetEffectiveScale = function() return 1 end
+    rsb.track.GetTop = function() return 400 end
+    rsb.track.scripts.OnMouseDown(rsb.track, "LeftButton")
+    assert(rsb.dragging == true and rsb.track.scripts.OnUpdate ~= nil, "reader drag active before combat")
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(rsb.dragging == false and rsb.track.scripts.OnUpdate == nil, "PLAYER_REGEN_DISABLED stops reader drag")
+end)
+
+check("Review #3: Market filter buttons reset scroll offset, hide fitting scrollbar, and stop active drag", function()
+    local h, api, s = boot_measured()
+    local many, de = {}, {}
+    for i = 1, 50 do
+        many[i] = {item_id = 82000 + i, item_name = "Market Row " .. i, buyout = 5000 * i, craft_cost = 4000 * i}
+    end
+    for i = 1, 10 do
+        de[i] = {quality = "Rare", itemLevels = tostring(40 + i) .. "-" .. tostring(41 + i), armor = 100 * i, weapon = 200 * i}
+    end
+    api.TigerQuartermasterMarketData = {items = many, disenchant = de}
+    s.market_mode = "all"
+    open_folded(h, "Market")
+
+    local desk = s.desk
+    for _ = 1, 6 do desk.frame.scripts.OnMouseWheel(desk.frame, -1) end
+    eq(desk.offset, 6, "scrolled down 6 rows in All")
+
+    -- Start an active scrollbar drag before clicking Disenchant.
+    local sb = assert(desk.scrollbar)
+    api.GetCursorPosition = function() return 560, 350 end
+    sb.track.GetEffectiveScale = function() return 1 end
+    sb.track.GetTop = function() return 400 end
+    sb.track.scripts.OnMouseDown(sb.track, "LeftButton")
+    assert(sb.dragging == true, "drag started before filter switch")
+
+    -- Click Disenchant toggle in pinned hero slot.
+    desk.slots[1].btn3.button.scripts.OnClick(desk.slots[1].btn3.button)
+    eq(desk.offset, 0, "Disenchant filter resets offset to 0")
+    eq(#desk.data_rows, 10, "Disenchant has 10 scrollable rows")
+    eq(desk.shown_data, 10, "all 10 Disenchant rows visible on page 1")
+    eq(desk.slots[3].row.title, "Disenchant · Rare 41-42", "first Disenchant row shown at top")
+    assert(not sb.track:IsShown(), "scrollbar hidden when all 10 Disenchant rows fit")
+    assert(sb.dragging == false and sb.track.scripts.OnUpdate == nil, "filter switch stops active drag")
+    eq(desk.status.text, "", "status clears pagination range when all rows fit")
+
+    -- With 20 Disenchant rows, scrolling in Disenchant and switching back to All also resets to row 1.
+    for i = 11, 20 do
+        de[i] = {quality = "Rare", itemLevels = tostring(40 + i) .. "-" .. tostring(41 + i), armor = 100 * i, weapon = 200 * i}
+    end
+    desk.render()
+    for _ = 1, 4 do desk.frame.scripts.OnMouseWheel(desk.frame, -1) end
+    eq(desk.offset, 4, "scrolled down 4 rows in Disenchant")
+    desk.slots[1].btn1.button.scripts.OnClick(desk.slots[1].btn1.button)
+    eq(desk.offset, 0, "switching back to All resets offset to 0")
+    eq(desk.status.text, string.format("1 to %d of %d", desk.shown_data, #desk.data_rows), "All opens at row 1")
+end)
+
+check("Review #4: Market All pins Disenchant column header and counts only scrollable rows with disenchant-only data", function()
+    local h, api, s = boot_measured()
+    local de = {}
+    for i = 1, 20 do
+        de[i] = {quality = "Rare", itemLevels = tostring(20 + i) .. "-" .. tostring(21 + i), armor = 100 * i, weapon = 200 * i}
+    end
+    api.TigerQuartermasterStrategies = nil
+    api.TigerQuartermasterMarketData = {items = {}, disenchant = de}
+    s.market_mode = "all"
+    open_folded(h, "Market")
+
+    local desk = s.desk
+    eq(#desk.data_rows, 20, "disenchant-only All counts 20 scrollable rows, not 21")
+    eq(desk.slots[1].row.meta.kind, "hero", "slot 1 holds pinned hero")
+    eq(desk.slots[2].row.meta.kind, "section", "slot 2 holds pinned Disenchant header")
+    assert(desk.slots[2].row.meta.pinned == true, "Disenchant header marked pinned in disenchant-only All")
+    eq(desk.slots[2].row.title, "Disenchant value", "pinned header is Disenchant value")
+    eq(desk.status.text, string.format("1 to %d of 20", desk.shown_data), "status shows 1 to N of 20")
+
+    desk.frame.scripts.OnMouseWheel(desk.frame, -1)
+    eq(desk.offset, 1, "scrolled down 1 row")
+    eq(desk.slots[1].row.meta.kind, "hero", "hero stays pinned after scroll")
+    eq(desk.slots[2].row.meta.kind, "section", "Disenchant header stays pinned after scroll")
+    eq(desk.slots[2].row.title, "Disenchant value", "Armor and Weapon header stays pinned after scroll")
+    eq(desk.slots[3].row.title, "Disenchant · Rare 22-23", "row 2 moves to first scrollable slot")
+    eq(desk.status.text, string.format("2 to %d of 20", 1 + desk.shown_data), "status stays out of 20 after scroll")
+end)
 assert(failed == 0, failed .. " companion regressions")

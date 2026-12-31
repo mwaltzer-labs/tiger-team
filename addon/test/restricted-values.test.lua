@@ -13,6 +13,7 @@ for name in ([[
     UnitBuff UnitDebuff GetAuraDataByIndex UnitHealth UnitHealthMax UnitPower UnitPowerMax
     UnitAffectingCombat UnitClass UnitClassification UnitExists UnitFactionGroup UnitGroupRolesAssigned
     UnitInRange UnitIsDeadOrGhost UnitIsGroupLeader UnitIsConnected UnitResistance GetReadyCheckStatus
+    IsMouseButtonDown
 ]]):gmatch("%S+") do
     restricted[name] = true
 end
@@ -149,4 +150,15 @@ api.UnitFactionGroup = function() return "Alliance" end
 assert(client.player_faction(api) == "Alliance", "accessible Alliance faction returned")
 api.UnitFactionGroup = function() return "Neutral" end
 assert(client.player_faction(api) == nil, "non-Horde/Alliance faction returns nil")
+assert(client.left_mouse_down(api) == nil, "missing IsMouseButtonDown returns nil")
+api.IsMouseButtonDown = function() return 17 end
+assert(client.left_mouse_down(api) == false, "hidden IsMouseButtonDown returns false")
+api.IsMouseButtonDown = function(btn) return btn == "LeftButton" end
+assert(client.left_mouse_down(api) == true, "accessible true IsMouseButtonDown returns true")
+api.IsMouseButtonDown = function(btn) return btn == "LeftButton" and 1 or nil end
+assert(client.left_mouse_down(api) == true, "numeric 1 IsMouseButtonDown returns true")
+api.IsMouseButtonDown = function() return false end
+assert(client.left_mouse_down(api) == false, "false IsMouseButtonDown returns false")
+api.IsMouseButtonDown = function() return nil end
+assert(client.left_mouse_down(api) == false, "nil IsMouseButtonDown returns false")
 print("Restricted game API checks passed")

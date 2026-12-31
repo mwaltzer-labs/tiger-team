@@ -4838,6 +4838,9 @@ function Main.install(api, name)
                     refresh_ui()
                 end
             elseif event == "PLAYER_REGEN_DISABLED" then
+                if app.guild_ops and app.guild_ops.stop_scroll_drags then
+                    app.guild_ops:stop_scroll_drags()
+                end
                 if app.flight_news_banner and app.flight_news_banner:is_shown() then
                     app.flight_news_banner:hide()
                 end
