@@ -40,6 +40,7 @@ import { pinRun, queueRun, type RunnerEnv } from "./bot-run-state.ts";
 import { NOT_A_MEMBER, guildMembership, isDirectChannel, isDmChannel, markDmChannel } from "./bot-dm.ts";
 import { surveyDmReply } from "./survey-dm-reply.ts";
 import { CAPPED_TEXT, runAgent } from "./agent-request.ts";
+import { actionDeadline, waitOutActionLimits } from "./agent-rate-limit.ts";
 import { createPost, deliverOnce, postedMessage, type DeliverySlot } from "./bot-delivery.ts";
 import { deliverEffects, hasUnsentEffects } from "./bot-effects.ts";
 import type { LinkBrowser } from "./link-reader.ts";
@@ -397,7 +398,8 @@ function finishRequest<R>(env: RequestEnv, transport: DiscordFetch<R>, row: Requ
         yield* ledger.load(row.message_id);
 
         if (ledger.readPrivacyClass() === "officer") {
-          const audience = yield* dieOnLeaseStop(resolveChannelAudienceStrict(env, transport, row.channel_id)).pipe(Effect.mapError(audienceFailed));
+          const readAudience = dieOnLeaseStop(resolveChannelAudienceStrict(env, transport, row.channel_id)).pipe(Effect.mapError(audienceFailed));
+          const audience = yield* waitOutActionLimits(readAudience, yield* actionDeadline);
 
           if (!audienceAllowsPrivacy(audience, "officer")) {
             const note = "I can't post that here because not everyone in this channel can see those records. Ask me in a DM or an officers-only channel.";

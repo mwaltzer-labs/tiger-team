@@ -12,6 +12,7 @@ import { LeaseLost } from "../src/capabilities/lease.ts";
 import { DEFAULT_RUN_BUDGET } from "../src/bot-run-state.ts";
 import { PrivacyLedger } from "../src/privacy-ledger.ts";
 import { NOW, OFFICER, loopFixture, type LoopFixture } from "./bot-loop-fixture.ts";
+import { fakeClock } from "./fake-clock.ts";
 
 const OFFICER_CHAT = "300000000000000077";
 
@@ -185,6 +186,49 @@ test("an officer read in a public channel is refused after a failed audience rea
   assert.deepEqual(control.posts.map(post => post.channel), [PUBLIC_CHAT]);
   assert.match(control.posts[0]?.content ?? "", /can't post that here/u);
 });
+
+for (const { channel, seconds, reply, outcome } of [
+  { channel: OFFICER_CHAT, seconds: 28, reply: /Created the optional raid for Wednesday\.$/u, outcome: "is waited out, then the officers channel gets the answer" },
+  { channel: PUBLIC_CHAT, seconds: 28, reply: /can't post that here/u, outcome: "is waited out, then the public channel gets the refusal" },
+  { channel: OFFICER_CHAT, seconds: 90, reply: null, outcome: "fails the attempt and posts nothing" },
+]) {
+  test(`a ${seconds}-second limit on the audience read ${outcome}`, async t => {
+    const f = loopFixture();
+    t.after(f.close);
+    await start(f, channel, ["read"], "officer");
+    const clock = fakeClock(t);
+    const control: Control = { failReads: () => false, posts: [] };
+    const working = guild(f, control);
+    let limitedAt: number | null = null;
+
+    const transport: typeof fetch = async (input, init) => {
+      if (new URL(new Request(input, init).url).pathname.endsWith(`/guilds/${f.env.DISCORD_GUILD_ID}/roles`)) {
+        if (limitedAt === null) {
+          limitedAt = Date.now();
+
+          return Response.json({ retry_after: seconds }, { status: 429 });
+        }
+
+        assert.ok(Date.now() - limitedAt >= seconds * 1_000, "wait for the limit before the next read");
+      }
+
+      return working(input, init);
+    };
+
+    const finished = clock.run(() => finish(f, transport));
+
+    if (reply === null) {
+      await assert.rejects(finished, { status: 429 });
+      assert.equal(control.posts.length, 0);
+
+      return;
+    }
+
+    assert.equal(await finished, "done");
+    assert.deepEqual(control.posts.map(post => post.channel), [channel]);
+    assert.match(control.posts[0]?.content ?? "", reply);
+  });
+}
 
 test("the strict audience reader throws on a Discord HTTP failure, a thread lookup failure and a lost lease", async t => {
   const f = loopFixture();
