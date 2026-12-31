@@ -24,6 +24,8 @@ const UPSERT_BY_ACTOR_IF_CHANGED_SQL = "INSERT INTO settings (key, value, update
 
 const UPDATE_BY_ACTOR_IF_CHANGED_SQL = "UPDATE settings SET value = ?2, updated_at = ?3, updated_by = ?4 WHERE key = ?1 AND value <> ?2";
 
+const REPLACE_IF_VALUE_MATCHES_SQL = "UPDATE settings SET value = ?2, updated_at = ?3, updated_by = ?4 WHERE key = ?1 AND value = ?5";
+
 const UPSERT_GUILD_BANK_VAULT_SQL = `
     INSERT INTO settings (key, value, updated_at, updated_by)
     VALUES (?1, ?2, ?3, ?4)
@@ -32,11 +34,6 @@ const UPSERT_GUILD_BANK_VAULT_SQL = `
       updated_at = excluded.updated_at,
       updated_by = excluded.updated_by
     WHERE json_valid(settings.value) = 0
-       OR json_type(settings.value) <> 'object'
-       OR typeof(json_extract(settings.value, '$.character')) <> 'text'
-       OR length(trim(json_extract(settings.value, '$.character'))) = 0
-       OR json_extract(settings.value, '$.designated') IS NOT 1
-       OR json_type(settings.value, '$.reagents') <> 'array'
        OR typeof(json_extract(settings.value, '$.scanned_at')) <> 'integer'
        OR json_extract(settings.value, '$.scanned_at') < 1
        OR (?5 IS NOT NULL AND json_extract(settings.value, '$.scanned_at') <= ?5)
@@ -94,6 +91,7 @@ export class SettingsStore extends Context.Service<SettingsStore, {
   readonly upsertMaintenance: (key: string, value: string, now: string) => Effect.Effect<void, D1Failed>;
   readonly upsertStandbyStatus: (key: string, value: string, now: string) => Effect.Effect<void, D1Failed>;
   readonly upsertByActor: (key: string, value: string, now: string, actor: string, defaultValue?: string) => Effect.Effect<boolean, D1Failed>;
+  readonly replaceIfValueMatches: (key: string, expectedValue: string, value: string, now: string, actor: string) => Effect.Effect<boolean, D1Failed>;
   readonly upsertGuildBankVault: (key: string, value: string, scannedAt: number | null, now: string, actor: string) => Effect.Effect<boolean, D1Failed>;
   readonly claimRun: (key: string, value: string, now: string) => Effect.Effect<boolean, D1Failed>;
   readonly claimTrackedRun: (key: string, now: string, until: string) => Effect.Effect<RunClaim, D1Failed>;
@@ -129,6 +127,9 @@ export class SettingsStore extends Context.Service<SettingsStore, {
 
         return (await db.prepare(sql).bind(key, value, now, actor).run()).meta.changes === 1;
       }),
+
+      replaceIfValueMatches: (key, expectedValue, value, now, actor) => tryD1("settings.replaceIfValueMatches", async () =>
+        (await db.prepare(REPLACE_IF_VALUE_MATCHES_SQL).bind(key, value, now, actor, expectedValue).run()).meta.changes === 1),
 
       upsertGuildBankVault: (key, value, scannedAt, now, actor) => tryD1("settings.upsertGuildBankVault", async () =>
         (await db.prepare(UPSERT_GUILD_BANK_VAULT_SQL).bind(key, value, now, actor, scannedAt).run()).meta.changes === 1),

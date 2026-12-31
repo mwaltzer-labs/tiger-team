@@ -340,6 +340,64 @@ local function news_head_layout(row, width, title_fs, body_fs)
     return head_h, meta_y, headline, meta_text
 end
 
+local function news_h2_layout(row, width, title_fs)
+    local m = row and row.meta or {}
+    local inner_w = width - 24
+    local text = m.text or (row and row.text) or ""
+    local top_pad = m.first and 8 or 12
+    local text_h
+    if title_fs then
+        Client.apply_font(title_fs, T.type.title, false, true)
+        call(title_fs, "SetWidth", inner_w)
+        call(title_fs, "SetWordWrap", true)
+        call(title_fs, "SetMaxLines", 0)
+        call(title_fs, "SetText", text)
+        local raw_h = measure_wrapped_height(title_fs, text, inner_w, 20, 8.0)
+        text_h = math.max(1, math.ceil(raw_h / 20)) * 20
+    else
+        text_h = wrap_lines(text, inner_w, 8.0) * 20
+    end
+    return math.max(32, top_pad + text_h + 7), top_pad, text
+end
+
+local function news_h3_layout(row, width, title_fs)
+    local m = row and row.meta or {}
+    local inner_w = width - 24
+    local text = m.text or (row and row.text) or ""
+    local top_pad = m.first and 6 or 8
+    local text_h
+    if title_fs then
+        Client.apply_font(title_fs, T.type.body, true, true)
+        call(title_fs, "SetWidth", inner_w)
+        call(title_fs, "SetWordWrap", true)
+        call(title_fs, "SetMaxLines", 0)
+        call(title_fs, "SetText", text)
+        local raw_h = measure_wrapped_height(title_fs, text, inner_w, 16, 6.2)
+        text_h = math.max(1, math.ceil(raw_h / 16)) * 16
+    else
+        text_h = wrap_lines(text, inner_w, 6.2) * 16
+    end
+    return math.max(26, top_pad + text_h + 4), top_pad, text
+end
+
+local function news_bullet_layout(row, width, body_fs)
+    local m = row and row.meta or {}
+    local inner_w = width - 32
+    local text = m.text or (row and row.text) or ""
+    local body_h
+    if body_fs then
+        Client.apply_font(body_fs, T.type.body, false, true)
+        call(body_fs, "SetWidth", inner_w)
+        call(body_fs, "SetWordWrap", true)
+        call(body_fs, "SetText", text)
+        local raw_h = measure_wrapped_height(body_fs, text, inner_w, 16, 6.0)
+        body_h = math.max(1, math.ceil(raw_h / 16)) * 16
+    else
+        body_h = wrap_lines(text, inner_w, 6.0) * 16
+    end
+    return math.max(24, 4 + body_h + 4), text
+end
+
 local function news_body_layout(row, width, body_fs)
     local m = row and row.meta or {}
     local inner_w = width - 24
@@ -385,12 +443,20 @@ local function row_height(row)
     if k == "news_card" then local h = news_card_layout(row, UI.PAGE.W); return h end
     if k == "news_bar" then return 34 end
     if k == "news_head" then local h = news_head_layout(row, UI.PAGE.W); return h end
+    if k == "news_h2" then local h = news_h2_layout(row, UI.PAGE.W); return h end
+    if k == "news_h3" then local h = news_h3_layout(row, UI.PAGE.W); return h end
+    if k == "news_bullet" then local h = news_bullet_layout(row, UI.PAGE.W); return h end
     if k == "news_body" then local h = news_body_layout(row, UI.PAGE.W); return h end
     if k == "goal_bar" then return 38 end
     if k == "quiet_link" then return 28 end
     if k == "empty_row" then return 110 end
     if k == "notice" then return 44 end
     return 44
+end
+
+local function row_gap(row)
+    local k = row and row.meta and row.meta.kind
+    return (k == "hero" or k == "swap_bar" or k == "bounty_card" or k == "news_card" or k == "news_head" or k == "passport_alert") and 6 or 0
 end
 
 local function set_bar(bar, w, h, ratio, color)
@@ -1792,6 +1858,53 @@ local function paint_slot(api, slot, row, width, desk_render)
             Client.safe_text_color(slot.body, unpack(C.mut))
         end
 
+    elseif k == "news_h2" then
+        K.set_bg_color(slot.bg, unpack(C.panel))
+        K.set_border_color(slot.border, Client.channels(C.black, 0))
+        call(slot.div, "Show")
+        local h2_h, top_pad, text = news_h2_layout(row, width, slot.title)
+        call(slot.frame, "SetSize", width, h2_h)
+        place(slot.title, 12, top_pad, width - 24)
+        Client.apply_font(slot.title, T.type.title, false, true)
+        call(slot.title, "SetWordWrap", true)
+        call(slot.title, "SetMaxLines", 0)
+        call(slot.title, "SetText", text)
+        Client.safe_text_color(slot.title, unpack(C.accent))
+
+    elseif k == "news_h3" then
+        K.set_bg_color(slot.bg, unpack(C.panel))
+        K.set_border_color(slot.border, Client.channels(C.black, 0))
+        call(slot.div, "Hide")
+        local h3_h, top_pad, text = news_h3_layout(row, width, slot.title)
+        call(slot.frame, "SetSize", width, h3_h)
+        place(slot.title, 12, top_pad, width - 24)
+        Client.apply_font(slot.title, T.type.body, true, true)
+        call(slot.title, "SetWordWrap", true)
+        call(slot.title, "SetMaxLines", 0)
+        call(slot.title, "SetText", text)
+        Client.safe_text_color(slot.title, unpack(C.ink))
+
+    elseif k == "news_bullet" then
+        K.set_bg_color(slot.bg, unpack(C.panel))
+        K.set_border_color(slot.border, Client.channels(C.black, 0))
+        call(slot.div, "Hide")
+        local bullet_h, text = news_bullet_layout(row, width, slot.body)
+        call(slot.frame, "SetSize", width, bullet_h)
+        if not m.cont then
+            place(slot.step_fs, 10, 4, 8)
+            Client.apply_font(slot.step_fs, T.type.body, false, true)
+            call(slot.step_fs, "SetJustifyH", "CENTER")
+            call(slot.step_fs, "SetJustifyV", "TOP")
+            call(slot.step_fs, "SetText", "•")
+            Client.safe_text_color(slot.step_fs, unpack(C.accent))
+        end
+        place(slot.body, 20, 4, width - 32)
+        Client.apply_font(slot.body, T.type.body, false, true)
+        call(slot.body, "SetJustifyV", "TOP")
+        call(slot.body, "SetWordWrap", true)
+        call(slot.body, "SetText", text)
+        Client.safe_text_color(slot.body, unpack(C.ink))
+
     elseif k == "news_body" then
         K.set_bg_color(slot.bg, unpack(C.panel))
         K.set_border_color(slot.border, Client.channels(C.black, 0))
@@ -1881,6 +1994,170 @@ local function paint_slot(api, slot, row, width, desk_render)
     call(slot.frame, "Show")
 end
 
+local function scroll_paged(vp, delta)
+    local data = vp.data_rows or vp.rows or {}
+    local total = #data
+    local cur = vp.offset or 0
+    if delta > 0 and cur + (vp.shown_data or 0) >= total then return end
+    local next_off = math.max(0, math.min(math.max(0, total - 1), cur + delta))
+    if next_off == cur then return end
+    vp.offset = next_off
+    vp._page_stack = {}
+    vp.note = nil
+    vp.render()
+end
+
+local function page_back_offset_paged(vp, fallback_h)
+    local cur = vp.offset or 0
+    if cur <= 0 then return 0 end
+    local stack = vp._page_stack
+    if stack and #stack > 0 then
+        while #stack > 0 and stack[#stack] >= cur do
+            stack[#stack] = nil
+        end
+        if #stack > 0 then
+            local prev = stack[#stack]
+            stack[#stack] = nil
+            return prev
+        end
+    end
+    local data = vp.data_rows or {}
+    local avail = vp.data_avail_h or vp.body_h or fallback_h
+    local used, count = 0, 0
+    for idx = cur, 1, -1 do
+        local r = data[idx]
+        if not r then break end
+        local h = (vp._measured_h and vp._measured_h[idx]) or row_height(r)
+        local gap = count > 0 and row_gap(r) or 0
+        if count > 0 and used + h + gap > avail then break end
+        used = used + h + gap
+        count = count + 1
+    end
+    return math.max(0, cur - math.max(1, count))
+end
+
+local function page_step_paged(vp, dir, fallback_h)
+    local total = #(vp.data_rows or {})
+    if total == 0 then return end
+    if dir > 0 then
+        local cur = vp.offset or 0
+        local next_off = cur + math.max(1, vp.shown_data or 1)
+        if next_off < total then
+            vp._page_stack = vp._page_stack or {}
+            vp._page_stack[#vp._page_stack + 1] = cur
+            vp.offset = next_off
+        end
+    else
+        vp.offset = page_back_offset_paged(vp, fallback_h)
+    end
+    vp.note = nil
+    vp.render()
+end
+
+local function render_paged_rows(vp, api, list_area, width, avail_h, page_key, ensure_slot, prev_btn, next_btn, status_fs)
+    local pinned_rows, data_rows = {}, {}
+    for i = 1, #vp.rows do
+        local r = vp.rows[i]
+        if r.meta and r.meta.pinned then
+            pinned_rows[#pinned_rows + 1] = r
+        else
+            data_rows[#data_rows + 1] = r
+        end
+    end
+    vp.pinned_rows, vp.data_rows = pinned_rows, data_rows
+
+    local y, slot_used = 0, 0
+    for i = 1, #pinned_rows do
+        local row = pinned_rows[i]
+        slot_used = slot_used + 1
+        local slot = ensure_slot(slot_used)
+        call(slot.frame, "ClearAllPoints")
+        call(slot.frame, "SetPoint", "TOPLEFT", list_area, "TOPLEFT", 0, -y)
+        paint_slot(api, slot, row, width, vp.render)
+        local actual_h = call(slot.frame, "GetHeight") or row_height(row)
+        y = y + actual_h + row_gap(row)
+    end
+    vp.data_avail_h = math.max(20, avail_h - y)
+
+    local total = #data_rows
+    local key = page_key .. ":" .. tostring(total)
+    if vp._page_key ~= key then
+        vp._page_key = key
+        vp._measured_h = {}
+        vp._page_stack = {}
+        vp._page_stack_avail = vp.data_avail_h
+    elseif vp._page_stack_avail ~= vp.data_avail_h then
+        vp._page_stack = {}
+        vp._page_stack_avail = vp.data_avail_h
+    end
+    if total == 0 then
+        vp.offset = 0
+        vp._page_stack = {}
+    elseif vp.offset >= total then
+        local page_start, idx = 0, 1
+        while idx <= total do
+            page_start = idx - 1
+            local used, count = 0, 0
+            while idx <= total do
+                local r = data_rows[idx]
+                local rh = (vp._measured_h and vp._measured_h[idx]) or row_height(r)
+                if count > 0 and used + rh > vp.data_avail_h then break end
+                used = used + rh + row_gap(r)
+                count = count + 1
+                idx = idx + 1
+            end
+        end
+        vp.offset = page_start
+        vp._page_stack = {}
+    elseif vp.offset == 0 then
+        vp._page_stack = {}
+    end
+
+    local shown = 0
+    local max_visible = math.max(1, math.ceil(vp.data_avail_h / 20))
+    for i = 1, max_visible do
+        local idx = vp.offset + i
+        local row = data_rows[idx]
+        if not row then break end
+        local rh = row_height(row)
+        if shown > 0 and y + rh > avail_h then break end
+        slot_used = slot_used + 1
+        local slot = ensure_slot(slot_used)
+        call(slot.frame, "ClearAllPoints")
+        call(slot.frame, "SetPoint", "TOPLEFT", list_area, "TOPLEFT", 0, -y)
+        paint_slot(api, slot, row, width, vp.render)
+        local actual_h = call(slot.frame, "GetHeight") or rh
+        vp._measured_h[idx] = actual_h
+        if shown > 0 and y + actual_h > avail_h then
+            reset_slot(slot)
+            call(slot.frame, "Hide")
+            slot_used = slot_used - 1
+            break
+        end
+        y = y + actual_h + row_gap(row)
+        shown = shown + 1
+    end
+    vp.shown_data = shown
+    for i = slot_used + 1, #vp.slots do
+        reset_slot(vp.slots[i])
+        call(vp.slots[i].frame, "Hide")
+    end
+
+    local can_prev = vp.offset > 0
+    local can_next = vp.offset + shown < total
+    if can_prev or can_next then
+        call(prev_btn.button, "Show"); style_btn(prev_btn, false, not can_prev)
+        call(next_btn.button, "Show"); style_btn(next_btn, false, not can_next)
+    else
+        call(prev_btn.button, "Hide")
+        call(next_btn.button, "Hide")
+    end
+    local range_text = (can_prev or can_next)
+        and string.format("%d to %d of %d", vp.offset + 1, math.min(total, vp.offset + shown), total)
+        or ""
+    call(status_fs, "SetText", vp.note or range_text)
+end
+
 -- Shared hub row viewport for folded MemberPages / RaidPages views.
 local function mount(s, hub, hub_view)
     local api = s.api
@@ -1916,9 +2193,9 @@ local function mount(s, hub, hub_view)
         end
     end)
 
-    local SUBTITLE_Y = 30
+    local SUBTITLE_Y = 35
     local BODY_TOP_PLAIN = UI.PAGE.HEAD_UP
-    local BODY_TOP_SUB = 46
+    local BODY_TOP_SUB = 55
     local foot_y = UI.PAGE.H - UI.PAGE.ACTION_H
 
     local subtitle = K.make_font(api, frame, "GameFontHighlightSmall", "LEFT")
@@ -2003,70 +2280,9 @@ local function mount(s, hub, hub_view)
     call(desk.status, "SetWordWrap", false)
     Client.safe_text_color(desk.status, unpack(C.mut))
 
-    local function row_gap(row)
-        local k = row and row.meta and row.meta.kind
-        return (k == "hero" or k == "swap_bar" or k == "bounty_card" or k == "news_card" or k == "news_head" or k == "passport_alert") and 6 or 0
-    end
-    local function scroll(delta)
-        local data = desk.data_rows or desk.rows or {}
-        local total = #data
-        local cur = desk.offset or 0
-        if delta > 0 and cur + (desk.shown_data or 0) >= total then return end
-        local next_off = math.max(0, math.min(math.max(0, total - 1), cur + delta))
-        if next_off == cur then return end
-        desk.offset = next_off
-        desk._page_stack = {}
-        desk.note = nil
-        desk.render()
-    end
-    local function page_back_offset()
-        local cur = desk.offset or 0
-        if cur <= 0 then return 0 end
-        local stack = desk._page_stack
-        if stack and #stack > 0 then
-            while #stack > 0 and stack[#stack] >= cur do
-                stack[#stack] = nil
-            end
-            if #stack > 0 then
-                local prev = stack[#stack]
-                stack[#stack] = nil
-                return prev
-            end
-        end
-        local data = desk.data_rows or {}
-        local avail = desk.data_avail_h or desk.body_h or BODY_H
-        local used, count = 0, 0
-        for idx = cur, 1, -1 do
-            local r = data[idx]
-            if not r then break end
-            local h = (desk._measured_h and desk._measured_h[idx]) or row_height(r)
-            local gap = count > 0 and row_gap(r) or 0
-            if count > 0 and used + h + gap > avail then break end
-            used = used + h + gap
-            count = count + 1
-        end
-        return math.max(0, cur - math.max(1, count))
-    end
-    local function page_step(dir)
-        local total = #(desk.data_rows or {})
-        if total == 0 then return end
-        if dir > 0 then
-            local cur = desk.offset or 0
-            local next_off = cur + math.max(1, desk.shown_data or 1)
-            if next_off < total then
-                desk._page_stack = desk._page_stack or {}
-                desk._page_stack[#desk._page_stack + 1] = cur
-                desk.offset = next_off
-            end
-        else
-            desk.offset = page_back_offset()
-        end
-        desk.note = nil
-        desk.render()
-    end
-    local prev_btn = make_btn(api, frame, 32, UI.PAGE.ACTION_H, "<", function() page_step(-1) end)
+    local prev_btn = make_btn(api, frame, 32, UI.PAGE.ACTION_H, "<", function() page_step_paged(desk, -1, BODY_H) end)
     call(prev_btn.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -124, -foot_y)
-    local next_btn = make_btn(api, frame, 32, UI.PAGE.ACTION_H, ">", function() page_step(1) end)
+    local next_btn = make_btn(api, frame, 32, UI.PAGE.ACTION_H, ">", function() page_step_paged(desk, 1, BODY_H) end)
     call(next_btn.button, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -88, -foot_y)
     desk.prev_btn, desk.next_btn = prev_btn, next_btn
     local refresh_btn = make_btn(api, frame, 80, UI.PAGE.ACTION_H, "Refresh", function()
@@ -2082,7 +2298,7 @@ local function mount(s, hub, hub_view)
     desk.refresh_btn = refresh_btn
     call(frame, "EnableMouseWheel", true)
     call(frame, "SetScript", "OnMouseWheel", function(_, delta)
-        if desk.page then scroll(delta > 0 and -1 or 1) end
+        if desk.page then scroll_paged(desk, delta > 0 and -1 or 1) end
     end)
 
     function desk.add(title, text, caption, action, highlight, target, meta)
@@ -2177,105 +2393,8 @@ local function mount(s, hub, hub_view)
         end
 
         empty_card:set(nil)
-        local pinned_rows, data_rows = {}, {}
-        for i = 1, #desk.rows do
-            local r = desk.rows[i]
-            if r.meta and r.meta.pinned then
-                pinned_rows[#pinned_rows + 1] = r
-            else
-                data_rows[#data_rows + 1] = r
-            end
-        end
-        desk.pinned_rows, desk.data_rows = pinned_rows, data_rows
-
-        local y, slot_used = 0, 0
-        for i = 1, #pinned_rows do
-            local row = pinned_rows[i]
-            slot_used = slot_used + 1
-            local slot = ensure_slot(slot_used)
-            call(slot.frame, "ClearAllPoints")
-            call(slot.frame, "SetPoint", "TOPLEFT", list_area, "TOPLEFT", 0, -y)
-            paint_slot(api, slot, row, width, desk.render)
-            local actual_h = call(slot.frame, "GetHeight") or row_height(row)
-            y = y + actual_h + row_gap(row)
-        end
-        desk.data_avail_h = math.max(20, avail_h - y)
-
-        local total = #data_rows
-        local page_key = active .. ":" .. tostring(s.news_selected_id or "") .. ":" .. tostring(total)
-        if desk._page_key ~= page_key then
-            desk._page_key = page_key
-            desk._measured_h = {}
-            desk._page_stack = {}
-            desk._page_stack_avail = desk.data_avail_h
-        elseif desk._page_stack_avail ~= desk.data_avail_h then
-            desk._page_stack = {}
-            desk._page_stack_avail = desk.data_avail_h
-        end
-        if total == 0 then
-            desk.offset = 0
-            desk._page_stack = {}
-        elseif desk.offset >= total then
-            local page_start, idx = 0, 1
-            while idx <= total do
-                page_start = idx - 1
-                local used, count = 0, 0
-                while idx <= total do
-                    local r = data_rows[idx]
-                    local rh = (desk._measured_h and desk._measured_h[idx]) or row_height(r)
-                    if count > 0 and used + rh > desk.data_avail_h then break end
-                    used = used + rh + row_gap(r)
-                    count = count + 1
-                    idx = idx + 1
-                end
-            end
-            desk.offset = page_start
-            desk._page_stack = {}
-        elseif desk.offset == 0 then
-            desk._page_stack = {}
-        end
-        local shown = 0
-        local max_visible = math.max(1, math.ceil(desk.data_avail_h / 20))
-        for i = 1, max_visible do
-            local idx = desk.offset + i
-            local row = data_rows[idx]
-            if not row then break end
-            local rh = row_height(row)
-            if shown > 0 and y + rh > avail_h then break end
-            slot_used = slot_used + 1
-            local slot = ensure_slot(slot_used)
-            call(slot.frame, "ClearAllPoints")
-            call(slot.frame, "SetPoint", "TOPLEFT", list_area, "TOPLEFT", 0, -y)
-            paint_slot(api, slot, row, width, desk.render)
-            local actual_h = call(slot.frame, "GetHeight") or rh
-            desk._measured_h[idx] = actual_h
-            if shown > 0 and y + actual_h > avail_h then
-                reset_slot(slot)
-                call(slot.frame, "Hide")
-                slot_used = slot_used - 1
-                break
-            end
-            y = y + actual_h + row_gap(row)
-            shown = shown + 1
-        end
-        desk.shown_data = shown
-        for i = slot_used + 1, #desk.slots do
-            reset_slot(desk.slots[i])
-            call(desk.slots[i].frame, "Hide")
-        end
-        local can_prev = desk.offset > 0
-        local can_next = desk.offset + shown < total
-        if can_prev or can_next then
-            call(prev_btn.button, "Show"); style_btn(prev_btn, false, not can_prev)
-            call(next_btn.button, "Show"); style_btn(next_btn, false, not can_next)
-        else
-            call(prev_btn.button, "Hide")
-            call(next_btn.button, "Hide")
-        end
-        local range_text = (can_prev or can_next)
-            and string.format("%d to %d of %d", desk.offset + 1, math.min(total, desk.offset + shown), total)
-            or ""
-        call(desk.status, "SetText", desk.note or range_text)
+        render_paged_rows(desk, api, list_area, width, avail_h, active .. ":" .. tostring(s.news_selected_id or ""),
+            ensure_slot, prev_btn, next_btn, desk.status)
     end
 
     function desk.open(name)
@@ -2326,6 +2445,181 @@ function Ops:hub(v, open)
     end
     self.desk.render()
     return true
+end
+
+local function mount_flight_news_reader(s)
+    local api = s.api
+    local reader
+    local shell, err = UI.create_flight_news_reader(api, function()
+        if reader then reader:hide() end
+    end)
+    if not shell then return nil, err end
+
+    local frame, width, body_h = shell.frame, shell.width, shell.body_h
+    local list_area = Client.create_frame(api, "Frame", nil, shell.body)
+    call(list_area, "SetAllPoints", shell.body)
+    local empty_card = K.make_empty_state(api, list_area, width, 160)
+    call(empty_card.frame, "SetPoint", "TOP", list_area, "TOP", 0, 0)
+
+    reader = {
+        api = api,
+        frame = frame,
+        border = shell.border,
+        title_fs = shell.title_fs,
+        close_btn = shell.close_btn,
+        status = shell.status,
+        prev_btn = shell.prev_btn,
+        next_btn = shell.next_btn,
+        empty_card = empty_card,
+        body_h = body_h,
+        offset = 0,
+        rows = {},
+        slots = {},
+        _page_key = nil,
+        _measured_h = {},
+        _page_stack = {},
+    }
+
+    local ctx = {
+        api = api,
+        db = s.db,
+        app = s.app,
+        desk = reader,
+        news_selected_id = nil,
+    }
+    reader.ctx = ctx
+
+    local input_bar = Client.create_frame(api, "Frame", nil, frame)
+    call(input_bar, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", shell.pad, 42)
+    call(input_bar, "SetSize", width, 54)
+    K.make_panel_surface(input_bar)
+    local input_prompt = K.make_font(api, input_bar, "GameFontHighlightSmall", "LEFT")
+    call(input_prompt, "SetPoint", "TOPLEFT", input_bar, "TOPLEFT", 8, -4)
+    call(input_prompt, "SetWidth", width - 16)
+    Client.safe_text_color(input_prompt, unpack(C.dim))
+    local box = Client.create_orders_paste_box(api, input_bar)
+    if box then
+        call(box, "SetPoint", "TOPLEFT", input_bar, "TOPLEFT", 8, -20)
+        call(box, "SetSize", width - 16, 28)
+        K.make_lift_surface(box)
+        call(box, "SetScript", "OnEscapePressed", function(b)
+            call(b, "ClearFocus")
+            call(input_bar, "Hide")
+            reader.render()
+        end)
+        call(box, "SetScript", "OnEnterPressed", function(b)
+            call(b, "ClearFocus")
+            call(input_bar, "Hide")
+            reader.render()
+        end)
+    end
+    call(input_bar, "Hide")
+    reader.input_bar = input_bar
+    reader.input_prompt = input_prompt
+    reader.box = box
+
+    function ctx:copy(text)
+        if not reader.box then return nil, "Text entry unavailable." end
+        call(reader.input_prompt, "SetText", "Press Ctrl+C to copy. Press Esc to close.")
+        call(reader.box, "SetMultiLine", true)
+        call(reader.box, "SetText", text or "")
+        call(reader.input_bar, "Show")
+        call(reader.box, "Show")
+        call(reader.box, "SetFocus")
+        call(reader.box, "HighlightText")
+        reader.render()
+        return true, "Press Ctrl+C to copy. Press Esc to close."
+    end
+
+    local function run_action(fn)
+        if not fn or not s:live() or Client.reload_blocked(api) then return end
+        local _, note = fn()
+        reader.note = note
+        if s:live() and call(frame, "IsShown") then reader.render() end
+    end
+
+    local function ensure_slot(index)
+        local slot = reader.slots[index]
+        if not slot then
+            slot = create_slot(api, list_area, width, run_action)
+            reset_slot(slot)
+            reader.slots[index] = slot
+        end
+        return slot
+    end
+    for i = 1, 16 do
+        ensure_slot(i)
+    end
+
+    call(shell.prev_btn.button, "SetScript", "OnClick", function() page_step_paged(reader, -1, body_h) end)
+    call(shell.next_btn.button, "SetScript", "OnClick", function() page_step_paged(reader, 1, body_h) end)
+    call(frame, "EnableMouseWheel", true)
+    call(frame, "SetScript", "OnMouseWheel", function(_, delta)
+        scroll_paged(reader, delta > 0 and -1 or 1)
+    end)
+    call(frame, "HookScript", "OnHide", function()
+        call(input_bar, "Hide")
+    end)
+
+    function reader.add(title, text, caption, action, highlight, target, meta)
+        reader.rows[#reader.rows + 1] = {
+            title = title, text = text, caption = caption, action = action,
+            highlight = highlight, target = target, meta = meta,
+        }
+    end
+
+    function reader.render()
+        ctx.db = s.db
+        reader.rows = {}
+        local fn = ns.MemberPages and ns.MemberPages.News
+        if fn then
+            reader._rendering = true
+            fn(ctx, reader.add)
+            reader._rendering = nil
+        end
+
+        local input_open = call(input_bar, "IsShown") == true
+        local avail_h = body_h - (input_open and 64 or 0)
+        if #reader.rows == 0 then
+            for _, slot in ipairs(reader.slots) do reset_slot(slot); call(slot.frame, "Hide") end
+            local spec = EMPTY_SPEC.News
+            empty_card:set({icon = ICONS.News, title = spec.title, body = spec.body})
+            call(shell.prev_btn.button, "Hide")
+            call(shell.next_btn.button, "Hide")
+            call(shell.status, "SetText", reader.note or "")
+            return
+        end
+
+        empty_card:set(nil)
+        render_paged_rows(reader, api, list_area, width, avail_h, tostring(ctx.news_selected_id or ""),
+            ensure_slot, shell.prev_btn, shell.next_btn, shell.status)
+    end
+
+    function reader:show() call(frame, "Show") end
+    function reader:hide() call(frame, "Hide") end
+    function reader:is_shown() return call(frame, "IsShown") == true end
+    function reader:open(article_id)
+        ctx.news_selected_id = article_id
+        reader.offset, reader.note = 0, nil
+        reader._page_key, reader._measured_h, reader._page_stack = nil, {}, {}
+        call(input_bar, "Hide")
+        call(frame, "Show")
+        reader.render()
+        return true
+    end
+
+    return reader
+end
+
+function Ops:open_flight_news(article_id)
+    if not self:live() then return nil end
+    if not self.flight_reader then
+        local built, err = mount_flight_news_reader(self)
+        if not built then return nil, err end
+        self.flight_reader = built
+    end
+    self.flight_reader:open(article_id)
+    return self.flight_reader
 end
 
 -- Dynamic-height Mail & Trade side panels with red C.O.D. scam warning frame and material progress bars.

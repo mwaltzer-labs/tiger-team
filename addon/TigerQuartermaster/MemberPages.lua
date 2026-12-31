@@ -1020,21 +1020,22 @@ end
 function Pages.unread_news(api, db)
     local feed = type(api) == "table" and type(api.TigerQuartermasterNewsData) == "table" and api.TigerQuartermasterNewsData or nil
     local list = feed and type(feed.news) == "table" and feed.news or {}
-    if #list == 0 then return 0, nil end
+    if #list == 0 then return 0, nil, nil end
     local read = type(db) == "table" and type(db.news_read) == "table" and db.news_read or nil
-    local unread, first_headline = 0, nil
+    local unread, first_headline, first_id = 0, nil, nil
     for idx, item in ipairs(list) do
         if type(item) == "table" then
             local aid = news_article_id(item, idx)
             if not (read and read[aid]) then
                 unread = unread + 1
+                if not first_id then first_id = aid end
                 if not first_headline and type(item.title) == "string" and item.title ~= "" then
                     first_headline = item.title
                 end
             end
         end
     end
-    return unread, first_headline
+    return unread, first_headline, first_id
 end
 
 local function utf8_len(str)
@@ -1162,36 +1163,86 @@ local function trim_odd_pipe(str)
     return (pipes % 2 == 1) and str:sub(1, #str - 1) or str
 end
 
-local function split_news_paragraphs(text)
+local function split_news_segment(text)
     if type(text) ~= "string" or text == "" then return {} end
     local out = {}
-    for raw in (text .. "\n"):gmatch("([^\n]*)\n") do
-        local seg = raw:match("^%s*(.-)%s*$")
-        while #seg > 320 do
-            local cut
-            local window = seg:sub(1, 321)
-            local pos = 180
-            while true do
-                local s_idx = window:find("[.!?]%s", pos)
-                if not s_idx or s_idx > 320 then break end
-                cut = s_idx
-                pos = s_idx + 1
-            end
-            if not cut then
-                local sp = window:match("^.*()%s")
-                if sp and sp >= 120 and sp <= 321 then cut = sp - 1 end
-            end
-            cut = utf8_safe_cut(seg, cut or 320)
-            if cut < 1 then cut = 320 end
-            local raw_chunk = seg:sub(1, cut):match("^%s*(.-)%s*$")
-            local chunk = trim_odd_pipe(raw_chunk)
-            if chunk == "" then chunk = raw_chunk end
-            local advance = #chunk > 0 and #chunk or cut
-            if chunk ~= "" then out[#out + 1] = chunk end
-            seg = seg:sub(advance + 1):match("^%s*(.-)%s*$")
-            if seg == "" then break end
+    local seg = text:match("^%s*(.-)%s*$")
+    while #seg > 320 do
+        local cut
+        local window = seg:sub(1, 321)
+        local pos = 180
+        while true do
+            local s_idx = window:find("[.!?]%s", pos)
+            if not s_idx or s_idx > 320 then break end
+            cut = s_idx
+            pos = s_idx + 1
         end
-        if seg ~= "" then out[#out + 1] = seg end
+        if not cut then
+            local sp = window:match("^.*()%s")
+            if sp and sp >= 120 and sp <= 321 then cut = sp - 1 end
+        end
+        cut = utf8_safe_cut(seg, cut or 320)
+        if cut < 1 then cut = 320 end
+        local raw_chunk = seg:sub(1, cut):match("^%s*(.-)%s*$")
+        local chunk = trim_odd_pipe(raw_chunk)
+        if chunk == "" then chunk = raw_chunk end
+        local advance = #chunk > 0 and #chunk or cut
+        if chunk ~= "" then out[#out + 1] = chunk end
+        seg = seg:sub(advance + 1):match("^%s*(.-)%s*$")
+        if seg == "" then break end
+    end
+    if seg ~= "" then out[#out + 1] = seg end
+    return out
+end
+
+local function append_news_block(out, kind, text)
+    if type(text) ~= "string" then return end
+    local clean = text:match("^%s*(.-)%s*$")
+    if clean == "" then return end
+    if kind == "h2" then
+        out[#out + 1] = {kind = "news_h2", text = clean}
+    elseif kind == "h3" then
+        out[#out + 1] = {kind = "news_h3", text = clean}
+    elseif kind == "li" then
+        for ci, chunk in ipairs(split_news_segment(clean)) do
+            out[#out + 1] = {kind = "news_bullet", text = chunk, cont = ci > 1}
+        end
+    else
+        for _, chunk in ipairs(split_news_segment(clean)) do
+            out[#out + 1] = {kind = "news_body", text = chunk}
+        end
+    end
+end
+
+local function parse_news_article_blocks(item)
+    local out = {}
+    if type(item.blocks) == "table" and #item.blocks > 0 then
+        for _, blk in ipairs(item.blocks) do
+            if type(blk) == "table" and type(blk.text) == "string" then
+                append_news_block(out, blk.kind, blk.text)
+            end
+        end
+        if #out > 0 then return out end
+    end
+    local raw_body = (type(item.content) == "string" and item.content ~= "") and item.content
+        or (type(item.summary) == "string" and item.summary or "")
+    if raw_body == "" then return out end
+    for raw in (raw_body .. "\n"):gmatch("([^\n]*)\n") do
+        local line = raw:match("^%s*(.-)%s*$")
+        if line ~= "" and line ~= "##" and line ~= "###" and line ~= "-" then
+            local h3 = line:match("^###%s+(.+)$")
+            local h2 = not h3 and line:match("^##%s+(.+)$") or nil
+            local li = not h3 and not h2 and line:match("^%-%s+(.+)$") or nil
+            if h3 then
+                append_news_block(out, "h3", h3)
+            elseif h2 then
+                append_news_block(out, "h2", h2)
+            elseif li then
+                append_news_block(out, "li", li)
+            else
+                append_news_block(out, "p", line)
+            end
+        end
     end
     return out
 end
@@ -1265,20 +1316,20 @@ function Pages.News(s, add)
                 mine = mine,
             })
 
-            local raw_body = (type(selected.content) == "string" and selected.content ~= "") and selected.content
-                or (type(selected.summary) == "string" and selected.summary or "")
-            local paras = split_news_paragraphs(raw_body)
-            if #paras == 0 then
+            local blocks = parse_news_article_blocks(selected)
+            if #blocks == 0 then
                 add("", "No article text available.", nil, nil, false, nil, {
                     kind = "news_body",
                     text = "No article text available.",
                     muted = true,
                 })
             else
-                for _, para in ipairs(paras) do
-                    add("", para, nil, nil, false, nil, {
-                        kind = "news_body",
-                        text = para,
+                for bi, blk in ipairs(blocks) do
+                    add("", blk.text, nil, nil, false, nil, {
+                        kind = blk.kind,
+                        text = blk.text,
+                        cont = blk.cont,
+                        first = bi == 1,
                     })
                 end
             end

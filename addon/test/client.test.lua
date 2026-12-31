@@ -23204,7 +23204,15 @@ test("Guild Bank vault scanner and flight-path WoW news prompt wire cleanly thro
     assert(banner:is_shown(), "flight banner shown on taxi")
     banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
     assert(not banner:is_shown(), "Read news hides banner")
-    assert(app.view:is_shown() and app.view.directory_open and app.view.sub == "News", "Read news opens Directory -> News")
+    assert(app.view == nil or not app.view:is_shown(), "Read news opens standalone reader without opening Hub")
+    local reader = assert(app.flight_news_reader, "standalone flight-path WoW News reader created")
+    assert(reader:is_shown(), "standalone reader is shown")
+    equal(reader.ctx.news_selected_id, "cl-1", "standalone reader opens straight onto top unread article")
+    assert(ops.db.news_read and ops.db.news_read["cl-1"] == true, "opening top unread article marks it read")
+    -- Esc closes standalone reader cleanly via TigerQuartermasterDismiss.
+    local dismiss_proxy = assert(h:find_frame("TigerQuartermasterDismiss"), "Esc dismiss proxy registered")
+    dismiss_proxy:Hide()
+    assert(not reader:is_shown(), "Esc dismisses standalone WoW News reader")
 end)
 
 test("guild bank session waits for all tabs and flight timer generation handles rapid re-open before expiry", function()

@@ -1461,6 +1461,22 @@ check("Flight-path news banner and General Settings card keep pixel-snapped bord
         assert(edge._snap == true and edge._bias == 0, "flight banner border pixel-snapped on " .. side)
     end
 
+    -- Clicking Read news opens standalone WoW News reader without opening the full Hub.
+    banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
+    assert(not banner:is_shown(), "Read news hides flight banner")
+    assert(app.view == nil or not app.view:is_shown(), "Read news leaves main Hub closed")
+    local reader = assert(app.flight_news_reader, "standalone flight news reader built")
+    assert(reader:is_shown(), "standalone flight news reader visible")
+    assert(reader.frame.width == UI.FLIGHT_NEWS_READER_WIDTH and reader.frame.height == UI.FLIGHT_NEWS_READER_HEIGHT,
+        "standalone reader dimensions match UI constants")
+    assert(reader.frame.strata == "HIGH", "standalone reader sits on HIGH strata below DIALOG loot claims")
+    assert(not reader.frame.scripts or not reader.frame.scripts.OnUpdate, "standalone reader has zero OnUpdate scripts")
+    assert(ratio(C.accent, C.panel) >= 7.0, "news_h2 accent meets WCAG AAA on C.panel")
+    for side, edge in pairs(reader.border) do
+        assert(edge._snap == true and edge._bias == 0, "standalone reader border pixel-snapped on " .. side)
+    end
+    reader:hide()
+
     -- Check General Settings card renders Offer news on flight paths and retires Use as guild bank cleanly.
     h:command("settings")
     local sp = app.view.settings.panel

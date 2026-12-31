@@ -51,6 +51,18 @@ export interface PatchbotItem {
   readonly published_at: string;
 }
 
+function safeSlicePrefix(text: string, maxUnits: number): string {
+  let end = Math.min(text.length, maxUnits);
+
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+
+  return text.slice(0, end);
+}
+
 function plainText(html: string): string {
   return decodeHTML(html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, " ")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, " ")
@@ -58,6 +70,85 @@ function plainText(html: string): string {
     .replace(/<[^>]*>/gu, " ")
     .replace(/Continue reading\s*»\s*$/iu, "")
     .replace(/[\s\u200B-\u200D\u2060]+/gu, " ").trim();
+}
+
+function flattenHeadingInner(inner: string): string {
+  return inner.replace(/<[^>]*>/gu, " ").replace(/[\s\u200B-\u200D\u2060]+/gu, " ").trim();
+}
+
+export function structuredArticleText(html: string): string {
+  let work = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, " ")
+    .replace(/<!--[\s\S]*?-->/gu, "");
+
+  work = /<[a-z]/iu.test(work) ? work.replace(/\r\n?|\n/gu, " ") : work.replace(/\r\n?/gu, "\n");
+  work = work
+    .replace(/<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/giu, (_, inner: string) => {
+      const heading = flattenHeadingInner(inner);
+
+      return heading.length > 0 ? `\n\n## ${heading}\n\n` : "\n\n";
+    })
+    .replace(/<h[34]\b[^>]*>([\s\S]*?)<\/h[34]>/giu, (_, inner: string) => {
+      const heading = flattenHeadingInner(inner);
+
+      return heading.length > 0 ? `\n\n### ${heading}\n\n` : "\n\n";
+    })
+    .replace(/<li\b[^>]*>\s*(?:<p\b[^>]*>\s*)*/giu, "\n- ")
+    .replace(/<\/li>/giu, "\n")
+    .replace(/<br\s*\/?>/giu, "\n")
+    .replace(/<\/?(?:p|div|blockquote|section|article|header|footer|ul|ol|dl|dt|dd|tr|table|hr|h[56]|summary|details)\b[^>]*>/giu, "\n\n")
+    .replace(/<[^>]*>/gu, " ");
+
+  const decoded = decodeHTML(work).replace(/<\/?[a-z!][^>]*>/giu, " ");
+
+  const cleanedLines = decoded.split("\n").map(rawLine =>
+    rawLine
+      .replace(/[ \t\f\v\u00A0\u200B-\u200D\u2060]+/gu, " ")
+      .replace(/ ([:.,;])/gu, "$1")
+      .trim(),
+  );
+
+  const normalized: string[] = [];
+  let pendingBlank = false;
+
+  for (const rawLine of cleanedLines) {
+    const line = rawLine === "##" || rawLine === "###" || rawLine === "-" ? "" : rawLine;
+
+    if (line === "") {
+      pendingBlank = true;
+      continue;
+    }
+
+    if (normalized.length > 0 && pendingBlank) {
+      const prev = normalized[normalized.length - 1] ?? "";
+
+      if (!(prev.startsWith("- ") && line.startsWith("- "))) normalized.push("");
+    }
+
+    normalized.push(line);
+    pendingBlank = false;
+  }
+
+  while (normalized.length > 0) {
+    const last = normalized[normalized.length - 1] ?? "";
+    const stripped = last.replace(/Continue reading\s*»\s*$/iu, "").trim();
+
+    if (stripped !== last) {
+      if (stripped === "" || stripped === "##" || stripped === "###" || stripped === "-") {
+        normalized.pop();
+
+        while (normalized.length > 0 && normalized[normalized.length - 1] === "") normalized.pop();
+        continue;
+      }
+
+      normalized[normalized.length - 1] = stripped;
+    }
+
+    break;
+  }
+
+  return safeSlicePrefix(normalized.join("\n"), CONTENT_LIMIT);
 }
 
 export function parsePatchbotFeed(xml: string): readonly PatchbotItem[] {
@@ -90,7 +181,7 @@ export function parsePatchbotFeed(xml: string): readonly PatchbotItem[] {
       id,
       title: title.slice(0, 256),
       summary: plainText(item.description).slice(0, 300),
-      content: plainText(item["content:encoded"]).slice(0, CONTENT_LIMIT),
+      content: structuredArticleText(item["content:encoded"]),
       url: url.href,
       published_at: new Date(published).toISOString(),
     });
@@ -181,7 +272,7 @@ export function parseIcyForeverNews(json: string): readonly PatchbotItem[] {
       id,
       title: title.slice(0, 256),
       summary: plainText(post.excerpt?.rendered ?? "").slice(0, 300),
-      content: plainText(post.content?.rendered ?? "").slice(0, CONTENT_LIMIT),
+      content: structuredArticleText(post.content?.rendered ?? ""),
       url: `https://www.icy-veins.com/wow-forever/news/${post.slug}/`,
       published_at: new Date(published).toISOString(),
     });
@@ -221,16 +312,6 @@ function buildsListBody(html: string): string {
   throw new Error("Patchbot received invalid data");
 }
 
-const LINE_END = /<\/(?:p|li|summary|h[1-6]|div)>|<br\s*\/?>/giu;
-
-function entryText(body: string): string {
-  return decodeHTML(body.replace(LINE_END, "\n").replace(/<[^>]*>/gu, " "))
-    .split("\n")
-    .map(line => line.replace(/[\s\u200B-\u200D\u2060]+/gu, " ").replace(/ ([:.,;])/gu, "$1").trim())
-    .filter(line => line !== "")
-    .join("\n");
-}
-
 function entryEnd(starts: readonly number[], from: number, end: number): number {
   return starts.find(start => start > from) ?? end;
 }
@@ -252,7 +333,7 @@ export function parseForeverChangesNews(html: string): readonly PatchbotItem[] {
       id,
       title: `ForeverChanges: ${plainText(label)}, ${plainText(dateText)}`.slice(0, 256),
       summary: plainText(summary).slice(0, 300),
-      content: entryText(list.slice(match.index + whole.indexOf(ENTRY_BODY), entryEnd(starts, match.index, list.length))).slice(0, CONTENT_LIMIT),
+      content: structuredArticleText(list.slice(match.index + whole.indexOf(ENTRY_BODY), entryEnd(starts, match.index, list.length))),
       url: `https://foreverchanges.pro/patch-notes#${entry}`,
       published_at: new Date(published).toISOString(),
     });

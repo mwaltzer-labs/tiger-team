@@ -786,3 +786,32 @@ func TestFeedRejectsInvalidUTF8LedgerKeysAndConflictingDuplicateAwardsTotal(t *t
 		})
 	}
 }
+
+func TestFeedNewsBlocksPassCheckWowTextAndRejectNewlines(t *testing.T) {
+	now := time.Unix(1795651999, 0)
+	good := `{"news":[{"id":"n1","title":"Class tuning","summary":"Short summary.","content":"Hyjal Summit Overall Damage","blocks":[{"kind":"h2","text":"Hyjal Summit"},{"kind":"h3","text":"Overall Damage 95th Percentile"},{"kind":"li","text":"Warlocks lead ||Hitem:42||h"},{"kind":"p","text":"Full article body."}],"url":"https://www.wowhead.com/news=1","published_at":"2026-12-30T12:00:00Z","classes":["warlock"]}]}`
+	out, err := renderBundle(&api.Bundle{Slices: map[string]json.RawMessage{"news": []byte(good)}}, now)
+	if err != nil {
+		t.Fatalf("renderBundle rejected valid news blocks: %v", err)
+	}
+	files, err := out.loginFiles(1, 2)
+	if err != nil {
+		t.Fatalf("loginFiles failed for news blocks: %v", err)
+	}
+	newsLua := files["NewsData.lua"]
+	if _, err := lua.Root(newsLua, "TigerQuartermasterNewsData"); err != nil {
+		t.Fatalf("NewsData.lua failed to parse: %v", err)
+	}
+	if !strings.Contains(string(newsLua), "Hyjal Summit") || !strings.Contains(string(newsLua), `["kind"] = "h2"`) {
+		t.Fatalf("NewsData.lua missing structured blocks: %s", string(newsLua))
+	}
+
+	badNewline := `{"news":[{"id":"n1","title":"Bad","blocks":[{"kind":"p","text":"Line 1\nLine 2"}]}]}`
+	if _, err := renderBundle(&api.Bundle{Slices: map[string]json.RawMessage{"news": []byte(badNewline)}}, now); err == nil {
+		t.Fatal("renderBundle accepted newline inside news block text")
+	}
+	badPipe := `{"news":[{"id":"n1","title":"Bad","blocks":[{"kind":"p","text":"Bad |Hitem:1|h"}]}]}`
+	if _, err := renderBundle(&api.Bundle{Slices: map[string]json.RawMessage{"news": []byte(badPipe)}}, now); err == nil {
+		t.Fatal("renderBundle accepted lone pipe inside news block text")
+	}
+}

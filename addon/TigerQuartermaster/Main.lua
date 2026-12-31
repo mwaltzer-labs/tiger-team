@@ -81,6 +81,7 @@ function Main.install(api, name)
         news_popup = nil,
         news_due = nil,
         flight_news_banner = nil,
+        flight_news_reader = nil,
         flight_prompted = false,
         flight_seq = 0,
         minimap = nil,
@@ -401,6 +402,14 @@ function Main.install(api, name)
             app.guild_ops.pending, app.guild_ops.notices, app.guild_ops.summon = {}, {}, nil
             app.guild_ops:side(true, false)
             app.guild_ops:side(false, false)
+        end
+        if mode ~= "live" then
+            if app.flight_news_banner and app.flight_news_banner:is_shown() then
+                app.flight_news_banner:hide()
+            end
+            if app.flight_news_reader and app.flight_news_reader:is_shown() then
+                app.flight_news_reader:hide()
+            end
         end
         app.run_mode = mode
         app.state = state
@@ -1693,7 +1702,8 @@ function Main.install(api, name)
         end
         refresh_raider_ui(now)
         if app.flight_news_banner and app.flight_news_banner:is_shown()
-            and app.view and app.view:is_shown() and app.view.directory_open and app.view.sub == "News" then
+            and ((app.view and app.view:is_shown() and app.view.directory_open and app.view.sub == "News")
+                or (app.flight_news_reader and app.flight_news_reader:is_shown())) then
             app.flight_news_banner:hide()
         end
         sync_update_popup()
@@ -3336,6 +3346,30 @@ function Main.install(api, name)
         return guard_call(context, trigger, fn)
     end
 
+    function app.open_flight_news_reader()
+        if not ensure_state() then return end
+        if offline_demo_active() or app.run_mode ~= "live" then return end
+        if Client.in_combat(api) or fight_active() then return end
+        if not Client.capabilities(api).ui then return end
+        if app.flight_news_banner and app.flight_news_banner:is_shown() then
+            app.flight_news_banner:hide()
+        end
+        local first_id
+        if ns.MemberPages and ns.MemberPages.unread_news then
+            local _, _, aid = ns.MemberPages.unread_news(api, app.live_state.db)
+            first_id = aid
+        end
+        if app.guild_ops and app.guild_ops.open_flight_news then
+            local reader, reader_err = app.guild_ops:open_flight_news(first_id)
+            if not reader then
+                if reader_err then report_once("news_popup", "PLAYER_CONTROL_LOST", reader_err) end
+                return
+            end
+            app.flight_news_reader = reader
+            sync_saved_db()
+        end
+    end
+
     function app.check_flight_news()
         if not ensure_state() then return end
         if not Client.on_taxi(api) then
@@ -3350,6 +3384,7 @@ function Main.install(api, name)
         local ui = app.live_state and app.live_state.db and app.live_state.db.ui
         if ui and ui.flight_news == false then return end
         if app.view and app.view:is_shown() and app.view.directory_open and app.view.sub == "News" then return end
+        if app.flight_news_reader and app.flight_news_reader:is_shown() then return end
         if not Client.capabilities(api).ui then return end
         local unread, headline = 0, nil
         if ns.MemberPages and ns.MemberPages.unread_news then
@@ -3359,7 +3394,7 @@ function Main.install(api, name)
         if not app.flight_news_banner then
             local banner, banner_err = UI.create_flight_news_banner(api, function()
                 if app.flight_news_banner then app.flight_news_banner:hide() end
-                app.open_route("directory", "news")
+                app.open_flight_news_reader()
             end, function()
                 if app.flight_news_banner then app.flight_news_banner:hide() end
             end)
@@ -4669,6 +4704,9 @@ function Main.install(api, name)
             elseif event == "PLAYER_REGEN_DISABLED" then
                 if app.flight_news_banner and app.flight_news_banner:is_shown() then
                     app.flight_news_banner:hide()
+                end
+                if app.flight_news_reader and app.flight_news_reader:is_shown() then
+                    app.flight_news_reader:hide()
                 end
                 if app.orders_reload_pending or app.calendar_reload_pending then refresh_ui() end
                 sync_update_popup()

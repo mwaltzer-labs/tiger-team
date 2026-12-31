@@ -20,11 +20,18 @@ import { NewsStore } from "./stores/news-store.ts";
 import { SettingsStore } from "./stores/settings-store.ts";
 import { WorkOrderStore, type WorkOrderView } from "./stores/work-order-store.ts";
 
-const MAX_NEWS_CONTENT = 1600;
+const MAX_NEWS_CONTENT = 8000;
 
 const MAX_NEWS_URL = 300;
 
 const NEWS_ELLIPSIS = "...";
+
+export type NewsBlockKind = "h2" | "h3" | "li" | "p";
+
+export interface NewsBlock {
+  readonly kind: NewsBlockKind;
+  readonly text: string;
+}
 
 function trimOddTrailingPipe(text: string): string {
   let pipes = 0;
@@ -46,11 +53,15 @@ function safeSlicePrefix(text: string, maxUnits: number): string {
   return text.slice(0, end);
 }
 
-function formatNewsContent(raw: string): string {
-  const normalized = escapeWowText(raw.replaceAll(/[\s\u200B-\u200D\u2060]+/gu, " ").trim()).replaceAll(/ {2,}/gu, " ").trim();
+function cleanNewsLine(raw: string): string {
+  return escapeWowText(raw.replaceAll(/[\s\u200B-\u200D\u2060]+/gu, " ").trim()).replaceAll(/ {2,}/gu, " ").trim();
+}
 
-  if (normalized.length <= MAX_NEWS_CONTENT) return normalized;
-  const limit = MAX_NEWS_CONTENT - NEWS_ELLIPSIS.length;
+function truncateWowText(normalized: string, maxUnits: number): string {
+  if (normalized.length <= maxUnits) return trimOddTrailingPipe(normalized);
+
+  if (maxUnits <= NEWS_ELLIPSIS.length) return trimOddTrailingPipe(safeSlicePrefix(normalized, maxUnits));
+  const limit = maxUnits - NEWS_ELLIPSIS.length;
   const window = safeSlicePrefix(normalized, limit + 1);
   const minSentence = Math.floor(limit * 0.65);
   let cut = -1;
@@ -69,6 +80,69 @@ function formatNewsContent(raw: string): string {
   const trimmed = trimOddTrailingPipe(candidate.length > 0 ? candidate : safeSlicePrefix(normalized, limit));
 
   return `${trimmed}${NEWS_ELLIPSIS}`;
+}
+
+function parseNewsBlocks(raw: string): readonly NewsBlock[] {
+  const blocks: NewsBlock[] = [];
+
+  for (const rawLine of raw.replaceAll(/\r\n?/gu, "\n").split("\n")) {
+    const trimmed = rawLine.trim();
+
+    if (trimmed.length === 0) continue;
+
+    let kind: NewsBlockKind = "p";
+    let body = trimmed;
+
+    if (/^###(?:\s+|$)/u.test(trimmed)) {
+      kind = "h3";
+      body = trimmed.slice(3).trim();
+    } else if (/^##(?:\s+|$)/u.test(trimmed)) {
+      kind = "h2";
+      body = trimmed.slice(2).trim();
+    } else if (/^-(?:\s+|$)/u.test(trimmed)) {
+      kind = "li";
+      body = trimmed.slice(1).trim();
+    }
+
+    const text = cleanNewsLine(body);
+
+    if (text.length > 0) blocks.push({ kind, text });
+  }
+
+  return blocks;
+}
+
+function boundNewsBlocks(parsed: readonly NewsBlock[]): readonly NewsBlock[] {
+  const out: NewsBlock[] = [];
+  let used = 0;
+
+  for (const block of parsed) {
+    const remaining = MAX_NEWS_CONTENT - used;
+
+    if (remaining <= 0) break;
+
+    if (block.text.length <= remaining) {
+      out.push({ kind: block.kind, text: trimOddTrailingPipe(block.text) });
+      used += block.text.length;
+      continue;
+    }
+
+    if (remaining <= NEWS_ELLIPSIS.length || block.kind === "h2" || block.kind === "h3") break;
+    const truncated = truncateWowText(block.text, remaining);
+
+    if (truncated.length > 0) out.push({ kind: block.kind, text: truncated });
+    break;
+  }
+
+  return out;
+}
+
+export function formatNewsBlocks(raw: string): readonly NewsBlock[] {
+  return boundNewsBlocks(parseNewsBlocks(raw));
+}
+
+function formatNewsContent(parsed: readonly NewsBlock[]): string {
+  return truncateWowText(parsed.map(block => block.text).join(" "), MAX_NEWS_CONTENT);
 }
 
 function formatNewsUrl(raw: string): string {
@@ -133,10 +207,11 @@ export function news(now: string) {
     return {
       news: posts.filter(post => post.published_at >= start && post.published_at < now).reverse().map(post => {
         const words = new Set(`${post.title} ${post.summary}`.toLowerCase().split(/[^a-z]+/u));
+        const parsedBlocks = parseNewsBlocks(post.content);
 
         return {
           id: escapeWowText(post.id), title: escapeWowText(post.title), summary: escapeWowText(post.summary),
-          content: formatNewsContent(post.content), url: formatNewsUrl(post.url),
+          content: formatNewsContent(parsedBlocks), blocks: boundNewsBlocks(parsedBlocks), url: formatNewsUrl(post.url),
           published_at: escapeWowText(post.published_at), classes: CHARACTER_CLASSES.filter(name => words.has(name) || words.has(`${name}s`)),
         };
       }),

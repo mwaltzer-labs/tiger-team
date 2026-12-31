@@ -175,6 +175,9 @@ UI.UPDATE_POPUP_NAME = "TigerQuartermasterUpdatePopup"
 UI.FLIGHT_NEWS_NAME = "TigerQuartermasterFlightNewsBanner"
 UI.FLIGHT_NEWS_WIDTH = 380
 UI.FLIGHT_NEWS_HEIGHT = 78
+UI.FLIGHT_NEWS_READER_NAME = "TigerQuartermasterFlightNewsReader"
+UI.FLIGHT_NEWS_READER_WIDTH = T.width.content + 28
+UI.FLIGHT_NEWS_READER_HEIGHT = 560
 UI.WIDTH = T.width.hub
 -- A page starts at the top of the hub. Its tabs take the header row and end on the carved rule; HEAD_RIGHT px at the
 -- right stay free for the settings icon and the close button. A page without tabs shows its title there and starts at TITLED.
@@ -605,7 +608,9 @@ function UI.make_surface(frame, opts)
         Client.method(bevel, "SetPoint", "TOPRIGHT", frame, "TOPRIGHT", -px, -px)
         frame.qmBevel = bevel
     end
-    return bg, add_border(frame, unpack(C.stroke))
+    local border = add_border(frame, unpack(C.stroke))
+    frame.qmBorder = border
+    return bg, border
 end
 
 -- E1 panel surface: panel fill, 1px black stroke, 60% top bevel, no shadow.
@@ -12552,6 +12557,65 @@ function UI.create_flight_news_banner(api, on_read, on_dismiss)
 
     if not ok then
         return nil, type(built) == "string" and built or "flight_news_build_failed"
+    end
+    return built
+end
+
+function UI.create_flight_news_reader(api, on_close)
+    if not api.UIParent then return nil, "ui_parent_unavailable" end
+    local frame = Client.create_frame(api, "Frame", UI.FLIGHT_NEWS_READER_NAME, api.UIParent)
+    if not frame then return nil, "flight_news_reader_unavailable" end
+
+    local ok, built = Client.xcall(function()
+        local w, h, pad = UI.FLIGHT_NEWS_READER_WIDTH, UI.FLIGHT_NEWS_READER_HEIGHT, 14
+        local body_top = UI.HEAD_H + 8
+        local body_h = h - body_top - 44
+
+        Client.method(frame, "SetSize", w, h)
+        -- Stay below DIALOG so loot claims and claim retry always sit above this reader.
+        Client.method(frame, "SetFrameStrata", "HIGH")
+        make_movable(frame)
+        Client.method(frame, "SetPoint", "CENTER", api.UIParent, "CENTER", 0, 20)
+
+        local title_fs, close_btn = UI.make_head(api, frame, "WoW News", on_close)
+        if frame.qmBorder then set_border_color(frame.qmBorder, unpack(C.bevel)) end
+
+        local body = Client.create_frame(api, "Frame", nil, frame)
+        Client.method(body, "SetPoint", "TOPLEFT", frame, "TOPLEFT", pad, -body_top)
+        Client.method(body, "SetSize", UI.PAGE.W, body_h)
+
+        local status = make_font(api, frame, "GameFontHighlightSmall", "LEFT")
+        Client.apply_font(status, T.type.small)
+        Client.method(status, "SetPoint", "BOTTOMLEFT", frame, "BOTTOMLEFT", pad, 18)
+        Client.method(status, "SetWidth", UI.PAGE.W - 88)
+        Client.method(status, "SetWordWrap", false)
+        Client.safe_text_color(status, unpack(C.mut))
+
+        local prev_btn = make_button(api, frame, 32, UI.PAGE.ACTION_H, "<", nil, nil)
+        Client.method(prev_btn.button, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -(pad + 36), 12)
+        local next_btn = make_button(api, frame, 32, UI.PAGE.ACTION_H, ">", nil, nil)
+        Client.method(next_btn.button, "SetPoint", "BOTTOMRIGHT", frame, "BOTTOMRIGHT", -pad, 12)
+
+        Client.method(frame, "Hide")
+        UI.kit.dismissible(api, frame, on_close)
+
+        return {
+            frame = frame,
+            border = frame.qmBorder,
+            title_fs = title_fs,
+            close_btn = close_btn,
+            body = body,
+            status = status,
+            prev_btn = prev_btn,
+            next_btn = next_btn,
+            width = UI.PAGE.W,
+            body_h = body_h,
+            pad = pad,
+        }
+    end)
+
+    if not ok then
+        return nil, type(built) == "string" and built or "flight_news_reader_build_failed"
     end
     return built
 end

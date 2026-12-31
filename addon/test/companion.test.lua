@@ -3553,25 +3553,25 @@ check("Opus #2: Bank pager pins search/header, counts only data rows, and advanc
 
     assert(s.desk.slots[1].search and s.desk.slots[1].search:IsShown(), "Bank page 1 shows search box in slot 1")
     eq(s.desk.slots[2].row.meta.kind, "section", "Bank page 1 shows column header in slot 2")
-    eq(s.desk.status.text, "1 to 15 of 50", "Bank total excludes search and header rows")
+    eq(s.desk.status.text, "1 to 14 of 50", "Bank total excludes search and header rows")
     assert(not s.desk.prev_btn.button:IsEnabled(), "prev disabled on page 1")
     assert(s.desk.next_btn.button:IsEnabled(), "next enabled on page 1")
 
-    -- Advance one page: full page of 15 data rows, search and header stay pinned.
+    -- Advance one page: full page of 14 data rows, search and header stay pinned.
     s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
-    eq(s.desk.status.text, "16 to 30 of 50", "next advances by one full page of data rows")
+    eq(s.desk.status.text, "15 to 28 of 50", "next advances by one full page of data rows")
     assert(s.desk.slots[1].search and s.desk.slots[1].search:IsShown(), "search box stays visible on page 2")
     eq(s.desk.slots[2].row.meta.kind, "section", "column header stays visible on page 2")
-    eq(s.desk.slots[3].row.title, "Reagent 16", "page 2 starts at item 16")
+    eq(s.desk.slots[3].row.title, "Reagent 15", "page 2 starts at item 15")
 
     -- Advance to last page and step cleanly back.
     s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
-    eq(s.desk.status.text, "31 to 45 of 50", "page 3 shows 31 to 45 of 50")
+    eq(s.desk.status.text, "29 to 42 of 50", "page 3 shows 29 to 42 of 50")
     s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
-    eq(s.desk.status.text, "46 to 50 of 50", "page 4 shows final 5 items")
+    eq(s.desk.status.text, "43 to 50 of 50", "page 4 shows final 8 items")
     assert(not s.desk.next_btn.button:IsEnabled(), "next disabled on last page")
     s.desk.prev_btn.button.scripts.OnClick(s.desk.prev_btn.button)
-    eq(s.desk.status.text, "31 to 45 of 50", "prev from short last page returns to full page 3")
+    eq(s.desk.status.text, "29 to 42 of 50", "prev from short last page returns to full page 3")
 end)
 
 check("Astra R1 #2: shrinking Bank stock clamps offset to a valid page start and shows all available items", function()
@@ -3587,9 +3587,9 @@ check("Astra R1 #2: shrinking Bank stock clamps offset to a valid page start and
     end
     api.TigerQuartermasterGuildBankData = {banks = {{character = "Banker", reagents = make_reagents(50)}}}
     open_folded(h, "Bank")
-    -- Advance to page 4 (46 to 50 of 50).
+    -- Advance to page 4 (43 to 50 of 50).
     for _ = 1, 3 do s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button) end
-    eq(s.desk.status.text, "46 to 50 of 50", "reached page 4 with 50 items")
+    eq(s.desk.status.text, "43 to 50 of 50", "reached page 4 with 50 items")
 
     -- Shrink stock to 10 items and refresh: must clamp to page 1 start (offset 0) and display all 10 items (1 to 10 of 10).
     api.TigerQuartermasterGuildBankData = {banks = {{character = "Banker", reagents = make_reagents(10)}}}
@@ -3601,17 +3601,17 @@ check("Astra R1 #2: shrinking Bank stock clamps offset to a valid page start and
     assert(not s.desk.prev_btn.button:IsShown() and not s.desk.next_btn.button:IsShown(), "pager hides on single page of 10")
     eq(s.desk.status.text, "", "status does not show stale 10 to 10 of 10 range")
 
-    -- Shrink from page 4 (50 items) to 20 items: must clamp to page 2 start (offset 15) and show 16 to 20 of 20.
+    -- Shrink from page 4 (50 items) to 20 items: must clamp to page 2 start (offset 14) and show 15 to 20 of 20.
     api.TigerQuartermasterGuildBankData = {banks = {{character = "Banker", reagents = make_reagents(50)}}}
     open_folded(h, "Bank")
     for _ = 1, 3 do s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button) end
-    eq(s.desk.status.text, "46 to 50 of 50", "re-reached page 4 with 50 items")
+    eq(s.desk.status.text, "43 to 50 of 50", "re-reached page 4 with 50 items")
     api.TigerQuartermasterGuildBankData = {banks = {{character = "Banker", reagents = make_reagents(20)}}}
     s.desk.render()
-    eq(s.desk.offset, 15, "shrinking 50 -> 20 clamps offset to page 2 start (15)")
-    eq(s.desk.shown_data, 5, "shrinking 50 -> 20 displays all 5 items on page 2")
-    eq(s.desk.status.text, "16 to 20 of 20", "shrinking 50 -> 20 shows 16 to 20 of 20")
-    eq(s.desk.slots[3].row.title, "Reagent 16", "page 2 starts at Reagent 16")
+    eq(s.desk.offset, 14, "shrinking 50 -> 20 clamps offset to page 2 start (14)")
+    eq(s.desk.shown_data, 6, "shrinking 50 -> 20 displays all 6 items on page 2")
+    eq(s.desk.status.text, "15 to 20 of 20", "shrinking 50 -> 20 shows 15 to 20 of 20")
+    eq(s.desk.slots[3].row.title, "Reagent 15", "page 2 starts at Reagent 15")
 end)
 
 check("Opus #3: Recap pull list rows clear the scrollbar track on the right", function()
@@ -5592,15 +5592,15 @@ check("HubPages purpose subtitles: WCAG AAA contrast, 1.07x real TTF fit, empty-
         eq(sub.font_size, T.type.small.size, view_name .. ": subtitle uses T.type.small (11pt)")
         eq(sub.w, UI.PAGE.W, view_name .. ": subtitle width is 564u")
         eq(sub.point[4], 0, view_name .. ": subtitle x = 0")
-        eq(sub.point[5], -30, view_name .. ": subtitle y = -30")
+        eq(sub.point[5], -35, view_name .. ": subtitle y = -35 (8u below title_cut at 26..27)")
         rgb_near(sub.color, C.mut, view_name .. ": subtitle uses C.mut")
         assert(wcag_contrast(sub.color, C.base) >= 8.5, view_name .. ": subtitle meets >= 8.5:1 WCAG AAA on C.base")
         local w107 = measure_ttf_width("QuartermasterSans-Regular.ttf", sub.text, T.type.small.size) * 1.07
         assert(w107 <= UI.PAGE.W, string.format("%s: subtitle 1.07x width %.2f exceeds %d", view_name, w107, UI.PAGE.W))
-        eq(s.desk.body_h, 508, view_name .. ": desk.body_h is 508")
+        eq(s.desk.body_h, 499, view_name .. ": desk.body_h is 499")
         local body_frame = s.desk.empty_card.frame.parent.parent
-        eq(body_frame.point[5], -46, view_name .. ": body top sits at -46 below subtitle")
-        eq(body_frame.height, 508, view_name .. ": body height is 508")
+        eq(body_frame.point[5], -55, view_name .. ": body top sits at -55 below subtitle")
+        eq(body_frame.height, 499, view_name .. ": body height is 499")
     end
     local frames_after_warmup = #api.frames
     for _, view_name in ipairs(view_names) do
@@ -5614,7 +5614,7 @@ check("HubPages purpose subtitles: WCAG AAA contrast, 1.07x real TTF fit, empty-
     for _, sl in ipairs(s.desk.slots) do
         if sl.frame:IsShown() then shown_mkt = shown_mkt + 1 end
     end
-    eq(shown_mkt, 16, "Market page 1 keeps 16 visible slots at BODY_H = 508")
+    eq(shown_mkt, 16, "Market page 1 keeps 16 visible slots at BODY_H = 499")
 
     api.TigerQuartermasterMarketData = {items = {}, disenchant = {}}
     h.ns.Strategy.load({schema = 1, revision = "empty", nights = {}, my_nights = {}, strategies = {}})
@@ -5628,7 +5628,7 @@ check("HubPages purpose subtitles: WCAG AAA contrast, 1.07x real TTF fit, empty-
     s.db.local_inventory = {}
     open_folded(h, "Bank")
     eq(s.desk.subtitle.text, expected_subtitles.Bank)
-    eq(s.desk.status.text, "1 to 15 of 50", "Bank keeps 15 data rows on page 1 at BODY_H = 508")
+    eq(s.desk.status.text, "1 to 14 of 50", "Bank keeps 14 clean data rows on page 1 at BODY_H = 499")
 
     api.TigerQuartermasterNewsData = {news = {{
         id = "n1",
@@ -5645,22 +5645,23 @@ check("HubPages purpose subtitles: WCAG AAA contrast, 1.07x real TTF fit, empty-
         classes = {"warlock"},
     }}}
     open_folded(h, "News")
-    local sub_bottom_frame = 30 + T.type.small.line
-    local body_top_frame = 46
-    assert(sub_bottom_frame <= body_top_frame - 2, "subtitle line box clears body top by >= 2u")
+    local sub_bottom_frame = 35 + T.type.small.line
+    local body_top_frame = 55
+    assert(35 - 27 >= 8, "subtitle clears title_cut bottom (27) by >= 8u")
+    assert(sub_bottom_frame <= body_top_frame - 6, "subtitle line box clears body top by >= 6u (9u below 11pt em box)")
     local card = s.desk.slots[1]
-    assert(card.frame:IsShown() and -card.frame.point[5] == 0, "first news_card starts at top of list_area (frame y = 46)")
+    assert(card.frame:IsShown() and -card.frame.point[5] == 0, "first news_card starts at top of list_area (frame y = 55)")
     card.card_btn.scripts.OnClick(card.card_btn)
     local bar = s.desk.slots[1]
     local head = s.desk.slots[2]
     local para1 = s.desk.slots[3]
     assert(bar.frame:IsShown() and head.frame:IsShown() and para1.frame:IsShown(), "reader bar, head, and body visible")
-    eq(-bar.frame.point[5], 0, "pinned news_bar sits at list_area y = 0 (frame y = 46, clear of subtitle y = 30..44)")
+    eq(-bar.frame.point[5], 0, "pinned news_bar sits at list_area y = 0 (frame y = 55, clear of subtitle y = 35..49)")
     assert(-head.frame.point[5] >= bar.frame.height, "news_head sits below pinned news_bar")
     assert(-para1.frame.point[5] >= -head.frame.point[5] + head.frame.height + 6, "news_body sits below news_head with 6u gap")
     for _, sl in ipairs(s.desk.slots) do
         if sl.frame:IsShown() and sl.frame.point then
-            assert(-sl.frame.point[5] + sl.frame.height <= s.desk.body_h, "News reader row fits inside BODY_H = 508")
+            assert(-sl.frame.point[5] + sl.frame.height <= s.desk.body_h, "News reader row fits inside BODY_H = 499")
         end
     end
     bar.btn2.button.scripts.OnClick(bar.btn2.button)
@@ -6260,11 +6261,11 @@ check("Review R2 #1 & #2: Mouse wheel clears stale page stack and valid_news_url
     open_folded(h, "Bank")
     eq(s.desk.offset, 0, "Bank opens at offset 0")
     s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
-    eq(s.desk.offset, 15, "Bank Next advances to row 16 (offset 15)")
+    eq(s.desk.offset, 14, "Bank Next advances to row 15 (offset 14)")
     s.desk.frame.scripts.OnMouseWheel(s.desk.frame, -1)
-    eq(s.desk.offset, 16, "Bank wheel down advances to row 17 (offset 16)")
+    eq(s.desk.offset, 15, "Bank wheel down advances to row 16 (offset 15)")
     s.desk.prev_btn.button.scripts.OnClick(s.desk.prev_btn.button)
-    eq(s.desk.offset, 1, "Bank Previous after wheel down lands on offset 1 (rows 2..16) without skipping row 16")
+    eq(s.desk.offset, 1, "Bank Previous after wheel down lands on offset 1 (rows 2..15) without skipping row 15")
 
     local accepted = {
         "https://[2001:db8::1]/news",
@@ -6499,31 +6500,53 @@ check("Flight-path WoW news prompt: taxi detection, delayed C_Timer, Read news, 
     h:fire("PLAYER_CONTROL_GAINED")
     assert(not banner:is_shown(), "landing hides flight banner")
 
-    -- Read news hides banner and opens Directory -> News directly.
+    -- Read news hides banner and opens the standalone WoW News reader straight onto the top unread article WITHOUT opening the Hub!
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
     assert(banner:is_shown())
     banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
     assert(not banner:is_shown(), "Read news hides banner")
-    assert(app.view:is_shown() and app.view.directory_open and app.view.sub == "News", "Read news opens Directory -> News")
+    assert(app.view == nil or not app.view:is_shown(), "Read news does NOT open or create the full Hub")
+    local reader = assert(app.flight_news_reader, "standalone flight-path WoW News reader created")
+    assert(reader:is_shown(), "standalone WoW News reader is visible")
+    eq(reader.ctx.news_selected_id, "fn-1", "standalone reader opens directly onto top unread article fn-1")
+    assert(s.db.news_read["fn-1"] == true, "opening top unread article in standalone reader marks fn-1 read")
+    eq(reader.frame:GetFrameStrata(), "HIGH", "standalone reader uses HIGH strata below DIALOG loot claims")
+    assert(not reader.frame.scripts or not reader.frame.scripts.OnUpdate, "standalone reader has zero OnUpdate script")
 
-    -- Opening both articles marks them read in db.news_read; next flight stays quiet until a new article arrives.
-    s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
-    assert(s.db.news_read["fn-1"] == true, "opening article 1 marks fn-1 read")
-    s.desk.slots[1].btn1.button.scripts.OnClick(s.desk.slots[1].btn1.button)
-    s.desk.slots[2].card_btn.scripts.OnClick(s.desk.slots[2].card_btn)
-    assert(s.db.news_read["fn-2"] == true, "opening article 2 marks fn-2 read")
-    app.view:hide()
+    -- Suppression check: while standalone reader is already open, another flight does not re-prompt!
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(not banner:is_shown(), "flight prompt stays suppressed while standalone reader is open")
+
+    -- Clicking All news switches to the News list inside the same standalone window; opening fn-2 marks it read.
+    reader.slots[1].btn1.button.scripts.OnClick(reader.slots[1].btn1.button)
+    eq(reader.ctx.news_selected_id, nil, "All news returns to News list inside standalone reader")
+    eq(reader.slots[2].row.meta.kind, "news_card", "standalone reader lists news cards")
+    reader.slots[2].card_btn.scripts.OnClick(reader.slots[2].card_btn)
+    eq(reader.ctx.news_selected_id, "fn-2", "clicking second card opens fn-2 inside standalone reader")
+    assert(s.db.news_read["fn-2"] == true, "opening article 2 in standalone reader marks fn-2 read")
+    assert(app.view == nil or not app.view:is_shown(), "browsing inside standalone reader never opens the Hub")
+
+    -- Combat hides the standalone reader immediately.
+    api.mock.in_combat = true
+    h:fire("PLAYER_REGEN_DISABLED")
+    assert(not reader:is_shown(), "combat auto-hides standalone WoW News reader")
+    api.mock.in_combat = false
+
+    -- Once all articles are read, next flight stays quiet.
     on_taxi = false
     h:fire("PLAYER_CONTROL_GAINED")
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
     assert(not banner:is_shown(), "banner stays quiet once all articles are read")
 
-    -- A new article syncing triggers the banner again with "1 unread" and prunes stale IDs on read.
+    -- A new article syncing triggers the banner again with "1 unread" and reuses the pooled standalone reader with zero new frames!
     api.TigerQuartermasterNewsData = {
         news = {
-            {id = "fn-3", title = "Brand New Raid Tuning Live", summary = "Fresh news.", content = "Fresh body.", published_at = "2026-12-30T18:00:00Z", classes = {}},
+            {id = "fn-3", title = "Brand New Raid Tuning Live", summary = "Fresh news.", content = "Fresh body.", url = "https://www.wowhead.com/news=3", published_at = "2026-12-30T18:00:00Z", classes = {}},
             {id = "fn-2", title = "Second Weekly Patch Hotfix", summary = "Hotfix notes.", content = "Full hotfix body.", published_at = "2026-12-28T18:00:00Z", classes = {}},
         },
     }
@@ -6535,7 +6558,25 @@ check("Flight-path WoW news prompt: taxi detection, delayed C_Timer, Read news, 
     assert(banner.sub_fs.text:find("1 unread", 1, true) and banner.sub_fs.text:find("Brand New Raid Tuning Live", 1, true),
         "subtitle names 1 unread and the fresh headline")
 
+    local frames_before_reopen = #api.frames
+    banner.read_btn.button.scripts.OnClick(banner.read_btn.button)
+    eq(#api.frames, frames_before_reopen, "reopening standalone reader on next flight allocates zero frames")
+    assert(reader:is_shown(), "standalone reader reopened cleanly")
+    eq(reader.ctx.news_selected_id, "fn-3", "standalone reader opens directly onto new unread article fn-3")
+    assert(s.db.news_read["fn-3"] == true and s.db.news_read["fn-1"] == nil, "news_read marks fn-3 read and prunes dropped fn-1")
+    -- Copy link opens inline copy box inside the standalone reader.
+    reader.slots[1].btn2.button.scripts.OnClick(reader.slots[1].btn2.button)
+    assert(reader.input_bar:IsShown(), "Copy link opens standalone reader copy box")
+    eq(reader.box:GetText(), "https://www.wowhead.com/news=3")
+    reader:hide()
+
     -- Settings -> General toggle disables flight prompt and hides open banner immediately.
+    api.TigerQuartermasterNewsData.news[1] = {id = "fn-4", title = "Fourth Update", summary = "More.", content = "Body.", published_at = "2026-12-30T19:00:00Z", classes = {}}
+    on_taxi = false
+    h:fire("PLAYER_CONTROL_GAINED")
+    on_taxi = true
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(banner:is_shown(), "banner shown for unread fn-4")
     app.handle_action("toggle_flight_news")
     eq(s.db.ui.flight_news, false, "toggle_flight_news sets ui.flight_news = false")
     assert(not banner:is_shown(), "disabling Offer news on flight paths hides open banner")
@@ -6544,11 +6585,143 @@ check("Flight-path WoW news prompt: taxi detection, delayed C_Timer, Read news, 
     on_taxi = true
     h:fire("PLAYER_CONTROL_LOST")
     assert(not banner:is_shown(), "disabled setting suppresses future flight prompts")
+end)
 
-    -- Opening fn-3 prunes removed fn-1 from db.news_read.
+check("Rich structured WoW News reader renders h2, h3, bullet, and body rows across 8000-char articles in both Hub and standalone windows", function()
+    local h, api, s = boot_measured()
+    local app = h.ns.app
+    local T = h.ns.UI.kit.tokens
+    local C = T.color
+
+    local long_bullet = ("Shadow Bolt scaling improves steadily across raid encounters with updated spell power coefficients. "):rep(4):sub(1, -2)
+    local blocks = {
+        {kind = "h2", text = "Hyjal Summit"},
+        {kind = "h3", text = "Overall Damage 95th Percentile"},
+        {kind = "li", text = "Warlocks lead overall boss DPS on Rage Winterchill."},
+        {kind = "li", text = long_bullet},
+        {kind = "p", text = "First paragraph summarizes the opening lockout tuning."},
+    }
+    for i = 1, 14 do
+        blocks[#blocks + 1] = {kind = "h2", text = "Encounter Section " .. i}
+        blocks[#blocks + 1] = {kind = "p", text = ("Encounter details for section " .. i .. " explain cooldown alignment, positioning, and consumable prep across all raid groups. "):rep(3):sub(1, -2)}
+    end
+    api.TigerQuartermasterNewsData = {news = {
+        {
+            id = "rich-blocks",
+            title = "Hyjal Summit DPS Rankings — Week 1",
+            summary = "Structured DPS breakdown.",
+            content = "Plain fallback body.",
+            blocks = blocks,
+            url = "https://www.wowhead.com/news=777",
+            published_at = "2026-12-30T18:00:00Z",
+            classes = {"warlock"},
+        },
+        {
+            id = "rich-md",
+            title = "Markdown Fallback Article",
+            summary = "Fallback summary.",
+            content = "## Patch Highlights\n\n### Class Tuning\n\n- Improved threat scaling.\n\nRegular body line.",
+            published_at = "2026-12-29T18:00:00Z",
+            classes = {},
+        },
+    }}
+
+    -- 1. Verify rich block typography in Hub Directory -> News.
     open_folded(h, "News")
     s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
-    assert(s.db.news_read["fn-3"] == true and s.db.news_read["fn-1"] == nil, "news_read prunes IDs dropped from feed")
+    local found_h2, found_h3, found_bullet, found_cont_bullet, found_body
+    for _, sl in ipairs(s.desk.slots) do
+        if sl.frame:IsShown() and sl.row and sl.row.meta then
+            local k = sl.row.meta.kind
+            if k == "news_h2" and not found_h2 then found_h2 = sl
+            elseif k == "news_h3" and not found_h3 then found_h3 = sl
+            elseif k == "news_bullet" and not sl.row.meta.cont and not found_bullet then found_bullet = sl
+            elseif k == "news_bullet" and sl.row.meta.cont and not found_cont_bullet then found_cont_bullet = sl
+            elseif k == "news_body" and not found_body then found_body = sl end
+        end
+    end
+    assert(found_h2, "news_h2 row rendered")
+    eq(found_h2.title.text, "Hyjal Summit")
+    eq(found_h2.title.font_size, T.type.title.size, "news_h2 uses 16pt title size inside 4-size scale")
+    rgb_near(found_h2.title.color, C.accent, "news_h2 uses C.accent amber")
+    assert(wcag_contrast(found_h2.title.color, C.panel) >= 7.0, "news_h2 meets WCAG AAA on C.panel")
+    assert(found_h2.div:IsShown(), "news_h2 shows subtle C.rule bottom hairline")
+
+    assert(found_h3, "news_h3 row rendered")
+    eq(found_h3.title.text, "Overall Damage 95th Percentile")
+    eq(found_h3.title.font_size, T.type.body.size, "news_h3 uses 12pt body size")
+    assert((found_h3.title.weight or 0) >= 600, "news_h3 uses SemiBold weight")
+    rgb_near(found_h3.title.color, C.ink, "news_h3 uses C.ink")
+    assert(not found_h3.div:IsShown(), "news_h3 hides hairline")
+
+    assert(found_bullet, "news_bullet row rendered")
+    eq(found_bullet.step_fs.text, "•", "news_bullet renders bullet dot")
+    rgb_near(found_bullet.step_fs.color, C.accent, "bullet dot uses C.accent")
+    eq(found_bullet.step_fs.point[4], 10, "bullet dot placed at x = 10")
+    eq(found_bullet.body.point[4], 20, "bullet text indented to x = 20")
+    eq(found_bullet.step_fs.point[5], found_bullet.body.point[5], "bullet dot aligns with first line of wrapped text")
+    assert(found_cont_bullet, "long bullet >320 chars splits cleanly into continuation bullet row")
+    assert(not found_cont_bullet.step_fs:IsShown(), "continuation bullet chunk omits duplicate bullet dot")
+    eq(found_cont_bullet.body.point[4], 20, "continuation bullet chunk preserves x = 20 indent")
+
+    assert(found_body, "news_body row rendered")
+    eq(found_body.body.point[4], 12, "news_body aligned at x = 12")
+    rgb_near(found_body.body.color, C.ink, "news_body uses C.ink")
+
+    -- Page through the entire multi-page structured article in Hub with zero overflow.
+    local hub_pages = 0
+    while true do
+        hub_pages = hub_pages + 1
+        assert(hub_pages <= 20, "Hub structured article pagination must terminate")
+        for _, sl in ipairs(s.desk.slots) do
+            if sl.frame:IsShown() and sl.frame.point then
+                assert(-sl.frame.point[5] + sl.frame.height <= s.desk.body_h, "Hub rich article row stays within BODY_H")
+            end
+        end
+        if not (s.desk.next_btn.button:IsShown() and s.desk.next_btn.button:IsEnabled()) then break end
+        s.desk.next_btn.button.scripts.OnClick(s.desk.next_btn.button)
+    end
+    assert(hub_pages >= 3, "full structured article spans multiple pages cleanly")
+
+    -- 2. Verify markdown fallback (## / ### / - ) when item.blocks is absent.
+    s.desk.slots[1].btn1.button.scripts.OnClick(s.desk.slots[1].btn1.button)
+    s.desk.slots[2].card_btn.scripts.OnClick(s.desk.slots[2].card_btn)
+    local md_kinds = {}
+    for _, r in ipairs(s.desk.data_rows) do
+        if r.meta and r.meta.kind ~= "news_head" then md_kinds[#md_kinds + 1] = r.meta.kind end
+    end
+    eq(table.concat(md_kinds, ","), "news_h2,news_h3,news_bullet,news_body", "markdown fallback parses ##, ###, -, and body")
+
+    -- 3. Verify identical rich formatting & pagination inside standalone flight-path WoW News reader.
+    app.view:hide()
+    s.db.news_read = nil
+    app.open_flight_news_reader()
+    local reader = assert(app.flight_news_reader, "standalone reader opened")
+    assert(not app.view:is_shown(), "standalone reader keeps Hub hidden")
+    eq(reader.ctx.news_selected_id, "rich-blocks", "standalone reader opens top unread rich article")
+    local reader_pages = 0
+    while true do
+        reader_pages = reader_pages + 1
+        assert(reader_pages <= 20, "standalone rich article pagination must terminate")
+        for _, sl in ipairs(reader.slots) do
+            if sl.frame:IsShown() and sl.frame.point then
+                assert(-sl.frame.point[5] + sl.frame.height <= reader.body_h, "standalone reader row stays within body_h")
+            end
+        end
+        if not (reader.next_btn.button:IsShown() and reader.next_btn.button:IsEnabled()) then break end
+        reader.next_btn.button.scripts.OnClick(reader.next_btn.button)
+    end
+    assert(reader_pages >= 3, "standalone reader paginates full multi-page article")
+    -- Mouse wheel up and Copy link inside standalone reader keep clean clearance above input_bar.
+    reader.frame.scripts.OnMouseWheel(reader.frame, 1)
+    reader.slots[1].btn2.button.scripts.OnClick(reader.slots[1].btn2.button)
+    assert(reader.input_bar:IsShown(), "Copy link opens input_bar in standalone reader")
+    for _, sl in ipairs(reader.slots) do
+        if sl.frame:IsShown() and sl.frame.point then
+            assert(-sl.frame.point[5] + sl.frame.height <= reader.body_h - 64, "standalone reader rows clear open input_bar")
+        end
+    end
+    reader:hide()
 end)
 
 check("Guild Bank completeness: partial tab reload, missing link, 0->2 tabs, empty vault, and unloaded manual refusal", function()

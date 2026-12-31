@@ -3874,7 +3874,7 @@ Use JSON bodies of at most 32 KiB. The server escapes WoW text in replies.
 | Route under `/api/addon/` | Contract |
 | --- | --- |
 | GET `market` | Snapshot time, item prices, seven-day averages and trends, craft costs, savings and disenchant values. If Auction House is off, `synced_at` is null and both lists are empty. |
-| GET `news` | Published posts for the last seven days with class tags, bounded article body (`content`), and optional `https://` article link (`url`). |
+| GET `news` | Published posts for the last seven days with class tags, bounded article body (`content`), structured text blocks (`blocks`), and optional `https://` article link (`url`). |
 | GET `coach` | The caller's goals and raid trends. If Warcraft Logs is off, the caller gets saved goals and no trends. A muted member gets empty lists. |
 | GET `bounties` | Open runs with `participants` (confirmed game name and role), `goals`, `my_goals` and `waiting` (confirmed name and goal). |
 | POST `bounties/action` | Send `command_id` and `op`. Use `add_goal` with `goal`, `clear_goal`, `claim_spot` with `run_id` and `role` (tank or healer), or `complete_run` with `run_id`. |
@@ -3888,24 +3888,32 @@ Use JSON bodies of at most 32 KiB. The server escapes WoW text in replies.
 The installer writes the `news` slice to `NewsData.lua` as
 `TigerQuartermasterNewsData = { news = { ... } }`. Each entry keeps the
 existing `id`, `title`, `summary`, `published_at`, and `classes` fields and
-adds two optional string fields:
+adds three optional fields:
 
-- `content`: bounded plain-text article body of at most 1600 characters, with
-  whitespace and blank lines normalized, truncated at a word or sentence
-  boundary with `...` when longer, and escaped for WoW text (`escapeWowText`).
-  Empty when the post has no body text.
+- `blocks`: ordered list of `{ kind, text }` article blocks for rich in-game
+  formatting. `kind` is `"h2"`, `"h3"`, `"li"`, or `"p"`. Total `text` length
+  across all blocks is at most 8000 UTF-16 code units, truncated without
+  splitting UTF-16 surrogate pairs or `||` pipe pairs. Each `text` string is
+  escaped for WoW text (`escapeWowText`) and contains no line breaks or other
+  control characters so `qm-uploader` passes `CheckWowText` unchanged.
+- `content`: bounded single-line plain-text fallback body of at most 8000
+  UTF-16 code units, truncated at a word or sentence boundary with `...` when
+  longer and escaped for WoW text (`escapeWowText`). Empty when the post has
+  no body text.
 - `url`: valid `https://` article URL of at most 300 characters after trimming,
   with no credentials, whitespace, or control characters, and any literal `|`
   percent-encoded as `%7C`. Empty when absent or invalid.
 
-Older `NewsData.lua` files without `content` or `url` remain valid. The addon
-falls back to `summary` when `content` is missing or empty, and hides
-**Copy link** when `url` is missing or not an `https://` address.
+Older `NewsData.lua` files without `blocks`, `content`, or `url` remain valid.
+The addon prefers `blocks`, falls back to `content` (parsing `## `, `### `,
+and `- ` lines when present) and then `summary`, and hides **Copy link** when
+`url` is missing or not an `https://` address.
 
 The addon keeps two local-only preferences for the flight-path news prompt
 (never uploaded): `ui.flight_news` (boolean, default `true`; `false` disables
 the prompt) and `db.news_read` (a map of `{ [article_id] = true }`, updated
-when a player opens an article in News and pruned to current feed IDs).
+when a player opens an article in News or in the standalone flight-path news
+reader and pruned to current feed IDs).
 
 ### `GET` and `POST /api/addon/lockouts`
 
