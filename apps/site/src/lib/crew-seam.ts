@@ -18,13 +18,13 @@ export interface CrewMember {
 export interface CrewSide {
   members: CrewMember[];
   filled: number;
-  target: number;
+  target: number | null;
   open: number;
   href: string;
 }
 
 export interface CrewSeam {
-  crews: { slug: CrewSlug; name: string; count: number; needs: string }[];
+  crews: { slug: CrewSlug; name: string; count: number }[];
   rows: { role: SeatRole; label: string; onyx: CrewSide; amber: CrewSide }[];
   unassigned: CrewMember[];
   count: number;
@@ -32,9 +32,8 @@ export interface CrewSeam {
 }
 
 export const CREW_COPY_KEYS = [
-  "team.crews.intro", "team.crews.count", "team.crews.forming", "team.crews.needs", "team.crews.filled",
+  "team.crews.intro", "team.crews.count",
   "team.crews.row.tank", "team.crews.row.healer", "team.crews.row.melee", "team.crews.row.ranged",
-  "team.crews.need.tank", "team.crews.need.healer", "team.crews.need.melee", "team.crews.need.ranged",
   "team.crews.seats", "team.crews.open_seat", "team.crews.member", "team.crews.member.rank", "team.crews.armory", "team.crews.more", "team.crews.view.unassigned",
 ] as const;
 
@@ -56,6 +55,11 @@ export function say(copy: CrewCopy, key: CrewCopyKey, values: Readonly<Record<st
 
 const paths: Record<SeatRole, string> = { tank: "tank", healer: "healer", melee: "melee-dps", ranged: "ranged-dps" };
 
+const FIXED_ROLE_TARGETS: Readonly<Partial<Record<SeatRole, number>>> = {
+  tank: CREW_TARGETS.tank,
+  healer: CREW_TARGETS.healer,
+};
+
 function memberView(member: Member, copy: CrewCopy): CrewMember {
   const name = member.display_name || `${member.first_name} ${member.last_name}`;
   const className = member.class.charAt(0).toUpperCase() + member.class.slice(1);
@@ -64,7 +68,17 @@ function memberView(member: Member, copy: CrewCopy): CrewMember {
   const crew = member.crew ? CREW_NAMES[member.crew] : say(copy, "team.crews.view.unassigned");
   const label = say(copy, seat ? "team.crews.member" : "team.crews.member.rank", { name, class: className, crew, rank: member.rank });
 
-  return { name, className, icon: classIconPath(member.class), armory: armoryUrl(member.first_name, member.last_name), seat, duty: (member.duties ?? []).join(" · "), label };
+  return { name, className, icon: classIconPath(member.class), armory: armoryUrl(member.first_name, member.last_name), seat, duty: (member.duties ?? []).join(", "), label };
+}
+
+export function crewSideTally(side: CrewSide): string {
+  return side.target === null ? String(side.filled) : `${side.filled}/${side.target}`;
+}
+
+export function crewSideSummary(crewName: string, side: CrewSide, copy: CrewCopy): string {
+  return side.target === null
+    ? `${crewName} ${side.filled}`
+    : say(copy, "team.crews.seats", { crew: crewName, filled: side.filled, target: side.target });
 }
 
 export function crewSideEntries(side: CrewSide, placed: boolean): readonly (CrewMember | null)[] {
@@ -79,21 +93,21 @@ export function crewSeam(roster: PublicRoster, copy: CrewCopy): CrewSeam {
   const side = (slug: CrewSlug, role: SeatRole): CrewSide => {
     const members = roster.characters.filter(member => member.crew === slug && member.role.toLowerCase() === role).map(member => memberView(member, copy)).sort((a, b) => Number(b.seat) - Number(a.seat));
     const seat = roster.crews?.find(crew => crew.slug === slug)?.seats.find(entry => entry.role === role);
-    const target = seat?.raid_seats ?? CREW_TARGETS[role];
+    const fixedTarget = FIXED_ROLE_TARGETS[role] ?? null;
     const filled = seat?.filled ?? roster.characters.filter(member => member.crew === slug && member.role.toLowerCase() === role && holdsRaidSeat(member.rank)).length;
+    const target = fixedTarget === null ? null : (seat?.raid_seats ?? fixedTarget);
+    const open = target === null ? 0 : (seat?.open_raid_seats ?? Math.max(0, target - filled));
 
-    return { members, target, filled, open: seat?.open_raid_seats ?? Math.max(0, target - filled), href: `/roles/${paths[role]}` };
+    return { members, target, filled, open, href: `/roles/${paths[role]}` };
   };
 
   const rows = SEAT_ROLES.map(role => ({ role, label: say(copy, `team.crews.row.${role}`), onyx: side("onyx", role), amber: side("amber", role) }));
 
-  const crews = CREWS.map(slug => {
-    const count = roster.characters.filter(member => member.crew === slug).length;
-    const needs = rows.flatMap(row => row[slug].open > 0 ? [say(copy, `team.crews.need.${row.role}`, { count: row[slug].open })] : []).join(", ");
-    const state = needs ? say(copy, "team.crews.needs", { needs }) : say(copy, "team.crews.filled");
-
-    return { slug, name: roster.crews?.find(crew => crew.slug === slug)?.name ?? CREW_NAMES[slug], count, needs: count === 0 ? `${say(copy, "team.crews.forming")} ${state}` : state };
-  });
+  const crews = CREWS.map(slug => ({
+    slug,
+    name: roster.crews?.find(crew => crew.slug === slug)?.name ?? CREW_NAMES[slug],
+    count: roster.characters.filter(member => member.crew === slug).length,
+  }));
 
   const placed = roster.characters.some(member => member.crew != null);
 

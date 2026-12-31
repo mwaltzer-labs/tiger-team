@@ -3,15 +3,11 @@ import Document from '../layouts/Document.astro';
 import { loadCopy, text } from '../lib/copy.ts';
 import CrewSeam from '../components/CrewSeam.astro';
 import AddonShowcase from '../components/AddonShowcase.astro';
-import { crewCopy, crewSeam } from '../lib/crew-seam.ts';
 import { siteLinks } from '../lib/site-nav.ts';
-import { publicData } from '../lib/build-data.ts';
 
 const copy = await loadCopy();
 
 const links = siteLinks(copy);
-
-const seam = crewSeam(publicData.roster.data, crewCopy(copy));
 
 const numbered = (prefix: string) => Array.from(copy).flatMap(([key, value]) =>
   key.startsWith(`${prefix}.`) && /^\d+$/u.test(key.slice(prefix.length + 1)) ? [value] : []);
@@ -45,7 +41,6 @@ const night = numbered('home.night').map(value => {
         <p class="raid-line-when"><span class="raid-line-label" data-next-label>{text(copy, 'home.next.none.label')}</span><span class="raid-line-date" data-next-date>{text(copy, 'facts.raids.value')}</span></p>
         <p class="raid-line-time" data-next-detail></p>
         <p class="raid-line-count" data-next-countdown></p>
-        <ul class="raid-line-crews">{seam.crews.map(crew => <li data-band-crew={crew.slug} hidden={!seam.placed}><b>{crew.name}</b><p>{seam.placed ? crew.needs : ''}</p></li>)}</ul>
         <a class="raid-line-link" href="/raiding">{text(copy, 'raiding.title')}</a>
       </div>
     </section>

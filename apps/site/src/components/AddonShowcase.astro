@@ -10,6 +10,7 @@ const { copy } = Astro.props;
 <section class="addon-band" aria-labelledby="addon-title">
   <h2 id="addon-title">{text(copy, 'home.addon.heading')}</h2>
   <p class="addon-lede">{text(copy, 'home.addon.lede')}</p>
+  <p class="more-link addon-more"><a class="more" href="/addon">{text(copy, 'home.addon.more')}</a></p>
   <div class="addon-tabs" role="tablist" aria-labelledby="addon-title" hidden>
     {ADDON_FEATURES.map((feature, index) => <button type="button" role="tab" class="addon-tab" id={`addon-tab-${feature.id}`} aria-controls={`addon-${feature.id}`} aria-selected={index === 0} tabindex={index === 0 ? '0' : '-1'}>{feature.label}</button>)}
   </div>

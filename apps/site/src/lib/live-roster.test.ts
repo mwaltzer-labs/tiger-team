@@ -30,13 +30,9 @@ test("live refresh replaces or clears the update time and preserves the page on 
     replaceChildren(...children: Array<{ dateTime: string; textContent: string }>) { this.children = children; },
   };
 
-  const band = { textContent: "built roster", hidden: false, querySelector() { return this; } };
-
   const document = {
     querySelector(selector: string) {
       if (selector === "[data-crew-seam], [data-updated]") return line;
-
-      if (selector.startsWith("[data-band-crew=")) return band;
 
       return null;
     },
@@ -72,12 +68,10 @@ test("live refresh replaces or clears the update time and preserves the page on 
   }
 
   await refresh(Response.json({ characters: [], updated_at: valid }));
-  band.textContent = "prior roster";
 
   for (const response of [new Response(null, { status: 500 }), Response.json({ characters: "invalid" }), new Error("offline")]) {
     await refresh(response);
     assert.equal(line.children[0]?.dateTime, valid);
-    assert.equal(band.textContent, "prior roster");
   }
 });
 

@@ -171,12 +171,33 @@ test("the built website shows no recruiting text and keeps the apply button", as
     assert.doesNotMatch(indexHtml, /December 9/u, "static home does not flash the expired first raid date");
     assert.match(indexHtml, /A night with us/u, "home uses people-first night copy instead of repeated logistics");
     assert.doesNotMatch(indexHtml, /Invites start at 7:45/u, "home omits repeated invite/pull/stop logistics");
+    assert.doesNotMatch(indexHtml, /raid-line-crews|Needs \d/u, "home omits crew Needs readout");
+    assert.match(indexHtml, /class="more-link addon-more"><a class="more" href="\/addon">/u, "home addon showcase links to full /addon guide");
+
+    for (const tabId of ["loot", "raid-tools", "professions", "work-orders", "events", "profile-guild", "flight-hud"]) {
+      assert.match(indexHtml, new RegExp(`id="addon-tab-${tabId}"`, "u"), `home addon showcase renders ${tabId} tab`);
+    }
+
     assert.match(raiding, /7:45 pm Central/u, "How we raid keeps raid logistics");
 
     const teamHtml = await readFile(`${site}/dist/team.html`, "utf8");
     const openPosIndex = teamHtml.indexOf("open-positions-title");
     const guildRolesIndex = teamHtml.indexOf("guild-roles-title");
     assert.ok(openPosIndex > 0 && guildRolesIndex > 0 && openPosIndex < guildRolesIndex, "Open positions appear above Guild roles on the Team page");
+    assert.doesNotMatch(teamHtml, /Needs \d/u, "Team page omits crew Needs readout");
+    assert.match(teamHtml, /class="crew-tally" aria-hidden="true">1\/5<\/p>/u, "Healers keep fixed 1/5 tally");
+    assert.doesNotMatch(teamHtml, /class="crew-tally" aria-hidden="true">\d+\/8<\/p>/u, "Melee tally has no /8 denominator");
+
+    const builtHtmlPages = [
+      "index.html", "team.html", "raiding.html", "loot.html", "loot-system.html",
+      "loot-system/rules.html", "events.html", "activity.html", "report.html", "404.html",
+      ...(await readdir(`${site}/dist/roles`)).map(name => `roles/${name}`),
+    ];
+
+    for (const builtPage of builtHtmlPages) {
+      const builtHtml = await readFile(`${site}/dist/${builtPage}`, "utf8");
+      assert.doesNotMatch(builtHtml, /·|&middot;|&#183;|&#xb7;/iu, `${builtPage} renders zero middots`);
+    }
 
     for (const staleCheck of [indexHtml, raiding, teamHtml, applicationCopy["position.help"], applicationCopy["teams.question"]]) {
       assert.doesNotMatch(staleCheck, /\b(?:in|from) the new year\b/iu, "timeless crew copy contains no 'new year' phrasing");

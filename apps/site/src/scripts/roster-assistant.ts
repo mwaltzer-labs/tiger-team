@@ -70,7 +70,7 @@ function changeCard(h: Tags, entry: Entry, index: number) {
             return h.p(
               h.strong(player.name),
               place(from) + " → " + place(to),
-              from && to && from.role !== to.role && ` · ${from.role} → ${to.role}`,
+              from && to && from.role !== to.role && `, ${from.role} → ${to.role}`,
             );
           }),
         ),

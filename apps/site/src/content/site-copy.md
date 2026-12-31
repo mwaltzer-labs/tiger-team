@@ -44,19 +44,12 @@ footer.terms: Terms
 
 team.crews.view.unassigned: Placing soon
 team.crews.unassigned.detail: These members are waiting for a crew or raid role.
-team.crews.intro: {members} · One guild
+team.crews.intro: {members}, one guild
 team.crews.count: {count} member | {count} members
-team.crews.forming: Forming.
-team.crews.needs: Needs {needs}.
-team.crews.filled: Ready to raid.
 team.crews.row.tank: Tanks
 team.crews.row.healer: Healers
 team.crews.row.melee: Melee
 team.crews.row.ranged: Ranged
-team.crews.need.tank: {count} tank | {count} tanks
-team.crews.need.healer: {count} healer | {count} healers
-team.crews.need.melee: {count} melee | {count} melee
-team.crews.need.ranged: {count} ranged | {count} ranged
 team.crews.seats: {crew} {filled} of {target}
 team.crews.open_seat: Open {role} seat in {crew}
 team.crews.member: {name}, {class}, {crew}
@@ -88,7 +81,7 @@ raiding.week.2: During the week :: We settle plans in writing in the Discord bos
 raiding.week.3: Wednesday and Sunday :: Invites start at 7:45 pm Central. We pull at 8:00, call the last pull at 9:50, and stop at 10:00. After a wipe, one voice calls one change and we pull again.
 raiding.faq.heading: FAQ
 raiding.faq.1: What about 40-player raids? :: Everyone raids together. We run two 20-player crews so we can fill a 40-player raid from our own guild.
-raiding.faq.2: Can I change my main or spec? :: Now: yes, flexible. Many members are still deciding · Play what's fun and keeps you playing · By official release: settle it quickly · No serial re-rolling
+raiding.faq.2: Can I change my main or spec? :: Yes, it is flexible right now while members are still deciding. | Play what is fun and keeps you playing. | Settle your choice quickly by official release. | No serial re-rolling.
 raiding.more.summary: About the name
 raiding.more.text: The name comes from the old engineering term: a small group with different skills, put together to crack one hard problem (Dempsey, Davis, Crossfield & Laspe, 1964). Swap the problem for a raid boss and that's us.
 
@@ -262,10 +255,12 @@ home.next.hours: {count} hour | {count} hours
 home.next.minutes: {count} minute | {count} minutes
 
 home.addon.heading: The Tiger Team addon
-home.addon.lede: Our own in-game tool covers boss loot, guild crafting, Discord raid plans, and the guild calendar. Guild rules decide drops privately out of chat, and the installer updates it by itself.
-home.addon.tab.loot: Click Need, Offspec, or Pass in 30 seconds, and guild rules pick the winner out of chat.
-home.addon.tab.professions: Find guild crafters, online or offline, and check recipe materials in game.
-home.addon.tab.work-orders: Request a guild craft from any recipe, or claim an available order and mark it ready.
-home.addon.tab.raid-tools: See your Discord boss plan in game with your lines marked, plus readiness checks, timers, and pull recaps.
-home.addon.tab.events: See every raid and run on the guild calendar, check shared lockouts and bounties, and sign up or post a run in game.
-home.addon.tab.profile-guild: Check your character readiness and 28-day coaching goals, browse guild mains and alts, read Forever news, and tune HUD sliders in one place.
+home.addon.lede: Our in-game tool runs blind boss loot, guild crafting and vault stock, Discord boss plans, the guild calendar, and a live flight timer with Forever news. Guild rules settle drops out of chat, and our companion app keeps everything updated automatically.
+home.addon.more: See the full addon guide
+home.addon.tab.loot: Click Need, Offspec, or Pass in 30 seconds, let published fairness rules pick the winner out of chat, and browse prized BiS catalogs and season history in game.
+home.addon.tab.raid-tools: Pull with your Discord boss plan and duties marked on screen, compare consumable prices and Guild Bank stock, run pre-pull checks, and diagnose wipes from local combat logs.
+home.addon.tab.professions: Search every guild crafter online or offline, and check synced Guild Bank vault stock alongside your own local bags and personal banks.
+home.addon.tab.work-orders: Request a guild craft from any recipe, claim active orders for teammates, and check every trade and mailbox delivery with built-in C.O.D. scam warnings.
+home.addon.tab.events: Sign up for raids and dungeon runs on the guild calendar, check shared raid lockouts across alts, and match into five-player bounty groups in game.
+home.addon.tab.profile-guild: Check your main spec, prized attendance progress, and missing enchants with live tooltips, track 28-day coaching goals, look up guild alts, and read full Forever news articles.
+home.addon.tab.flight-hud: Track every flight path with a 60fps mount progress bar, Frequent Flier speed detection, a one-click Land early button, and a standalone Forever news reader, then tune every HUD slider in one place.

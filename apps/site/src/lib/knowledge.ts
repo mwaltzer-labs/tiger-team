@@ -90,7 +90,7 @@ export function buildSiteKnowledge(copy: ReadonlyMap<string, string>, policyHtml
       raidTitle = value;
       raidParts = [];
     } else if (value !== "") {
-      raidParts.push(value.replace(" :: ", ": "));
+      raidParts.push(value.replace(" :: ", ": ").replaceAll(" | ", " "));
     }
   }
 

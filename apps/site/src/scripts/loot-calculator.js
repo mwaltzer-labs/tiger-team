@@ -94,7 +94,7 @@ ${choices(name,'Turn',[1,2,3])}</div>`).join('');
     }
 
     const balances=result.before.map((person,i)=>`<div class="delta ${person.name===result.winner?'best':''}"><strong>${person.name}<small>${status(person)}</small></strong><span>${formatCredit(person.credit)} → ${formatCredit(result.after[i].credit)}</span><span>${person.turn} → ${result.after[i].turn}</span></div>`).join('');
-    calc.querySelector('#answer').innerHTML=`<div class="eyebrow">${result.winner ? ledger + " ledger" : "No claims"} · Drop ${drop+1}</div><h3>${result.winner ? result.winner+' wins' : 'No award'}</h3><p>${result.reason}</p><div class="delta labels"><span>Raider</span><span>Credit</span><span>Turn</span></div>${balances}`;
+    calc.querySelector('#answer').innerHTML=`<div class="eyebrow">${result.winner ? ledger + " ledger" : "No claims"}, Drop ${drop+1}</div><h3>${result.winner ? result.winner+' wins' : 'No award'}</h3><p>${result.reason}</p><div class="delta labels"><span>Raider</span><span>Credit</span><span>Turn</span></div>${balances}`;
     calc.querySelector('#advance').textContent=drop===2?'First drop ↺':'Next drop →';
   }
 

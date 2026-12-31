@@ -22,7 +22,7 @@ const copy = await loadCopy();
 
 const nav = navOverride ?? siteLinks(copy, Astro.url.pathname);
 ---
-<Document title={`${documentTitle ?? title} · ${text(copy, 'site.name')}`} description={description ?? lede ?? text(copy, 'hero.definition')} mainId={`p-${id}`}>
+<Document title={`${documentTitle ?? title} | ${text(copy, 'site.name')}`} description={description ?? lede ?? text(copy, 'hero.definition')} mainId={`p-${id}`}>
   <main class:list={['page', { 'page-wide': wide }]} id={`p-${id}`} aria-labelledby={`t-${id}`}>
     <div class:list={['m', { 'has-rail': rail }]}>
       <Fragment set:html={sectionHeaderHtml(text(copy, 'hero.headword'), text(copy, 'ui.back'), 'section', nav)} />

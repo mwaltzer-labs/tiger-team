@@ -692,8 +692,10 @@ test("the raider install: start, a guild member's click, then one poll gets a do
   assert.match(disclosure, /sends eligible shared craft scans and withdrawals/u);
   assert.match(disclosure, /Error reports are on by default[\s\S]*\/qm diagnostics off/u);
   assert.match(disclosure, /downloads guild crafts to <code>CraftsData\.lua<\/code>/u);
+  assert.match(disclosure, /10-feed guild sync bundle/u);
+  assert.match(disclosure, /Personal bags, personal banks, combat logs, and flight times never leave your computer/u);
   assert.match(disclosure, /Log out of WoW or reload its interface to save/u);
-  assert.match(disclosure, /log in to WoW or reload its interface to load the new <code>CraftsData\.lua<\/code>/u);
+  assert.match(disclosure, /loads the new <code>CraftsData\.lua<\/code>/u);
   assert.match(pageHtml, /<form class="addon-download-primary" method="post"/u, "the button has the download button style, so it does not look like plain text");
   assert.equal((await installClick(f, started.request_id, SESSION_MEMBER))?.status, 303, "a plain member, not an officer, can click");
 
@@ -881,8 +883,9 @@ test("the /addon page shows one download button for the visitor's system; others
   assert.match(stepsSection, /sends eligible shared craft scans and withdrawals/u);
   assert.match(stepsSection, /Error reports are on by default[\s\S]*\/qm diagnostics off/u);
   assert.match(stepsSection, /downloads guild crafts/u);
+  assert.match(stepsSection, /10-feed guild sync bundle/u);
   assert.match(stepsSection, /Log out of WoW or reload its interface to save/u);
-  assert.match(stepsSection, /log in to WoW or reload its interface to load the new <code>CraftsData\.lua<\/code>/u);
+  assert.match(stepsSection, /loads the new <code>CraftsData\.lua<\/code>/u);
   assert.match(html, /30 seconds/u);
   assert.doesNotMatch(html, /qm-uploader/u, "no officer download");
   assert.equal(page?.headers.get("Cache-Control"), "private, no-store");
@@ -909,14 +912,21 @@ test("the /addon page shows one download button for the visitor's system; others
   assert.equal(privacySection.match(/<details class="addon-details"/gu)?.length, 6, "all six privacy topics render as native <details> sections");
   assert.equal(privacySection.match(/<details class="addon-details" open>/gu)?.length, 1, "only the first privacy topic opens by default");
 
-  for (const id of ["loot", "professions", "work-orders", "raid-tools", "events"]) assert.match(html, new RegExp(`<section class="addon-feature" id="${id}"`, "u"));
+  for (const id of ["loot", "raid-tools", "professions", "work-orders", "events", "profile-guild", "flight-hud"]) {
+    assert.match(html, new RegExp(`<section class="addon-feature" id="${id}"`, "u"));
+  }
 
   assert.match(html, /id="tab-raid-tools"[^>]*>Raid Tools<\/button>/u, "Raid Tools has its own tab");
-  assert.ok(html.indexOf('id="tab-raid-tools"') > html.indexOf('id="tab-work-orders"'), "the Raid Tools tab follows Work Orders");
-  assert.match(html, /Type \/qm to open the hub\. Raid Tools is the Raid part of the sidebar\./u);
-  assert.match(html, /addon version 0\.10\.0 or newer/u);
-  assert.match(html, /id="tab-events"[^>]*>Events<\/button>/u, "Events has its own tab");
-  assert.match(html, /Type \/qm to open the hub\. Then select Events under Guild\./u);
+  assert.ok(html.indexOf('id="tab-raid-tools"') > html.indexOf('id="tab-loot"'), "the Raid Tools tab follows Loot");
+  assert.match(html, /id="tab-professions"[^>]*>Professions &amp; Bank<\/button>/u, "Professions & Bank tab renders");
+  assert.match(html, /id="tab-events"[^>]*>Events &amp; Bounties<\/button>/u, "Events & Bounties tab renders");
+  assert.match(html, /id="tab-profile-guild"[^>]*>Profile &amp; Directory<\/button>/u, "Profile & Directory tab renders");
+  assert.match(html, /id="tab-flight-hud"[^>]*>Flight &amp; HUD<\/button>/u, "Flight & HUD tab renders");
+  assert.match(html, /<h4 class="addon-subhead">What it does<\/h4>/u);
+  assert.match(html, /<h4 class="addon-subhead">How it works<\/h4>/u);
+  assert.match(html, /<h4 class="addon-subhead">Data and privacy<\/h4>/u);
+  assert.match(html, /id="addon-privacy-matrix-h">Data and privacy at a glance<\/h2>/u);
+  assert.doesNotMatch(html, /·/u, "rendered /addon HTML contains zero middots");
   assert.equal(html.match(/<figure class="shot /gu)?.length, 15, "fifteen ready screenshots render");
   assert.equal(html.match(/<dialog class="shot-dialog"/gu)?.length, 1, "one screenshot dialog renders");
   assert.equal(html.match(/<script defer src="\/scripts\/addon-features\.js"><\/script>/gu)?.length, 1, "one static addon features script renders");

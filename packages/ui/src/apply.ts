@@ -200,13 +200,13 @@ function stageDocument(
 ): string {
   const bodyHtml = `<main class="page stage" id="p-${escapeHtml(sectionId)}" aria-labelledby="${escapeHtml(headingId)}">${progressHtml(progressLabel, screen, total)}${sectionHeaderHtml(chrome.name, chrome.back, "stage")}<div class="pageprint stage-print" aria-hidden="true"></div>${headingHtml}<div class="stage-wrap">${formHtml}</div>${navigationHtml}</main>`;
 
-  return renderDocument(`${chrome.title} · ${chrome.name}`, bodyHtml, applyEnhancementScript);
+  return renderDocument(`${chrome.title} | ${chrome.name}`, bodyHtml, applyEnhancementScript);
 }
 
 function introHtml(intro: ApplyScreenInput["intro"]): string {
   if (!intro) return "";
 
-  const links = intro.links.map((link) => `<a href="${escapeHtml(safeUrl(link.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label)}</a>`).join(" · ");
+  const links = intro.links.map((link) => `<a href="${escapeHtml(safeUrl(link.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label)}</a>`).join(", ");
 
   return `<h1 class="q big" id="t-apply">${escapeHtml(intro.title)}</h1><p class="help">${escapeHtml(intro.body)}</p><p class="help">${links}</p>`;
 }

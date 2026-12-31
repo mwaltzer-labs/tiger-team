@@ -1,5 +1,5 @@
 ---
-import { crewCopy, crewSeam, crewSideEntries, say } from '../lib/crew-seam.ts';
+import { crewCopy, crewSeam, crewSideEntries, crewSideSummary, crewSideTally, say } from '../lib/crew-seam.ts';
 import { publicData } from '../lib/build-data.ts';
 import { text } from '../lib/copy.ts';
 import { UPRIGHT_PATH } from '../lib/tally.ts';
@@ -19,11 +19,11 @@ const memberCount = (count: number) => say(words, 'team.crews.count', { count })
   <div class="crew-intro"><h2>{text(copy, 'team.title')}</h2><p>{names ? memberCount(seam.count) : say(words, 'team.crews.intro', { members: memberCount(seam.count) })}</p></div>
   <p class="crew-expectation">{text(copy, 'team.crews.shared')}</p>
   <div class="seam-body">
-    <div class="crew-heads">{seam.crews.map(crew => <div data-crew={crew.slug}><h3>{crew.name}</h3><p>{seam.placed ? memberCount(crew.count) : ''}</p><p>{seam.placed ? crew.needs : ''}</p></div>)}</div>
+    <div class="crew-heads">{seam.crews.map(crew => <div data-crew={crew.slug}><h3>{crew.name}</h3><p>{seam.placed ? memberCount(crew.count) : ''}</p></div>)}</div>
     <div class="crew-rows">{seam.rows.map(row => <section class="crew-row" aria-label={row.label}>
-      <h3><span>{row.label}</span><small class="crew-row-count" data-row-count>{memberCount(row.onyx.members.length + row.amber.members.length)}</small><span class="sr-only">{seam.placed ? seam.crews.map(crew => say(words, 'team.crews.seats', { crew: crew.name, filled: row[crew.slug].filled, target: row[crew.slug].target })).join(', ') : ''}</span></h3>
+      <h3><span>{row.label}</span><small class="crew-row-count" data-row-count>{memberCount(row.onyx.members.length + row.amber.members.length)}</small><span class="sr-only">{seam.placed ? seam.crews.map(crew => crewSideSummary(crew.name, row[crew.slug], words)).join(', ') : ''}</span></h3>
       <div class="crew-sides">{seam.crews.map(crew => <div class="crew-side" data-crew={crew.slug} role="group" aria-label={seam.placed ? `${crew.name} ${row.label}` : row.label}>
-        <p class="crew-tally" aria-hidden="true">{row[crew.slug].filled}/{row[crew.slug].target}</p>
+        <p class="crew-tally" aria-hidden="true">{crewSideTally(row[crew.slug])}</p>
         <ul>{crewSideEntries(row[crew.slug], seam.placed).map(member => <li>{member ? <a class:list={["crew-person", { "non-seat": !member.seat }]} data-crew={crew.slug} href={names ? member.armory : "/team"} target={names ? "_blank" : undefined} rel={names ? "noopener" : undefined} title={member.label} aria-label={names ? say(words, "team.crews.armory", { label: member.label }) : member.label}>{member.icon && <i class="class-mark" data-class={member.className.toLowerCase()} aria-hidden="true"></i>}<span class="crew-name">{member.name}<small>{member.duty}</small><small data-class={member.className.toLowerCase()}>{member.className}</small></span></a> : <a class="crew-open" href={row[crew.slug].href} aria-label={say(words, 'team.crews.open_seat', { role: row.role, crew: crew.name })}><svg class="seat-carving" aria-hidden="true"><use href="#seat-carving" /></svg></a>}</li>)}</ul>
       </div>)}</div>
     </section>)}</div>

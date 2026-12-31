@@ -7,7 +7,7 @@ const copy = await loadCopy();
 
 type Row = { term: string; detail: string };
 
-const parts = (detail: string) => detail.split(' · ');
+const parts = (detail: string) => detail.split(' | ');
 
 type Content = { kind: 'paragraph'; value: string } | { kind: 'list'; rows: Row[] };
 

@@ -22,7 +22,7 @@ const position = questions.find(question => question.key === 'position')?.choice
 
 const sections = (['responsibilities', 'expect'] as const).filter(section => text(copy, `${prefix}.${section}`) !== '');
 ---
-<Section id="posting" title={title} documentTitle={`${title} · ${text(copy, 'roles.title')}`} lede={text(copy, `${prefix}.summary`)} wide>
+<Section id="posting" title={title} documentTitle={`${title} | ${text(copy, 'roles.title')}`} lede={text(copy, `${prefix}.summary`)} wide>
   <div class="rolesplit">
     <nav class="rolelist" aria-label={text(copy, 'roles.title')}>
       <a class="all" href="/team">{text(copy, 'team.title')}</a>

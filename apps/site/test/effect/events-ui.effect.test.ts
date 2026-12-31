@@ -71,7 +71,7 @@ it.effect("member raids keep saved duration and group capacity without role limi
     assert.doesNotMatch(form, /name="raidTank"/u);
     const details = yield* render({ selected: event, detailTime: "2030-06-01T00:00:00Z" });
 
-    assert.match(details, /Tank · 0<\/h4>/u);
+    assert.match(details, /Tank <em>0<\/em><\/h4>/u);
     assert.match(details, /data-event-google-calendar/u);
   }),
 );

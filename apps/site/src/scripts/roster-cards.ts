@@ -15,7 +15,7 @@ export function readinessCard(h: Tags, m: Pick<Board, "hint" | "narrow" | "expan
   ];
 
   if (data.withdrawn.length) counts.push(`${data.withdrawn.length} withdrawn`);
-  const overview = counts.join(" · ");
+  const overview = counts.join(", ");
   const stats = { Open: data.size - data.filled, Tanks: data.tanks, Healers: data.healers, DPS: data.damage };
 
   return h.section.class("raid-report").children(
@@ -26,8 +26,8 @@ export function readinessCard(h: Tags, m: Pick<Board, "hint" | "narrow" | "expan
     data.away.length || data.withdrawn.length
       ? h.details(
           h.summary(overview),
-          data.away.length > 0 && h.p("Away · " + data.away.join(", ")),
-          data.withdrawn.length > 0 && h.p("Withdrawn · " + data.withdrawn.join(", ")),
+          data.away.length > 0 && h.p("Away: " + data.away.join(", ")),
+          data.withdrawn.length > 0 && h.p("Withdrawn: " + data.withdrawn.join(", ")),
         )
       : h.span(overview),
     buffStrip(h, m, "report-" + index, data.provided),
@@ -37,7 +37,7 @@ export function readinessCard(h: Tags, m: Pick<Board, "hint" | "narrow" | "expan
       if (party.count && !party.healers) notes.push("No healer");
 
       return h.details(
-        h.summary(notes.join(" · ")),
+        h.summary(notes.join(", ")),
         buffStrip(h, m, `report-${index}-${party.group}`, party.provided, party.group, party.warlock),
       );
     }),
@@ -60,7 +60,7 @@ export function comparisonCard(h: Tags, board: PlanningBoard, seats: PlanningBoa
 
   return h.section.class("raid-report").children(
     h.strong("Group changes"),
-    covered(after) > covered(before) && h.span(`Groups with a healer · ${covered(before)} → ${covered(after)}`),
+    covered(after) > covered(before) && h.span(`Groups with a healer: ${covered(before)} → ${covered(after)}`),
     gain !== 0 && h.span(`+${gain} group buff${gain === 1 ? "" : "s"} across the raid`),
     before.map((old, index) => {
       const next = after[index];
@@ -72,8 +72,8 @@ export function comparisonCard(h: Tags, board: PlanningBoard, seats: PlanningBoa
       if (!gained.length && !lost.length && old.healers === next.healers) return null;
 
       return h.details(
-        h.summary(`Group ${old.group} · ${old.provided.length} → ${next.provided.length} buffs`),
-        old.healers !== next.healers && h.p(`Healers · ${old.healers} → ${next.healers}`),
+        h.summary(`Group ${old.group}: ${old.provided.length} → ${next.provided.length} buffs`),
+        old.healers !== next.healers && h.p(`Healers: ${old.healers} → ${next.healers}`),
         PARTY_BUFF_RULES.map((rule) => {
           const improved = gained.includes(rule.name);
 

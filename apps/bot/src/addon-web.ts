@@ -1,7 +1,7 @@
 import type { DiscordFetch } from "@tiger/core/discord";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
-import { ADDON_FEATURES } from "@tiger/core/addon-features";
+import { ADDON_FEATURES, ADDON_PRIVACY_ROWS } from "@tiger/core/addon-features";
 import { GUILD_TIME_ZONE } from "@tiger/core/raid-schedule";
 import { contentSecurityPolicy, renderPage } from "@tiger/ui";
 import { addonShotsHtml, shotDialogHtml } from "@tiger/ui/addon-shots";
@@ -209,8 +209,23 @@ const ADDON_FEATURE_STYLES = `
 .addon-feature{display:grid;grid-template-columns:minmax(0,24rem) minmax(0,1fr);gap:var(--space-columns);align-items:start}.addon-feature:not(:has(.addon-shots)){grid-template-columns:minmax(0,1fr)}
 .addon-feature[hidden]{display:none}.addon-feature+.addon-feature{margin-top:var(--space-section)}.addon-feature h3{font-family:var(--font-display);font-weight:700;font-size:var(--text-lead);margin-bottom:var(--space-3)}
 .is-tabbed .addon-feature h3{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.is-tabbed .addon-feature+.addon-feature{margin-top:0}
-.addon-feature-note{color:var(--dim);font-size:var(--text-small);line-height:1.55;max-width:var(--measure)}
+.addon-subhead{font-family:var(--font-display);font-weight:700;font-size:var(--text-small);letter-spacing:0.02em;color:var(--text);margin:var(--space-4) 0 var(--space-2)}.addon-feature h3+.addon-subhead{margin-top:0}
+.addon-privacy-note{color:var(--stone-dim);font-size:var(--text-small);line-height:1.55;max-width:var(--measure);margin:0}
+.addon-feature-note{color:var(--dim);font-size:var(--text-small);line-height:1.55;max-width:var(--measure);margin-top:var(--space-3)}
+.addon-privacy-matrix{max-width:76rem;margin-top:var(--space-10)}.addon-privacy-matrix>h2{font-family:var(--font-display);font-weight:700;font-size:var(--text-h2);line-height:1.05;margin:0 0 var(--space-3)}.addon-privacy-matrix>.addon-copy{max-width:var(--measure);color:var(--stone-dim);margin:0 0 var(--space-5)}
+.addon-privacy-table{width:100%;border-collapse:collapse;font-size:var(--text-small);border:1px solid var(--stone-bevel);background:var(--stone-panel)}
+.m .addon-privacy-table thead th,.addon-privacy-table thead th{text-align:left;font-weight:600;color:var(--stone-dim);font-size:var(--text-note);padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--stone-bevel);background:var(--stone-rail)}
+.m .addon-privacy-table td,.addon-privacy-table td{padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--stone-bevel);color:var(--stone-dim);vertical-align:top;line-height:1.5}
+.m .addon-privacy-table tr:last-child td,.addon-privacy-table tr:last-child td{border-bottom:0}
+.m .addon-privacy-table td:first-child,.addon-privacy-table td:first-child{font-weight:600;color:var(--text)}
 @media(max-width:860px){.addon-feature{grid-template-columns:minmax(0,1fr);gap:var(--space-6)}}
+@media(max-width:700px){
+  .m .addon-privacy-table thead,.addon-privacy-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  .m .addon-privacy-table,.addon-privacy-table,.m .addon-privacy-table tbody,.addon-privacy-table tbody{display:block;border:0;background:none}
+  .m .addon-privacy-table tr,.addon-privacy-table tr{display:grid;gap:var(--space-2);border:1px solid var(--stone-bevel);background:var(--stone-panel);padding:var(--space-4);margin-bottom:var(--space-3)}
+  .m .addon-privacy-table td,.addon-privacy-table td{padding:0;border:0}
+  .m .addon-privacy-table td[data-label]::before,.addon-privacy-table td[data-label]::before{content:attr(data-label) ": ";color:var(--text);font-weight:600}
+}
 @media(max-width:560px){.addon-tabs:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:0 var(--space-4);overflow-x:visible;border-bottom:0}.addon-tab{text-align:left;font-size:var(--text-h3);border-bottom:1px solid var(--line);box-shadow:inset 0 -3px 0 transparent}.addon-tab[aria-selected="true"]{border-bottom-color:var(--line);box-shadow:inset 0 -3px 0 var(--accent)}}
 `;
 
@@ -306,7 +321,7 @@ const publicAddonDoor = createStaticPublicDoor(() => ({
   id: "raider-addon",
   currentPath: "/addon",
   title: "The Tiger Team addon",
-  lede: "Our own in-game tool for boss loot, guild crafting, raid plans and the guild calendar.",
+  lede: "Our in-game tool for blind boss loot, guild crafting and vault stock, Discord boss plans, the guild calendar, and a live flight timer with Forever news.",
   signInHref: eventSignInPath("/addon"),
   memberNote: "The download is for current members. Discord tells us who you are. It does not share your messages.",
   imageBase: "/images/addon/raid-overview",
@@ -487,7 +502,7 @@ ${OFFICER_TILES_HTML}
 ${uploadsHtml}
 ${latestRaidHtml}
 <section class="addon-card" id="addon-download" aria-labelledby="addon-download-h">
-<div class="addon-card-head"><h2 id="addon-download-h">Get the uploader</h2><span class="addon-version-tag">Uploader ${escapeHtml(manifest.uploader.version)} · Addon ${escapeHtml(manifest.addon.version)}</span></div>
+<div class="addon-card-head"><h2 id="addon-download-h">Get the uploader</h2><span class="addon-version-tag">Uploader ${escapeHtml(manifest.uploader.version)}, Addon ${escapeHtml(manifest.addon.version)}</span></div>
 <p class="addon-copy">Uploader downloads are currently unavailable. Try again after the next release.</p>
 <p class="addon-get-note">See what the addon does on <a href="/addon">the addon page</a>.</p>
 </section>
@@ -526,7 +541,7 @@ ${uploadsHtml}
 ${latestRaidHtml}
 <div class="addon-hero-grid">
 <section class="addon-card" id="addon-download" aria-labelledby="addon-download-h">
-<div class="addon-card-head"><h2 id="addon-download-h">Get the uploader</h2><span class="addon-version-tag">Uploader ${escapeHtml(manifest.uploader.version)} · Addon ${escapeHtml(manifest.addon.version)}</span></div>
+<div class="addon-card-head"><h2 id="addon-download-h">Get the uploader</h2><span class="addon-version-tag">Uploader ${escapeHtml(manifest.uploader.version)}, Addon ${escapeHtml(manifest.addon.version)}</span></div>
 <p class="addon-copy">${mobile ? "Open this page on your gaming PC to install the uploader and upload loot records." : "Installs the addon, keeps it current, and uploads loot records."}</p>
 ${primaryButton}
 ${linux ? `<div class="addon-help">${LINUX_INSTALL_NOTE}</div>` : ""}
@@ -594,6 +609,24 @@ ${topics}
 </section>`;
 }
 
+function buildPrivacyMatrixHtml(): string {
+  const rows = ADDON_PRIVACY_ROWS.map(row => `<tr>
+<td>${escapeHtml(row.data)}</td>
+<td data-label="Source">${escapeHtml(row.source)}</td>
+<td data-label="Where it lives">${escapeHtml(row.visibility)}</td>
+<td data-label="How to control it">${escapeHtml(row.control)}</td>
+</tr>`).join("");
+
+  return `<section class="addon-privacy-matrix" id="addon-data-privacy" aria-labelledby="addon-privacy-matrix-h">
+<h2 id="addon-privacy-matrix-h">Data and privacy at a glance</h2>
+<p class="addon-copy">Personal bags, personal banks, flight timers, learned flight routes, and combat-log pull recaps stay strictly on your PC. Guild features share only Tiger Team character data with clear opt-outs.</p>
+<table class="addon-privacy-table">
+<thead><tr><th scope="col">Data</th><th scope="col">Source</th><th scope="col">Where it lives and who sees it</th><th scope="col">How to control it</th></tr></thead>
+<tbody>${rows}</tbody>
+</table>
+</section>`;
+}
+
 function buildFeaturesHtml(): string {
   const tabs = ADDON_FEATURES.map((feature, index) => `<button type="button" role="tab" id="tab-${feature.id}" aria-controls="${feature.id}" aria-selected="${index === 0}" tabindex="${index === 0 ? "0" : "-1"}" class="addon-tab">${escapeHtml(feature.label)}</button>`).join("");
 
@@ -601,10 +634,10 @@ function buildFeaturesHtml(): string {
     const shots = addonShotsHtml(feature.label, feature.shots);
     const note = feature.id === "loot" ? `Full rules: <a href="${escapeHtml(LOOT_GUIDE_POLICY_URL)}">the loot system</a>` : escapeHtml(feature.note ?? "");
 
-    return `<section class="addon-feature" id="${feature.id}" aria-labelledby="${feature.id}-h"><div class="addon-feature-text"><h3 id="${feature.id}-h">${escapeHtml(feature.label)}</h3><p class="addon-copy">${escapeHtml(feature.intro)}</p><ol class="addon-steps">${feature.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>${note === "" ? "" : `<p class="addon-feature-note">${note}</p>`}</div>${shots}</section>`;
+    return `<section class="addon-feature" id="${feature.id}" aria-labelledby="${feature.id}-h"><div class="addon-feature-text"><h3 id="${feature.id}-h">${escapeHtml(feature.label)}</h3><h4 class="addon-subhead">What it does</h4><p class="addon-copy">${escapeHtml(feature.intro)}</p><h4 class="addon-subhead">How it works</h4><ol class="addon-steps">${feature.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol><h4 class="addon-subhead">Data and privacy</h4><p class="addon-privacy-note">${escapeHtml(feature.privacy)}</p>${note === "" ? "" : `<p class="addon-feature-note">${note}</p>`}</div>${shots}</section>`;
   }).join("");
 
-  return `<section class="addon-features" aria-labelledby="addon-features-h"><h2 id="addon-features-h">What it does</h2><div class="addon-tabs" role="tablist" aria-label="Addon features" hidden>${tabs}</div>${features}</section>${shotDialogHtml}<script defer src="${ADDON_FEATURES_SCRIPT_SRC}"></script>`;
+  return `<section class="addon-features" aria-labelledby="addon-features-h"><h2 id="addon-features-h">What it does</h2><div class="addon-tabs" role="tablist" aria-label="Addon features" hidden>${tabs}</div>${features}</section>${buildPrivacyMatrixHtml()}${shotDialogHtml}<script defer src="${ADDON_FEATURES_SCRIPT_SRC}"></script>`;
 }
 
 const renderFeatures = lazyHtml(buildFeaturesHtml);
@@ -719,7 +752,7 @@ ${guideHtml}
 </section>
 </div></div>`,
     200,
-    "Claim loot, find a crafter, and send work orders in the game.",
+    "Claim boss loot, check guild crafters and vault stock, follow Discord boss plans, and fly with live timers and Forever news.",
   );
 }
 
@@ -729,9 +762,9 @@ async function csrfValue(env: AddonWebEnv, purpose: "addon-link" | "addon-instal
 
 const ERROR_REPORT_TEXT = "Error reports are on by default. After logout or reload, the program sends error details to Sentry through the guild's server. These include versions, code locations, recent game events, game state and repeat counts. Reports exclude names and chat. To stop reports, type <code>/qm diagnostics off</code> in game and reload.";
 
-const CRAFT_SYNC_WHAT_TEXT = "The installer starts when you log in to this computer. It reads this addon's saved file after WoW writes it. It sends eligible shared craft scans and withdrawals and downloads guild crafts to <code>CraftsData.lua</code>.";
+const CRAFT_SYNC_WHAT_TEXT = "The installer starts when you log in to this computer. It reads this addon's saved file after WoW writes it, sends eligible shared craft scans and withdrawals plus your linked Tiger Team character syncs (lockouts, gear, work orders, and calendar signups), downloads guild crafts to <code>CraftsData.lua</code> and the 10-feed guild sync bundle to <code>TigerTeamSyncSlot</code> helpers, and parses local <code>WoWCombatLog</code> pull recaps on your PC. Personal bags, personal banks, combat logs, and flight times never leave your computer.";
 
-const CRAFT_SYNC_WHEN_TEXT = "Log out of WoW or reload its interface to save your scans and withdrawals. After the installer downloads guild crafts, log in to WoW or reload its interface to load the new <code>CraftsData.lua</code>.";
+const CRAFT_SYNC_WHEN_TEXT = "Log out of WoW or reload its interface to save your scans and withdrawals. Live guild sync slots load on demand while you play, and logging in to WoW or reloading its interface loads the new <code>CraftsData.lua</code>.";
 
 const CRAFT_SYNC_INSTALL_COPY = `<p>${CRAFT_SYNC_WHAT_TEXT}</p>
 <p>${CRAFT_SYNC_WHEN_TEXT}</p>

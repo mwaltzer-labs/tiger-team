@@ -58,8 +58,20 @@ function update(): void {
   }
 
   if (detail) {
-    const local = localStart(night.startsAt);
-    detail.textContent = live ? word("live.detail") : (tonight ? word("tonight.detail") : word("time")) + (local ? ` · ${word("local").replace("{time}", local)}` : "");
+    const formatDetail = (): string => {
+      if (live) return word("live.detail");
+
+      const base = tonight ? word("tonight.detail") : word("time");
+      const local = localStart(night.startsAt);
+
+      if (!local) return base;
+
+      const yours = word("local").replace("{time}", local);
+
+      return base.endsWith(".") ? `${base} ${yours}.` : `${base}, ${yours}`;
+    };
+
+    detail.textContent = formatDetail();
   }
 }
 

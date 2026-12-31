@@ -123,7 +123,7 @@ function renderReport(container: HTMLElement, report: DataReport, header: HTMLEl
 
   if (showSource) header.prepend(element("div", reportSourceLabel[report.source], "source"));
 
-  if (report.subtitle) header.append(element("p", report.subtitle.replaceAll(" · ", "    "), "subtitle"));
+  if (report.subtitle) header.append(element("p", report.subtitle.replaceAll(" \u00b7 ", "    "), "subtitle"));
   const series = report.kind === "TrendChart" ? chartSeries(report) : null;
   const trend = series && Number.isFinite(series.low);
   const figures = trend && report.source === "ah_price" ? report.stats.slice(2) : report.stats;

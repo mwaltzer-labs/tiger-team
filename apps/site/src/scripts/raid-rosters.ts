@@ -53,7 +53,7 @@ function describeRaid(h: Tags, item: Raid) {
       .attr("data-crew", item.crew ?? "")
       .children(crewLabel()),
     h.time.attr("datetime", item.startsAt).children(guildTime.format(new Date(item.startsAt)) + " guild time"),
-    h.span(item.draft ? (item.confirmed ? "Confirmed · New draft" : "Draft") : item.confirmed ? "Confirmed" : "Signups"),
+    h.span(item.draft ? (item.confirmed ? "Confirmed, new draft" : "Draft") : item.confirmed ? "Confirmed" : "Signups"),
   ];
 }
 
@@ -75,7 +75,7 @@ function seatRow(
   if (!player) return h.div();
   const { id, group } = seat;
   const changed = changedIds.has(id);
-  const title = [player.name, player.class, player.spec, player.rank, seat.role].filter(Boolean).join(" · ");
+  const title = [player.name, player.class, player.spec, player.rank, seat.role].filter(Boolean).join(", ");
   const path = classIconPath(player.class);
 
   const button = h.button
@@ -84,7 +84,7 @@ function seatRow(
       type: "button",
       "data-player": String(id),
       title,
-      "aria-label": title + (changed ? " · changed by bot" : ""),
+      "aria-label": title + (changed ? ", changed by bot" : ""),
       "aria-pressed": selected === id ? "true" : "false",
       "data-class": player.class.toLowerCase().replaceAll(" ", ""),
     })
@@ -255,7 +255,7 @@ function renderRosterBody(
           h.lazy(lazyPicker, raid, roster, seats, selected, filters),
         ),
       h.section.class("group-board").children(
-        h.h2(`Groups · ${seated.length}/${raid.size}`),
+        h.h2(`Groups (${seated.length}/${raid.size})`),
         many &&
           h.nav
             .class("roster-shortcuts")

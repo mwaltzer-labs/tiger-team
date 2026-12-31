@@ -32,7 +32,7 @@ export function roleIcon(h: Tags, role: string, announce = false) {
 function tile(h: Tags, player: Player, selected: number | null) {
   const details = [player.name, player.class, player.spec, player.role, player.crew, player.rank, player.state, player.blocked]
     .filter(Boolean)
-    .join(" · ");
+    .join(", ");
 
   const icon = classIconPath(player.class);
 
@@ -149,7 +149,7 @@ export function raidPicker(h: Tags, players: readonly Player[], { selected, filt
             const members = visible.filter((player) => Boolean(player.blocked) === blocked);
 
             return [...new Set(members.map((p) => p.class))].sort().flatMap((name) => [
-              h.h3(blocked ? name + " · Unavailable" : name),
+              h.h3(blocked ? `${name} (unavailable)` : name),
               h.div.class("roster-picker-grid").children(
                 members
                   .filter((p) => p.class === name)

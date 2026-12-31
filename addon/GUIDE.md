@@ -11,16 +11,19 @@
 - Double-click the Update Tiger Team addon shortcut to update without a browser.
 
 ### What every page is for
-- Me: Profile shows your Character (spec, attendance, enchants, resists) and Coach (28-day goals and raid trends).
-- Loot: Drops holds Tonight, Catalog (prized items, BiS, and owners), and officer Closeout and Records. Standings adds Simulator and Queue rules; History shows settled awards.
-- Raid: Overview (plus Market), Strategy (plus Duties), Checks (plus Summons), Groups (plus officer Bench), and Recap (plus Autopsy and Survival).
-- Guild: Professions (Browse, Recipes, Crafters, Guild Bank), Orders, Events (List, Calendar, Lockouts, Bounties), and Directory (mains, alts, and Forever News).
-- Footer: Guide opens this help, and Settings -> Windows & HUD holds opacity and scale sliders and shared HUD fonts. Full page guide: https://tigerteam.gg/addon.
+- Me: Profile holds Character (spec check, attendance, enchants, resists) and Coach (28-day goals and trends).
+- Loot: Drops holds Tonight, Catalog (prized items, BiS, owners), and officer Closeout and Records. Standings adds Simulator; History shows awards.
+- Raid: Overview (plus Market), Strategy (plus HUD and Duties), Checks (plus Summons), Groups (plus Totems and Bench), and Recap (Pulls, Bosses, Autopsy, Survival).
+- Guild: Professions (Browse, Recipes, Crafters, and Bank with Guild Bank vault plus local bags and banks), Orders (with mail C.O.D. alerts), Events (List, Calendar, Lockouts, Bounties), and Directory (mains, alts, 8k Forever News).
+- Footer: Guide opens this help; Settings -> Windows & HUD holds opacity, scale, and fonts. Full guide: https://tigerteam.gg/addon.
+
+### Flight paths and news
+- Flights open a movable Flight Timer bar with a 60fps mount badge, Frequent Flier (+20% speed) detection, base-speed learning, and `/reload` persistence.
+- Click Land early to stop at the next flight master, or WoW News (N) for the standalone Forever news reader. Toggles live in `/qm settings` -> General.
 
 ### Resize windows and HUD
 - Open `/qm settings` -> Windows & HUD for Hub scale (80% to 140%) and Raid windows scale (80% to 160%). Right-click a slider or click Reset for auto-fit.
-- Set global or per-window HUD opacity, shared HUD fonts, and text outlines, or click the gear icon on any floating raid window to open its settings.
-- Scale persists across pages and reloads. Scroll inside a page for long lists.
+- Set global or per-window HUD opacity, shared HUD fonts, and text outlines, or click the gear icon on any floating raid window.
 
 ### Before raid night
 - Set your main, class, and spec with `/me character set` in Discord at least 30 minutes before raid, when they lock.
@@ -108,8 +111,9 @@
 - Mark bench with `/officer raid bench`. Online time and bench time count toward the 60-minute requirement. Overlapping minutes count once.
 
 ### Share craft scans with Discord
-- The raider installer sends shared scans directly to the guild database. The officer relay is the fallback for members without a running installer.
-- Outside raids, your officer addon can receive scans from members. Log out or reload the interface so the uploader can send them.
+- The raider installer sends shared craft scans directly to the guild database. The officer relay is the fallback for members without a running installer.
+- Opening the WoW Forever Guild Bank as an officer or raid lead auto-scans viewable vault tabs for `GuildBankData.lua` (or click Sync vault in Professions -> Bank).
+- Outside raids, your officer addon can receive craft scans from members. Log out or reload the interface so the uploader can send them.
 - Officers can also relay downloaded books to guild members in game.
 
 ### New drops and Legendaries
@@ -155,25 +159,23 @@
 - Quartermaster is required for guild raids. Install it before raid time and check that it loads when you log in.
 
 ### What the addon collects and sends
-- Raider mode writes no loot or attendance outbox.
-- In raids, it sends your version and guild data status to TigerQM, your version to TigerQMV (guild) and private addon replies, and your clicks privately to the loot master's addon only (never to chat).
-- Locally, your WoW saved data stores window position, minimap angle, a random install ID, and your profession scans.
-- It saves the worn items and enchants of your guild characters. The Tiger app sends them, and active members can ask the bot about them.
-- Craft sharing is on by default per character. It shares your character name, profession ranks, learned recipes, and scan times with the guild.
-- Turn off Share crafts with guild in `/qm settings` to keep your scans private. Craft search still shows your private scans.
-- Log out or reload the interface to save the withdrawal. Other members see it after sync and their next download and reload, or through the officer relay.
+- Raider mode writes no loot or attendance outbox. In raids, clicks go privately to the loot master's addon only (never to chat).
+- Personal bags and personal banks (`local_inventory`), flight timer state and learned route durations, local combat-log pull recaps and Survival trails, read news history, and window layout preferences stay strictly local on your PC and are never uploaded.
+- It saves worn items, enchants, resists, and talents of your Tiger Team characters for the Tiger app and bot. Non-guild alts are skipped.
+- Craft sharing is on by default per character. Turn off Share crafts with guild in `/qm settings` to keep your scans private; search still shows your private scans.
+- Raid lockout sharing is on by default for linked guild characters. Turn off Share lockouts with guild in `/qm settings` -> General to queue an empty withdrawal.
+- Log out or reload the interface to save the withdrawal. Guild Bank vault stock uploads only from an officer's linked uploader.
 - The officer uploader's local archive can retain an older observation. The member watcher keeps no raw archive.
-- Loot master mode also records roster snapshots (name, class, online, zone), drops, claims, decisions, deliveries, and handoffs.
-- It never reads account credentials, other addons, or unrelated chat.
+- Loot master mode records roster snapshots, drops, claims, decisions, deliveries, bench timers, and handoffs. It never reads credentials, other addons, or unrelated chat.
 
 ### What the installer and uploader collect and send
 - Both send your computer hostname for confirmation and verify guild membership via Discord sign-in on tigerteam.gg.
 - The download grant lets the installer download the addon and program for 10 minutes.
 - The installer keeps an update key in your user config folder. The key permits updates, member sync, error reports and revocation while you are in the guild.
-- The watcher reads this addon's saved file. It sends eligible shared crafts and withdrawals, then downloads guild crafts.
-- Error reports are on by default. After logout or reload, linked installers and uploaders send the addon and uploader versions, game build, error type, code locations, repeat counts and recent game events. Reports can include combat status, group size range, role, loot method, instance type and open page. Reports exclude names, chat, items, places and raw error text.
+- The watcher reads this addon's saved file, sends eligible Tiger Team syncs (crafts, lockouts, gear, orders, calendar signups, and withdrawals), downloads `CraftsData.lua` and the 10-feed sync bundle (`TigerTeamSyncSlot` helpers), and parses local `WoWCombatLog` pull recaps on your PC.
+- Error reports are on by default. After logout or reload, linked programs send addon and uploader versions, game build, error type, code locations, repeat counts and recent game events, excluding names, chat, items, places and raw error text.
 - Cloudflare sends error reports to Sentry. The automated repair agent checks the issue there. Use `/qm diagnostics off` and reload to clear saved reports and stop uploads. Use `/qm diagnostics on` to resume. `/qm diag` stays local.
-- The officer device token permits loot sync and officer files. The uploader sends parsed pending events and the install ID.
+- The officer device token permits loot sync, Guild Bank vault sync, and officer files. The uploader sends parsed pending events and the install ID.
 - For rate limiting, the guild service hashes your IP address (SHA-256) for 10 minutes.
 
 ### Where data is stored and who sees it

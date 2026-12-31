@@ -3,7 +3,7 @@ import type { PublicRoster } from "@tiger/core/contracts";
 import { loadPublicFeed } from "../client/public-feed.ts";
 import { publicRosterFeed } from "../client/public-roster-feed.ts";
 import { updatedText } from "../lib/updated.ts";
-import { crewSeam, crewSideEntries, say, type CrewCopy, type CrewMember } from "../lib/crew-seam.ts";
+import { crewSeam, crewSideEntries, crewSideSummary, crewSideTally, say, type CrewCopy, type CrewMember } from "../lib/crew-seam.ts";
 
 function carving(): SVGSVGElement {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -52,15 +52,6 @@ function drawTeam(roster: PublicRoster): void {
   const seam = crewSeam(roster, words);
   const countText = (count: number) => say(words, "team.crews.count", { count });
 
-  for (const crew of seam.crews) {
-    const band = document.querySelector<HTMLElement>(`[data-band-crew="${crew.slug}"]`);
-    const line = band?.querySelector("p");
-
-    if (band) band.hidden = !seam.placed;
-
-    if (line) line.textContent = seam.placed ? crew.needs : "";
-  }
-
   for (const root of document.querySelectorAll<HTMLElement>("[data-crew-seam]")) {
     root.dataset["placed"] = String(seam.placed);
     const count = root.querySelector(".crew-intro p");
@@ -68,12 +59,9 @@ function drawTeam(roster: PublicRoster): void {
     if (count) count.textContent = root.dataset["names"] === "true" ? countText(seam.count) : say(words, "team.crews.intro", { members: countText(seam.count) });
 
     for (const crew of seam.crews) {
-      const head = root.querySelector(`.crew-heads [data-crew="${crew.slug}"]`);
-      const paragraphs = head?.querySelectorAll("p");
+      const countLine = root.querySelector(`.crew-heads [data-crew="${crew.slug}"] p`);
 
-      if (paragraphs?.[0]) paragraphs[0].textContent = seam.placed ? countText(crew.count) : "";
-
-      if (paragraphs?.[1]) paragraphs[1].textContent = seam.placed ? crew.needs : "";
+      if (countLine) countLine.textContent = seam.placed ? countText(crew.count) : "";
     }
 
     const elements = root.querySelectorAll(".crew-row");
@@ -84,7 +72,7 @@ function drawTeam(roster: PublicRoster): void {
 
       if (rowCount) rowCount.textContent = countText(row.onyx.members.length + row.amber.members.length);
 
-      if (hidden) hidden.textContent = seam.placed ? seam.crews.map(crew => say(words, "team.crews.seats", { crew: crew.name, filled: row[crew.slug].filled, target: row[crew.slug].target })).join(", ") : "";
+      if (hidden) hidden.textContent = seam.placed ? seam.crews.map(crew => crewSideSummary(crew.name, row[crew.slug], words)).join(", ") : "";
 
       for (const crew of seam.crews) {
         const side = element?.querySelector(`.crew-side[data-crew="${crew.slug}"]`);
@@ -92,7 +80,7 @@ function drawTeam(roster: PublicRoster): void {
         const list = side?.querySelector("ul");
         const tally = side?.querySelector(".crew-tally");
 
-        if (tally) tally.textContent = `${row[crew.slug].filled}/${row[crew.slug].target}`;
+        if (tally) tally.textContent = crewSideTally(row[crew.slug]);
 
         if (list) {
           const items = crewSideEntries(row[crew.slug], seam.placed).map(entry => {

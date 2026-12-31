@@ -192,8 +192,8 @@ function runRow(
 
   const subtitle =
     area === "day-runs"
-      ? [eventStateLabel(event, now), time, runKindLabel(event)].filter(Boolean).join(" · ")
-      : `${when} · ${runKindLabel(event)}`;
+      ? [eventStateLabel(event, now), time, runKindLabel(event)].filter(Boolean).join(", ")
+      : `${when}, ${runKindLabel(event)}`;
 
   return openButton(h, working, event, area)
     .class("events-mine-run", featured && "events-next-card")
@@ -297,7 +297,7 @@ function eventButton(h: Tags, working: boolean, event: GuildEvent, now: string, 
   return button
     .attr("data-official", String(event.kind === "raid" && !event.unofficial))
     .children(
-      h.time.attr("datetime", event.startsAt).children([eventStateLabel(event, now), when].filter(Boolean).join(" · ")),
+      h.time.attr("datetime", event.startsAt).children([eventStateLabel(event, now), when].filter(Boolean).join(", ")),
       event.title,
     );
 }
@@ -331,7 +331,7 @@ function agendaRow(h: Tags, working: boolean, event: GuildEvent, now: string, sc
             status && membershipTag(h, status),
           ),
         ),
-        h.p(h.strong(runKindLabel(event)), ` · ${post}${attendanceLine(event, now, status)}`),
+        h.p(h.strong(runKindLabel(event)), `, ${post}${attendanceLine(event, now, status)}`),
       ),
       eventButton(h, working, event, now),
     );
@@ -626,7 +626,7 @@ function attendeeLi(
   return h.li
     .key(attendee.memberId)
     .class(me && "events-me")
-    .children(me ? `${attendee.displayName} (you)` : attendee.displayName, optionLabel && " · ", optionLabel && h.span(optionLabel));
+    .children(me ? `${attendee.displayName} (you)` : attendee.displayName, optionLabel && ", ", optionLabel && h.span(optionLabel));
 }
 
 function optionBtn(
@@ -669,7 +669,7 @@ function roleSection(
       h.div.class("events-role-heading").children(
         h.h4(
           roleBadgeIcon(h, role.id),
-          role.capacity === null ? `${role.label} · ${role.confirmed.length}` : [role.label, " ", h.em(`${role.confirmed.length} of ${role.capacity}`)],
+          role.capacity === null ? [role.label, " ", h.em(String(role.confirmed.length))] : [role.label, " ", h.em(`${role.confirmed.length} of ${role.capacity}`)],
         ),
         !closed && optionBtn(h, working, role.id, action.cls, selected, action.text, action.ariaLabel),
       ),
@@ -767,7 +767,7 @@ function detailView(h: Tags, { event, state, closed, memberId, withdrawn, now }:
                     event.options.map((option) => {
                       const bucket = roster.find((item) => item.id === option.id);
                       const count = bucket?.confirmed.length ?? 0;
-                      const label = `${option.emoji === null ? "" : `${option.emoji} `}${option.label} · ${count}${option.capacity === null ? "" : ` / ${option.capacity}`}`;
+                      const label = `${option.emoji === null ? "" : `${option.emoji} `}${option.label} (${count}${option.capacity === null ? "" : `/${option.capacity}`})`;
 
                       return optionBtn(
                         h,
@@ -1165,15 +1165,15 @@ function management(h: Tags, m: Model, event: GuildEvent) {
 }
 
 function dialogLabel(event: GuildEvent): string {
-  if (event.kind === "dungeon") return "Dungeon run · #lfg";
+  if (event.kind === "dungeon") return "Dungeon run in #lfg";
 
-  if (event.kind === "battleground") return "Battleground · #lfg";
+  if (event.kind === "battleground") return "Battleground in #lfg";
 
   if (event.kind !== "raid") return "Guild event";
 
-  if (event.unofficial) return "Member raid group · #optional-raids";
+  if (event.unofficial) return "Member raid group in #optional-raids";
 
-  return `${event.seriesId === undefined ? "Guild raid" : "Weekly guild raid"} · ${eventChannelName("raid", false, event.optional)}`;
+  return `${event.seriesId === undefined ? "Guild raid" : "Weekly guild raid"} in ${eventChannelName("raid", false, event.optional)}`;
 }
 
 function dialogHeading(event: GuildEvent): string {

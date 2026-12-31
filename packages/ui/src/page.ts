@@ -1,6 +1,6 @@
 import { escapeHtml } from "./escape-html.ts";
 
-export const SITE_CSS_HASH = "8b23e21c";
+export const SITE_CSS_HASH = "a5e31033";
 
 export const siteCssHref = `/styles/site.${SITE_CSS_HASH}.css`;
 
@@ -60,7 +60,7 @@ export function renderSection(options: SectionOptions): string {
 }
 
 export function renderPage(options: SectionOptions): string {
-  return renderDocument(`${options.title} · ${options.name}`, renderSection(options));
+  return renderDocument(`${options.title} | ${options.name}`, renderSection(options));
 }
 
 const GUILD_NAME = "Tiger Team";

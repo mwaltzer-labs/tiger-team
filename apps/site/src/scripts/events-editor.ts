@@ -224,7 +224,7 @@ function guildTime(f: Fields, timeZone: string) {
   try {
     return time === null || !f.startDate
       ? "Enter a date and time to see guild Central Time."
-      : `Guild time · ${eventGuildTime(`${f.startDate}T${time}`, timeZone)}.`;
+      : `Guild time: ${eventGuildTime(`${f.startDate}T${time}`, timeZone)}.`;
   } catch {
     return "This local time is missing or repeated because of a clock change. Choose another time.";
   }
