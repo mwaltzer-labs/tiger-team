@@ -186,6 +186,9 @@ api.GetGuildBankItemLink = function(tab, slot)
     if tab == 1 and slot == 98 then return "|cffffffff|Hitem:20520:0|h[Dark Rune]|h|r" end
     if tab == 2 and slot == 1 then return "|cffffffff|Hitem:13468:0|h[Black Lotus]|h|r" end
 end
+api.QueryGuildBankTab = function() end
+h:fire("GUILDBANKFRAME_OPENED")
+h:fire("GUILDBANKBAGSLOTS_CHANGED")
 assert(s:stock())
 local stock = db.guild_bank.queue[1]
 eq(#stock.reagents, 2)
@@ -6344,11 +6347,15 @@ check("Real Guild Bank vault scanning: multi-tab, 98-slot default, dedup, consum
         if cell then return "|cffffffff|Hitem:" .. tostring(cell.id) .. ":0|h[Item]|h|r" end
     end
 
-    -- Open via PLAYER_INTERACTION_MANAGER_FRAME_SHOW (GuildBanker == 10): queries viewable tabs and queues once.
+    -- Open via PLAYER_INTERACTION_MANAGER_FRAME_SHOW (GuildBanker == 10): queries viewable tabs and waits for both tab loads.
     h:fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 10)
     eq(#queried, 2, "only viewable tabs 1 and 3 queried")
     eq(queried[1], 1)
     eq(queried[2], 3)
+    assert(not s.db.guild_bank, "waits for viewable tabs to load before queuing")
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    assert(not s.db.guild_bank, "waits for second viewable tab before queuing")
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
     eq(#s.db.guild_bank.queue, 1, "initial guild bank scan queued once")
     local first_id = s.db.guild_bank.queue[1].id
     local regs = s.db.guild_bank.queue[1].reagents
@@ -6370,8 +6377,8 @@ check("Real Guild Bank vault scanning: multi-tab, 98-slot default, dedup, consum
     assert(s.db.guild_bank.queue[1].id ~= first_id, "updated scan writes fresh command id")
     eq(s.db.guild_bank.queue[1].reagents[2].count, 30)
 
-    -- Guild bank closes (GetNumGuildBankTabs returns 0): manual Send stock uses cached session scan.
-    s.guild_bank_open = false
+    -- Guild bank closes (GUILDBANKFRAME_CLOSED): manual Send stock uses cached session scan.
+    h:fire("GUILDBANKFRAME_CLOSED")
     api.GetNumGuildBankTabs = function() return 0 end
     local ok_cached = s:stock()
     assert(ok_cached, "manual Send stock works from cached session scan after closing guild bank")
@@ -6406,6 +6413,8 @@ check("Real Guild Bank vault scanning: multi-tab, 98-slot default, dedup, consum
         local idx = (tab - 1) * 98 + slot
         if big[idx] then return "|cffffffff|Hitem:" .. tostring(big[idx].id) .. ":0|h[Item]|h|r" end
     end
+    h:fire("GUILDBANKFRAME_OPENED")
+    for _ = 1, 4 do h:fire("GUILDBANKBAGSLOTS_CHANGED") end
     assert(s:stock())
     eq(#s.db.guild_bank.queue[1].reagents, 300, "vault upload capped at 300 distinct items")
 end)
@@ -6430,17 +6439,18 @@ check("Flight-path WoW news prompt: taxi detection, delayed C_Timer, Read news, 
         },
     }
 
-    -- TAXIMAP_CLOSED before UnitOnTaxi flips schedules one 0.5s check; delayed check shows banner when taxi starts.
+    -- TAXIMAP_CLOSED before UnitOnTaxi flips schedules a 0.5s check; newer event supersedes older generation.
     h:fire("TAXIMAP_CLOSED")
     assert(not app.flight_news_banner, "no banner before UnitOnTaxi is true")
     eq(#pending_timers, 1, "one 0.5s C_Timer.After scheduled")
     eq(pending_timers[1].delay, 0.5)
-    -- Duplicate event while timer pending does not schedule a second timer.
     h:fire("PLAYER_CONTROL_LOST")
-    eq(#pending_timers, 1, "no duplicate timer scheduled while pending")
+    eq(#pending_timers, 2, "newer flight event schedules a fresh generation timer")
 
     on_taxi = true
     pending_timers[1].fn()
+    assert(not app.flight_news_banner, "superseded timer is ignored")
+    pending_timers[2].fn()
     local banner = assert(app.flight_news_banner, "pooled flight banner created on taxi")
     assert(banner:is_shown(), "flight banner visible when on taxi with unread news")
     eq(banner.title_fs.text, "On a flight path — read the latest WoW news?")
@@ -6538,5 +6548,131 @@ check("Flight-path WoW news prompt: taxi detection, delayed C_Timer, Read news, 
     open_folded(h, "News")
     s.desk.slots[1].card_btn.scripts.OnClick(s.desk.slots[1].card_btn)
     assert(s.db.news_read["fn-3"] == true and s.db.news_read["fn-1"] == nil, "news_read prunes IDs dropped from feed")
+end)
+
+check("Guild Bank completeness: partial tab reload, missing link, 0->2 tabs, empty vault, and unloaded manual refusal", function()
+    local h, api, s = boot_measured()
+    local queried = {}
+    local tab_count = 0
+    local vault = {
+        [1] = {[1] = {id = 41, count = 9, link = true}},
+        [2] = {[1] = {id = 42, count = 10, link = true}},
+    }
+    api.C_GuildBank = {IsGuildBankEnabled = function() return true end}
+    api.MAX_GUILDBANK_SLOTS_PER_TAB = nil
+    api.Enum = {TooltipDataType = {Item = 0}, PlayerInteractionType = {GuildBanker = 10}}
+    api.GetNumGuildBankTabs = function() return tab_count end
+    api.GetGuildBankTabInfo = function(tab) return "Tab " .. tostring(tab), 1, true, true end
+    api.QueryGuildBankTab = function(tab) queried[#queried + 1] = tab end
+    api.GetGuildBankItemInfo = function(tab, slot)
+        local cell = vault[tab] and vault[tab][slot]
+        if cell then return 134800, cell.count, false, false end
+        return nil, 0, false, false
+    end
+    api.GetGuildBankItemLink = function(tab, slot)
+        local cell = vault[tab] and vault[tab][slot]
+        if cell and cell.link then return "|cffffffff|Hitem:" .. tostring(cell.id) .. ":0|h[Item]|h|r" end
+    end
+
+    -- Open with 0 tabs loaded: does not auto-send, manual Send stock refuses while loading.
+    h:fire("GUILDBANKFRAME_OPENED")
+    eq(#queried, 0, "0 tabs at open sends no queries yet")
+    assert(not s.db.guild_bank, "0 tabs at open queues nothing")
+    local ok_loading, err_loading = s:stock()
+    assert(not ok_loading and err_loading == "Wait for the guild bank tabs to finish loading.", "manual send refuses while tabs unloaded: " .. tostring(err_loading))
+
+    -- Close before any complete scan: manual Send stock asks to open the bank first.
+    h:fire("GUILDBANKFRAME_CLOSED")
+    local ok_unopened, err_unopened = s:stock()
+    assert(not ok_unopened and err_unopened == "Open the guild bank first, then send stock.", "manual send refuses after closing unloaded bank: " .. tostring(err_unopened))
+
+    -- Reopen with 0 tabs, then GUILDBANK_UPDATE_TABS reveals 2 viewable tabs -> queries both!
+    h:fire("GUILDBANKFRAME_OPENED")
+    tab_count = 2
+    h:fire("GUILDBANK_UPDATE_TABS")
+    eq(#queried, 2, "0->2 GUILDBANK_UPDATE_TABS queries both viewable tabs")
+    eq(queried[1], 1)
+    eq(queried[2], 2)
+    assert(not s.db.guild_bank, "still waiting for tab slot data after query")
+
+    -- First GUILDBANKBAGSLOTS_CHANGED (only tab 1 loaded, tab 2 missing): must wait and refuse manual send.
+    local saved_tab2 = vault[2]
+    vault[2] = {}
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    assert(not s.db.guild_bank, "partial 1-of-2 tab load does not queue")
+    local ok_half, err_half = s:stock()
+    assert(not ok_half and err_half == "Wait for the guild bank tabs to finish loading.", "manual send refuses on 1-of-2 tabs")
+
+    -- Second GUILDBANKBAGSLOTS_CHANGED with tab 2 loaded: completes vault with source="vault" and scanned_at.
+    vault[2] = saved_tab2
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    assert(s.db.guild_bank and #s.db.guild_bank.queue == 1, "complete 2-tab scan queued")
+    local complete_row = s.db.guild_bank.queue[1]
+    eq(#complete_row.reagents, 2, "both tabs present in queue")
+    eq(complete_row.reagents[1].item_id, 41); eq(complete_row.reagents[1].count, 9)
+    eq(complete_row.reagents[2].item_id, 42); eq(complete_row.reagents[2].count, 10)
+    eq(complete_row.source, "vault", "vault scan sets source=vault")
+    assert(type(complete_row.scanned_at) == "number" and complete_row.scanned_at > 0, "vault scan sets positive scanned_at")
+    local complete_id = complete_row.id
+
+    -- Close via PLAYER_INTERACTION_MANAGER_FRAME_HIDE, reopen with only tab 1 loaded: must NOT clobber 2-item queue.
+    h:fire("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", 10)
+    queried = {}
+    vault[2] = {}
+    h:fire("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", 10)
+    eq(#queried, 2, "reopen queries both viewable tabs again")
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    eq(#s.db.guild_bank.queue[1].reagents, 2, "partial tab 1 reload must not overwrite 2-item vault")
+    eq(s.db.guild_bank.queue[1].id, complete_id, "partial tab 1 reload keeps previous command id")
+
+    -- Second tab arrives with an occupied slot whose link is nil: complete == false -> must NOT overwrite.
+    vault[2] = {[1] = {id = 42, count = 10, link = false}}
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    local counts_missing, is_complete = h.ns.ClientAdapter.guild_bank_counts(api)
+    assert(counts_missing ~= nil and is_complete == false, "missing link marks guild_bank_counts incomplete")
+    eq(#s.db.guild_bank.queue[1].reagents, 2, "missing item link must not overwrite 2-item vault")
+    eq(s.db.guild_bank.queue[1].id, complete_id, "missing item link keeps previous command id")
+    local ok_missing, err_missing = s:stock()
+    assert(not ok_missing and err_missing == "Wait for the guild bank tabs to finish loading.", "manual send refuses when an occupied slot lacks a link")
+
+    -- Link resolves -> scan completes cleanly; then removing all items while open queues confirmed empty vault {}.
+    vault[2] = {[1] = {id = 42, count = 10, link = true}}
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    vault[1], vault[2] = {}, {}
+    h:fire("GUILDBANKBAGSLOTS_CHANGED")
+    eq(#s.db.guild_bank.queue, 1, "empty vault replaces pending row")
+    assert(s.db.guild_bank.queue[1].id ~= complete_id, "confirmed empty vault writes fresh command id")
+    eq(#s.db.guild_bank.queue[1].reagents, 0, "confirmed empty vault queues empty reagents")
+    eq(s.db.guild_bank.queue[1].source, "vault", "confirmed empty vault keeps source=vault")
+end)
+
+check("Pending flight timer does not suppress the next flight prompt", function()
+    local h, api = boot_measured()
+    local app = h.ns.app
+    local on_taxi = false
+    local timers = {}
+    api.UnitOnTaxi = function() return on_taxi end
+    api.C_Timer = {
+        After = function(delay, fn)
+            timers[#timers + 1] = {delay = delay, fn = fn}
+        end,
+    }
+    api.TigerQuartermasterNewsData = {
+        news = {{id = "seq-1", title = "Flight Timer Repro News", summary = "Summary.", content = "Body.", published_at = "2026-12-30T18:00:00Z", classes = {}}},
+    }
+
+    -- Exact repro: TAXIMAP_CLOSED -> PLAYER_CONTROL_GAINED -> TAXIMAP_CLOSED -> PLAYER_CONTROL_LOST before timer 1 fires.
+    h:fire("TAXIMAP_CLOSED")
+    h:fire("PLAYER_CONTROL_GAINED")
+    h:fire("TAXIMAP_CLOSED")
+    h:fire("PLAYER_CONTROL_LOST")
+    assert(#timers >= 2, "fresh timer scheduled for next flight attempt")
+    -- Timer 1 expires before UnitOnTaxi flips true.
+    timers[1].fn()
+    assert(not app.flight_news_banner or not app.flight_news_banner:is_shown(), "stale timer 1 does not show banner before taxi")
+    -- UnitOnTaxi flips true after timer 1, then latest timer fires and shows banner.
+    on_taxi = true
+    timers[#timers].fn()
+    assert(app.flight_news_banner and app.flight_news_banner:is_shown(), "latest flight timer shows news banner cleanly")
 end)
 assert(failed == 0, failed .. " companion regressions")

@@ -3880,7 +3880,7 @@ Use JSON bodies of at most 32 KiB. The server escapes WoW text in replies.
 | POST `bounties/action` | Send `command_id` and `op`. Use `add_goal` with `goal`, `clear_goal`, `claim_spot` with `run_id` and `role` (tank or healer), or `complete_run` with `run_id`. |
 | POST `ledger/spec` | Send `op: set_my_character_spec`, `command_id`, `character_id`, `version`, `spec` and optional `role` for your main before the raid lock. |
 | POST `strategies/ready` | Send `op: mark_boss_ready`, `command_id`, `raid_id` and `boss` for your assignment. |
-| GET or POST `guild-bank` | Read the shared in-game Guild Bank vault. Any serving officer with a confirmed character can send `character`, `designated: true` and `reagents` (up to 300 unique positive `item_id` entries, count `1..100000`, covering crafting reagents and raid consumables). The officer device token also permits this write. The server stores one shared vault snapshot at `qm:bank:guild` and returns `[{ character: "Guild Bank", reagents }]` (falling back to legacy `qm:bank:<member>:<charId>` officer rows only when `qm:bank:guild` is absent). |
+| GET or POST `guild-bank` | Read the shared in-game Guild Bank vault. Any serving officer with a confirmed character can send `character`, `designated: true`, optional `source: "vault"`, optional `scanned_at` (positive integer Unix seconds), and `reagents` (up to 300 unique positive `item_id` entries, count `1..100000`). The officer device token also permits this write. When `source` is `"vault"`, the server accepts reagents and raid consumables, ignores stale delayed retries whose `scanned_at` is absent or strictly older than the stored vault `scanned_at`, and stores one shared snapshot at `qm:bank:guild`. When `source` is omitted (legacy bank-alt bag scan), the server enforces the crafting reagent allowlist and writes only to `qm:bank:<member>:<charId>`, never overwriting `qm:bank:guild`. Reads return `[{ character: "Guild Bank", reagents }]` when `qm:bank:guild` exists and parses (returning empty `[]` if `qm:bank:guild` exists but is malformed, never falling back to legacy rows), and fall back to legacy `qm:bank:<member>:<charId>` officer rows only when `qm:bank:guild` is absent. |
 | POST `gear` | Same request and reply as `gear/sync`. |
 
 ### `GET /api/addon/news` and `NewsData.lua`
@@ -4324,8 +4324,11 @@ announced winner for each raid and slot. Check the loot master, guild roster,
 setting and chat restrictions again before delivery. Skip practice, demo
 and QA. Never include private goals, survival details or local bag and bank
 records in a message or upload. Any serving officer can scan the in-game Guild
-Bank vault and queue a single shared `guild_bank` snapshot (`op = "stock"`,
-replacing any earlier pending `guild_bank` row with a fresh `id`) covering up
-to 300 unique positive item IDs (reagents and raid consumables alike). The
-server stores that snapshot under `qm:bank:guild` so multiple officers never
-double-count vault items.
+Bank vault after all viewable tabs finish loading with complete item links, and
+queue a single shared `guild_bank` snapshot (`op = "stock"`, `source = "vault"`,
+`scanned_at` in Unix seconds, replacing any earlier pending `guild_bank` row
+with a fresh `id`) covering up to 300 unique positive item IDs (reagents and
+raid consumables alike, or `{}` when an open loaded vault is empty). The server
+stores vault snapshots under `qm:bank:guild` (ignoring stale delayed retries and
+isolating legacy uploads without `source = "vault"` to per-character rows) so
+multiple officers never double-count or clobber vault items.

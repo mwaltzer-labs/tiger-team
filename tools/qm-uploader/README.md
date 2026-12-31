@@ -175,11 +175,11 @@ A slot maps each settled ID to `applied` or `refused` in `receipts`. Check the b
 | `bounties` | `complete_run` | `run_id` |
 | `strategies` | `mark_boss_ready` | `raid_id`, `boss` |
 | `ledger` | `set_my_character_spec` | `character_id`, `version`, `spec`, optional `role` |
-| `guild_bank` | `stock` | `character`, optional `realm`, `designated = true`, `reagents` with `item_id` and `count` |
+| `guild_bank` | `stock` | `character`, optional `realm`, `designated = true`, optional `source = "vault"`, optional `scanned_at`, `reagents` with `item_id` and `count` |
 
 Submit a spec change before the lock. Use the version from the current profile.
 The linked uploader sends bank stock with the officer token only. The bank route replaces the designated snapshot.
-The server receives only `character`, `designated` and `reagents`. The command ID stays on the PC.
+The server receives only `character`, `designated`, `reagents`, and optional `source` and `scanned_at`. The command ID stays on the PC.
 Personal alt bags and reagent tables stay local.
 
 For bank stock and lockout shares, save the optional `realm` beside the character name.

@@ -47,6 +47,13 @@ func TestReadAddonFailures(t *testing.T) {
 			t.Fatalf("%s: reports %v, error %v", label, got, err)
 		}
 	}
+	for _, required := range []string{"GUILDBANKFRAME_CLOSED", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"} {
+		context := required + "@ClientAdapter.lua:2274"
+		got, err := Read(save(list(strings.Replace(goodEntry, "CHAT_MSG_SYSTEM@ClientAdapter.lua:1084", context, 1))))
+		if err != nil || len(got) != 1 || got[0].Context != context {
+			t.Fatalf("required label %s was rejected: reports %v, error %v", required, got, err)
+		}
+	}
 }
 
 func TestReadIgnoresOldFilesAndOptOuts(t *testing.T) {

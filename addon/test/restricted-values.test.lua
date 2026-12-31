@@ -121,6 +121,8 @@ api.GetNumGuildBankTabs = function() return 1 end
 api.GetGuildBankTabInfo = function() return "Tab 1", 1, 17, true end
 assert(client.guild_bank_counts(api) == nil, "hidden tab visibility rejected")
 api.GetGuildBankTabInfo = function() return "Tab 1", 1, true, true end
+api.GetGuildBankItemInfo = function(_, slot) return slot == 1 and 17 or nil, slot == 1 and 4 or 0 end
+assert(client.guild_bank_counts(api) == nil, "hidden guild bank texture rejected")
 api.GetGuildBankItemInfo = function(_, slot) return slot == 1 and 123 or nil, slot == 1 and 17 or 0 end
 assert(client.guild_bank_counts(api) == nil, "hidden guild bank count rejected")
 api.GetGuildBankItemInfo = function(_, slot) return slot == 1 and 123 or nil, slot == 1 and 4 or 0 end

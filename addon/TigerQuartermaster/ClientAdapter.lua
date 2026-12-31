@@ -11,7 +11,7 @@ local Store = (type(ns) == "table" and ns.Store) or assert(dofile("addon/TigerQu
 local Client = {}
 local type, pcall, pairs, ipairs, select, math_floor, math_max = type, pcall, pairs, ipairs, select, math.floor, math.max
 local sfind, slower = string.find, string.lower
-Client.ADDON_VERSION = "0.16.0"
+Client.ADDON_VERSION = "0.16.1"
 Client.UPDATE_VERSION = nil
 Client.PREFIX = "TigerQM"
 Client.CHAT_MARK = "|TInterface\\AddOns\\TigerQuartermaster\\Media\\crest:0|t"
@@ -3903,56 +3903,71 @@ function Client.is_guild_bank_interaction(api, interaction_type)
     return interaction_type == gb_type
 end
 
-function Client.query_guild_bank_tabs(api)
-    if not Client.guild_bank_enabled(api) or type(api.QueryGuildBankTab) ~= "function" then return false end
+function Client.query_guild_bank_tabs(api, queried)
+    if not Client.guild_bank_enabled(api) or type(api.QueryGuildBankTab) ~= "function" then return nil, 0 end
     local tabs = checked(api, api.GetNumGuildBankTabs)
-    if not Crafts.integer(tabs, 1, 16) then return false end
+    if not Crafts.integer(tabs, 1, 16) then return nil, 0 end
+    local to_query, viewable_total = {}, 0
     for tab = 1, tabs do
         local viewable = true
         if type(api.GetGuildBankTabInfo) == "function" then
             local ok, _, _, is_viewable = pcall(api.GetGuildBankTabInfo, tab)
-            if not ok or not accessible_value(api, is_viewable) then return false end
+            if not ok or not accessible_value(api, is_viewable) then return nil, 0 end
             if is_viewable == false then viewable = false end
         end
         if viewable then
-            pcall(api.QueryGuildBankTab, tab)
+            viewable_total = viewable_total + 1
+            if not queried or not queried[tab] then
+                to_query[#to_query + 1] = tab
+            end
         end
     end
-    return true
+    for i = 1, #to_query do
+        local tab = to_query[i]
+        pcall(api.QueryGuildBankTab, tab)
+        if queried then queried[tab] = true end
+    end
+    return #to_query, viewable_total
 end
 
 function Client.guild_bank_counts(api)
-    if not Client.guild_bank_enabled(api) then return nil end
+    if not Client.guild_bank_enabled(api) then return nil, false end
     local tabs = checked(api, api.GetNumGuildBankTabs)
-    if not Crafts.integer(tabs, 1, 16) then return nil end
+    if not Crafts.integer(tabs, 1, 16) then return nil, false end
     local raw_slots = api.MAX_GUILDBANK_SLOTS_PER_TAB
     local slots = (accessible_value(api, raw_slots) and Crafts.integer(raw_slots, 1, 200)) and raw_slots or 98
-    local totals = {}
+    local totals, viewable_tabs, complete = {}, 0, true
     for tab = 1, tabs do
         local viewable = true
         if type(api.GetGuildBankTabInfo) == "function" then
             local ok, _, _, is_viewable = pcall(api.GetGuildBankTabInfo, tab)
-            if not ok or not accessible_value(api, is_viewable) then return nil end
+            if not ok or not accessible_value(api, is_viewable) then return nil, false end
             if is_viewable == false then viewable = false end
         end
         if viewable then
+            viewable_tabs = viewable_tabs + 1
             for slot = 1, slots do
-                local ok_info, _, item_count = pcall(api.GetGuildBankItemInfo, tab, slot)
-                if not ok_info or not accessible_value(api, item_count) then return nil end
-                if type(item_count) == "number" and item_count > 0 then
+                local ok_info, texture, item_count = pcall(api.GetGuildBankItemInfo, tab, slot)
+                if not ok_info or not accessible_value(api, texture) or not accessible_value(api, item_count) then
+                    return nil, false
+                end
+                local has_texture = texture ~= nil and texture ~= false and texture ~= "" and texture ~= 0
+                local occupied = has_texture or (type(item_count) == "number" and item_count > 0)
+                if occupied then
                     local ok_link, link = pcall(api.GetGuildBankItemLink, tab, slot)
-                    if not ok_link or not accessible_value(api, link) then return nil end
-                    if readable_string(api, link) then
-                        local id = tonumber(link:match("item:(%d+)"))
-                        if Crafts.integer(id, 1, 2147483647) and Crafts.integer(item_count, 1, 2147483647) then
-                            totals[id] = (totals[id] or 0) + item_count
-                        end
+                    if not ok_link or not accessible_value(api, link) then return nil, false end
+                    local id = readable_string(api, link) and tonumber(link:match("item:(%d+)")) or nil
+                    if not Crafts.integer(id, 1, 2147483647) or not Crafts.integer(item_count, 1, 2147483647) then
+                        complete = false
+                    else
+                        totals[id] = (totals[id] or 0) + item_count
                     end
                 end
             end
         end
     end
-    return totals
+    if viewable_tabs == 0 then return nil, false end
+    return totals, complete
 end
 
 function Client.on_taxi(api)
@@ -4058,7 +4073,8 @@ end
 local WATCHED_EVENTS = {
     "TRADE_TARGET_ITEM_CHANGED", "MAIL_SHOW", "MAIL_CLOSED", "MAIL_SEND_INFO_UPDATE", "MAIL_INBOX_UPDATE",
     "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "PLAYERBANKSLOTS_CHANGED", "UPDATE_INSTANCE_INFO",
-    "GUILDBANKFRAME_OPENED", "GUILDBANKBAGSLOTS_CHANGED", "GUILDBANK_UPDATE_TABS", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
+    "GUILDBANKFRAME_OPENED", "GUILDBANKFRAME_CLOSED", "GUILDBANKBAGSLOTS_CHANGED", "GUILDBANK_UPDATE_TABS",
+    "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE",
     "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "TAXIMAP_CLOSED",
     "BOSS_KILL", "ENCOUNTER_START", "ENCOUNTER_END",
     "ADDON_LOADED",

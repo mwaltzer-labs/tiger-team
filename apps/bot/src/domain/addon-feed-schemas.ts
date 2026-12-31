@@ -10,6 +10,8 @@ const lockoutName = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(
 export const bankStockSchema = Schema.Struct({
   character: bankLabel,
   designated: Schema.Literal(true),
+  source: Schema.optional(Schema.Literal("vault")),
+  scanned_at: Schema.optional(positiveInt),
   reagents: Schema.Array(Schema.Struct({
     item_id: positiveInt,
     count: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100000 })),

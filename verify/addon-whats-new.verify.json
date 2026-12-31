@@ -2,7 +2,7 @@
   "family": "addon-whats-new",
   "scope": "Focused addon checks. Full repository checks run in hosted CI.",
   "promises": [
-    "The title reads What's new in followed by the installed version. Each release describes changes from the player’s point of view. Group changes by topic. Show Try it now only when the release has tips. The popup fits the content and keeps the tip clear of the footer.",
+    "The title reads What's new in followed by the latest release notes version. Each release describes changes from the player’s point of view. Group changes by topic. Show Try it now only when the release has tips. The popup fits the content and keeps the tip clear of the footer.",
     "After dismissal, reopening the popup in the same session shows only the installed release.",
     "Existing installations see current release notes once after entering the world. New installations stay silent.",
     "The read marker is account-wide and does not regress on a downgrade. Manual commands reopen the notes.",
@@ -10,7 +10,7 @@
     "Update popups and automatic update chat notices wait until combat and the boss encounter end. Open update and news popups stay visible when combat starts. An involuntary hide preserves unread notes.",
     "The popup provides dismissal and a Groups Totems navigation action when available.",
     "The ZIP name uses the version in the addon manifest and agrees with the client version.",
-    "The installed release is the newest entry of the release notes and has the version of the TOC. Release notes go from the newest to the oldest version without a repeat.",
+    "The newest entry of the release notes is never newer than the TOC version, so maintenance bumps can ship without a new popup. Release notes go from the newest to the oldest version without a repeat.",
     "The popup shows the installed release alone for a first read or a version it cannot compare. After an update it takes up to eight distinct changes from unread releases, starting with the newest. Changes with the same section title appear together.",
     "Opening the notes does not mark them read. A popup for several releases stays within the popup height limit."
   ],

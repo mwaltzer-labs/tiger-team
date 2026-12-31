@@ -363,16 +363,40 @@ local function stock_fingerprint(items)
     return table.concat(parts, ",")
 end
 
+local function vault_scanned_at(at)
+    if type(at) == "number" and at >= 1 then return math.floor(at) end
+    return nil
+end
+
+local function query_unqueried_guild_bank_tabs(self)
+    if not self.guild_bank_open or Client.reload_blocked(self.api) or not self:roster() or not self.officer then
+        return 0
+    end
+    self.guild_bank_queried = self.guild_bank_queried or {}
+    local newly = Client.query_guild_bank_tabs(self.api, self.guild_bank_queried)
+    if newly and newly > 0 then
+        self.guild_bank_pending = (self.guild_bank_pending or 0) + newly
+        self.guild_bank_ready = false
+        return newly
+    end
+    return 0
+end
+
 function Ops:scan_guild_bank(auto_push)
     if not self:roster() or not self.officer then return nil end
-    local counts = Client.guild_bank_counts(self.api)
-    if not counts then return nil end
-    local has_items = next(counts) ~= nil
-    if has_items or not self.guild_bank_counts then
-        self.guild_bank_counts = counts
-        self.db.guild_bank_scan = {counts = counts, at = Client.now(self.api)}
+    if not self.guild_bank_open or self.guild_bank_pending ~= 0
+        or not self.guild_bank_queried or next(self.guild_bank_queried) == nil then
+        return nil
     end
-    if auto_push and has_items then
+    local counts, complete = Client.guild_bank_counts(self.api)
+    if not counts or not complete then return nil end
+    local now = Client.now(self.api)
+    local scanned_at = vault_scanned_at(now)
+    self.guild_bank_ready = true
+    self.guild_bank_counts = counts
+    self.guild_bank_scanned_at = scanned_at
+    self.db.guild_bank_scan = {counts = counts, at = now}
+    if auto_push then
         local items = build_stock_items(counts)
         local fp = stock_fingerprint(items)
         if fp ~= self.guild_bank_last_fp then
@@ -380,6 +404,8 @@ function Ops:scan_guild_bank(auto_push)
                 character = self.me,
                 realm = self.realm,
                 designated = true,
+                source = "vault",
+                scanned_at = scanned_at,
                 reagents = items,
                 op = "stock",
             })
@@ -398,16 +424,42 @@ end
 
 function Ops:stock()
     if not self:roster() or not self.officer then return nil, "Only officers and raid leads can send guild bank stock." end
-    local counts = Client.guild_bank_counts(self.api)
-    if not counts or (next(counts) == nil and self.guild_bank_counts and next(self.guild_bank_counts) ~= nil and not self.guild_bank_open) then
+    local counts, scanned_at
+    if self.guild_bank_open then
+        if self.guild_bank_pending ~= 0 or not self.guild_bank_queried or next(self.guild_bank_queried) == nil then
+            return nil, "Wait for the guild bank tabs to finish loading."
+        end
+        local complete
+        counts, complete = Client.guild_bank_counts(self.api)
+        if not counts or not complete then
+            return nil, "Wait for the guild bank tabs to finish loading."
+        end
+        local now = Client.now(self.api)
+        scanned_at = vault_scanned_at(now)
+        self.guild_bank_ready = true
+        self.guild_bank_counts = counts
+        self.guild_bank_scanned_at = scanned_at
+        self.db.guild_bank_scan = {counts = counts, at = now}
+    elseif self.guild_bank_counts ~= nil then
         counts = self.guild_bank_counts
+        scanned_at = self.guild_bank_scanned_at or vault_scanned_at(Client.now(self.api))
+    else
+        return nil, "Open the guild bank first, then send stock."
     end
-    if not counts then return nil, "Open the guild bank first, then send stock." end
     local items = build_stock_items(counts)
-    local ok, err = self:push("guild_bank", {character = self.me, realm = self.realm, designated = true, reagents = items, op = "stock"})
+    local ok, err = self:push("guild_bank", {
+        character = self.me,
+        realm = self.realm,
+        designated = true,
+        source = "vault",
+        scanned_at = scanned_at,
+        reagents = items,
+        op = "stock",
+    })
     if ok then
         self.guild_bank_counts = counts
-        self.db.guild_bank_scan = {counts = counts, at = Client.now(self.api)}
+        self.guild_bank_scanned_at = scanned_at
+        self.db.guild_bank_scan = {counts = counts, at = scanned_at or Client.now(self.api)}
         self.guild_bank_last_fp = stock_fingerprint(items)
     end
     return ok, err
@@ -532,13 +584,39 @@ function Ops:event(event, prefix, body, channel, sender)
     elseif event == "BANKFRAME_CLOSED" then self.bank_open = nil
     elseif event == "GUILDBANKFRAME_OPENED"
         or (event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" and Client.is_guild_bank_interaction(api, prefix)) then
-        self.guild_bank_open = true
-        if not Client.reload_blocked(api) and self:roster() and self.officer then
-            Client.query_guild_bank_tabs(api)
-            self:scan_guild_bank(true)
+        if not self.guild_bank_open then
+            self.guild_bank_open = true
+            self.guild_bank_queried = {}
+            self.guild_bank_pending = nil
+            self.guild_bank_ready = false
         end
-    elseif event == "GUILDBANKBAGSLOTS_CHANGED" or event == "GUILDBANK_UPDATE_TABS" then
-        if not Client.reload_blocked(api) and self:roster() and self.officer then
+        query_unqueried_guild_bank_tabs(self)
+    elseif event == "GUILDBANKFRAME_CLOSED"
+        or (event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" and Client.is_guild_bank_interaction(api, prefix)) then
+        self.guild_bank_open = false
+        self.guild_bank_queried = nil
+        self.guild_bank_pending = nil
+        self.guild_bank_ready = false
+    elseif event == "GUILDBANK_UPDATE_TABS" then
+        if self.guild_bank_open and not Client.reload_blocked(api) and self:roster() and self.officer then
+            local newly = query_unqueried_guild_bank_tabs(self)
+            if newly == 0 and self.guild_bank_pending == 0 then
+                self:scan_guild_bank(true)
+            end
+        end
+    elseif event == "GUILDBANKBAGSLOTS_CHANGED" then
+        if self.guild_bank_open and not Client.reload_blocked(api) and self:roster() and self.officer then
+            if self.guild_bank_pending ~= nil and self.guild_bank_pending > 0 then
+                self.guild_bank_pending = self.guild_bank_pending - 1
+            end
+            query_unqueried_guild_bank_tabs(self)
+            if self.guild_bank_pending == 0 then
+                self:scan_guild_bank(true)
+            end
+        end
+    elseif event == "GET_ITEM_INFO_RECEIVED" then
+        if self.guild_bank_open and self.guild_bank_pending == 0 and not self.guild_bank_ready
+            and not Client.reload_blocked(api) and self:roster() and self.officer then
             self:scan_guild_bank(true)
         end
     elseif event == "BAG_UPDATE_DELAYED" then

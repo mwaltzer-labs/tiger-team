@@ -434,7 +434,7 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
       const ops = botOperationLayer({ DB: counted });
 
       const bankAll = yield* measureEffect(counted, bankTool.run("{}", { id: "b1" }).pipe(Effect.provide(ops)));
-      assert.deepStrictEqual(bankAll.counts, { statements: 4, batches: 1 });
+      assert.deepStrictEqual(bankAll.counts, { statements: 5, batches: 1 });
       const parsedBank = JSON.parse(bankAll.value);
       assert.strictEqual(parsedBank.banks, 2);
       assert.strictEqual(parsedBank.items.length, 20);
@@ -443,7 +443,7 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
       assert.deepStrictEqual(parsedBank.items[0], { item_id: 1000, count: 11 });
 
       const bankFiltered = yield* measureEffect(counted, bankTool.run(JSON.stringify({ item_id: 1000 }), { id: "b2" }).pipe(Effect.provide(ops)));
-      assert.deepStrictEqual(bankFiltered.counts, { statements: 4, batches: 1 });
+      assert.deepStrictEqual(bankFiltered.counts, { statements: 5, batches: 1 });
       assert.deepStrictEqual(JSON.parse(bankFiltered.value), {
         items: [{ item_id: 1000, count: 11 }],
         banks: 2,
@@ -458,7 +458,7 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
           reagents: [{ item_id: 13512, count: 12 }, { item_id: 1000, count: 5 }],
         }), NOW);
       const sharedBank = yield* measureEffect(counted, bankTool.run("{}", { id: "b-shared" }).pipe(Effect.provide(ops)));
-      assert.deepStrictEqual(sharedBank.counts, { statements: 4, batches: 1 });
+      assert.deepStrictEqual(sharedBank.counts, { statements: 5, batches: 1 });
       assert.deepStrictEqual(JSON.parse(sharedBank.value), {
         items: [{ item_id: 1000, count: 5 }, { item_id: 13512, count: 12 }],
         banks: 1,
@@ -472,7 +472,38 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
         truncated: false,
         incomplete: false,
       });
-      database.prepare("DELETE FROM settings WHERE key = 'qm:bank:guild'").run();
+
+      database.exec("BEGIN");
+      const insLegacyBank = database.prepare("INSERT INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, 'off1')");
+
+      for (let i = 0; i < 210; i += 1) {
+        insLegacyBank.run(
+          `qm:bank:${String(i).padStart(3, "0")}:1`,
+          JSON.stringify({ character: "Bank Alpha", designated: true, reagents: [{ item_id: 1000, count: 99 }] }),
+          NOW,
+        );
+      }
+
+      database.exec("COMMIT");
+
+      const crowdedShared = JSON.parse(yield* bankTool.run("{}", { id: "b-crowded-shared" }).pipe(Effect.provide(ops)));
+      assert.deepStrictEqual(crowdedShared, {
+        items: [{ item_id: 1000, count: 5 }, { item_id: 13512, count: 12 }],
+        banks: 1,
+        truncated: false,
+        incomplete: false,
+      });
+
+      database.prepare("UPDATE settings SET value = '{}' WHERE key = 'qm:bank:guild'").run();
+      const malformedShared = JSON.parse(yield* bankTool.run("{}", { id: "b-malformed-shared" }).pipe(Effect.provide(ops)));
+      assert.deepStrictEqual(malformedShared, {
+        items: [],
+        banks: 0,
+        truncated: false,
+        incomplete: false,
+      });
+
+      database.prepare("DELETE FROM settings WHERE key = 'qm:bank:guild' OR key LIKE 'qm:bank:0%' OR key LIKE 'qm:bank:1%' OR key LIKE 'qm:bank:2%'").run();
 
       const incompleteTool = guildFeedTools("m1", NOW, { maxSettings: 1 }).find(t => t.definition.function.name === "guild_bank_stock");
       assert.ok(incompleteTool !== undefined);
@@ -1064,6 +1095,7 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
       const allowedSingletonOrBoundedCteScan = /^SCAN (?:p|s)$/u;
 
       let totalChecked = 0;
+      let sharedBankPkLookupCount = 0;
       let crafterClaimSortCount = 0;
       let bountyTieBreakSortCount = 0;
 
@@ -1073,7 +1105,8 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
         const parsed = JSON.parse(raw);
 
         assert.strictEqual("error" in parsed, false, `${label} must succeed: ${raw}`);
-        assert.ok(recorder.queries.length > 0 && recorder.queries.length <= 4, `${label} expected 1..4 statements, got ${recorder.queries.length}`);
+        const maxStatements = label.startsWith("guild_bank_stock(") ? 5 : 4;
+        assert.ok(recorder.queries.length > 0 && recorder.queries.length <= maxStatements, `${label} expected 1..${maxStatements} statements, got ${recorder.queries.length}`);
         totalChecked += recorder.queries.length;
 
         for (const query of recorder.queries) {
@@ -1085,6 +1118,11 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
 
           const details = decodeQueryPlan(database.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).all(...query.values)).map(r => r.detail);
           const joined = details.join(" | ");
+
+          if (query.sql === "SELECT key, value FROM settings WHERE key = ?") {
+            assert.match(joined, /SEARCH settings USING INDEX sqlite_autoindex_settings_1 \(key=\?\)/u, `direct guild bank lookup must use primary key index: ${joined}`);
+            sharedBankPkLookupCount += 1;
+          }
 
           const tempBtrees = details.filter(detail => /USE TEMP B-TREE/u.test(detail));
 
@@ -1125,7 +1163,8 @@ layer(TestStoresLayer, { buildPerTest: true })("Agent Guild Feeds D1 Stores", su
         }
       }
 
-      assert.strictEqual(totalChecked, 28, "every statement across all 7 tool invocations (4 each) must be plan-checked");
+      assert.strictEqual(totalChecked, 30, "every statement across all 7 tool invocations (5 for bank, 4 for others) must be plan-checked");
+      assert.strictEqual(sharedBankPkLookupCount, 2, "both guild_bank_stock queries perform direct indexed primary-key lookup of qm:bank:guild");
       assert.strictEqual(crafterClaimSortCount, 1, "only single-crafter claimedByMe uses bounded TEMP B-TREE FOR ORDER BY");
       assert.strictEqual(bountyTieBreakSortCount, 2, "only open bounty runs and participants use bounded TEMP B-TREE FOR LAST TERM OF ORDER BY");
     }));

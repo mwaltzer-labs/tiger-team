@@ -341,6 +341,8 @@ test("any serving officer can upload the shared guild bank vault including consu
   const firstVault = {
     character: "Oak Warden",
     designated: true,
+    source: "vault",
+    scanned_at: 1_000,
     reagents: [
       { item_id: 13512, count: 14 },
       { item_id: 20520, count: 40 },
@@ -371,6 +373,8 @@ test("any serving officer can upload the shared guild bank vault including consu
   const updatedVault = {
     character: "Stand In",
     designated: true,
+    source: "vault",
+    scanned_at: 1_100,
     reagents: [
       { item_id: 13512, count: 18 },
       { item_id: 20520, count: 35 },
@@ -395,6 +399,52 @@ test("any serving officer can upload the shared guild bank vault including consu
     .run(JSON.stringify({ character: "Oak Warden", designated: true, reagents: [{ item_id: 13468, count: 3 }] }), UPLOAD);
   assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Oak Warden", reagents: [{ item_id: 13468, count: 3 }] }] });
   f.database.exec("UPDATE members SET left_at='2026-09-18' WHERE id='officer'");
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [] });
+});
+
+test("legacy bank-alt uploads stay isolated from qm:bank:guild, stale vault retries do not roll back, and malformed qm:bank:guild never falls back", async t => {
+  const { f, call, roster } = await fixture(t);
+  const officerKey = (await f.memberInstall("officer")).update_key;
+  const standinKey = (await f.memberInstall("standin")).update_key;
+
+  await roster();
+
+  const vaultNow = {
+    character: "Oak Warden",
+    designated: true,
+    source: "vault",
+    scanned_at: 2_000,
+    reagents: [
+      { item_id: 13512, count: 24 },
+      { item_id: 20520, count: 50 },
+    ],
+  };
+
+  assert.equal((await call("guild-bank", { key: officerKey, body: vaultNow })).status, 200);
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: vaultNow.reagents }] });
+
+  assert.equal((await call("guild-bank", {
+    key: standinKey,
+    body: { character: "Stand In", designated: true, reagents: [{ item_id: 20520, count: 1 }] },
+  })).status, 400);
+  assert.equal((await call("guild-bank", {
+    key: standinKey,
+    body: { character: "Stand In", designated: true, reagents: [{ item_id: 13468, count: 9 }] },
+  })).status, 200);
+  assert.equal(f.database.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'qm:bank:standin:%'").get()?.["n"], 1);
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: vaultNow.reagents }] });
+
+  assert.equal((await call("guild-bank", {
+    key: standinKey,
+    body: { character: "Stand In", designated: true, source: "vault", scanned_at: 1_500, reagents: [{ item_id: 13512, count: 1 }] },
+  })).status, 200);
+  assert.equal((await call("guild-bank", {
+    key: standinKey,
+    body: { character: "Stand In", designated: true, source: "vault", reagents: [{ item_id: 13512, count: 2 }] },
+  })).status, 200);
+  assert.deepEqual(await (await call("guild-bank")).json(), { banks: [{ character: "Guild Bank", reagents: vaultNow.reagents }] });
+
+  f.database.prepare("UPDATE settings SET value = '{}' WHERE key = 'qm:bank:guild'").run();
   assert.deepEqual(await (await call("guild-bank")).json(), { banks: [] });
 });
 

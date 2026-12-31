@@ -449,6 +449,8 @@ func TestSyncSlotsRejectPersonalOrMalformedStock(t *testing.T) {
 		strings.Replace(feedSave(testBinding), `["count"]=3`, `["count"]=100001`, 1),
 		strings.Replace(feedSave(testBinding), `["reagents"]`, `["alt_reagents"]`, 1),
 		strings.Replace(feedSave(testBinding), `["item_id"]=7`, `["item_id"]=0`, 1),
+		strings.Replace(feedSave(testBinding), `["designated"]=true`, `["designated"]=true,["source"]="bags"`, 1),
+		strings.Replace(feedSave(testBinding), `["designated"]=true`, `["designated"]=true,["source"]="vault",["scanned_at"]=0`, 1),
 	} {
 		fields, err := lua.Root([]byte(bad), saveVariable)
 		if err != nil {
@@ -462,6 +464,29 @@ func TestSyncSlotsRejectPersonalOrMalformedStock(t *testing.T) {
 				t.Fatal("accepted invalid bank stock")
 			}
 		}
+	}
+}
+
+func TestFeedGuildBankForwardsOptionalVaultSourceAndScannedAt(t *testing.T) {
+	src := strings.Replace(
+		feedSave(testBinding),
+		`["designated"]=true`,
+		`["designated"]=true,["source"]="vault",["scanned_at"]=1795651234`,
+		1,
+	)
+	fields, err := lua.Root([]byte(src), saveVariable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	for _, command := range feedCommands(fields) {
+		if command.path == bankPath {
+			got = string(command.body)
+		}
+	}
+	want := `{"character":"Banker","designated":true,"reagents":[{"count":3,"item_id":7}],"scanned_at":1795651234,"source":"vault"}`
+	if got != want {
+		t.Fatalf("guild_bank body = %s, want %s", got, want)
 	}
 }
 

@@ -82,7 +82,7 @@ function Main.install(api, name)
         news_due = nil,
         flight_news_banner = nil,
         flight_prompted = false,
-        flight_timer_pending = false,
+        flight_seq = 0,
         minimap = nil,
         receiver = SyncBus.new_receiver(),
         -- Version data of this game session. /qm reset and the demo never touch it.
@@ -1760,7 +1760,9 @@ function Main.install(api, name)
             return
         end
         if manual and blocked then Client.message(api, "Finish combat, the encounter, or current loot first."); return end
-        if blocked or (not manual and (update_version ~= UI.WHATS_NEW.version or not unread or not app.news_due
+        local release_ready = Rule.is_update_version(update_version)
+            and not Rule.is_newer_version(UI.WHATS_NEW.version, update_version)
+        if blocked or (not manual and (not release_ready or not unread or not app.news_due
             or Client.now(api) < app.news_due or app.version_session.newer_version)) then return end
         if not Client.capabilities(api).ui then return end
         if not app.news_popup then
@@ -3373,14 +3375,21 @@ function Main.install(api, name)
     end
 
     function app.on_flight_event(schedule_recheck)
+        if not schedule_recheck then
+            if not Client.on_taxi(api) then
+                app.flight_seq = app.flight_seq + 1
+            end
+            app.check_flight_news()
+            return
+        end
         app.check_flight_news()
-        if schedule_recheck and not offline_demo_active() and not Client.on_taxi(api) and not app.flight_timer_pending then
-            app.flight_timer_pending = true
-            local scheduled = Client.after(api, 0.5, function()
-                app.flight_timer_pending = false
+        if not offline_demo_active() and not Client.on_taxi(api) then
+            app.flight_seq = app.flight_seq + 1
+            local seq = app.flight_seq
+            Client.after(api, 0.5, function()
+                if seq ~= app.flight_seq then return end
                 guard("PLAYER_CONTROL_LOST", app.check_flight_news)
             end)
-            if not scheduled then app.flight_timer_pending = false end
         end
     end
 
@@ -4453,7 +4462,9 @@ function Main.install(api, name)
         if event == "GET_ITEM_INFO_RECEIVED" then
             local waiting = app.state and app.state.raider_window and app.state.raider_window.status == "waiting_info"
             local showing = app.view and (app.view.crafts_open or app.view.orders_open or app.view.order_create) and app.view:is_shown()
-            return not waiting and not showing
+            local waiting_bank = app.guild_ops and app.guild_ops.guild_bank_open
+                and app.guild_ops.guild_bank_pending == 0 and not app.guild_ops.guild_bank_ready
+            return not waiting and not showing and not waiting_bank
         end
         if event == "GUILD_ROSTER_UPDATE" then
             if app.reading_craft_roster then return true end
@@ -4508,8 +4519,10 @@ function Main.install(api, name)
                 end
                 return
             end
-            if event == "GUILDBANKFRAME_OPENED" or event == "GUILDBANKBAGSLOTS_CHANGED"
-                or event == "GUILDBANK_UPDATE_TABS" or event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
+            if event == "GUILDBANKFRAME_OPENED" or event == "GUILDBANKFRAME_CLOSED"
+                or event == "GUILDBANKBAGSLOTS_CHANGED" or event == "GUILDBANK_UPDATE_TABS"
+                or event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW"
+                or event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
                 return
             end
             if event == "PLAYER_CONTROL_LOST" or event == "TAXIMAP_CLOSED" then

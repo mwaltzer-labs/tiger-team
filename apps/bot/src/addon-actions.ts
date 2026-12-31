@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import type { DiscordFetch } from "@tiger/core/discord";
 import { positiveInt, strictFields } from "@tiger/core/schema";
 import type { AddonServicesEnv } from "./addon-api.ts";
+import { reagents } from "./capabilities/addon-reagents.ts";
 import { refusal, reply } from "./addon-http.ts";
 import { escapeWowText } from "./addon-strategies.ts";
 import { changeBountyGoal, claimBounty, finishBounty, type BountyEnv } from "./bounty-board.ts";
@@ -15,6 +16,7 @@ import { commandId, runAddonCommand } from "./addon-command.ts";
 import type { AddonClaim } from "./stores/addon-calendar-store.ts";
 import type { AddonJson } from "./stores/addon-wire.ts";
 import { BountyStore } from "./stores/bounty-store.ts";
+import { CraftStore } from "./stores/craft-store.ts";
 import { MemberCommandStore } from "./stores/member-command-store.ts";
 import { MemberKeyStore, type ConfirmedCharacter } from "./stores/member-key-store.ts";
 import { PreparationStore } from "./stores/preparation-store.ts";
@@ -89,9 +91,9 @@ export function guildBank(snapshot?: readonly ConfirmedCharacter[]) {
     if (sharedSlot !== undefined) {
       const saved = parseStoredBankStock(sharedSlot.value);
 
-      if (Option.isSome(saved)) {
-        return { banks: [{ character: "Guild Bank", reagents: saved.value.reagents }] };
-      }
+      return Option.isSome(saved)
+        ? { banks: [{ character: "Guild Bank", reagents: saved.value.reagents }] }
+        : { banks: [] };
     }
 
     const officersBySlot = new Map<string, ConfirmedCharacter>();
@@ -127,7 +129,36 @@ export function deposit(member: string, body: AddonJson, now: string) {
     const bank = roster.find(row => row.officer === 1 && row.member_id === member && row.name === parsed.value.character);
 
     if (bank === undefined) return refusal("not_owned", 403);
-    yield* (yield* SettingsStore).upsertByActor(SHARED_GUILD_BANK_KEY, JSON.stringify(parsed.value), now, member);
+
+    if (parsed.value.source === "vault") {
+      const settings = yield* SettingsStore;
+      const existingRaw = yield* settings.read(SHARED_GUILD_BANK_KEY);
+      const existing = existingRaw === null ? Option.none() : parseStoredBankStock(existingRaw);
+
+      if (
+        Option.isSome(existing)
+        && existing.value.scanned_at !== undefined
+        && (parsed.value.scanned_at === undefined || parsed.value.scanned_at < existing.value.scanned_at)
+      ) {
+        return reply({ ok: true });
+      }
+
+      yield* settings.upsertByActor(SHARED_GUILD_BANK_KEY, JSON.stringify(parsed.value), now, member);
+
+      return reply({ ok: true });
+    }
+
+    const allowed = new Set(reagents);
+    const recipes = yield* (yield* CraftStore).listRecipeReagents(null);
+
+    for (const recipe of recipes) {
+      for (const line of recipe.reagents) {
+        if (line.item_id !== undefined) allowed.add(line.item_id);
+      }
+    }
+
+    if (parsed.value.reagents.some(row => !allowed.has(row.item_id))) return refusal("not_reagent", 400);
+    yield* (yield* SettingsStore).upsertByActor(`qm:bank:${member}:${bank.id}`, JSON.stringify(parsed.value), now, member);
 
     return reply({ ok: true });
   });

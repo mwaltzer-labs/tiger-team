@@ -3,7 +3,7 @@
 ## Title: Tiger Team
 ## Notes: Tiger Team guild hub for WoW Forever. Guild professions, raid loot claims, settings, and guide.
 ## IconTexture: Interface\AddOns\TigerQuartermaster\Media\crest
-## Version: 0.16.0
+## Version: 0.16.1
 ## SavedVariables: TigerQuartermasterDB
 
 Libs\LibStub\LibStub.lua

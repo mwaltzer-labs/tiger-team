@@ -145,6 +145,19 @@ func feedBody(domain, id string, row map[any]lua.Span) (string, []byte) {
 			return "", nil
 		}
 		body = map[string]any{"character": text("character"), "designated": true, "reagents": items}
+		if !row["source"].IsNil() {
+			if text("source") != "vault" {
+				return "", nil
+			}
+			body["source"] = "vault"
+		}
+		if !row["scanned_at"].IsNil() {
+			scannedAt, ok := row["scanned_at"].Integer()
+			if !ok || scannedAt < 1 || scannedAt > calendar.MaxSeq {
+				return "", nil
+			}
+			body["scanned_at"] = scannedAt
+		}
 	default:
 		return "", nil
 	}

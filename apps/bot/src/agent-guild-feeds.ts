@@ -32,9 +32,20 @@ function aggregateBankStock(
   let banks = 0;
 
   const sharedSlot = settings.find(slot => slot.key === SHARED_GUILD_BANK_KEY);
-  const shared = sharedSlot === undefined ? Option.none() : parseStoredBankStock(sharedSlot.value);
 
-  if (Option.isSome(shared)) {
+  if (sharedSlot !== undefined) {
+    const shared = parseStoredBankStock(sharedSlot.value);
+
+    if (Option.isNone(shared)) {
+      return {
+        status: "ok",
+        items: [],
+        banks: 0,
+        truncated: false,
+        incomplete: false,
+      };
+    }
+
     banks = 1;
 
     for (const reagent of shared.value.reagents) {
@@ -73,7 +84,7 @@ function aggregateBankStock(
     items: sorted.slice(0, BANK_ITEM_LIMIT),
     banks,
     truncated: sorted.length > BANK_ITEM_LIMIT,
-    incomplete: Option.isSome(shared) ? false : settingsTruncated,
+    incomplete: sharedSlot !== undefined ? false : settingsTruncated,
   };
 }
 

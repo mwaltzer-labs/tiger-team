@@ -272,6 +272,8 @@ export const CONFIRMED_IDENTITY_SAFETY_LIMIT = 2_000;
 
 export const CONFIRMED_SETTINGS_SOURCE_LIMIT = 200;
 
+const SHARED_GUILD_BANK_KEY = "qm:bank:guild";
+
 function confirmedSettingsPrefix(query: ConfirmedSettingsQuery): string {
   if (query.kind === "bank") return "qm:bank:";
 
@@ -380,7 +382,7 @@ export class MemberKeyStore extends Context.Service<MemberKeyStore, {
         const prefix = confirmedSettingsPrefix(query);
         const upper = prefixUpperBound(prefix);
 
-        const [memberRes, scanRes, charsRes, settingsRes] = yield* runCheckedD1BatchWith(db, operation, () => [
+        const batchResults = yield* runCheckedD1BatchWith(db, operation, () => [
           db.prepare(READ_ELIGIBLE_MEMBER_SQL).bind(query.memberId),
           db.prepare(`SELECT e.payload, s.scan_at ${TRUSTED_GUILD_SCAN}`),
           db.prepare(`SELECT c.id, c.member_id, c.first_name, c.last_name,
@@ -393,7 +395,12 @@ export class MemberKeyStore extends Context.Service<MemberKeyStore, {
           upper === null
             ? db.prepare("SELECT key, value FROM settings WHERE substr(key, 1, ?) = ? ORDER BY key LIMIT ?").bind([...prefix].length, prefix, maxSettings + 1)
             : db.prepare("SELECT key, value FROM settings WHERE key >= ? AND key < ? ORDER BY key LIMIT ?").bind(prefix, upper, maxSettings + 1),
+          ...(query.kind === "bank"
+            ? [db.prepare("SELECT key, value FROM settings WHERE key = ?").bind(SHARED_GUILD_BANK_KEY)]
+            : []),
         ]);
+
+        const [memberRes, scanRes, charsRes, settingsRes, sharedRes] = batchResults;
 
         const decoded = yield* tryD1Sync(operation, () => {
           if (d1BatchRows(memberRes).length === 0) return { kind: "not_member" as const };
@@ -416,7 +423,19 @@ export class MemberKeyStore extends Context.Service<MemberKeyStore, {
           }));
 
           const settingsTruncated = rawSettings.length > maxSettings;
-          const settings = rawSettings.slice(0, maxSettings);
+          const prefixSettings = rawSettings.slice(0, maxSettings);
+
+          const sharedRows = sharedRes === undefined
+            ? []
+            : d1BatchRows(sharedRes).map(row => ({
+                key: d1Text(row, "key"),
+                value: d1Text(row, "value"),
+              }));
+
+          const settings = sharedRows.length === 0
+            ? prefixSettings
+            : [...sharedRows, ...prefixSettings.filter(entry => entry.key !== SHARED_GUILD_BANK_KEY)];
+
           const firstScan = d1BatchRows(scanRes)[0];
           const emptyConfirmed: readonly ConfirmedIdentity[] = [];
 

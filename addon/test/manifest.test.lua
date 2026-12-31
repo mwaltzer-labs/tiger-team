@@ -79,7 +79,8 @@ assert(client_src:match('\nClient%.ADDON_VERSION = "([%d.]+)"%s*\n') == headers.
 
 local ui = dofile(root .. "/UI.lua")
 local notes = ui.WHATS_NEW
-assert(notes and notes.version == headers.Version, "What's new must match the addon version")
+assert(notes and Rule.is_update_version(notes.version) and not Rule.is_newer_version(notes.version, headers.Version),
+    "What's new cannot be newer than the addon version")
 assert(type(notes.headline) == "string" and notes.headline:find("%S") and type(notes.sections) == "table" and #notes.sections > 0,
     "What's new needs a headline and release notes")
 local history = ui.RELEASE_NOTES
