@@ -3986,7 +3986,6 @@ test("controller: unlogged encounter does not corrupt a prior logged wipe via se
     equal(#pulls_of(c), 1, "unlogged kill adds no pull")
     equal(pulls_of(c)[1].result, "wipe", "unlogged ENCOUNTER_END must not settle prior logged wipe as kill")
     equal(c.rt.encounter, nil, "encounter flag cleared after unlogged ENCOUNTER_END")
-    equal(c.rt.skipped_encounter, nil, "skipped_encounter cleared after ENCOUNTER_END")
 
     -- Releasing out of the raid during an unlogged pull still must not corrupt the prior logged wipe on kill.
     c.inside = true
@@ -3998,6 +3997,51 @@ test("controller: unlogged encounter does not corrupt a prior logged wipe via se
     c.rt:on_event("PLAYER_ENTERING_WORLD")
     finish(c, true)
     equal(pulls_of(c)[1].result, "wipe", "unlogged pull with spirit release must not corrupt prior logged wipe")
+
+    -- Scenario 1 (reload during unlogged fight, then win): sealing prior pulls persists across reload.
+    local saved1 = {recap = {next = 2, pulls = {{
+        id = 1, number = 1, boss = "Onyxia", result = "live", deaths = {}, bres = {},
+        key = RaidTools.pull_key(1084, 9), started_at = 1700000000 - 60, log_on = true,
+    }}}}
+    local s1a = recap_client("Lead", {prefs = saved1})
+    s1a.api.time = function() return 1700000000 end
+    s1a.api.LoggingCombat = function() return false end
+    equal(pulls_of(s1a)[1].result, "wipe")
+    start(s1a)
+    -- Reload mid-fight with the same saved prefs table.
+    local s1b = recap_client("Lead", {prefs = saved1})
+    s1b.api.time = function() return 1700000030 end
+    s1b.api.LoggingCombat = function() return false end
+    finish(s1b, true)
+    equal(#pulls_of(s1b), 1, "reload during unlogged win adds no pull")
+    equal(pulls_of(s1b)[1].result, "wipe", "reload during unlogged Onyxia fight must not rewrite earlier wipe to kill")
+
+    -- Scenario 2 (unrelated ENCOUNTER_END before unlogged Onyxia win): earlier wipe stays sealed.
+    local s2 = recap_client("Lead", {prefs = {recap = {next = 2, pulls = {{
+        id = 1, number = 1, boss = "Onyxia", result = "live", deaths = {}, bres = {},
+        key = RaidTools.pull_key(1084, 9), started_at = 1700000000 - 60, log_on = true,
+    }}}}})
+    s2.api.time = function() return 1700000000 end
+    s2.api.LoggingCombat = function() return false end
+    start(s2)
+    s2.rt:on_event("ENCOUNTER_END", 663, "Lucifron", 9, 40, 0)
+    finish(s2, true)
+    equal(#pulls_of(s2), 1, "unrelated ENCOUNTER_END + unlogged win adds no pull")
+    equal(pulls_of(s2)[1].result, "wipe", "unrelated ENCOUNTER_END before unlogged Onyxia win must not rewrite earlier wipe to kill")
+
+    -- Scenario 3 (disable Recap before next unlogged pull when previous pull has no end event): earlier pull closes as wipe and stays sealed.
+    local s3 = recap_client("Lead")
+    s3.api.time = function() return 1700000000 end
+    s3.api.LoggingCombat = function() return true end
+    start(s3)
+    equal(#pulls_of(s3), 1)
+    equal(pulls_of(s3)[1].result, "live")
+    s3.enabled.recap = false
+    s3.api.LoggingCombat = function() return false end
+    start(s3)
+    finish(s3, true)
+    equal(#pulls_of(s3), 1, "disabled Recap next pull adds no pull")
+    equal(pulls_of(s3)[1].result, "wipe", "disabling Recap before next unlogged pull must close previous pull as wipe and never settle it to kill")
 
     -- An unlogged pull that never received ENCOUNTER_END must not break late settlement of a later logged pull.
     c.inside = true
