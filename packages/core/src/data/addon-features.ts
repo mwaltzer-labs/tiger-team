@@ -42,7 +42,7 @@ export const ADDON_FEATURES: readonly AddonFeature[] = [
       { file: "loot-claim", width: 840, height: 456, alt: "The 30-second claim window with Need, Offspec, and Pass buttons for equippable boss drops and automatic unusable-item protection.", caption: "Blind 30-second claims out of chat.", ready: true },
       { file: "loot-master", width: 1200, height: 991, alt: "Loot Drops Tonight tab showing the decided winner, credit delta, Give button, and full claim breakdown.", caption: "Instant rule decision and officer delivery.", ready: true, fullWidth: 2342 },
       { file: "loot-catalog", width: 1200, height: 991, alt: "Loot Drops Catalog tab showing prized badges, spec BiS tags, boss drop counts, and current guild owners.", caption: "Prized list, BiS rankings, and current guild owners.", ready: false, fullWidth: 2342 },
-      { file: "loot-standings", width: 1200, height: 991, alt: "Loot Standings showing Ordinary, Prized, and Offspec rank cards, the How loot works rule summary, and member standings.", caption: "Transparent credit and Queue turns across all three ledgers.", ready: false, fullWidth: 2342 },
+      { file: "loot-standings", width: 1200, height: 991, alt: "Loot Standings showing Ordinary, Prized, and Offspec rank cards, the How loot works rule summary, and member standings.", caption: "Transparent credit and Queue turns across all three ledgers.", ready: true, fullWidth: 1462 },
     ],
   },
   {
@@ -59,12 +59,12 @@ export const ADDON_FEATURES: readonly AddonFeature[] = [
     privacy: "Confirmed strategies, duties, and Auction House snapshots arrive through the companion sync bundle, while live checks, timers, and totem plans use verified raid addon messages. Pull recaps, WoWCombatLog files, and personal Survival hit trails stay 100% local on your PC and are never uploaded.",
     note: "Every Raid Tools module has its own switch in Settings under Raid Tools. Only the raid lead and assistants see the Lead Bar, raid-wide checks, and group management controls.",
     shots: [
-      { file: "raid-overview", width: 1200, height: 991, alt: "Raid Overview with the unified Raid, Tanks, Healers, Me, and Market tab strip, pull readiness, and consumable stock comparisons.", caption: "Overview and Market with live bag and Guild Bank stock.", ready: true, fullWidth: 2342 },
-      { file: "raid-strategy", width: 1200, height: 991, alt: "Raid Strategy tab showing the confirmed Discord boss plan with personal assignments and raid markers highlighted.", caption: "Confirmed Discord boss plan with your lines marked.", ready: true, fullWidth: 2342 },
-      { file: "raid-checks", width: 1200, height: 991, alt: "Raid Checks matrix showing pre-pull buff, flask, consumable, resistance, and gear readiness across the raid.", caption: "Pre-pull buff, consumable, gear, and summon checks.", ready: true, fullWidth: 2342 },
-      { file: "raid-groups", width: 1200, height: 991, alt: "Raid Groups tab comparing live subgroups against the planned roster with party buff coverage, Totems, and Bench tabs.", caption: "Live vs planned groups, missing buffs, totems, and bench swaps.", ready: true, fullWidth: 2342 },
-      { file: "raid-recap", width: 1200, height: 991, alt: "Raid Recap tab with combat-log pull timeline, wipe Autopsy turning points, and personal Survival breakdown.", caption: "Local combat-log pull recap, wipe Autopsy, and personal Survival.", ready: true, fullWidth: 2342 },
-      { file: "raid-settings", width: 1200, height: 991, alt: "Settings Raid Tools tab with independent switches for every raid module and behavior.", caption: "Independent switches for every Raid Tools module.", ready: true, fullWidth: 2342 },
+      { file: "raid-overview", width: 1200, height: 991, alt: "Raid Overview with the unified Raid, Tanks, Healers, Me, and Market tab strip, pull readiness, and consumable stock comparisons.", caption: "Overview and Market with live bag and Guild Bank stock.", ready: true, fullWidth: 1462 },
+      { file: "raid-strategy", width: 1200, height: 991, alt: "Raid Strategy tab showing the confirmed Discord boss plan with personal assignments and raid markers highlighted.", caption: "Confirmed Discord boss plan with your lines marked.", ready: true, fullWidth: 1462 },
+      { file: "raid-checks", width: 1200, height: 991, alt: "Raid Checks matrix showing pre-pull buff, flask, consumable, resistance, and gear readiness across the raid.", caption: "Pre-pull buff, consumable, gear, and summon checks.", ready: true, fullWidth: 1462 },
+      { file: "raid-groups", width: 1200, height: 991, alt: "Raid Groups tab comparing live subgroups against the planned roster with party buff coverage, Totems, and Bench tabs.", caption: "Live vs planned groups, missing buffs, totems, and bench swaps.", ready: true, fullWidth: 1462 },
+      { file: "raid-recap", width: 1200, height: 991, alt: "Raid Recap tab with combat-log pull timeline, wipe Autopsy turning points, and personal Survival breakdown.", caption: "Local combat-log pull recap, wipe Autopsy, and personal Survival.", ready: true, fullWidth: 1462 },
+      { file: "raid-settings", width: 1200, height: 991, alt: "Settings Raid Tools tab with independent switches for every raid module and behavior.", caption: "Independent switches for every Raid Tools module.", ready: true, fullWidth: 1462 },
     ],
   },
   {
@@ -79,9 +79,9 @@ export const ADDON_FEATURES: readonly AddonFeature[] = [
     ],
     privacy: "Craft recipe sharing is per-character opt-out under Settings, General (turning Share crafts with guild off queues a withdrawal while keeping local search). Guild Bank vault stock uploads only through an officer's linked uploader. Your personal bags and personal banks stay strictly local on your PC and are never uploaded or shared.",
     shots: [
-      { file: "professions-bank", width: 1200, height: 991, alt: "Professions Bank tab combining synced Guild Bank vault stock with local bags and personal bank holdings and a full-holdings item tooltip.", caption: "Synced Guild Bank vault stock beside your local bags and banks.", ready: false, fullWidth: 2342 },
-      { file: "professions-browse", width: 1200, height: 991, alt: "Professions Browse tab with search, shared recipe totals, and one card per profession showing online crafters.", caption: "Search every guild crafter, online or offline.", ready: true, fullWidth: 2342 },
-      { file: "professions-recipe", width: 1200, height: 991, alt: "Professions Recipes view showing required reagents, guild crafters, and a Request order button.", caption: "Reagent breakdown, crafter list, and one-click Request order.", ready: true, fullWidth: 2342 },
+      { file: "professions-bank", width: 1200, height: 991, alt: "Professions Bank tab combining synced Guild Bank vault stock with local bags and personal bank holdings and a full-holdings item tooltip.", caption: "Synced Guild Bank vault stock beside your local bags and banks.", ready: true, fullWidth: 1462 },
+      { file: "professions-browse", width: 1200, height: 991, alt: "Professions Browse tab with search, shared recipe totals, and one card per profession showing online crafters.", caption: "Search every guild crafter, online or offline.", ready: true, fullWidth: 1462 },
+      { file: "professions-recipe", width: 1200, height: 991, alt: "Professions Recipes view showing required reagents, guild crafters, and a Request order button.", caption: "Reagent breakdown, crafter list, and one-click Request order.", ready: true, fullWidth: 1462 },
     ],
   },
   {
@@ -96,8 +96,8 @@ export const ADDON_FEATURES: readonly AddonFeature[] = [
     ],
     privacy: "Work orders sync privately through your bound account inbox in the companion app (with a manual copy-paste fallback in Settings, Advanced for ZIP-only installs). Running qm-installer forget revokes your key and clears the bound order inbox immediately.",
     shots: [
-      { file: "work-orders-board", width: 1200, height: 991, alt: "Guild Orders board showing Available, My claims, and My requests tabs with reagent details for the selected order.", caption: "Live guild crafting board synced across WoW and Discord.", ready: true, fullWidth: 2342 },
-      { file: "work-orders-request", width: 1200, height: 991, alt: "New work order form with quantity, materials policy, target crafter, and note fields.", caption: "Request a craft directly from any recipe.", ready: true, fullWidth: 2342 },
+      { file: "work-orders-board", width: 1200, height: 991, alt: "Guild Orders board showing Available, My claims, and My requests tabs with reagent details for the selected order.", caption: "Live guild crafting board synced across WoW and Discord.", ready: true, fullWidth: 1462 },
+      { file: "work-orders-request", width: 1200, height: 991, alt: "New work order form with quantity, materials policy, target crafter, and note fields.", caption: "Request a craft directly from any recipe.", ready: true, fullWidth: 1462 },
       { file: "work-orders-mail", width: 1200, height: 991, alt: "WoW MailFrame with Quartermaster's docked Guild order mail panel showing a red non-guild C.O.D. scam alert and one-click Fill in addressing.", caption: "Docked mailbox helper with non-guild C.O.D. scam warnings.", ready: false, fullWidth: 2342 },
     ],
   },
@@ -113,11 +113,11 @@ export const ADDON_FEATURES: readonly AddonFeature[] = [
     ],
     privacy: "Instance lockouts are read only for confirmed Tiger Team characters. Lockout sharing is on by default for linked characters and can be turned off per character at any time in Settings, General under Share lockouts with guild, which immediately queues an empty withdrawal.",
     shots: [
-      { file: "events-calendar", width: 1200, height: 991, alt: "Events Calendar month grid with List, Calendar, Lockouts, and Bounties tabs, raid nights, dungeon runs, and away days.", caption: "Full guild month in your local time zone.", ready: true, fullWidth: 2342 },
-      { file: "events-list", width: 1200, height: 991, alt: "Events List view with an upcoming raid selected, class-colored role columns, and in-game signup controls.", caption: "Class-colored role rosters and in-game signups.", ready: true, fullWidth: 2342 },
+      { file: "events-calendar", width: 1200, height: 991, alt: "Events Calendar month grid with List, Calendar, Lockouts, and Bounties tabs, raid nights, dungeon runs, and away days.", caption: "Full guild month in your local time zone.", ready: true, fullWidth: 1462 },
+      { file: "events-list", width: 1200, height: 991, alt: "Events List view with an upcoming raid selected, class-colored role columns, and in-game signup controls.", caption: "Class-colored role rosters and in-game signups.", ready: true, fullWidth: 1462 },
       { file: "events-lockouts", width: 1200, height: 991, alt: "Events Lockouts tab showing the Who is free matrix across Barrow Deeps, Onyxia, and Hyjal above per-character reset rows.", caption: "Shared raid lockouts and open-role availability across alts.", ready: false, fullWidth: 2342 },
       { file: "events-bounties", width: 1200, height: 991, alt: "Events Bounties tab matching guildmates into a five-player dungeon card with online counts and an Invite run button.", caption: "Five-player dungeon bounty matching and one-click party invites.", ready: false, fullWidth: 2342 },
-      { file: "events-new", width: 1200, height: 991, alt: "New event form for posting a dungeon or battleground run to Discord #lfg from inside WoW.", caption: "Publish dungeon and battleground runs straight to #lfg.", ready: true, fullWidth: 2342 },
+      { file: "events-new", width: 1200, height: 991, alt: "New event form for posting a dungeon or battleground run to Discord #lfg from inside WoW.", caption: "Publish dungeon and battleground runs straight to #lfg.", ready: true, fullWidth: 1462 },
     ],
   },
   {
@@ -132,10 +132,10 @@ export const ADDON_FEATURES: readonly AddonFeature[] = [
     ],
     privacy: "Character reads live equipped gear, talents, and saved resistance sets on Tiger Team characters, paired with personal attendance and Coach goals scoped to your member key. Which Forever news articles you have read stays strictly local on your PC.",
     shots: [
-      { file: "profile-character", width: 1200, height: 991, alt: "Me Profile Character tab showing main spec check, six-raid prized attendance bar, missing-enchant item tooltip, and resistance sets.", caption: "Personal raid passport, prized progress, and missing-enchant tooltips.", ready: false, fullWidth: 2342 },
+      { file: "profile-character", width: 1200, height: 991, alt: "Me Profile Character tab showing main spec check, six-raid prized attendance bar, missing-enchant item tooltip, and resistance sets.", caption: "Personal raid passport, prized progress, and missing-enchant tooltips.", ready: true, fullWidth: 1462 },
       { file: "profile-coach", width: 1200, height: 991, alt: "Me Profile Coach tab displaying private 28-day boss improvement goals and a three-raid trend table.", caption: "Private 28-day boss goals and three-raid trend tracking.", ready: false, fullWidth: 2342 },
       { file: "directory-roster", width: 1200, height: 991, alt: "Guild Directory tab mapping alts to confirmed mains across Onyx and Amber alongside profession coverage callouts.", caption: "Instant main-to-alt lookup across Onyx and Amber.", ready: false, fullWidth: 2342 },
-      { file: "directory-news", width: 1200, height: 991, alt: "Guild Directory News feed showing unread Forever articles first with Your class chips above a collapsible Read archive.", caption: "Structured 8k WoW Forever news reader with class chips.", ready: false, fullWidth: 2342 },
+      { file: "directory-news", width: 1200, height: 991, alt: "Guild Directory News feed showing unread Forever articles first with Your class chips above a collapsible Read archive.", caption: "Structured 8k WoW Forever news reader with class chips.", ready: true, fullWidth: 1462 },
     ],
   },
   {
@@ -153,8 +153,8 @@ export const ADDON_FEATURES: readonly AddonFeature[] = [
     shots: [
       { file: "flight-in-air", width: 1200, height: 991, alt: "In-flight WoW Forever view showing the Carved Stone Flight Timer bar with wyvern progress badge, WoW News (2), and compact Land early button above the standalone structured WoW News reader.", caption: "Live Flight Timer bar, Land early control, and standalone Forever news reader in the air.", ready: false, fullWidth: 2342 },
       { file: "flight-timer-land", width: 840, height: 320, alt: "Close-up of the movable Flight Timer bar showing the 60fps wyvern badge, unread WoW News count, and Land early tooltip.", caption: "Close-up of the 60fps mount badge, WoW News button, and 24x24 Land early icon.", ready: false },
-      { file: "settings-windows-hud", width: 1200, height: 991, alt: "Settings Windows & HUD tab with frame lock controls, scale and background opacity sliders, HUD font picker, and text outline choices.", caption: "Unified scale, background opacity, font, and frame-lock controls.", ready: false, fullWidth: 2342 },
-      { file: "settings-general-flight", width: 1200, height: 991, alt: "Settings General tab showing Loot and interface, Guild sharing opt-outs, and independent Flight paths switches.", caption: "Guild sharing opt-outs and independent Flight paths switches on one screen.", ready: false, fullWidth: 2342 },
+      { file: "settings-windows-hud", width: 1200, height: 991, alt: "Settings Windows & HUD tab with frame lock controls, scale and background opacity sliders, HUD font picker, and text outline choices.", caption: "Unified scale, background opacity, font, and frame-lock controls.", ready: true, fullWidth: 1462 },
+      { file: "settings-general-flight", width: 1200, height: 991, alt: "Settings General tab showing Loot and interface, Guild sharing opt-outs, and independent Flight paths switches.", caption: "Guild sharing opt-outs and independent Flight paths switches on one screen.", ready: true, fullWidth: 1462 },
     ],
   },
 ];

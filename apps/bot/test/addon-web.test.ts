@@ -927,11 +927,11 @@ test("the /addon page shows one download button for the visitor's system; others
   assert.match(html, /<h4 class="addon-subhead">Data and privacy<\/h4>/u);
   assert.match(html, /id="addon-privacy-matrix-h">Data and privacy at a glance<\/h2>/u);
   assert.doesNotMatch(html, /·/u, "rendered /addon HTML contains zero middots");
-  assert.equal(html.match(/<figure class="shot /gu)?.length, 15, "fifteen ready screenshots render");
+  assert.equal(html.match(/<figure class="shot /gu)?.length, 21, "twenty-one ready screenshots render");
   assert.equal(html.match(/<dialog class="shot-dialog"/gu)?.length, 1, "one screenshot dialog renders");
   assert.equal(html.match(/<script defer src="\/scripts\/addon-features\.js"><\/script>/gu)?.length, 1, "one static addon features script renders");
 
-  for (const file of ["loot-claim", "loot-master", "professions-browse", "professions-recipe", "work-orders-request", "work-orders-board", "raid-overview", "raid-strategy", "raid-checks", "raid-groups", "raid-recap", "raid-settings", "events-calendar", "events-list", "events-new"]) {
+  for (const file of ["loot-claim", "loot-master", "loot-standings", "professions-bank", "professions-browse", "professions-recipe", "work-orders-request", "work-orders-board", "raid-overview", "raid-strategy", "raid-checks", "raid-groups", "raid-recap", "raid-settings", "events-calendar", "events-list", "events-new", "profile-character", "directory-news", "settings-windows-hud", "settings-general-flight"]) {
     assert.match(html, new RegExp(`<a class="shot-open" data-shot href="/images/addon/${file}(?:-full)?\\.webp"[^>]*><img src="/images/addon/${file}-600\\.webp" srcset="/images/addon/${file}-600\\.webp 600w`, "u"));
     assert.ok(existsSync(new URL(`../../site/public/images/addon/${file}.webp`, import.meta.url)), `${file}.webp exists`);
     assert.ok(existsSync(new URL(`../../site/public/images/addon/${file}-600.webp`, import.meta.url)), `${file}-600.webp exists`);
