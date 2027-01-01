@@ -1,4 +1,6 @@
-import { shotDialogHtml } from "@tiger/ui/addon-shots";
+import { ADDON_SHOT_VERSION, shotDialogHtml } from "@tiger/ui/addon-shots";
+
+const SHOT_QUERY = `?v=${ADDON_SHOT_VERSION}`;
 
 export const HANDBOOK_PATH = "/officers/handbook";
 
@@ -52,8 +54,8 @@ export const HANDBOOK_HTML = `<style>${STYLES}</style><div class="addon-wrap han
 <li><strong>Check the name, then click Give.</strong> Wait until the addon confirms the delivery before you give the next item.</li>
 <li><strong>Log out after the raid.</strong> The records are sent only after WoW saves them.</li>
 </ol>
-<figure class="shot shot-lead handbook-small"><a class="shot-open" data-shot href="/images/addon/loot-claim.webp" data-base="/images/addon/loot-claim.webp"><img src="/images/addon/loot-claim.webp" width="840" height="456" alt="The claim window with Need, Offspec and Pass buttons and a countdown at 17 seconds" loading="lazy" decoding="async"><span class="visually-hidden"> View larger</span></a><figcaption>What raiders see. They can change their choice until the timer ends.</figcaption></figure>
-<figure class="shot shot-lead"><div class="handbook-marked"><a class="shot-open" data-shot href="/images/addon/loot-master-full.webp" data-base="/images/addon/loot-master-full.webp"><img src="/images/addon/loot-master-full.webp" width="2342" height="1934" alt="The Loot page with three items, their winners, and the list of claims" loading="lazy" decoding="async"><span class="visually-hidden"> View larger</span></a><span class="handbook-pin" style="left:41.3%;top:15.6%">1</span><span class="handbook-pin" style="left:82%;top:15.6%">2</span><span class="handbook-pin" style="left:82%;top:29.1%">3</span><span class="handbook-pin" style="left:98.2%;top:42.5%">4</span></div><figcaption>Your view on the Loot page. All names in these pictures are examples.</figcaption></figure>
+<figure class="shot shot-lead handbook-small"><a class="shot-open" data-shot href="/images/addon/loot-claim.webp${SHOT_QUERY}" data-base="/images/addon/loot-claim.webp${SHOT_QUERY}"><img src="/images/addon/loot-claim.webp${SHOT_QUERY}" width="840" height="436" alt="The claim window with Need, Offspec and Pass buttons and a countdown at 17 seconds" loading="lazy" decoding="async"><span class="visually-hidden"> View larger</span></a><figcaption>What raiders see. They can change their choice until the timer ends.</figcaption></figure>
+<figure class="shot shot-lead"><div class="handbook-marked"><a class="shot-open" data-shot href="/images/addon/loot-master-full.webp${SHOT_QUERY}" data-base="/images/addon/loot-master-full.webp${SHOT_QUERY}"><img src="/images/addon/loot-master-full.webp${SHOT_QUERY}" width="1462" height="1207" alt="The Loot page with three items, their winners, and the list of claims" loading="lazy" decoding="async"><span class="visually-hidden"> View larger</span></a><span class="handbook-pin" style="left:41.3%;top:15.6%">1</span><span class="handbook-pin" style="left:82%;top:15.6%">2</span><span class="handbook-pin" style="left:82%;top:29.1%">3</span><span class="handbook-pin" style="left:98.2%;top:42.5%">4</span></div><figcaption>Your view on the Loot page. All names in these pictures are examples.</figcaption></figure>
 <ul class="handbook-key">
 <li><span class="handbook-pin">1</span><span><strong>The winner</strong>, with the reason next to it. <em>Waiting</em> means that an earlier item must be delivered first.</span></li>
 <li><span class="handbook-pin">2</span><span><strong>Give</strong> sends the item to the winner.</span></li>
@@ -107,7 +109,7 @@ export const HANDBOOK_HTML = `<style>${STYLES}</style><div class="addon-wrap han
 <li>Between raids, ask the bot: <em>“What enchants is Blair missing, and who can make them?”</em></li>
 </ol>
 <p>The bot knows a character’s gear only after that player has run the current addon and logged out once. This is new, so many characters may have no scan yet.</p>
-<figure class="shot shot-lead"><a class="shot-open" data-shot href="/images/addon/raid-checks-full.webp" data-base="/images/addon/raid-checks-full.webp"><img src="/images/addon/raid-checks-full.webp" width="2342" height="1934" alt="The Checks page listing raiders with low durability, missing buffs or an old addon" loading="lazy" decoding="async"><span class="visually-hidden"> View larger</span></a><figcaption>Red needs fixing, yellow is a warning, and a question mark means that the addon got no answer.</figcaption></figure>
+<figure class="shot shot-lead"><a class="shot-open" data-shot href="/images/addon/raid-checks-full.webp${SHOT_QUERY}" data-base="/images/addon/raid-checks-full.webp${SHOT_QUERY}"><img src="/images/addon/raid-checks-full.webp${SHOT_QUERY}" width="1462" height="1207" alt="The Checks page listing raiders with low durability, missing buffs or an old addon" loading="lazy" decoding="async"><span class="visually-hidden"> View larger</span></a><figcaption>Red needs fixing, yellow is a warning, and a question mark means that the addon got no answer.</figcaption></figure>
 </section>
 
 <section class="addon-sec" id="rules" aria-labelledby="handbook-rules"><div class="addon-sec-head"><h2 id="handbook-rules">Loot rules</h2></div>

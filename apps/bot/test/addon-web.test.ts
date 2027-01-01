@@ -932,7 +932,7 @@ test("the /addon page shows one download button for the visitor's system; others
   assert.equal(html.match(/<script defer src="\/scripts\/addon-features\.js"><\/script>/gu)?.length, 1, "one static addon features script renders");
 
   for (const file of ["loot-claim", "loot-master", "loot-standings", "professions-bank", "professions-browse", "professions-recipe", "work-orders-request", "work-orders-board", "raid-overview", "raid-strategy", "raid-checks", "raid-groups", "raid-recap", "raid-settings", "events-calendar", "events-list", "events-new", "profile-character", "directory-news", "settings-windows-hud", "settings-general-flight"]) {
-    assert.match(html, new RegExp(`<a class="shot-open" data-shot href="/images/addon/${file}(?:-full)?\\.webp"[^>]*><img src="/images/addon/${file}-600\\.webp" srcset="/images/addon/${file}-600\\.webp 600w`, "u"));
+    assert.match(html, new RegExp(`<a class="shot-open" data-shot href="/images/addon/${file}(?:-full)?\\.webp\\?v=0\\.16\\.1"[^>]*><img src="/images/addon/${file}-600\\.webp\\?v=0\\.16\\.1" srcset="/images/addon/${file}-600\\.webp\\?v=0\\.16\\.1 600w`, "u"));
     assert.ok(existsSync(new URL(`../../site/public/images/addon/${file}.webp`, import.meta.url)), `${file}.webp exists`);
     assert.ok(existsSync(new URL(`../../site/public/images/addon/${file}-600.webp`, import.meta.url)), `${file}-600.webp exists`);
   }

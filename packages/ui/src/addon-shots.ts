@@ -1,21 +1,25 @@
 import { escapeHtml } from "./escape-html.ts";
 
+export const ADDON_SHOT_VERSION = "0.16.1";
+
 interface Shot { readonly file: string; readonly width: number; readonly height: number; readonly alt: string; readonly caption: string; readonly ready: boolean; readonly fullWidth?: number }
 
-export function addonShotsHtml(label: string, shots: readonly Shot[]): string {
+export function addonShotsHtml(label: string, shots: readonly Shot[], version = ADDON_SHOT_VERSION): string {
   const ready = shots.filter(shot => shot.ready).slice(0, 6);
 
   const [first, ...rest] = ready;
 
   if (!first) return "";
 
+  const query = version ? `?v=${escapeHtml(version)}` : "";
+
   const figure = (shot: Shot, row: boolean): string => {
     const base = `/images/addon/${escapeHtml(shot.file)}`;
     const hasFull = shot.fullWidth !== undefined;
     const full = hasFull ? ` data-full-width="${shot.fullWidth}"` : "";
-    const href = `${base}${hasFull ? "-full" : ""}.webp`;
+    const href = `${base}${hasFull ? "-full" : ""}.webp${query}`;
 
-    return `<figure class="shot ${row ? "shot-row" : "shot-lead"}"><a class="shot-open" data-shot href="${href}" data-base="${base}.webp"${full}><img src="${base}-600.webp" srcset="${base}-600.webp 600w, ${base}.webp ${shot.width}w" sizes="${row ? "8rem" : "(min-width: 861px) 44rem, 100vw"}" width="${shot.width}" height="${shot.height}" alt="${escapeHtml(shot.alt)}" loading="lazy" decoding="async"><span class="visually-hidden"> View larger</span></a><figcaption>${escapeHtml(shot.caption)}</figcaption></figure>`;
+    return `<figure class="shot ${row ? "shot-row" : "shot-lead"}"><a class="shot-open" data-shot href="${href}" data-base="${base}.webp${query}"${full}><img src="${base}-600.webp${query}" srcset="${base}-600.webp${query} 600w, ${base}.webp${query} ${shot.width}w" sizes="${row ? "8rem" : "(min-width: 861px) 44rem, 100vw"}" width="${shot.width}" height="${shot.height}" alt="${escapeHtml(shot.alt)}" loading="lazy" decoding="async"><span class="visually-hidden"> View larger</span></a><figcaption>${escapeHtml(shot.caption)}</figcaption></figure>`;
   };
 
   const kind = ready.length === 2 ? " is-pair" : ready.length > 2 ? " is-list" : "";

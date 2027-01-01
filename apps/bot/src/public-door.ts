@@ -1,4 +1,5 @@
 import { contentSecurityPolicy, renderPage, type SiteLink } from "@tiger/ui";
+import { ADDON_SHOT_VERSION } from "@tiger/ui/addon-shots";
 import { escapeHtml } from "@tiger/ui/escape-html";
 
 export interface PublicDoorOptions {
@@ -41,8 +42,9 @@ export function publicNavLinks(currentPath: "/addon" | "/events" | null): readon
 
 function renderPublicDoorHtml(options: Omit<PublicDoorOptions, "headOnly">): string {
   const summaryHtml = options.summary === undefined ? "" : `<p>${escapeHtml(options.summary)}</p>`;
-  const image600 = escapeHtml(`${options.imageBase}-600.webp`);
-  const imageFull = escapeHtml(`${options.imageBase}.webp`);
+  const query = options.imageBase.startsWith("/images/addon/") ? `?v=${ADDON_SHOT_VERSION}` : "";
+  const image600 = escapeHtml(`${options.imageBase}-600.webp${query}`);
+  const imageFull = escapeHtml(`${options.imageBase}.webp${query}`);
 
   const doorHtml = `<section class="door" aria-label="${escapeHtml(options.title)}">
   <div class="door-copy">
