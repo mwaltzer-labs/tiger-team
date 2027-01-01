@@ -166,6 +166,8 @@ test("the built website shows no recruiting text and keeps the apply button", as
     await checkPages();
 
     const indexHtml = await readFile(`${site}/dist/index.html`, "utf8");
+    assert.match(indexHtml, /<link rel="preload" as="image" href="\/images\/astra\/summit-ink\.webp\?v=2" type="image\/webp" media="\(width &gt; 768px\)" fetchpriority="high">/u, "desktop hero preload targets versioned desktop WebP without a fractional-width gap");
+    assert.match(indexHtml, /<link rel="preload" as="image" href="\/images\/astra\/summit-ink-960\.webp\?v=2" type="image\/webp" media="\(max-width: 768px\)" fetchpriority="high">/u, "mobile hero preload targets versioned 960px WebP");
     assert.match(indexHtml, /class="apply" href="\/apply"/u);
     assert.match(indexHtml, /data-next-night data-state="none"/u, "static home raid band uses neutral state instead of flashing an old date");
     assert.doesNotMatch(indexHtml, /December 9/u, "static home does not flash the expired first raid date");
@@ -303,5 +305,51 @@ test("ready addon screenshots have both sizes", async () => {
         assert.ok((await stat(file)).isFile(), file.pathname);
       }
     }
+  }
+});
+
+test("astra background art ships versioned desktop and 960px mobile WebP variants", async () => {
+  const astraCss = await readFile(new URL("../styles/astra.css", import.meta.url), "utf8");
+  const mobileMedia = /@media\s*\(max-width:\s*768px\)\s*\{([\s\S]*?)\n\}/u.exec(astraCss)?.[1] ?? "";
+
+  assert.ok(mobileMedia.length > 0, "astra.css defines a @media (max-width: 768px) block");
+
+  for (const base of ["summit-ink", "campfire-ink", "orgrimmar-ink", "hyjal-ink"]) {
+    const desktopFile = new URL(`../../public/images/astra/${base}.webp`, import.meta.url);
+    const mobileFile = new URL(`../../public/images/astra/${base}-960.webp`, import.meta.url);
+
+    assert.ok((await stat(desktopFile)).isFile(), desktopFile.pathname);
+    assert.ok((await stat(mobileFile)).isFile(), mobileFile.pathname);
+    assert.equal(astraCss.includes(`/images/astra/${base}.webp?v=2`), true, `${base}.webp uses ?v=2`);
+    assert.equal(astraCss.includes(`/images/astra/${base}.webp')`), false, `${base}.webp has no unversioned URL`);
+    assert.equal(mobileMedia.includes(`/images/astra/${base}-960.webp?v=2`), true, `${base}-960.webp?v=2 is served under max-width: 768px`);
+  }
+
+  const indexAstro = await readFile(new URL("../pages/index.astro", import.meta.url), "utf8");
+  const desktopMedia = /href="\/images\/astra\/summit-ink\.webp\?v=2"[^>]*media="([^"]+)"/u.exec(indexAstro)?.[1] ?? "";
+  const mobilePreloadMedia = /href="\/images\/astra\/summit-ink-960\.webp\?v=2"[^>]*media="([^"]+)"/u.exec(indexAstro)?.[1] ?? "";
+
+  assert.equal(desktopMedia, "(width > 768px)");
+  assert.equal(mobilePreloadMedia, "(max-width: 768px)");
+
+  const matchesMedia = (query: string, width: number): boolean => {
+    const gt = /^\(width\s*>\s*(\d+(?:\.\d+)?)px\)$/u.exec(query);
+
+    if (gt) return width > Number(gt[1]);
+
+    const max = /^\(max-width:\s*(\d+(?:\.\d+)?)px\)$/u.exec(query);
+
+    if (max) return width <= Number(max[1]);
+
+    const min = /^\(min-width:\s*(\d+(?:\.\d+)?)px\)$/u.exec(query);
+
+    if (min) return width >= Number(min[1]);
+
+    return false;
+  };
+
+  for (const [width, expected] of [[768, "mobile"], [768.5, "desktop"], [769, "desktop"]] as const) {
+    assert.equal(matchesMedia(desktopMedia, width), expected === "desktop", `desktop preload at ${width}px`);
+    assert.equal(matchesMedia(mobilePreloadMedia, width), expected === "mobile", `mobile preload at ${width}px`);
   }
 });

@@ -337,13 +337,7 @@ export function setPrized(
 }
 
 export function lootItems(filter: ItemStatus | "all", raidId?: number): Effect.Effect<{ readonly revision: number; readonly items: readonly LootItem[] }, D1Failed, QmItemsStore> {
-  return Effect.gen(function* () {
-    const items = yield* QmItemsStore;
-    const revision = yield* items.prizedRevision();
-    const list = yield* items.listItems(filter, raidId);
-
-    return { revision, items: list };
-  });
+  return Effect.flatMap(QmItemsStore, items => items.listItemsWithRevision(filter, raidId));
 }
 
 export function reviewLootItems(

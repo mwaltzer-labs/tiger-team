@@ -1,4 +1,4 @@
-import { SyntheticFault, TestDatabase, TestStoresLayer, expectD1Failure } from "./store-fixture.ts";
+import { SyntheticFault, TestDatabase, TestStoresLayer, expectD1Failure, measureEffect } from "./store-fixture.ts";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { ApplicationStore } from "../../src/stores/application-store.ts";
@@ -231,5 +231,61 @@ layer(TestStoresLayer, { buildPerTest: true })("ApplicationStore", suite => {
       const fault = new SyntheticFault({ stage: "prepare" });
       const syncExit = yield* Effect.exit(Effect.flatMap(ApplicationStore, s => s.listApplicationStaff(ACTOR)).pipe(Effect.provide(ApplicationStore.layer({ prepare() { throw fault; } }))));
       assert.strictEqual(expectD1Failure(syncExit, "application.listApplicationStaff").cause, fault);
+    }));
+
+  suite.effect("createDraft and saveDraft return the stored row via RETURNING in a single D1 statement", () =>
+    Effect.gen(function* () {
+      const { counted } = yield* TestDatabase;
+      const store = yield* ApplicationStore;
+
+      const created = yield* measureEffect(counted, store.createDraft(ACTOR, { token: "ret-1", now: NOW, postingVersion: "2026-09-17" }));
+      assert.deepStrictEqual(created.counts, { statements: 1, batches: 0 });
+      assert.strictEqual(created.value.token, "ret-1");
+      assert.strictEqual(created.value.revision, 0);
+      assert.deepStrictEqual(created.value.answers, {});
+      assert.strictEqual(created.value.consent_at, null);
+      assert.strictEqual(created.value.addon_agreed_at, null);
+
+      const loaded = yield* store.getDraft(ACTOR, { token: "ret-1", now: NOW });
+      assert.deepStrictEqual(created.value, loaded);
+
+      const saved = yield* measureEffect(counted, store.saveDraft(ACTOR, {
+        draft: {
+          ...created.value,
+          answers: { class: "warrior", role: "melee" },
+          followup: "Tell us more.",
+          followup_source: "fallback",
+          history_rev: 1,
+        },
+        expectedRevision: 0,
+        now: NOW,
+      }));
+
+      assert.deepStrictEqual(saved.counts, { statements: 1, batches: 0 });
+      assert.ok(saved.value !== null);
+      assert.strictEqual(saved.value.revision, 1);
+      assert.deepStrictEqual(saved.value.answers, { class: "warrior", role: "melee" });
+      assert.strictEqual(saved.value.followup, "Tell us more.");
+      assert.strictEqual(saved.value.followup_source, "fallback");
+      assert.strictEqual(saved.value.consent_at, null);
+      assert.deepStrictEqual(saved.value, yield* store.getDraft(ACTOR, { token: "ret-1", now: NOW }));
+
+      const stale = yield* measureEffect(counted, store.saveDraft(ACTOR, {
+        draft: { ...created.value, revision: 0 },
+        expectedRevision: 0,
+        now: NOW,
+      }));
+
+      assert.strictEqual(stale.value, null);
+      assert.deepStrictEqual(stale.counts, { statements: 1, batches: 0 });
+
+      const expired = yield* measureEffect(counted, store.saveDraft(ACTOR, {
+        draft: saved.value,
+        expectedRevision: 1,
+        now: LATER,
+      }));
+
+      assert.strictEqual(expired.value, null);
+      assert.deepStrictEqual(expired.counts, { statements: 1, batches: 0 });
     }));
 });

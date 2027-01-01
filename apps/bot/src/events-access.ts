@@ -4,6 +4,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { contentSecurityPolicy, renderPage } from "@tiger/ui";
 import { D1Failed } from "./stores/d1.ts";
@@ -52,9 +53,11 @@ const assignmentRoleSchema = Schema.Struct({
   managed: Schema.Boolean,
 });
 
+const guildOwnerSchema = Schema.Struct({ owner_id: Snowflake });
+
 const decodeMember = Schema.decodeUnknownSync(memberSchema);
 
-const decodeGuildOwner = Schema.decodeUnknownSync(Schema.Struct({ owner_id: Snowflake }));
+const decodeGuildOwner = Schema.decodeUnknownSync(guildOwnerSchema);
 
 const decodeSnowflakeRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Snowflake));
 
@@ -219,15 +222,15 @@ export function loadEventMember<R>(env: EventMemberEnv, transport: DiscordFetch<
   }));
 }
 
-export function loadEventActor<R>(env: EventMemberEnv, transport: DiscordFetch<R>, memberId: string): Effect.Effect<EventActor | Response, never, EventAccessStore | R> {
-  return refuseUncheckedMember(Effect.gen(function* () {
-    const member = yield* loadEventMember(env, transport, memberId);
-
-    if (member instanceof Response) return member;
-    const guild = yield* adminRead(env, transport, `/guilds/${env.DISCORD_GUILD_ID}`, decodeGuildOwner).pipe(discordFailed("events-access.guild"));
+function buildEventActor(
+  env: EventMemberEnv,
+  memberId: string,
+  member: typeof memberSchema.Type,
+  guild: typeof guildOwnerSchema.Type,
+  rank: string | null,
+): Effect.Effect<EventActor, D1Failed> {
+  return Effect.gen(function* () {
     const isOwner = guild.owner_id === memberId;
-    const rank = yield* Effect.flatMap(EventAccessStore, store => store.readActiveMemberRank(memberId));
-
     let canManage = false;
 
     if (rank === "gm" || rank === "officer") {
@@ -238,9 +241,65 @@ export function loadEventActor<R>(env: EventMemberEnv, transport: DiscordFetch<R
 
     const canManageRosters = canManage || (isOwner && (rank === "gm" || rank === "officer"));
 
-    const actor: EventActor = { memberId, displayName: member.nick ?? member.user.global_name ?? member.user.username ?? "Guild member", roles: member.roles, canManage: canManage || isOwner, canManageRosters, isOwner };
+    return {
+      memberId,
+      displayName: member.nick ?? member.user.global_name ?? member.user.username ?? "Guild member",
+      roles: member.roles,
+      canManage: canManage || isOwner,
+      canManageRosters,
+      isOwner,
+    };
+  });
+}
 
-    return actor;
+export function loadEventActorWithRank<R>(env: EventMemberEnv, transport: DiscordFetch<R>, memberId: string, rank: string | null): Effect.Effect<EventActor | Response, never, R> {
+  return refuseUncheckedMember(Effect.gen(function* () {
+    const [member, guildResult] = yield* Effect.all([
+      loadEventMember(env, transport, memberId),
+      Effect.result(adminRead(env, transport, `/guilds/${env.DISCORD_GUILD_ID}`, decodeGuildOwner).pipe(discordFailed("events-access.guild"))),
+    ], { concurrency: "unbounded" });
+
+    if (Result.isFailure(guildResult)) {
+      const lease = findLeaseLost(guildResult.failure);
+
+      if (lease !== null) return yield* Effect.die(lease);
+    }
+
+    if (member instanceof Response) return member;
+
+    if (Result.isFailure(guildResult)) return yield* Effect.fail(guildResult.failure);
+
+    return yield* buildEventActor(env, memberId, member, guildResult.success, rank);
+  }));
+}
+
+export function loadEventActor<R>(env: EventMemberEnv, transport: DiscordFetch<R>, memberId: string): Effect.Effect<EventActor | Response, never, EventAccessStore | R> {
+  return refuseUncheckedMember(Effect.gen(function* () {
+    const [member, guildResult, rankResult] = yield* Effect.all([
+      loadEventMember(env, transport, memberId),
+      Effect.result(adminRead(env, transport, `/guilds/${env.DISCORD_GUILD_ID}`, decodeGuildOwner).pipe(discordFailed("events-access.guild"))),
+      Effect.result(Effect.flatMap(EventAccessStore, store => store.readActiveMemberRank(memberId))),
+    ], { concurrency: "unbounded" });
+
+    if (Result.isFailure(guildResult)) {
+      const lease = findLeaseLost(guildResult.failure);
+
+      if (lease !== null) return yield* Effect.die(lease);
+    }
+
+    if (Result.isFailure(rankResult)) {
+      const lease = findLeaseLost(rankResult.failure);
+
+      if (lease !== null) return yield* Effect.die(lease);
+    }
+
+    if (member instanceof Response) return member;
+
+    if (Result.isFailure(guildResult)) return yield* Effect.fail(guildResult.failure);
+
+    if (Result.isFailure(rankResult)) return yield* Effect.fail(rankResult.failure);
+
+    return yield* buildEventActor(env, memberId, member, guildResult.success, rankResult.success);
   }));
 }
 
@@ -254,17 +313,19 @@ const threadPermissions = (1n << 34n) | (1n << 35n) | (1n << 38n);
 
 export const eventChannels = <R>(env: EventMemberEnv, transport: DiscordFetch<R>, actor: EventActor, purpose: "view" | "organize" | "manage" = "view", botMustPost = true): Effect.Effect<readonly EventChannel[], Error, R> =>
   Effect.gen(function* () {
-    const [roles, channels] = yield* Effect.all([
+    const [roles, channels, me] = yield* Effect.all([
       adminRead(env, transport, `/guilds/${env.DISCORD_GUILD_ID}/roles`, decodeRoles),
       adminRead(env, transport, `/guilds/${env.DISCORD_GUILD_ID}/channels`, decodeChannels),
+      purpose !== "view"
+        ? adminRead(env, transport, "/users/@me", decodeUserId)
+        : Effect.succeed(undefined),
     ], { concurrency: "unbounded" });
 
     if (!roles.some(role => role.id === env.DISCORD_GUILD_ID) || actor.roles.some(id => !roles.some(role => role.id === id))) return yield* Effect.fail(new Error("Incomplete Discord role response."));
     let botRoles: readonly string[] = [];
-    let botId: string | undefined;
+    const botId = me?.id;
 
-    if (purpose !== "view") {
-      botId = (yield* adminRead(env, transport, "/users/@me", decodeUserId)).id;
+    if (botId !== undefined) {
       botRoles = (yield* adminRead(env, transport, `/guilds/${env.DISCORD_GUILD_ID}/members/${botId}`, decodeMember)).roles;
 
       if (botRoles.some(id => !roles.some(role => role.id === id))) return yield* Effect.fail(new Error("Incomplete bot role response."));
@@ -289,10 +350,10 @@ export function eventSession(request: Request, env: EventAccessEnv, transport: D
 
   return Effect.gen(function* () {
     const tokenHash = yield* tryAccessPromise("digest", () => applicationDigest(token));
-    const memberId = yield* Effect.flatMap(EventAccessStore, store => store.readSessionMember(tokenHash, now));
+    const access = yield* Effect.flatMap(EventAccessStore, store => store.readSessionAccess(tokenHash, now));
 
-    if (memberId === null) return eventResponse({ error: "Sign in with Discord." }, 401);
-    const actor = yield* loadEventActor(env, transport, memberId);
+    if (access === null) return eventResponse({ error: "Sign in with Discord." }, 401);
+    const actor = yield* loadEventActorWithRank(env, transport, access.memberId, access.rank);
 
     return actor instanceof Response ? actor : { actor, csrfToken: yield* tryAccessPromise("signCsrf", () => applicationSignatures(env.FORM_SECRET).sign("csrf", `events:${token}`)) };
   });
@@ -350,13 +411,13 @@ export function eventAuth(request: Request, env: EventAccessEnv, transport: Disc
 
       if (!identified.ok) return signInFailed(503);
       const user = yield* tryAccessPromise("decodeUser", async () => decodeUserId(await identified.json()));
-      const actor = yield* loadEventActor(env, transport, user.id);
+      const member = yield* loadEventMember(env, transport, user.id);
 
-      if (actor instanceof Response) return signInFailed(actor.status);
+      if (member instanceof Response) return signInFailed(member.status);
       const session = applicationToken();
       const sessionHash = yield* tryAccessPromise("digest", () => applicationDigest(session));
       const expiresAt = new Date(Date.parse(now) + 86_400_000).toISOString();
-      yield* store.createSession(sessionHash, actor.memberId, expiresAt);
+      yield* store.createSession(sessionHash, member.user.id, expiresAt);
       const next = eventCookie(request, "tt_event_next");
       const headers = new Headers({ Location: next !== null && SIGN_IN_RETURN.test(next) ? next : "/events", "Cache-Control": "no-store" });
       headers.append("Set-Cookie", eventSetCookie("tt_event_session", session, 86_400));

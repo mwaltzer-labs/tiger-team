@@ -1,10 +1,9 @@
 import type { DiscordFetch } from "@tiger/core/discord";
 import * as Effect from "effect/Effect";
-import { mayInstallMember, maySyncMember } from "./domain/addon-sync.ts";
-import { eventSession, type EventAccessEnv } from "./events-access.ts";
-import type { AddonSyncStore } from "./stores/addon-sync-store.ts";
-import type { D1Failed } from "./stores/d1.ts";
-import type { EventAccessStore } from "./stores/event-access-store.ts";
+import { applicationDigest } from "./application-security.ts";
+import { eventSessionCookie, loadEventActorWithRank, loadEventMember, type EventAccessEnv } from "./events-access.ts";
+import { tryD1, type D1Failed } from "./stores/d1.ts";
+import { EventAccessStore } from "./stores/event-access-store.ts";
 
 export type Audience = "officer" | "member";
 
@@ -14,18 +13,35 @@ export type Visitor =
   | { readonly kind: "denied" }
   | { readonly kind: "failed"; readonly response: Response };
 
-export function addonVisitor(request: Request, env: EventAccessEnv, transport: DiscordFetch, now: string, audience: Audience, cookie: string): Effect.Effect<Visitor, D1Failed, EventAccessStore | AddonSyncStore> {
+export function addonVisitor(request: Request, env: EventAccessEnv, transport: DiscordFetch, now: string, audience: Audience, cookie: string): Effect.Effect<Visitor, D1Failed, EventAccessStore> {
+  const token = eventSessionCookie(request);
+
+  if (token === null) return Effect.succeed({ kind: "signed_out" });
+
   return Effect.gen(function* () {
-    const session = yield* eventSession(request, env, transport, now);
+    const tokenHash = yield* tryD1("addon-visitor.digest", () => applicationDigest(token));
+    const access = yield* Effect.flatMap(EventAccessStore, store => store.readSessionAccess(tokenHash, now));
 
-    if (session instanceof Response) {
-      if (session.status === 401) return { kind: "signed_out" };
+    if (access === null) return { kind: "signed_out" };
 
-      return session.status === 403 ? { kind: "denied" } : { kind: "failed", response: session };
+    if (audience === "member") {
+      const member = yield* loadEventMember(env, transport, access.memberId);
+
+      if (member instanceof Response) {
+        return member.status === 403 ? { kind: "denied" } : { kind: "failed", response: member };
+      }
+
+      return access.activeMember ? { kind: "allowed", memberId: access.memberId, session: cookie } : { kind: "denied" };
     }
 
-    const allowed = audience === "officer" ? session.actor.canManage && (yield* maySyncMember(session.actor.memberId)) : yield* mayInstallMember(session.actor.memberId);
+    const actor = yield* loadEventActorWithRank(env, transport, access.memberId, access.rank);
 
-    return allowed ? { kind: "allowed", memberId: session.actor.memberId, session: cookie } : { kind: "denied" };
+    if (actor instanceof Response) {
+      return actor.status === 403 ? { kind: "denied" } : { kind: "failed", response: actor };
+    }
+
+    const maySync = access.activeMember && (access.rank === "gm" || access.rank === "officer");
+
+    return actor.canManage && maySync ? { kind: "allowed", memberId: actor.memberId, session: cookie } : { kind: "denied" };
   });
 }

@@ -12,13 +12,32 @@ export interface ActivitySessionRow {
   readonly expires_at: string;
 }
 
+export interface SessionAccess {
+  readonly memberId: string;
+  readonly activeMember: boolean;
+  readonly rank: string | null;
+}
+
 const activityRateRowSchema = Schema.Struct({
   requests: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 
+const sessionAccessRowSchema = Schema.Struct({
+  member_id: Schema.String,
+  active_member: Schema.Literals([0, 1]),
+  rank: Schema.NullOr(Schema.String),
+});
+
 const decodeActivityRateRow = Schema.decodeUnknownOption(activityRateRowSchema);
 
+const decodeSessionAccessRow = Schema.decodeUnknownSync(sessionAccessRowSchema);
+
 const READ_SESSION_MEMBER_SQL = "SELECT member_id FROM event_sessions WHERE token_hash = ? AND expires_at > ?";
+
+const READ_SESSION_ACCESS_SQL = `SELECT s.member_id, CASE WHEN m.id IS NOT NULL THEN 1 ELSE 0 END AS active_member, m.rank
+FROM event_sessions s
+LEFT JOIN members m ON m.id = s.member_id AND m.left_at IS NULL
+WHERE s.token_hash = ? AND s.expires_at > ?`;
 
 const CREATE_OAUTH_STATE_SQL = "INSERT INTO event_oauth_states (token_hash, expires_at) VALUES (?, ?)";
 
@@ -55,6 +74,7 @@ const CONSUME_ROSTER_LAUNCH_SQL = "DELETE FROM event_roster_launches WHERE membe
 export class EventAccessStore extends Context.Service<EventAccessStore, {
   readonly readActiveMemberRank: (memberId: string) => Effect.Effect<string | null, D1Failed>;
   readonly readSessionMember: (tokenHash: string, now: string) => Effect.Effect<string | null, D1Failed>;
+  readonly readSessionAccess: (tokenHash: string, now: string) => Effect.Effect<SessionAccess | null, D1Failed>;
   readonly createOAuthState: (tokenHash: string, expiresAt: string) => Effect.Effect<void, D1Failed>;
   readonly consumeOAuthState: (tokenHash: string, now: string) => Effect.Effect<boolean, D1Failed>;
   readonly createSession: (tokenHash: string, memberId: string, expiresAt: string) => Effect.Effect<void, D1Failed>;
@@ -77,6 +97,19 @@ export class EventAccessStore extends Context.Service<EventAccessStore, {
 
       readSessionMember: (tokenHash, now) => tryD1("event-access.readSessionMember", async () =>
         (await db.prepare(READ_SESSION_MEMBER_SQL).bind(tokenHash, now).first<{ readonly member_id: string }>())?.member_id ?? null),
+
+      readSessionAccess: (tokenHash, now) => tryD1("event-access.readSessionAccess", async () => {
+        const row = await db.prepare(READ_SESSION_ACCESS_SQL).bind(tokenHash, now).first();
+
+        if (row === null) return null;
+        const parsed = decodeSessionAccessRow(row);
+
+        return {
+          memberId: parsed.member_id,
+          activeMember: parsed.active_member === 1,
+          rank: parsed.active_member === 1 ? parsed.rank : null,
+        };
+      }),
 
       createOAuthState: (tokenHash, expiresAt) => Effect.asVoid(tryD1("event-access.createOAuthState", () =>
         db.prepare(CREATE_OAUTH_STATE_SQL).bind(tokenHash, expiresAt).run())),

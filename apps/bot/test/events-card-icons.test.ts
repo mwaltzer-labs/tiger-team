@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
-import { attendeeDetails, withCharacterNames } from "../src/events-card-icons.ts";
+import { attendeeDetails, rosterDetails, withCharacterNames } from "../src/events-card-icons.ts";
 import { run } from "./run-effect.ts";
 import { decodeEventInput, roleOptions, type EventAttendee, type GuildEvent } from "../src/events-domain.ts";
 import { sqliteEventSql } from "./event-store-fixture.ts";
@@ -213,4 +213,74 @@ test("EventObject passes its class emoji cache across separate DO calls", async 
 
   assert.equal(emojiFetches, 1);
   assert.ok(postedBodies.at(-1)?.includes("<:tt_paladin:222222222222222222>"));
+});
+
+test("rosterDetails runs character and saved-signup D1 reads concurrently and falls back cleanly on D1 errors", async t => {
+  const { database, d1 } = world();
+
+  t.after(() => database.close());
+  const event = raid([attendee(MEMBERS[0], "tank", 1), attendee(MEMBERS[1], "dps", 2)]);
+
+  database.prepare("INSERT INTO raids (starts_at, ends_at, instance, title, size, is_optional, status, event_id, event_version) VALUES (?, ?, 'Karazhan', 'Karazhan', 10, 0, 'planned', ?, 0)").run(event.startsAt, event.endsAt, event.id);
+  database.prepare("INSERT INTO signups (raid_id, member_id, character_id, state, updated_at, event_place, raid_group) VALUES (1, ?, 1, 'in', ?, 'dps:confirmed', 2)").run(MEMBERS[0], NOW);
+
+  let inFlight = 0;
+  let peak = 0;
+  let arrived = 0;
+  let releaseBoth: (() => void) | undefined;
+  const bothStarted = new Promise<void>(resolve => { releaseBoth = resolve; });
+
+  const barrierDb = {
+    prepare(sql: string) {
+      const inner = d1.prepare(sql);
+      const tracked = sql.includes("FROM characters") || sql.includes("FROM signups");
+
+      const wrap = (stmt: typeof inner): typeof inner => ({
+        bind(...values) { return wrap(stmt.bind(...values)); },
+        run: () => stmt.run(),
+        first: () => stmt.first(),
+        async all() {
+          if (!tracked) return stmt.all();
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          arrived += 1;
+
+          if (arrived === 2) releaseBoth?.();
+          await Promise.race([bothStarted, new Promise(resolve => setTimeout(resolve, 100))]);
+
+          try {
+            return await stmt.all();
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      });
+
+      return wrap(inner);
+    },
+  };
+
+  const entries = [
+    { eventId: event.id, memberId: MEMBERS[0], optionId: "dps" },
+    { eventId: event.id, memberId: MEMBERS[1], optionId: "dps" },
+  ] as const;
+
+  const details = await run(barrierDb, rosterDetails(entries));
+
+  assert.equal(peak, 2, "characters and saved signups queries overlap concurrently");
+  assert.equal(details.get(`${event.id}\t${MEMBERS[0]}`)?.character, "Heal Alt");
+  assert.equal(details.get(`${event.id}\t${MEMBERS[0]}`)?.group, 2);
+  assert.equal(details.get(`${event.id}\t${MEMBERS[1]}`)?.character, "Pal Alt");
+
+  const failingDb = {
+    prepare(sql: string) {
+      if (sql.includes("FROM signups")) throw new Error("signups unavailable");
+
+      return d1.prepare(sql);
+    },
+  };
+
+  const fallback = await run(failingDb, rosterDetails(entries));
+
+  assert.equal(fallback.size, 0, "rosterDetails falls back to an empty map when a query fails");
 });

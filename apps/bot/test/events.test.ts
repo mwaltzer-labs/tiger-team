@@ -18,10 +18,10 @@ import { syncRaidRecord } from "../src/events-raid-record.ts";
 import { run, type WithDb, runPrepared } from "./run-effect.ts";
 import { discordFailed } from "../src/discord-calls.ts";
 import { runEventSignup } from "../src/events-signup-action.ts";
-import { eventRoles, eventSettingsAllowed, loadEventActor } from "../src/events-access.ts";
+import { eventChannels, eventRoles, eventSettingsAllowed, loadEventActor } from "../src/events-access.ts";
 import { signCommandId } from "../src/command-context.ts";
 import { applicationDigest, applicationSignatures } from "../src/application-security.ts";
-import { openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
+import { countD1, openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
 import { createDiscordGlobalLimit, withDiscordGlobalLimit } from "@tiger/core/discord";
 
 const NOW = "2026-11-02T18:00:00.000Z";
@@ -2517,4 +2517,296 @@ test("keyed website, Activity, and signed card signups reuse verified access, en
     })),
     /does not match eventId/u,
   );
+});
+
+test("/events/api/session runs one combined D1 session query, overlaps Discord lookups, preserves owner semantics, and keeps error precedence", async t => {
+  const f = app();
+
+  t.after(() => f.database.close());
+  await f.login(MEMBER);
+  f.state.guildOwner = MEMBER;
+
+  const counted = countD1(f.env.DB);
+  let inFlight = 0;
+  let peakDiscord = 0;
+  let arrived = 0;
+  let releaseBoth: (() => void) | undefined;
+  let bothStarted = new Promise<void>(resolve => { releaseBoth = resolve; });
+  let guildStatus = 200;
+
+  const resetBarrier = () => {
+    inFlight = 0;
+    peakDiscord = 0;
+    arrived = 0;
+    bothStarted = new Promise<void>(resolve => { releaseBoth = resolve; });
+  };
+
+  const transport: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    const isAuth = path.includes("/members/") || path.endsWith(`/guilds/${GUILD}`);
+
+    if (isAuth) {
+      inFlight += 1;
+      peakDiscord = Math.max(peakDiscord, inFlight);
+      arrived += 1;
+
+      if (arrived === 2) releaseBoth?.();
+      await Promise.race([bothStarted, new Promise(resolve => setTimeout(resolve, 100))]);
+    }
+
+    try {
+      if (path.endsWith(`/guilds/${GUILD}`) && guildStatus !== 200) {
+        return new Response("unavailable", { status: guildStatus });
+      }
+
+      return await f.transport(input, init);
+    } finally {
+      if (isAuth) inFlight -= 1;
+    }
+  };
+
+  const env = { ...f.env, DB: counted };
+
+  const ask = () => run(
+    env,
+    handleEventRequest(
+      new Request("https://tiger.test/events/api/session", { headers: { Cookie: `tt_event_session=${SESSION}` } }),
+      env,
+      withDiscordGlobalLimit(transport, createDiscordGlobalLimit()),
+      () => new Date(NOW),
+    ),
+  );
+
+  const ok = await counted.measure(ask);
+  assert.equal(ok.value?.status, 200);
+  assert.deepEqual(ok.counts, { statements: 1, batches: 0 }, "eventSession executes one combined D1 query");
+  assert.equal(peakDiscord, 2, "member and guild Discord lookups overlap concurrently");
+
+  const sessionBody = Schema.decodeUnknownSync(Schema.Struct({
+    canManage: Schema.Boolean,
+    canManageRosters: Schema.optional(Schema.Boolean),
+  }))(await ok.value?.json());
+
+  assert.equal(sessionBody.canManage, true, "guild owner without officer rank keeps Events management");
+  assert.equal(sessionBody.canManageRosters ?? false, false, "guild owner without officer rank cannot manage rosters");
+
+  resetBarrier();
+  f.state.membership = 404;
+  guildStatus = 503;
+  assert.equal((await ask())?.status, 403, "member 404 keeps 403 precedence when guild fails with 503");
+
+  resetBarrier();
+  f.state.membership = 200;
+  f.state.pending = true;
+  guildStatus = 503;
+  assert.equal((await ask())?.status, 403, "pending member keeps 403 precedence when guild fails with 503");
+
+  resetBarrier();
+  f.state.pending = false;
+  guildStatus = 503;
+  assert.equal((await ask())?.status, 503, "guild 503 returns 503 when member check succeeds");
+});
+
+test("OAuth callback checks Discord membership only without guild owner or D1 rank queries", async t => {
+  const f = app();
+
+  t.after(() => f.database.close());
+
+  const queries: string[] = [];
+  const discordPaths: string[] = [];
+
+  const env = {
+    ...f.env,
+    DB: {
+      ...f.env.DB,
+      prepare(sql: string) {
+        queries.push(sql);
+
+        return f.env.DB.prepare(sql);
+      },
+    },
+  };
+
+  const trackedTransport: typeof fetch = async (input, init) => {
+    discordPaths.push(new URL(String(input)).pathname);
+
+    return f.transport(input, init);
+  };
+
+  const go = (request: Request) => run(env, handleEventRequest(request, env, withDiscordGlobalLimit(trackedTransport, createDiscordGlobalLimit()), () => new Date(NOW)));
+
+  const start = await go(new Request("https://tiger.test/events/auth/login"));
+  const state = new URL(start?.headers.get("Location") ?? "").searchParams.get("state");
+  assert.ok(state);
+
+  queries.length = 0;
+  discordPaths.length = 0;
+
+  const callback = await go(new Request(`https://tiger.test/events/auth/callback?state=${state}&code=synthetic-code`, { headers: { Cookie: `tt_event_oauth=${state}` } }));
+  assert.equal(callback?.status, 303);
+  assert.deepEqual(discordPaths, ["/api/v10/oauth2/token", "/api/v10/users/@me", `/api/v10/guilds/${GUILD}/members/${MEMBER}`], "OAuth callback skips GET /guilds/{id}");
+  assert.equal(queries.some(sql => sql.includes("FROM members")), false, "OAuth callback skips D1 rank lookup");
+
+  const startPending = await go(new Request("https://tiger.test/events/auth/login"));
+  const pendingState = new URL(startPending?.headers.get("Location") ?? "").searchParams.get("state");
+  assert.ok(pendingState);
+  f.state.pending = true;
+  const refused = await go(new Request(`https://tiger.test/events/auth/callback?state=${pendingState}&code=synthetic-code`, { headers: { Cookie: `tt_event_oauth=${pendingState}` } }));
+  assert.equal(refused?.status, 403, "pending Discord member is still refused during OAuth callback");
+  assert.equal(f.database.prepare("SELECT COUNT(*) AS n FROM event_sessions").get()?.["n"], 1, "refused pending login creates no session");
+});
+
+test("eventChannels overlaps /users/@me with /roles and /channels for manage purpose and skips it for view", async t => {
+  const f = app();
+
+  t.after(() => f.database.close());
+  const actor = { memberId: OFFICER, displayName: "Officer", roles: [OFFICER_ROLE], canManage: true, canManageRosters: true, isOwner: false };
+
+  const viewPaths: string[] = [];
+
+  const viewTransport: typeof fetch = async (input, init) => {
+    viewPaths.push(new URL(String(input)).pathname);
+
+    return f.transport(input, init);
+  };
+
+  const viewChannels = await run(f.env, eventChannels(f.env, withDiscordGlobalLimit(viewTransport, createDiscordGlobalLimit()), actor, "view").pipe(discordFailed("test")));
+  assert.ok(viewChannels.length > 0);
+  assert.equal(viewPaths.includes("/api/v10/users/@me"), false, "view purpose never calls /users/@me");
+
+  let inFlight = 0;
+  let peakFirstStage = 0;
+  let arrived = 0;
+  let releaseStage1: (() => void) | undefined;
+  const stage1Barrier = new Promise<void>(resolve => { releaseStage1 = resolve; });
+  const managePaths: string[] = [];
+
+  const manageTransport: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    managePaths.push(path);
+    const isStage1 = path.endsWith("/roles") || path.endsWith("/channels") || path === "/api/v10/users/@me";
+
+    if (isStage1) {
+      inFlight += 1;
+      peakFirstStage = Math.max(peakFirstStage, inFlight);
+      arrived += 1;
+
+      if (arrived === 3) releaseStage1?.();
+      await Promise.race([stage1Barrier, new Promise(resolve => setTimeout(resolve, 100))]);
+    }
+
+    try {
+      return await f.transport(input, init);
+    } finally {
+      if (isStage1) inFlight -= 1;
+    }
+  };
+
+  const manageChannels = await run(f.env, eventChannels(f.env, withDiscordGlobalLimit(manageTransport, createDiscordGlobalLimit()), actor, "manage").pipe(discordFailed("test")));
+  assert.ok(manageChannels.length > 0);
+  assert.equal(peakFirstStage, 3, "roles, channels, and /users/@me run concurrently in stage 1");
+  assert.equal(managePaths.at(-1), `/api/v10/guilds/${GUILD}/members/${BOT}`, "bot member lookup runs in stage 2 after /users/@me");
+});
+
+test("/events/api/events runs character, saved-signup, and creator display-name D1 reads concurrently and preserves fallback on character errors", async t => {
+  const f = app();
+
+  t.after(() => f.database.close());
+  await f.login(OFFICER);
+
+  f.database.prepare("UPDATE members SET display_name = 'Raid Organizer' WHERE id = ?").run(OFFICER);
+  f.database.prepare("INSERT OR IGNORE INTO members (id, display_name, rank, duties, joined_at) VALUES (?, 'Member', 'raider', '[]', ?)").run(MEMBER, NOW);
+  f.database.prepare("INSERT INTO characters (id, member_id, first_name, last_name, class, spec, role, is_main) VALUES (10, ?, 'Shield', 'Bearer', 'warrior', 'protection', 'tank', 1)").run(MEMBER);
+
+  const eventId = "aabbccddeeff0011";
+
+  const created = await f.env.EVENT_OBJECT?.getByName(eventId).create(eventId, decodeEventInput({
+    ...settings(),
+    kind: "raid",
+    capacity: 10,
+    createThread: true,
+    reminderMinutes: [30],
+    options: roleOptions({ tank: 2, healer: 2, dps: 6 }),
+  }), OFFICER, NOW);
+
+  assert.ok(created && "event" in created);
+  f.stores.get(eventId)?.applyCard(eventId, { type: "answered" });
+  assert.ok("event" in (f.stores.get(eventId)?.signup(MEMBER, "Member", "tank", NOW) ?? {}));
+  await f.login(MEMBER);
+
+  let inFlight = 0;
+  let peak = 0;
+  let arrived = 0;
+  let releaseAll: (() => void) | undefined;
+  const barrier = new Promise<void>(resolve => { releaseAll = resolve; });
+
+  const barrierDb = {
+    ...f.env.DB,
+    prepare(sql: string) {
+      const inner = f.env.DB.prepare(sql);
+      const tracked = sql.includes("FROM characters") || sql.includes("FROM signups") || sql.includes("SELECT id, display_name FROM members");
+
+      const wrap = (stmt: typeof inner): typeof inner => ({
+        bind(...values) { return wrap(stmt.bind(...values)); },
+        run: () => stmt.run(),
+        first: () => stmt.first(),
+        async all() {
+          if (!tracked) return stmt.all();
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          arrived += 1;
+
+          if (arrived === 3) releaseAll?.();
+          await Promise.race([barrier, new Promise(resolve => setTimeout(resolve, 100))]);
+
+          try {
+            return await stmt.all();
+          } finally {
+            inFlight -= 1;
+          }
+        },
+      });
+
+      return wrap(inner);
+    },
+  };
+
+  const barrierEnv = { ...f.env, DB: barrierDb };
+  const listResponse = await run(barrierEnv, handleEventRequest(new Request("https://tiger.test/events/api/events?period=upcoming", { headers: { Cookie: `tt_event_session=${SESSION}` } }), barrierEnv, withDiscordGlobalLimit(f.transport, createDiscordGlobalLimit()), () => new Date(NOW)));
+
+  assert.equal(listResponse?.status, 200);
+  assert.equal(peak, 3, "characters, saved signups, and creator display names overlap concurrently");
+
+  const pageSchema = Schema.Struct({
+    events: Schema.Array(Schema.Struct({
+      id: Schema.String,
+      organizerName: Schema.optional(Schema.NullOr(Schema.String)),
+      attendees: Schema.Array(Schema.Struct({ memberId: Schema.String, displayName: Schema.String })),
+    })),
+  });
+
+  const listed = Schema.decodeUnknownSync(pageSchema)(await listResponse?.json());
+  const raidRow = listed.events.find(item => item.id === eventId);
+  assert.equal(raidRow?.organizerName, "Raid Organizer");
+  assert.equal(raidRow?.attendees[0]?.displayName, "Shield Bearer");
+
+  const brokenRosterEnv = {
+    ...f.env,
+    DB: {
+      ...f.env.DB,
+      prepare(sql: string) {
+        if (sql.includes("FROM characters")) throw new Error("characters unavailable");
+
+        return f.env.DB.prepare(sql);
+      },
+    },
+  };
+
+  const fallbackResponse = await run(brokenRosterEnv, handleEventRequest(new Request("https://tiger.test/events/api/events?period=upcoming", { headers: { Cookie: `tt_event_session=${SESSION}` } }), brokenRosterEnv, withDiscordGlobalLimit(f.transport, createDiscordGlobalLimit()), () => new Date(NOW)));
+
+  assert.equal(fallbackResponse?.status, 200, "character enrichment error falls back without failing the event list");
+  const fallbackListed = Schema.decodeUnknownSync(pageSchema)(await fallbackResponse?.json());
+  const fallbackRaid = fallbackListed.events.find(item => item.id === eventId);
+  assert.equal(fallbackRaid?.organizerName, "Raid Organizer", "creator display names still load when roster enrichment falls back");
+  assert.equal(fallbackRaid?.attendees[0]?.displayName, "Member", "attendee falls back to stored Discord display name");
 });

@@ -231,15 +231,16 @@ function namedEvents(events: readonly GuildEvent[]): Effect.Effect<GuildEvent[],
   if (entries.length === 0 && creators.length === 0) return Effect.succeed([...events]);
 
   return Effect.gen(function* () {
+    const [details, creatorRows] = yield* Effect.all([
+      rosterDetails(entries),
+      creators.length > 0
+        ? Effect.flatMap(EventIndexStore, store => store.listMemberDisplayNames(JSON.stringify(creators)))
+        : Effect.succeed<readonly { readonly id: string; readonly display_name: string }[]>([]),
+    ], { concurrency: "unbounded" });
+
     const names = new Map<string, string>();
-    const details = yield* rosterDetails(entries);
 
-    if (creators.length > 0) {
-      const creatorsJson = JSON.stringify(creators);
-      const rows = yield* Effect.flatMap(EventIndexStore, store => store.listMemberDisplayNames(creatorsJson));
-
-      for (const row of rows) names.set(row.id, row.display_name);
-    }
+    for (const row of creatorRows) names.set(row.id, row.display_name);
 
     return events.map(event => {
       const raid = event.kind === "raid" && event.organizerName !== null ? { ...event, organizerName: names.get(event.creatorId) ?? null } : event;

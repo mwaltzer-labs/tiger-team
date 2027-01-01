@@ -145,8 +145,11 @@ export function rosterDetails(entries: readonly RosterEntry[]): Effect.Effect<Re
     const store = yield* EventRosterStore;
     const members = JSON.stringify([...new Set(entries.map(entry => entry.memberId))]);
     const events = JSON.stringify([...new Set(entries.map(entry => entry.eventId))]);
-    const characters = yield* store.listRosterCharacters(members);
-    const saved = yield* store.listRosterSavedSignups(events, members);
+
+    const [characters, saved] = yield* Effect.all([
+      store.listRosterCharacters(members),
+      store.listRosterSavedSignups(events, members),
+    ], { concurrency: "unbounded" });
 
     for (const entry of entries) {
       const own = characters.filter(row => row.member_id === entry.memberId);

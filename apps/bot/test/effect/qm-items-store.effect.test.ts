@@ -7,6 +7,7 @@ import type { D1Database, D1PreparedStatement } from "@tiger/core/d1-types";
 import { countD1, openMigratedDatabase, type CountingD1 } from "../../../../packages/core/test/data-test-adapter.ts";
 import { D1Failed } from "../../src/stores/d1.ts";
 import { botStoresLayer } from "../../src/stores/layers.ts";
+import { lootItems } from "../../src/domain/quartermaster.ts";
 import { QmItemsStore } from "../../src/stores/qm-items-store.ts";
 
 const NOW = "2026-09-10T12:00:00.000Z";
@@ -425,5 +426,38 @@ layer(TestStoresLayer, { buildPerTest: true })("QmItemsStore", suite => {
       const prized = yield* store.prizedList();
       assert.strictEqual(prized.ids.includes(101), true);
       assert.strictEqual(prized.names.includes("Épée"), false);
+    }));
+
+  suite.effect("listItemsWithRevision and lootItems read revision and items atomically in one checked D1 batch", () =>
+    Effect.gen(function* () {
+      const { d1, counted } = yield* TestDatabase;
+      const store = yield* QmItemsStore;
+
+      yield* store.recordSeenItems(1, [
+        { itemId: 6001, itemName: "Unreviewed Blade", quality: 4, boss: "One", at: AT },
+        { itemId: 6002, itemName: "Ordinary Ring", quality: 4, boss: "One", at: AT + 1 },
+      ], NOW);
+      yield* store.reviewItems([{ ref: { itemId: 6002 }, status: "ordinary" }], "officer", NOW);
+      yield* store.reviewItems([{ ref: { itemId: 6001 }, status: "prized" }], "officer", LATER);
+
+      const all = yield* measureEffect(counted, lootItems("all"));
+      assert.deepStrictEqual(all.counts, { statements: 2, batches: 1 });
+      assert.strictEqual(all.value.revision, 1);
+      assert.deepStrictEqual(all.value.items.map(item => item.name), ["Crown", "Unreviewed Blade", "Ordinary Ring"]);
+
+      const prized = yield* measureEffect(counted, store.listItemsWithRevision("prized", 1));
+      assert.deepStrictEqual(prized.counts, { statements: 2, batches: 1 });
+      assert.strictEqual(prized.value.revision, 1);
+      assert.deepStrictEqual(prized.value.items.map(item => item.item_id), [6001]);
+
+      const noBatchDb: D1Database = { prepare: query => d1.prepare(query) };
+
+      const noBatchExit = yield* Effect.exit(
+        lootItems("all").pipe(Effect.provide(QmItemsStore.layer(noBatchDb))),
+      );
+
+      const noBatchErr = expectFailure(noBatchExit);
+      assert.ok(noBatchErr instanceof D1Failed);
+      assert.strictEqual(noBatchErr.operation, "qm-items.listItemsWithRevision");
     }));
 });

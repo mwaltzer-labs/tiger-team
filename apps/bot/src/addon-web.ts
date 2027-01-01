@@ -1019,14 +1019,18 @@ export function handleAddonWebRequest(request: Request, env: AddonWebEnv, transp
     if (path === HANDBOOK_PATH) return officerHandbookPage(request.method === "HEAD");
 
     if (target.confirm === null) {
-      const manifest = yield* tryWeb("readManifest", () => readManifest(env, request.url));
       const userAgent = request.headers.get("User-Agent") ?? "";
 
       if (target.audience === "officer") {
-        const uploadStatus = yield* readOfficerUploadStatus(who.memberId, now);
+        const [manifest, uploadStatus] = yield* Effect.all([
+          tryWeb("readManifest", () => readManifest(env, request.url)),
+          readOfficerUploadStatus(who.memberId, now),
+        ], { concurrency: "unbounded" });
 
         return officerDownloadPage(manifest, userAgent, uploadStatus, now);
       }
+
+      const manifest = yield* tryWeb("readManifest", () => readManifest(env, request.url));
 
       return raiderDownloadPage(manifest, userAgent, env.PUBLIC_SITE_ORIGIN);
     }

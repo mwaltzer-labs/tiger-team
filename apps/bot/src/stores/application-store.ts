@@ -517,6 +517,12 @@ async function runBatch(
   return db.batch(statements);
 }
 
+const DRAFT_COLUMNS = `
+  token, answers, followup, followup_source, history_rev,
+  revision, posting_version, created_at, updated_at, expires_at,
+  consent_at, loot_policy_agreed_at, loot_policy_version, addon_agreed_at
+`;
+
 async function readDraft(
   db: D1Database,
   token: string,
@@ -525,9 +531,7 @@ async function readDraft(
   const row = await statement(
     db,
     `
-      SELECT token, answers, followup, followup_source, history_rev,
-             revision, posting_version, created_at, updated_at, expires_at,
-             consent_at, loot_policy_agreed_at, loot_policy_version, addon_agreed_at
+      SELECT ${DRAFT_COLUMNS}
       FROM application_drafts
       WHERE token = ?
         AND julianday(expires_at) > julianday(?)
@@ -647,18 +651,19 @@ function createApplicationService(db: D1Database): ApplicationService {
       const now = normalizeApplicationTime(input.now);
       const expiresAt = addMinutes(now, 90);
 
-      await statement(
+      const row = await statement(
         db,
         `
           INSERT INTO application_drafts (
             token, answers, followup, followup_source, history_rev,
             revision, posting_version, created_at, updated_at, expires_at
           ) VALUES (?, '{}', NULL, NULL, 0, 0, ?, ?, ?, ?)
+          RETURNING ${DRAFT_COLUMNS}
         `,
         [input.token, input.postingVersion, now, now, expiresAt],
-      ).run();
+      ).first<DraftRow>();
 
-      const draft = await readDraft(db, input.token, now);
+      const draft = row === null ? null : toDraft(row);
 
       if (draft === null) {
         throw new ApplicationStoreError({ message: "application draft insert did not return a row" });
@@ -695,7 +700,7 @@ function createApplicationService(db: D1Database): ApplicationService {
         return null;
       }
 
-      const result = await statement(
+      const row = await statement(
         db,
         `
           UPDATE application_drafts
@@ -706,6 +711,7 @@ function createApplicationService(db: D1Database): ApplicationService {
           WHERE token = ?
             AND revision = ?
             AND julianday(expires_at) > julianday(?)
+          RETURNING ${DRAFT_COLUMNS}
         `,
         [
           JSON.stringify(input.draft.answers),
@@ -718,13 +724,9 @@ function createApplicationService(db: D1Database): ApplicationService {
           input.expectedRevision,
           now,
         ],
-      ).run();
+      ).first<DraftRow>();
 
-      if (result.meta.changes !== 1) {
-        return null;
-      }
-
-      return readDraft(db, input.draft.token, now);
+      return row === null ? null : toDraft(row);
     }),
 
     deleteDraft: (actor, input) => tryD1("application.deleteDraft", async () => {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import * as Schema from "effect/Schema";
 import { sha256Hex } from "@tiger/core/crypto";
-import { openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
+import { countD1, openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
 import { prepareAddonRequest, type AddonEnv } from "../src/addon-api.ts";
 import { handleAddonWebRequest, platformFor, type AddonWebEnv } from "../src/addon-web.ts";
 import { applicationDigest, applicationSignatures } from "../src/application-security.ts";
@@ -1545,4 +1545,268 @@ test("Astra review: /addon mobile and desktop pages emit zero inline script tags
 
   assert.doesNotMatch(doorHtml, /page-portal/u, "signed-out /addon public door keeps public hero heading scale");
   assert.match(desktopHtml, /@media\(max-width:560px\)\{\.addon-tabs:not\(\[hidden\]\)\{[^}]*display:grid;grid-template-columns:1fr 1fr/u, "/addon wraps feature tabs into a two-column grid on phones");
+});
+
+test("member /addon and /api/addon/raider-latest auth uses one D1 query and one Discord member lookup while enforcing live revocation", async t => {
+  const f = fixture();
+
+  t.after(() => f.database.close());
+  await f.session(MEMBER, SESSION_MEMBER);
+
+  const discordPaths: string[] = [];
+  const d1Queries: string[] = [];
+  const counted = countD1(f.d1);
+  let memberStatus = 200;
+  let memberPending = false;
+
+  const trackedDb = {
+    ...counted,
+    prepare(sql: string) {
+      d1Queries.push(sql);
+
+      return counted.prepare(sql);
+    },
+  };
+
+  const trackedTransport: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    discordPaths.push(path);
+
+    if (path.endsWith(`/members/${MEMBER}`)) {
+      if (memberStatus !== 200) return new Response("unavailable", { status: memberStatus });
+
+      return Response.json({ user: { id: MEMBER, username: "Plain Member" }, pending: memberPending, roles: [] });
+    }
+
+    return f.transport(input, init);
+  };
+
+  const env = { ...f.env, DB: trackedDb };
+
+  const ask = (path: string, cookie = SESSION_MEMBER, now = NOW) => runEffect(
+    env,
+    handleAddonWebRequest(
+      new Request(`${ORIGIN}${path}`, { headers: { Cookie: `tt_event_session=${cookie}` } }),
+      env,
+      withDiscordGlobalLimit(trackedTransport, createDiscordGlobalLimit()),
+      now,
+    ),
+  );
+
+  const pageMeasure = await counted.measure(() => ask("/addon"));
+  assert.equal(pageMeasure.value?.status, 200);
+  assert.deepEqual(pageMeasure.counts, { statements: 1, batches: 0 }, "signed-in member /addon executes one combined D1 session+member query");
+  assert.deepEqual(discordPaths, [`/api/v10/guilds/${GUILD}/members/${MEMBER}`], "member /addon skips GET /guilds/{id} owner lookup");
+  assert.equal(d1Queries.some(query => query.includes("addon_devices") || query.includes("addon_raid_settlements")), false, "member /addon runs zero officer queries");
+
+  discordPaths.length = 0;
+  const latestMeasure = await counted.measure(() => ask("/api/addon/raider-latest"));
+  assert.equal(latestMeasure.value?.status, 200);
+  assert.deepEqual(latestMeasure.counts, { statements: 1, batches: 0 });
+  assert.deepEqual(discordPaths, [`/api/v10/guilds/${GUILD}/members/${MEMBER}`]);
+
+  discordPaths.length = 0;
+  memberPending = true;
+  assert.equal((await ask("/addon"))?.status, 403, "pending Discord screening is refused");
+  assert.deepEqual(discordPaths, [`/api/v10/guilds/${GUILD}/members/${MEMBER}`]);
+
+  discordPaths.length = 0;
+  memberPending = false;
+  memberStatus = 503;
+  assert.equal((await ask("/addon"))?.status, 503, "unavailable Discord membership check refuses access");
+  assert.deepEqual(discordPaths, [`/api/v10/guilds/${GUILD}/members/${MEMBER}`]);
+
+  discordPaths.length = 0;
+  memberStatus = 200;
+  f.database.prepare("UPDATE members SET left_at = ? WHERE id = ?").run(NOW, MEMBER);
+  const departedMeasure = await counted.measure(() => ask("/addon"));
+  assert.equal(departedMeasure.value?.status, 403, "departed member loses access immediately");
+  assert.deepEqual(departedMeasure.counts, { statements: 1, batches: 0 });
+  assert.deepEqual(discordPaths, [`/api/v10/guilds/${GUILD}/members/${MEMBER}`]);
+
+  discordPaths.length = 0;
+  const expiredMeasure = await counted.measure(() => ask("/api/addon/raider-latest", SESSION_MEMBER, "2026-11-04T00:00:00.000Z"));
+  assert.equal(expiredMeasure.value?.status, 401, "expired session returns 401");
+  assert.deepEqual(expiredMeasure.counts, { statements: 1, batches: 0 });
+  assert.deepEqual(discordPaths, [], "expired session makes zero Discord calls");
+});
+
+test("officer /officers/addon auth runs Discord lookups concurrently, overlaps manifest and upload reads, and enforces officer rank and role loss", async t => {
+  const f = fixture();
+
+  t.after(() => f.database.close());
+  await f.session(OFFICER, SESSION_OFFICER);
+  await f.session(MEMBER, SESSION_MEMBER);
+
+  let discordInFlight = 0;
+  let peakDiscord = 0;
+  let discordArrived = 0;
+  let releaseDiscord: (() => void) | undefined;
+  let discordBarrier = new Promise<void>(resolve => { releaseDiscord = resolve; });
+
+  let postAuthInFlight = 0;
+  let peakPostAuth = 0;
+  let postAuthArrived = 0;
+  let releasePostAuth: (() => void) | undefined;
+  let postAuthBarrier = new Promise<void>(resolve => { releasePostAuth = resolve; });
+
+  let memberStatus = 200;
+  let memberPending = false;
+  let officerHasRole = true;
+  let guildStatus = 200;
+  let guildOwner = "999999999999999999";
+
+  const resetBarriers = () => {
+    discordInFlight = 0;
+    peakDiscord = 0;
+    discordArrived = 0;
+    discordBarrier = new Promise<void>(resolve => { releaseDiscord = resolve; });
+    postAuthInFlight = 0;
+    peakPostAuth = 0;
+    postAuthArrived = 0;
+    postAuthBarrier = new Promise<void>(resolve => { releasePostAuth = resolve; });
+  };
+
+  const counted = countD1(f.d1);
+  const queries: string[] = [];
+
+  const trackedDb = {
+    prepare(sql: string) {
+      queries.push(sql);
+
+      return counted.prepare(sql);
+    },
+    async batch(statements: readonly Parameters<NonNullable<typeof f.d1.batch>>[0][number][]) {
+      postAuthInFlight += 1;
+      peakPostAuth = Math.max(peakPostAuth, postAuthInFlight);
+      postAuthArrived += 1;
+
+      if (postAuthArrived === 2) releasePostAuth?.();
+      await Promise.race([postAuthBarrier, new Promise(resolve => setTimeout(resolve, 100))]);
+
+      try {
+        if (counted.batch === undefined) throw new Error("missing batch");
+
+        return await counted.batch(statements);
+      } finally {
+        postAuthInFlight -= 1;
+      }
+    },
+  };
+
+  const baseAssets = f.env.ASSETS;
+
+  const freshAssets = {
+    async fetch(request: Request) {
+      if (new URL(request.url).pathname === "/downloads/manifest.json") {
+        postAuthInFlight += 1;
+        peakPostAuth = Math.max(peakPostAuth, postAuthInFlight);
+        postAuthArrived += 1;
+
+        if (postAuthArrived === 2) releasePostAuth?.();
+        await Promise.race([postAuthBarrier, new Promise(resolve => setTimeout(resolve, 100))]);
+
+        try {
+          return await baseAssets.fetch(request);
+        } finally {
+          postAuthInFlight -= 1;
+        }
+      }
+
+      return baseAssets.fetch(request);
+    },
+  };
+
+  const trackedTransport: typeof fetch = async (input) => {
+    const path = new URL(String(input)).pathname;
+    const isAuthLookup = path.includes("/members/") || path.endsWith(`/guilds/${GUILD}`);
+
+    if (isAuthLookup) {
+      discordInFlight += 1;
+      peakDiscord = Math.max(peakDiscord, discordInFlight);
+      discordArrived += 1;
+
+      if (discordArrived === 2) releaseDiscord?.();
+      await Promise.race([discordBarrier, new Promise(resolve => setTimeout(resolve, 100))]);
+    }
+
+    try {
+      if (path.includes("/members/")) {
+        if (memberStatus !== 200) return new Response("no", { status: memberStatus });
+        const id = path.split("/").at(-1) ?? "";
+
+        return Response.json({ user: { id, username: "Synthetic" }, pending: memberPending, roles: id === OFFICER && officerHasRole ? [OFFICER_ROLE] : [] });
+      }
+
+      if (path.endsWith(`/guilds/${GUILD}`)) {
+        if (guildStatus !== 200) return new Response("no", { status: guildStatus });
+
+        return Response.json({ owner_id: guildOwner });
+      }
+
+      throw new Error(`Unexpected path ${path}`);
+    } finally {
+      if (isAuthLookup) discordInFlight -= 1;
+    }
+  };
+
+  const env = { ...f.env, DB: trackedDb, ASSETS: freshAssets };
+
+  const ask = (path: string, cookie: string) => runEffect(
+    env,
+    handleAddonWebRequest(
+      new Request(`${ORIGIN}${path}`, { headers: { Cookie: `tt_event_session=${cookie}` } }),
+      env,
+      withDiscordGlobalLimit(trackedTransport, createDiscordGlobalLimit()),
+      NOW,
+    ),
+  );
+
+  const officerMeasure = await counted.measure(() => ask("/officers/addon", SESSION_OFFICER));
+  assert.equal(officerMeasure.value?.status, 200);
+  assert.equal(peakDiscord, 2, "officer Discord member and guild lookups run concurrently");
+  assert.equal(peakPostAuth, 2, "manifest read and officer upload status batch overlap concurrently");
+  assert.equal(officerMeasure.counts.batches, 1, "upload status runs in one D1 batch");
+  assert.equal(officerMeasure.counts.statements, 5, "1 combined session+member query + 4 statements inside the single upload-status batch");
+  assert.equal(
+    queries.some(query => query.includes("SELECT rank FROM members") || query.includes("SELECT rank, left_at, display_name FROM members")),
+    false,
+    "no separate readActiveMemberRank or maySyncMember query",
+  );
+
+  resetBarriers();
+  queries.length = 0;
+  guildOwner = MEMBER;
+  const ownerMember = await ask("/officers/addon", SESSION_MEMBER);
+  assert.equal(ownerMember?.status, 403, "Discord guild owner with non-officer rank stays denied on /officers/addon");
+  assert.equal((await ask("/api/addon/latest", SESSION_MEMBER))?.status, 403, "Discord guild owner with non-officer rank stays denied on /api/addon/latest");
+  assert.equal(queries.some(query => query.includes("addon_devices") || query.includes("addon_raid_settlements")), false, "denied guild owner triggers zero device or upload queries");
+
+  resetBarriers();
+  queries.length = 0;
+  officerHasRole = false;
+  guildOwner = "999999999999999999";
+  assert.equal((await ask("/officers/addon", SESSION_OFFICER))?.status, 403, "loss of officer role denies access immediately");
+  assert.equal(queries.some(query => query.includes("addon_devices") || query.includes("addon_raid_settlements")), false);
+
+  resetBarriers();
+  guildOwner = OFFICER;
+  f.database.prepare("UPDATE members SET rank = 'gm' WHERE id = ?").run(OFFICER);
+  assert.equal((await ask("/officers/addon", SESSION_OFFICER))?.status, 200, "active GM who is guild owner keeps access");
+
+  resetBarriers();
+  memberStatus = 404;
+  guildStatus = 503;
+  assert.equal((await ask("/officers/addon", SESSION_OFFICER))?.status, 403, "member 404 takes 403 precedence over concurrent guild 503");
+
+  resetBarriers();
+  memberStatus = 200;
+  memberPending = true;
+  guildStatus = 503;
+  assert.equal((await ask("/officers/addon", SESSION_OFFICER))?.status, 403, "pending member takes 403 precedence over concurrent guild 503");
+
+  resetBarriers();
+  memberPending = false;
+  guildStatus = 503;
+  assert.equal((await ask("/officers/addon", SESSION_OFFICER))?.status, 503, "guild lookup 503 denies access when member lookup succeeds");
 });

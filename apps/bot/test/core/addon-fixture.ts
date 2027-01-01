@@ -24,6 +24,7 @@ export interface DatabaseHooks {
   afterAll?: ((query: string) => Promise<void>) | undefined;
   beforeRun?: ((query: string) => void | Promise<void>) | undefined;
   beforeBatch?: ((queries: readonly string[]) => void | Promise<void>) | undefined;
+  afterBatch?: ((queries: readonly string[]) => void | Promise<void>) | undefined;
 }
 
 export function interceptDatabase(d1: D1Database, hooks: DatabaseHooks): D1Database {
@@ -75,7 +76,11 @@ export function interceptDatabase(d1: D1Database, hooks: DatabaseHooks): D1Datab
 
       if (d1.batch === undefined) throw new Error("D1 batch is required in the test fixture");
 
-      return d1.batch(unwrapped);
+      const results = await d1.batch(unwrapped);
+
+      if (hooks.afterBatch !== undefined) await hooks.afterBatch(queries);
+
+      return results;
     },
   };
 }

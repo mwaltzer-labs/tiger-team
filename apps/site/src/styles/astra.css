@@ -1,6 +1,6 @@
 @media (hover: hover) { a:hover, .foot-nav a:hover { color: var(--accent-text); } }
 .top .sitenav a:hover, .hero .nav a:hover { color: var(--accent-text); }
-#p-home .hero { display: block; min-height: 0; padding: 0 0 clamp(3rem, 6vw, 6rem); background: linear-gradient(90deg, var(--bg) 10%, color-mix(in srgb, var(--bg) 88%, transparent) 52%, color-mix(in srgb, var(--bg) 45%, transparent) 88%), url('/images/astra/summit-ink.webp') center / cover; }
+#p-home .hero { display: block; min-height: 0; padding: 0 0 clamp(3rem, 6vw, 6rem); background: linear-gradient(90deg, var(--bg) 10%, color-mix(in srgb, var(--bg) 88%, transparent) 52%, color-mix(in srgb, var(--bg) 45%, transparent) 88%), url('/images/astra/summit-ink.webp?v=2') center / cover; }
 #p-home .hero .bar { position: relative; inset: auto; display: block; border-bottom: 1px solid var(--stone-bevel); background: color-mix(in srgb, var(--bg) 82%, transparent); padding: var(--space-6) var(--gutter); margin: 0; }
 #p-home .hero .nav { justify-content: space-between; flex-wrap: wrap; gap: var(--space-2) var(--space-6); font-size: var(--text-small); }
 #p-home .hero .nav a { display: inline-flex; align-items: center; min-height: 44px; color: var(--text); }
@@ -30,14 +30,14 @@
 #p-home .ident .ctx { font-size: var(--text-lede); }
 #p-home .raid-line { background: var(--stone-rail); }
 .m .head { position: relative; isolation: isolate; }
-.m .head::before { content: ''; position: absolute; z-index: -1; inset: 0 calc(-1 * var(--gutter)); background: url('/images/astra/campfire-ink.webp') center / cover; opacity: .22; mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, var(--bg) 0%, transparent 100%); pointer-events: none; }
-#p-raiding .head::before { background-image: url('/images/astra/summit-ink.webp'); }
-#p-posting .head::before { background-image: url('/images/astra/orgrimmar-ink.webp'); }
+.m .head::before { content: ''; position: absolute; z-index: -1; inset: 0 calc(-1 * var(--gutter)); background: url('/images/astra/campfire-ink.webp?v=2') center / cover; opacity: .22; mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, var(--bg) 0%, transparent 100%); pointer-events: none; }
+#p-raiding .head::before { background-image: url('/images/astra/summit-ink.webp?v=2'); }
+#p-posting .head::before { background-image: url('/images/astra/orgrimmar-ink.webp?v=2'); }
 .events-shell { position: relative; }
 .astra-events-nav { width: min(100% - 2 * var(--gutter), var(--max) - 2 * var(--gutter)); margin: auto; }
 .events-app[data-surface='website'] .events-header { border: 0; padding: 0; }
 .events-app[data-surface='website'] .events-heading { position: relative; isolation: isolate; align-items: center; padding: var(--space-4) 0 var(--space-4); }
-.events-app[data-surface='website'] .events-heading::before { content: ''; position: absolute; z-index: -1; inset: 0 calc(-1 * min(var(--gutter), var(--space-6))); background: url('/images/astra/hyjal-ink.webp') center / cover; opacity: .22; mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, var(--bg) 0%, transparent 100%); }
+.events-app[data-surface='website'] .events-heading::before { content: ''; position: absolute; z-index: -1; inset: 0 calc(-1 * min(var(--gutter), var(--space-6))); background: url('/images/astra/hyjal-ink.webp?v=2') center / cover; opacity: .22; mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, var(--bg) 0%, transparent 100%); }
 .events-app[data-surface='website'] .events-heading p { max-width: var(--measure-narrow); }
 .events-app[data-surface='website'] .events-row { background: var(--stone-panel); border-color: var(--stone-bevel); }
 .events-app[data-surface='website'] .events-row[data-official='true'] { background: var(--stone-control); border-color: var(--stone-edge); }
@@ -54,7 +54,7 @@
   .events-app[data-surface='website'] button.events-primary:hover, .events-app[data-surface='website'] a.events-primary:hover { color: var(--bg); background: var(--focus-ring); border-color: var(--focus-ring); }
 }
 @media (max-width: 860px) {
-  #p-home .hero { background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 80%, transparent) 0%, color-mix(in srgb, var(--bg) 78%, transparent) 38%, color-mix(in srgb, var(--bg) 88%, transparent) 62%, var(--bg) 100%), url('/images/astra/summit-ink.webp') center / cover; }
+  #p-home .hero { background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 80%, transparent) 0%, color-mix(in srgb, var(--bg) 78%, transparent) 38%, color-mix(in srgb, var(--bg) 88%, transparent) 62%, var(--bg) 100%), url('/images/astra/summit-ink.webp?v=2') center / cover; }
   #p-home .lockup { width: 88%; margin-top: var(--space-8); }
   #p-home .hero .bar { width: 100%; }
   #p-home .hero .nav { justify-content: flex-start; gap: 0 var(--space-5); }
@@ -110,7 +110,7 @@
 .calc .strip button strong, .calc .strip button small { display: block; }
 .calc .strip button strong { font: 700 var(--text-figure)/1.1 var(--font-display); }
 .calc .strip button small { margin-bottom: .35em; }
-.calc #answer { padding: 2em; margin-bottom: 1em; background: linear-gradient(100deg, var(--bg) 36%, color-mix(in srgb, var(--bg) 82%, transparent)), url('/images/astra/summit-ink.webp') center / cover; }
+.calc #answer { padding: 2em; margin-bottom: 1em; background: linear-gradient(100deg, var(--bg) 36%, color-mix(in srgb, var(--bg) 82%, transparent)), url('/images/astra/summit-ink.webp?v=2') center / cover; }
 .calc #answer .eyebrow { margin: .8em 0; color: var(--accent-text); }
 .calc #answer h3 { margin-bottom: .35em; font-size: var(--text-h1); }
 .calc .delta { display: grid; grid-template-columns: 1.2fr 1.35fr .7fr; align-items: center; gap: .4em; padding: .65em 0; border-bottom: 1px solid var(--rule); }
@@ -150,23 +150,33 @@
 #p-home .col .band { display: block; padding: var(--space-band) var(--gutter); border-block: 1px solid var(--stone-bevel); }
 #p-home .col .band h2 { margin: 0 0 .65em; font-size: var(--text-h1); }
 #p-home .col .band .text { max-width: var(--measure); }
-#p-home .col .fit { background: linear-gradient(90deg, var(--bg) 6%, color-mix(in srgb, var(--bg) 88%, transparent) 52%, color-mix(in srgb, var(--bg) 35%, transparent) 88%), url('/images/astra/campfire-ink.webp') center 56% / cover; }
+#p-home .col .fit { background: linear-gradient(90deg, var(--bg) 6%, color-mix(in srgb, var(--bg) 88%, transparent) 52%, color-mix(in srgb, var(--bg) 35%, transparent) 88%), url('/images/astra/campfire-ink.webp?v=2') center 56% / cover; }
 #p-home .col .fit .text { max-width: 49%; }
 #p-home .col .band:nth-child(2) { background: linear-gradient(var(--bg), var(--stone-rail)); }
 #p-home .vows { display: grid; gap: 0; margin: var(--space-6) 0 0; padding: 0; list-style: none; max-width: var(--measure); }
 #p-home .vows li { padding: var(--space-4) 0; border-top: 1px solid var(--line); }
 #p-home .vows strong { display: block; font-family: var(--font-display); font-weight: 700; font-size: var(--text-h2); line-height: 1.15; color: var(--text); }
 #p-home .vows span { display: block; font-size: var(--text-body); line-height: 1.55; color: var(--stone-dim); margin-top: var(--space-2); }
-#p-home .col .band:last-child { background: linear-gradient(90deg, var(--bg) 10%, color-mix(in srgb, var(--bg) 88%, transparent) 58%, color-mix(in srgb, var(--bg) 38%, transparent) 92%), url('/images/astra/orgrimmar-ink.webp') center / cover; }
+#p-home .col .band:last-child { background: linear-gradient(90deg, var(--bg) 10%, color-mix(in srgb, var(--bg) 88%, transparent) 58%, color-mix(in srgb, var(--bg) 38%, transparent) 92%), url('/images/astra/orgrimmar-ink.webp?v=2') center / cover; }
 #p-home .astra-join { display: flex; justify-content: space-between; align-items: center; gap: var(--space-8); padding: var(--space-block) var(--gutter); border-block: 1px solid var(--stone-bevel); background: var(--stone-panel); }
 #p-home .astra-join h2 { margin: 0; font: 700 var(--text-h1)/1.05 var(--font-display); }
 #p-home .astra-join p { margin: .7em 0 0; }
 #p-home .astra-join .hero-actions { margin: 0; }
 @media (max-width: 860px) {
-  #p-home .col .band:last-child { background: linear-gradient(90deg, color-mix(in srgb, var(--bg) 86%, transparent), color-mix(in srgb, var(--bg) 82%, transparent)), url('/images/astra/orgrimmar-ink.webp') center / cover; }
+  #p-home .col .band:last-child { background: linear-gradient(90deg, color-mix(in srgb, var(--bg) 86%, transparent), color-mix(in srgb, var(--bg) 82%, transparent)), url('/images/astra/orgrimmar-ink.webp?v=2') center / cover; }
+}
+@media (max-width: 768px) {
+  #p-home .hero { background-image: linear-gradient(180deg, color-mix(in srgb, var(--bg) 80%, transparent) 0%, color-mix(in srgb, var(--bg) 78%, transparent) 38%, color-mix(in srgb, var(--bg) 88%, transparent) 62%, var(--bg) 100%), url('/images/astra/summit-ink-960.webp?v=2'); }
+  .m .head::before { background-image: url('/images/astra/campfire-ink-960.webp?v=2'); }
+  #p-raiding .head::before { background-image: url('/images/astra/summit-ink-960.webp?v=2'); }
+  #p-posting .head::before { background-image: url('/images/astra/orgrimmar-ink-960.webp?v=2'); }
+  .events-app[data-surface='website'] .events-heading::before { background-image: url('/images/astra/hyjal-ink-960.webp?v=2'); }
+  .calc #answer { background-image: linear-gradient(100deg, var(--bg) 36%, color-mix(in srgb, var(--bg) 82%, transparent)), url('/images/astra/summit-ink-960.webp?v=2'); }
+  #p-home .col .fit { background-image: linear-gradient(90deg, var(--bg) 6%, color-mix(in srgb, var(--bg) 88%, transparent) 52%, color-mix(in srgb, var(--bg) 35%, transparent) 88%), url('/images/astra/campfire-ink-960.webp?v=2'); }
+  #p-home .col .band:last-child { background-image: linear-gradient(90deg, color-mix(in srgb, var(--bg) 86%, transparent), color-mix(in srgb, var(--bg) 82%, transparent)), url('/images/astra/orgrimmar-ink-960.webp?v=2'); }
 }
 @media (max-width: 650px) {
-  #p-home .col .fit { padding-top: 40vw; background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 27%, transparent) 0, color-mix(in srgb, var(--bg) 88%, transparent) 38vw, var(--bg) 52vw), url('/images/astra/campfire-ink.webp') 72% top / auto 65vw no-repeat, var(--bg); }
+  #p-home .col .fit { padding-top: 40vw; background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 27%, transparent) 0, color-mix(in srgb, var(--bg) 88%, transparent) 38vw, var(--bg) 52vw), url('/images/astra/campfire-ink-960.webp?v=2') 72% top / auto 65vw no-repeat, var(--bg); }
   #p-home .col .fit .text { max-width: none; }
   #p-home .astra-join { display: block; }
   #p-home .astra-join .hero-actions { margin-top: var(--space-6); }

@@ -6,11 +6,25 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { nonNegativeInt, strictFields } from "@tiger/core/schema";
 import type { D1Database, D1PreparedStatement, D1Result, D1Value } from "@tiger/core/d1-types";
-import { batchRequiredError, runD1Batch, storeFail, tryD1Sync as syncD1, tryD1, type D1Failed } from "./d1.ts";
+import { batchRequiredError, d1BatchRows, d1Num, runCheckedD1BatchWith, runD1Batch, storeFail, tryD1Sync as syncD1, tryD1, type D1Failed } from "./d1.ts";
 
 const decodeNumberArray = Schema.decodeUnknownSync(Schema.Array(Schema.Finite));
 
 const decodeStringArray = Schema.decodeUnknownSync(Schema.Array(Schema.String));
+
+const lootItemSchema = Schema.Struct({
+  id: Schema.Finite,
+  item_id: Schema.NullOr(Schema.Finite),
+  name: Schema.String,
+  quality: Schema.NullOr(Schema.Finite),
+  status: Schema.Literals(["unreviewed", "ordinary", "prized"]),
+  season_id: Schema.NullOr(Schema.Finite),
+  first_raid_id: Schema.NullOr(Schema.Finite),
+  first_boss: Schema.NullOr(Schema.String),
+  first_seen_at: Schema.NullOr(Schema.String),
+});
+
+const decodeLootItems = Schema.decodeUnknownSync(Schema.Array(lootItemSchema));
 
 const reviewReceiptSchema = Schema.Struct({
   changed: nonNegativeInt,
@@ -560,6 +574,25 @@ function raidsWaitingFor(db: D1Database, operation: string, itemIds: readonly nu
   });
 }
 
+function buildListItemsStatement(db: D1Database, filter: ItemStatus | "all", raidId?: number): D1PreparedStatement {
+  const predicates: string[] = [];
+  const values: D1Value[] = [];
+
+  if (filter !== "all") {
+    predicates.push("status = ?");
+    values.push(filter);
+  }
+
+  if (raidId !== undefined) {
+    predicates.push("first_raid_id = ?");
+    values.push(raidId);
+  }
+
+  const where = predicates.length === 0 ? "" : `WHERE ${predicates.join(" AND ")}`;
+
+  return db.prepare(`SELECT ${ITEM_COLUMNS} FROM qm_items ${where} ORDER BY first_seen_at, id`).bind(...values);
+}
+
 export class QmItemsStore extends Context.Service<QmItemsStore, {
   readonly prizedList: () => Effect.Effect<PrizedList, D1Failed>;
   readonly prizedRevision: () => Effect.Effect<number, D1Failed>;
@@ -569,6 +602,7 @@ export class QmItemsStore extends Context.Service<QmItemsStore, {
   readonly findAmbiguousItem: (refs: readonly ItemRef[]) => Effect.Effect<AmbiguousItem | null, D1Failed>;
   readonly recordSeenItems: (raidId: number, seen: readonly SeenItem[], now: string) => Effect.Effect<number, D1Failed>;
   readonly listItems: (filter: ItemStatus | "all", raidId?: number | undefined) => Effect.Effect<readonly LootItem[], D1Failed>;
+  readonly listItemsWithRevision: (filter: ItemStatus | "all", raidId?: number | undefined) => Effect.Effect<{ readonly revision: number; readonly items: readonly LootItem[] }, D1Failed>;
   readonly itemSeasonEntries: () => Effect.Effect<readonly ItemSeasonEntry[], D1Failed>;
   readonly reviewItems: (reviews: readonly ItemReview[], reviewer: string, now: string) => Effect.Effect<ReviewItemsResult, D1Failed>;
   readonly reviewItemsOnce: (reviews: readonly ItemReview[], reviewer: string, now: string, callKey: string) => Effect.Effect<ReviewItemsOnceResult, D1Failed>;
@@ -697,26 +731,30 @@ export class QmItemsStore extends Context.Service<QmItemsStore, {
         });
       },
       listItems: (filter, raidId) => tryD1("qm-items.listItems", async () => {
-        const predicates: string[] = [];
-        const values: D1Value[] = [];
-
-        if (filter !== "all") {
-          predicates.push("status = ?");
-          values.push(filter);
-        }
-
-        if (raidId !== undefined) {
-          predicates.push("first_raid_id = ?");
-          values.push(raidId);
-        }
-
-        const where = predicates.length === 0 ? "" : `WHERE ${predicates.join(" AND ")}`;
-
-        const rows = await db.prepare(`SELECT ${ITEM_COLUMNS} FROM qm_items ${where} ORDER BY first_seen_at, id`)
-          .bind(...values).all<LootItem>();
+        const rows = await buildListItemsStatement(db, filter, raidId).all<LootItem>();
 
         return rows.results;
       }),
+      listItemsWithRevision: (filter, raidId) => {
+        const operation = "qm-items.listItemsWithRevision";
+
+        if (db.batch === undefined) return Effect.fail(batchRequired(operation));
+
+        return Effect.flatMap(
+          runCheckedD1BatchWith(db, operation, () => [
+            db.prepare("SELECT revision FROM qm_prized_revision WHERE id = 1"),
+            buildListItemsStatement(db, filter, raidId),
+          ]),
+          ([revisionRes, itemsRes]) => syncD1(operation, () => {
+            const revisionRow = d1BatchRows(revisionRes)[0];
+
+            return {
+              revision: revisionRow === undefined ? 0 : d1Num(revisionRow, "revision"),
+              items: decodeLootItems(d1BatchRows(itemsRes)),
+            };
+          }),
+        );
+      },
       itemSeasonEntries: () => tryD1("qm-items.itemSeasonEntries", async () => {
         const ids = (await db.prepare("SELECT item_id, season_id FROM qm_items WHERE item_id IS NOT NULL AND season_id IS NOT NULL ORDER BY item_id").all<{ readonly item_id: number; readonly season_id: number }>()).results;
         const names = (await db.prepare("SELECT name, season_id FROM qm_items WHERE item_id IS NULL AND season_id IS NOT NULL ORDER BY name").all<{ readonly name: string; readonly season_id: number }>()).results;

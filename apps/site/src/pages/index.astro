@@ -19,7 +19,8 @@ const night = numbered('home.night').map(value => {
 });
 ---
 <Document title={text(copy, 'site.name')} description={text(copy, 'site.summary')} mainId="p-home">
-  <link slot="head" rel="preload" as="image" href="/images/astra/summit-ink.webp" type="image/webp" fetchpriority="high" />
+  <link slot="head" rel="preload" as="image" href="/images/astra/summit-ink.webp?v=2" type="image/webp" media="(width > 768px)" fetchpriority="high" />
+  <link slot="head" rel="preload" as="image" href="/images/astra/summit-ink-960.webp?v=2" type="image/webp" media="(max-width: 768px)" fetchpriority="high" />
   <main class="page" id="p-home">
     <header class="hero">
       <div class="bar"><nav class="nav" aria-label={text(copy, 'hero.headword')}>{links.map(link => <a href={link.href}>{link.label}</a>)}</nav></div>

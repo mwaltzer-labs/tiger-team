@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
+import { countD1, openMigratedDatabase } from "../../../packages/core/test/data-test-adapter.ts";
 import { applicationDigest, applicationSignatures } from "../src/application-security.ts";
 import { eventAuth, eventSetCookie } from "../src/events-access.ts";
 import { handlePrizedWebRequest, type PrizedWebEnv } from "../src/prized-web.ts";
@@ -357,8 +357,8 @@ test("a bulk change keeps a review that another officer saved while it ran", asy
 
       await visitor.navigate("/officers/prized");
       Object.assign(f.env, { DB: interceptDatabase(f.d1, {
-        async afterAll(query) {
-          if (!waiting || !query.includes("FROM qm_items") || !query.includes("ORDER BY first_seen_at, id")) return;
+        async afterBatch(queries) {
+          if (!waiting || !queries.some(query => query.includes("FROM qm_items") && query.includes("ORDER BY first_seen_at, id"))) return;
           waiting = false;
           intervene();
         },
@@ -463,4 +463,65 @@ test("must fail: /officers/prized refuses an ambiguous item name, reports candid
   } finally {
     f.database.close();
   }
+});
+
+test("prized page uses combined session access, batches revision and items, and denies a guild owner without officer rank", async t => {
+  const f = fixture();
+
+  t.after(() => f.database.close());
+  await f.session(LOOT_OFFICER, SESSION_LOOT);
+  await f.session(RAIDER, SESSION_RAIDER);
+  f.database.prepare("INSERT INTO qm_items (item_id, name, quality, status, first_seen_at) VALUES (201, 'Starlight Mace', 4, 'prized', '2026-11-01T00:00:00Z')").run();
+
+  const counted = countD1(f.d1);
+  const queries: string[] = [];
+
+  const trackedDb: D1Database = {
+    ...counted,
+    prepare(sql: string) {
+      queries.push(sql);
+
+      return counted.prepare(sql);
+    },
+  };
+
+  const env = { ...f.env, DB: trackedDb };
+
+  const ok = await counted.measure(() => runEffect(
+    env,
+    handlePrizedWebRequest(
+      new Request(`${ORIGIN}/officers/prized`, { headers: { Cookie: `tt_event_session=${SESSION_LOOT}` } }),
+      env,
+      withDiscordGlobalLimit(f.transport, createDiscordGlobalLimit()),
+      NOW,
+    ),
+  ));
+
+  assert.equal(ok.value?.status, 200);
+  assert.equal(ok.counts.batches, 1, "prized revision and item list run in one checked D1 batch");
+  assert.equal(queries.filter(sql => sql.includes("FROM event_sessions")).length, 1);
+  assert.equal(queries.filter(sql => sql.includes("SELECT rank, left_at, display_name FROM members")).length, 0, "no duplicate maySyncMember lookup");
+
+  queries.length = 0;
+
+  const ownerTransport: typeof fetch = async input => {
+    const path = new URL(String(input)).pathname;
+
+    if (path.endsWith(`/guilds/${GUILD}`)) return Response.json({ owner_id: RAIDER });
+
+    return f.transport(input);
+  };
+
+  const deniedOwner = await runEffect(
+    env,
+    handlePrizedWebRequest(
+      new Request(`${ORIGIN}/officers/prized`, { headers: { Cookie: `tt_event_session=${SESSION_RAIDER}` } }),
+      env,
+      withDiscordGlobalLimit(ownerTransport, createDiscordGlobalLimit()),
+      NOW,
+    ),
+  );
+
+  assert.equal(deniedOwner?.status, 403, "Discord guild owner without active officer rank stays denied on /officers/prized");
+  assert.equal(queries.some(sql => sql.includes("FROM qm_items") || sql.includes("qm_prized_revision")), false, "denied guild owner triggers zero prized queries");
 });

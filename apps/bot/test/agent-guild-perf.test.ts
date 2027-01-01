@@ -69,9 +69,16 @@ function slowDatabase(db: D1Database, meter: Meter): D1Database {
 
   return { prepare, batch: async statements => {
     meter.d1 += 1;
-    await sleep(D1_MS);
+    meter.liveD1 += 1;
+    meter.peakD1 = Math.max(meter.peakD1, meter.liveD1);
 
-    return batch(statements.map(statement => unwrapped.get(statement) ?? statement));
+    try {
+      await sleep(D1_MS);
+
+      return await batch(statements.map(statement => unwrapped.get(statement) ?? statement));
+    } finally {
+      meter.liveD1 -= 1;
+    }
   } };
 }
 

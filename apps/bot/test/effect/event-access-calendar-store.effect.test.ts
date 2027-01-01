@@ -1,4 +1,4 @@
-import { SyntheticFault, TestDatabase, TestStoresLayer, expectD1Failure } from "./store-fixture.ts";
+import { SyntheticFault, TestDatabase, TestStoresLayer, expectD1Failure, measureEffect } from "./store-fixture.ts";
 import { assert, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import type { D1Database } from "@tiger/core/d1-types";
@@ -58,6 +58,39 @@ layer(TestStoresLayer, { buildPerTest: true })("EventAccessStore", suite => {
       database.prepare("INSERT INTO event_roster_launches (member_id, expires_at) VALUES (?, ?)").run(MEMBER, FUTURE);
       assert.strictEqual(yield* store.consumeRosterLaunch(MEMBER, NOW), true);
       assert.strictEqual(yield* store.consumeRosterLaunch(MEMBER, NOW), false);
+    }));
+
+  suite.effect("readSessionAccess joins session validity with active member status and rank in one query", () =>
+    Effect.gen(function* () {
+      const { database, counted } = yield* TestDatabase;
+      const store = yield* EventAccessStore;
+      const MISSING = "400000000000000099";
+
+      database.prepare("INSERT INTO members (id, display_name, rank, joined_at) VALUES (?, 'Member', 'officer', ?)").run(MEMBER, NOW);
+      yield* store.createSession("sess-active", MEMBER, FUTURE);
+      yield* store.createSession("sess-missing", MISSING, FUTURE);
+      yield* store.createSession("sess-expired", MEMBER, PAST);
+
+      const active = yield* measureEffect(counted, store.readSessionAccess("sess-active", NOW));
+      assert.deepStrictEqual(active.value, { memberId: MEMBER, activeMember: true, rank: "officer" });
+      assert.deepStrictEqual(active.counts, { statements: 1, batches: 0 });
+
+      database.prepare("UPDATE members SET left_at = ? WHERE id = ?").run(NOW, MEMBER);
+      const departed = yield* measureEffect(counted, store.readSessionAccess("sess-active", NOW));
+      assert.deepStrictEqual(departed.value, { memberId: MEMBER, activeMember: false, rank: null });
+      assert.deepStrictEqual(departed.counts, { statements: 1, batches: 0 });
+
+      const missingMember = yield* measureEffect(counted, store.readSessionAccess("sess-missing", NOW));
+      assert.deepStrictEqual(missingMember.value, { memberId: MISSING, activeMember: false, rank: null });
+      assert.deepStrictEqual(missingMember.counts, { statements: 1, batches: 0 });
+
+      const expired = yield* measureEffect(counted, store.readSessionAccess("sess-expired", NOW));
+      assert.strictEqual(expired.value, null);
+      assert.deepStrictEqual(expired.counts, { statements: 1, batches: 0 });
+
+      const unknown = yield* measureEffect(counted, store.readSessionAccess("sess-unknown", NOW));
+      assert.strictEqual(unknown.value, null);
+      assert.deepStrictEqual(unknown.counts, { statements: 1, batches: 0 });
     }));
 
   suite.effect("maps query failures to D1Failed", () =>
