@@ -1382,6 +1382,7 @@ test("a rank change reads the roster in order, keeps the duties of a GM call, an
   assert.deepEqual(lead.announced, gm.announced);
 
   assert.equal(await askRank(same.services, { memberId: "300000000000000009", rank: "raider" }), JSON.stringify({ error: "That member is not on the active roster. Nothing was changed." }));
+  assert.equal(await askRank(same.services, { memberId: "300000000000000009", rank: "member" }), JSON.stringify({ error: "That person is not on the active roster yet. To add a current Discord member as a basic Member without a character or application, use member_roles (skill discord-roles-members) to give them the Member role. Nothing was changed." }));
   assert.equal(await askRank(rankJobs("officer", [], "gm_only").services, { memberId: MEMBER, rank: "officer" }).then(JSON.parse).then(reply => reply.error), "Officers can set Raider, Trial, Reserve and Member (and Founding) on members who are not officers. Officer, duties and any change to an officer are the GM's call. Nothing was changed.");
   assert.equal(await askRank(rankJobs("gm", [], "unknown_duty").services, { memberId: MEMBER, rank: "raider" }), JSON.stringify({ error: `Duties must be from: ${KNOWN_DUTIES.map(labels.duty).join(", ")}. Nothing was changed.` }));
   assert.equal(await askRank(rankJobs("gm", [], "self").services, { memberId: MEMBER, rank: "raider" }).then(JSON.parse).then(reply => reply.error), "You cannot change your own rank. Ask another GM. Nothing was changed.");

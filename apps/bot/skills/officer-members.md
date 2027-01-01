@@ -18,7 +18,7 @@ These do what `/officer members rank`, `/officer members crew`, `/officer member
 
 ## How
 Order: `find_member` first for a member's Discord id; then the change.
-- `set_member_rank({ memberId, rank, founding?, duties?, characterName?, className?, raidRole? })`: `rank` is officer, raider, trial, reserve or member. `duties` (for example `raid_lead`, `loot`, `recruitment`) is for the GM; leave it out to keep the current duties. A member with no main needs `characterName`, `className` and `raidRole`: ask. `set` is saved; it updates the Discord roles, logs to #bot-log and sends the member a DM. `unchanged` means the member has this rank already.
+- `set_member_rank({ memberId, rank, founding?, duties?, characterName?, className?, raidRole? })`: `rank` is officer, raider, trial, reserve or member. `duties` (for example `raid_lead`, `loot`, `recruitment`) is for the GM; leave it out to keep the current duties. For Raider, Trial, Reserve or Officer, a member with no main needs `characterName`, `className` and `raidRole`: ask. To add a current Discord user who is not on the roster yet as a basic Member (for example "make this guy a member"), do not ask for a character or application: use `member_roles` (skill `discord-roles-members`) to give them the Member role. `set` is saved; it updates the Discord roles, logs to #bot-log and sends the member a DM. `unchanged` means the member has this rank already.
 - `set_member_crew({ memberId, crew })`: `crew` is onyx, amber or none. It saves the crew, updates the Onyx or Amber Discord role and logs to #bot-log. If Discord was not changed, the result says so; the record is still saved. To say which crew a member is in, use `guild_facts` topic members.
   Onyx and Amber are two crews of one guild. They can raid at the same time, and they share the same three loot ledgers (prized, ordinary and offspec), so a member who changes crew keeps their credit and turn. An officer's crew role also picks the raid for their addon package when two raids overlap (the raid whose title names that crew). The crew goes both ways: this tool and an officer who adds, switches or removes the Onyx or Amber role by hand in Discord both set the member's crew (the Discord edit is picked up within about five minutes and logged in #bot-log). A member who holds both roles keeps the crew of the record, and the extra role is taken back. A crew that someone set in the last 10 minutes is not undone by an older role.
 - `open_trial_review({ memberId })`: opens the review for a member on Trial rank. `opened` or `already_open` means it exists. The score form is a Discord form: tell the officer to give their own score with `/officer members trial`. You cannot review your own trial.
@@ -43,6 +43,6 @@ return JSON.parse(await tools.post_funnel_report({}));
 ```
 
 ## When not
-- A Discord role that is not a rank, a nickname, a timeout, a kick or a ban: skill `discord-roles-members`.
+- Adding a current Discord user who is not on the roster yet as a basic Member (no character or application needed), or a Discord role that is not a rank, a nickname, a timeout, a kick or a ban: skill `discord-roles-members`.
 - A member's own characters: the member asks, and `manage_my_characters` (skill `member-characters`) is for the caller only.
 - A member who is not an officer: these tools are not offered. Say it is an officer step.

@@ -189,7 +189,7 @@ export const roleUpdateContract = defineAgentContract({
 });
 
 export const memberRolesContract = defineAgentContract({
-  ...change("member_roles", "Give or remove one role for one member. A rank, duty, class or raid role is owned by the roster: the change is saved there, and Discord matches within minutes. The Onyx and Amber crew roles are refused here: use set_member_crew. Administrator roles are refused."),
+  ...change("member_roles", "Give or remove one role for one member. A rank, duty, class or raid role is owned by the roster: the change is saved there, and Discord matches within minutes. Giving the Member role to a current Discord member with no roster record creates a basic Member record without needing a character or application. The Onyx and Amber crew roles are refused here: use set_member_crew. Administrator roles are refused."),
   input: Schema.Struct({ memberId: Snowflake, roleId: Snowflake, mode: Schema.Literals(["give", "remove"]) }),
   annotations: write,
 });

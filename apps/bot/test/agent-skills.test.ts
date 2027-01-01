@@ -545,6 +545,8 @@ test("the guide skills keep one home for each fact: addon facts in raid-tools-gu
   const body = (name: string): string => SKILLS.find(skill => skill.name === name)?.body ?? "";
 
   assert.match(body("officer-members"), /share the same three loot ledgers/u);
+  assert.match(body("officer-members"), /make this guy a member.*member_roles.*discord-roles-members/u);
+  assert.match(body("discord-roles-members"), /make this guy a member/u);
 
   const rule = parseEvidence(readFileSync(EVIDENCE_FILE, "utf8")).get("discord-change");
 

@@ -1354,7 +1354,7 @@ const DEFINITION_HASHES = {
   channel_permissions_set: "75f346a8166d705e",
   role_create: "53fec19e16ae23c5",
   role_update: "5061f4040134e336",
-  member_roles: "974bb5eed37e52a5",
+  member_roles: "681e0d645f575da0",
   member_nickname: "3a8d2ab61ee182fe",
   member_timeout: "9cea49a3ded38f92",
   guild_settings: "e5b06671d3e6a478",

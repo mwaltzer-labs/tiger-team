@@ -138,6 +138,12 @@ test("a rank change needs complete main character data before it writes", async 
   const input = { memberId: "new", displayName: "New", rank: "trial" as const, duties: [], now: "2026-10-03T20:00:00.000Z" };
 
   assert.equal(await run(d1, setRank(GM, input)), "missing_character");
+  assert.deepEqual(await run(d1, setRank(GM, { ...input, rank: "member", memberId: "basic-member", displayName: "Basic" })), { duties: [] });
+  assert.equal(database.prepare("SELECT rank FROM members WHERE id = 'basic-member'").get()?.["rank"], "member");
+  assert.equal(database.prepare("SELECT COUNT(*) AS n FROM characters WHERE member_id = 'basic-member'").get()?.["n"], 0);
+  assert.deepEqual(await run(d1, setRank(GM, { ...input, rank: "member", memberId: "basic-member", displayName: "Basic", founding: true })), { duties: [] });
+  assert.equal(database.prepare("SELECT founding FROM members WHERE id = 'basic-member'").get()?.["founding"], 1);
+  assert.equal(await run(d1, setRank(GM, { ...input, rank: "member", memberId: "basic-member", displayName: "Basic", className: "mage" })), "missing_character");
   assert.equal(await run(d1, setRank(GM, { ...input, characterName: "New Main", className: "wizard", raidRole: "ranged" })), "invalid_character");
   assert.equal(database.prepare("SELECT COUNT(*) AS n FROM members WHERE id = 'new'").get()?.["n"], 0);
   assert.deepEqual(await run(d1, setRank(GM, { ...input, characterName: "New Main", className: "mage", raidRole: "ranged" })), { duties: [] });

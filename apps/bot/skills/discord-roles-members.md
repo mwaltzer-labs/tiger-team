@@ -14,7 +14,7 @@ Real requests:
 - "kick Wren Holloway, they've been spamming invite links"
 - "ban Yarrow Finch"
 - "give Server Admin to Garrick Lowe" (refuse: that role holds Administrator)
-Other likely phrasings: "give Garrick the Raider role", "set Wren's nickname to Wren Brook", "delete the old Scouts role".
+Other likely phrasings: "make this guy a member", "make Garrick a member", "give Garrick the Raider role", "set Wren's nickname to Wren Brook", "delete the old Scouts role".
 
 ## How
 Order: (1) find the IDs, (2) change, (3) report the result.

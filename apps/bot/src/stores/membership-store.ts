@@ -321,18 +321,30 @@ export class MembershipStore extends Context.Service<MembershipStore, {
         WHERE member_id = ? AND is_main = 1 AND archived_at IS NULL
       `).bind(input.memberId).first<{ readonly id: number; readonly first_name: string; readonly last_name: string; readonly class: string; readonly role: string }>());
 
+        const hasCharacterInput = input.characterName !== undefined || input.className !== undefined || input.raidRole !== undefined;
+        const allowsNoCharacter = input.rank === "member" && main === null && !hasCharacterInput;
         const parts = input.characterName === undefined ? undefined : plainName(input.characterName).split(/\s+/u);
         const firstName = parts?.[0] ?? main?.first_name;
         const lastName = parts?.[1] ?? main?.last_name;
         const className = input.className?.trim().toLowerCase() ?? main?.class.trim().toLowerCase();
         const raidRole = input.raidRole ?? main?.role;
 
-        if (!firstName || !lastName || !className || !raidRole) return "missing_character" as const;
+        let chosen: {
+          readonly firstName: string;
+          readonly lastName: string;
+          readonly className: string;
+          readonly raidRole: "tank" | "healer" | "melee" | "ranged";
+        } | null = null;
 
-        if (parts !== undefined && parts.length !== 2) return "invalid_character" as const;
-        const character = decodeCharacter({ firstName, lastName, className, raidRole });
+        if (!allowsNoCharacter) {
+          if (!firstName || !lastName || !className || !raidRole) return "missing_character" as const;
 
-        if (Option.isNone(character)) return "invalid_character" as const;
+          if (parts !== undefined && parts.length !== 2) return "invalid_character" as const;
+          const character = decodeCharacter({ firstName, lastName, className, raidRole });
+
+          if (Option.isNone(character)) return "invalid_character" as const;
+          chosen = character.value;
+        }
 
         const fullRoleChoice = input.className !== undefined && input.raidRole !== undefined;
 
@@ -345,7 +357,7 @@ export class MembershipStore extends Context.Service<MembershipStore, {
         }
 
         const executeBatch = yield* requireD1Batch(db, "membership.setRank", batchRequired);
-        const writesCharacter = main === null || input.characterName !== undefined || input.className !== undefined || input.raidRole !== undefined;
+        const writesCharacter = chosen !== null && (main === null || hasCharacterInput);
 
         const sameMain = !writesCharacter
           ? { sql: "1", values: [] }
@@ -380,9 +392,7 @@ export class MembershipStore extends Context.Service<MembershipStore, {
               hasDuties ? 1 : 0,
             );
 
-          const chosen = character.value;
-
-          const characterWrites: D1PreparedStatement[] = main === null
+          const characterWrites: D1PreparedStatement[] = main === null && chosen !== null
             ? [db.prepare(`
             INSERT INTO characters (member_id, first_name, last_name, class, spec, role, is_main, qm_changed_by, qm_changed_at)
             SELECT ?, ?, ?, ?, '', ?, 1, ?, ? WHERE changes() = 1
@@ -391,7 +401,7 @@ export class MembershipStore extends Context.Service<MembershipStore, {
               qm_changed_by = excluded.qm_changed_by, qm_changed_at = excluded.qm_changed_at, qm_change_seq = characters.qm_change_seq + 1
           `).bind(input.memberId, chosen.firstName, chosen.lastName, chosen.className, chosen.raidRole, actor.member_id, input.now)] : [];
 
-          if (main !== null) {
+          if (main !== null && chosen !== null) {
             const fields: string[] = [];
             const values: D1Value[] = [];
 

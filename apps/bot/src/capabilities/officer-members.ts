@@ -129,7 +129,7 @@ export function parseSlashDuties(raw: string | undefined, code: (typed: string) 
 
 const setMemberRankContract = defineAgentContract({
   name: "set_member_rank",
-  description: "Set a member's rank and main, like /officer members rank. Give the member's Discord id and rank; founding, duties (omit to keep, pass [] to clear) and a main (characterName, className, raidRole) are optional. Officers set Raider and below; Officer and duties are GM only. It updates Discord roles, logs and sends a DM.",
+  description: "Set a member's rank and main, like /officer members rank. Give the member's Discord id and rank; founding, duties (omit to keep, pass [] to clear) and a main (characterName, className, raidRole) are optional. Officers set Raider and below; Officer and duties are GM only. For a current Discord user not on the roster yet who should be added as a basic Member without a character or application, use member_roles instead. It updates Discord roles, logs and sends a DM.",
   parameters: orderParameters(strictParameters(SetMemberRankInput)),
   chat: { arguments: "required", invalid: INVALID_SET_MEMBER_RANK } as const satisfies Chat,
   input: SetMemberRankInput,
@@ -146,7 +146,14 @@ export const setMemberRankAction = implement(setMemberRankContract, args => Effe
   const { roster, labels } = jobs;
   const target = yield* roster.target(args.memberId);
 
-  if (target === null) return yield* refuse("That member is not on the active roster. Nothing was changed.");
+  if (target === null) {
+    return yield* refuse(
+      args.rank === "member"
+        ? "That person is not on the active roster yet. To add a current Discord member as a basic Member without a character or application, use member_roles (skill discord-roles-members) to give them the Member role. Nothing was changed."
+        : "That member is not on the active roster. Nothing was changed.",
+    );
+  }
+
   const current = target.duties;
   const given = args.duties?.map(labels.code);
   const sameDuties = given === undefined || (given.length === current.length && given.every(duty => current.includes(duty)));
