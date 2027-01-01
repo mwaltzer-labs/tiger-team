@@ -15,7 +15,13 @@ type UnionKeys<Target> = Target extends Target ? keyof Target : never;
 type MissingRequiredKeys<Provided, Consumer> = [Provided] extends [never]
   ? RequiredPropertyKeys<Consumer>
   : Provided extends Provided
-    ? Exclude<RequiredPropertyKeys<Consumer>, RequiredPropertyKeys<Provided>>
+    ? {
+        [Key in RequiredPropertyKeys<Consumer>]: Key extends RequiredPropertyKeys<Provided> & keyof Provided
+          ? undefined extends Provided[Key]
+            ? undefined extends Consumer[Key] ? never : Key
+            : never
+          : Key;
+      }[RequiredPropertyKeys<Consumer>]
     : never;
 
 type UndeclaredKeys<Provided, Consumer, AllowedExtra extends PropertyKey = never> = Exclude<
@@ -111,16 +117,18 @@ type ConsumerBindingCategories<Value> = IsAny<Value> extends true
 
 type IncompatibleBindingViolations<Provided, Consumer> = Provided extends Provided
   ? {
-      [Key in keyof Provided & keyof Consumer]: ProvidedBindingCategory<Provided[Key]> extends never
-        ? readonly ["unclassified-provided", Key]
-        : ProvidedBindingCategory<Provided[Key]> extends ConsumerBindingCategories<Consumer[Key]>
-          ? never
-          : readonly [
-              "kind-mismatch",
-              Key,
-              ProvidedBindingCategory<Provided[Key]>,
-              ConsumerBindingCategories<Consumer[Key]>,
-            ];
+      [Key in keyof Provided & keyof Consumer]: [Exclude<Provided[Key], undefined>] extends [never]
+        ? never
+        : ProvidedBindingCategory<Exclude<Provided[Key], undefined>> extends never
+          ? readonly ["unclassified-provided", Key]
+          : ProvidedBindingCategory<Exclude<Provided[Key], undefined>> extends ConsumerBindingCategories<Consumer[Key]>
+            ? never
+            : readonly [
+                "kind-mismatch",
+                Key,
+                ProvidedBindingCategory<Exclude<Provided[Key], undefined>>,
+                ConsumerBindingCategories<Consumer[Key]>,
+              ];
     }[keyof Provided & keyof Consumer]
   : never;
 

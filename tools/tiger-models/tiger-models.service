@@ -1,0 +1,25 @@
+[Unit]
+Description=Tiger Team private Workers AI relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/tiger-models/account.env
+ExecStart=/opt/tiger-models/node /opt/tiger-models/server.mjs
+LoadCredentialEncrypted=cloudflare-token:/etc/tiger-models/cloudflare-token
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

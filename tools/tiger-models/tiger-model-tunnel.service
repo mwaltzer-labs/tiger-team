@@ -1,0 +1,20 @@
+[Unit]
+Description=Private Cloudflare tunnel for Tiger Team models
+After=network-online.target tiger-cliproxy.service tiger-models.service
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+LoadCredentialEncrypted=tunnel-token:/etc/tiger-models/tunnel-token
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --loglevel error run --token-file ${CREDENTIALS_DIRECTORY}/tunnel-token
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

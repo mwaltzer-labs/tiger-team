@@ -4,6 +4,7 @@ import type { WorkflowEvent, WorkflowStep } from "cloudflare:workers";
 import { createSentryTelemetry } from "@tiger/core/sentry-sink";
 import { telemetryOptions, type TelemetryEnv } from "@tiger/core/telemetry";
 import type { DiscordGateway as DiscordGatewayBase } from "./discord-gateway-object.ts";
+import { withAiRelay } from "./ai-relay.ts";
 import { e2eRoute, routeDiscordToFake, type E2eStageEnv } from "./e2e-stage.ts";
 import type { EventObject as EventObjectBase } from "./events-object.ts";
 import type { Env } from "./index.ts";
@@ -30,7 +31,7 @@ class LazyPrepDraftWorkflow extends WorkflowEntrypoint<PrepDraftEnv, PrepDraftPa
   public override async run(event: Readonly<WorkflowEvent<PrepDraftParams>>, step: WorkflowStep): Promise<PrepDraftResult> {
     const { runPrepDraftWorkflow } = await import("./prep-draft-workflow.ts");
 
-    return runPrepDraftWorkflow(this.env, event, step);
+    return runPrepDraftWorkflow(withAiRelay(this.env), event, step);
   }
 }
 
@@ -40,7 +41,7 @@ class LazyDiscordGateway extends DurableObject<DiscordGatewayEnv> {
   private load(): Promise<DiscordGatewayBase> {
     if (this.instance === undefined) {
       this.instance = import("./discord-gateway-object.ts")
-        .then(({ DiscordGateway: Target }) => new Target(this.ctx, this.env))
+        .then(({ DiscordGateway: Target }) => new Target(this.ctx, withAiRelay(this.env)))
         .catch(error => {
           this.instance = undefined;
           throw error;
@@ -166,13 +167,14 @@ const sentryTelemetry = createSentryTelemetry({ addBreadcrumb, captureException,
 export default withSentry(telemetryOptions, {
   async fetch(request: Request, workerEnv: Env & E2eStageEnv, context: Parameters<BotWorker["fetch"]>[2]): Promise<Response> {
     const worker = await loadWorker();
+    const routed = withAiRelay(workerEnv);
 
-    return await e2eRoute<Env & E2eStageEnv>(request, workerEnv, worker) ?? worker.fetch(request, workerEnv, context, sentryTelemetry);
+    return await e2eRoute<Env & E2eStageEnv>(request, routed, worker) ?? worker.fetch(request, routed, context, sentryTelemetry);
   },
   async queue(batch: Parameters<BotWorker["queue"]>[0], workerEnv: Env, context: Parameters<BotWorker["queue"]>[2]): Promise<void> {
-    await (await loadWorker()).queue(batch, workerEnv, context, sentryTelemetry);
+    await (await loadWorker()).queue(batch, withAiRelay(workerEnv), context, sentryTelemetry);
   },
   async scheduled(controller: Parameters<BotWorker["scheduled"]>[0], workerEnv: Env): Promise<void> {
-    await (await loadWorker()).scheduled(controller, workerEnv, sentryTelemetry);
+    await (await loadWorker()).scheduled(controller, withAiRelay(workerEnv), sentryTelemetry);
   },
 });

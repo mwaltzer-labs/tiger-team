@@ -47,11 +47,13 @@ import type { PatchbotEnv } from "./patchbot-jobs.ts";
 import type { BotRequestEnv } from "./bot-requests.ts";
 import type { StandbyNamespace } from "./discord-standby.ts";
 import type { JobFailure } from "./job-retry.ts";
+import type { AiRelayBinding } from "./ai-relay.ts";
 
 export interface Env extends ApplicationEnv, ApplicationJobEnv, RaidJobEnv, SentryHookEnv, PatchbotEnv, ChangelogEnv, ProfessionsGuideEnv, RaidToolsGuideEnv, BotRequestEnv, EventAppEnv, BlizzardAhEnv, LootBoardEnv, TelemetryEnv {
   readonly DB: D1Database;
   readonly JOBS: RaidJobEnv["JOBS"];
   readonly AI: RaidJobEnv["AI"] & BotRequestEnv["AI"];
+  readonly AI_RELAY?: AiRelayBinding;
   readonly ASSETS: { fetch(request: Request): Promise<Response> };
   readonly DISCORD_PUBLIC_KEY: string;
   readonly PUBLIC_SITE_ORIGIN: string;

@@ -144,11 +144,18 @@ export default Alchemy.Stack(
 
     const alertSecret = yield* Alchemy.makeRandom("AlertWebhookSecret");
 
+    const aiRelayServiceId = process.env["TIGER_TEAM_AI_RELAY_SERVICE_ID"]?.trim();
+
+    const aiRelay = aiRelayServiceId
+      ? { AI_RELAY: Cloudflare.VpcService.VpcService.lookup({ serviceId: aiRelayServiceId }) }
+      : undefined;
+
     const stageEnv = fake === undefined
       ? {
         ...PROD_VARS,
         AGENT_USAGE_REPORT: "on",
         AI: Cloudflare.Workers.AI(),
+        ...aiRelay,
         BROWSER: Cloudflare.Workers.Browser(),
         ALERT_WEBHOOK_SECRET: alertSecret,
       }

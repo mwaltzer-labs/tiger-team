@@ -204,3 +204,18 @@ The private model can order up to six report sections. It selects players, group
 Tiger Team maintainers own the answer renderer. The bot accepts only the components in the Discord catalog. It creates the controls and limits mentions. All card content, including details, must suit the original channel. A private response changes who sees the interaction, not who can request the details. The bot reads details by the original reply and channel. Checklist selections stay in the reader’s private Discord response.
 
 Migration 160 stores the validated card with the request for retries. The bot keeps the readable answer for follow-up questions. If the answer checks change the text, the bot discards the card. To roll back, restore the previous Worker and leave the nullable column in place.
+
+## Private model services
+
+Tiger Team maintainers own the private tunnel, Claude proxy and Workers AI relay.
+Use a dedicated VM. Local processes can send model requests without a client key.
+Do not share the model ports through a web proxy or a public tunnel.
+The two private VPC services must target separate loopback ports.
+Keep Claude sign-in data in the proxy service account. Give the relay access only to
+the default AI Gateway. Keep tunnel and gateway credentials separate.
+
+Before routing member data, use synthetic requests to check each model, the gateway
+log settings, the streaming response and the direct Pi fallback during an outage.
+Check the active service IDs after deployment. To roll back, restore the old Pi
+tunnel target and remove the relay service ID from the bot deployment.
+See the [private relay setup](../tools/tiger-models/README.md).

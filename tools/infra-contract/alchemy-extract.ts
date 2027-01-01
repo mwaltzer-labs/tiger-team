@@ -39,6 +39,7 @@ const ISOLATED_PROCESS_ENV_KEYS = [
   "TIGER_TEAM_WARCRAFT_LOGS",
   "TIGER_TEAM_BLIZZARD_AH",
   "TIGER_TEAM_INCIDENT_FIXER",
+  "TIGER_TEAM_AI_RELAY_SERVICE_ID",
 ] as const;
 
 const offlineHttpLayer = Layer.succeed(

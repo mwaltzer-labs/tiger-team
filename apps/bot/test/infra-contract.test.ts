@@ -95,12 +95,14 @@ import type { AssertNoViolations, BindingContractViolations } from "./types.ts";
 interface SyntheticConsumer {
   readonly DB: { prepare(sql: string): { first(): Promise<null> } };
   readonly FILES: { get(key: string): Promise<null> };
+  readonly AI_RELAY?: { fetch(url: string): Promise<Response> };
   readonly API_KEY: string;
 }
 
 interface SyntheticProvided {
   readonly DB: Cloudflare.D1.Database;
   readonly FILES: Cloudflare.R2.Bucket;
+  readonly AI_RELAY: Cloudflare.VpcService.VpcService | undefined;
   readonly API_KEY: string;
 }
 
@@ -146,6 +148,10 @@ interface UndeclaredProvided {
   readonly EXTRA_TYPO: string;
 }
 
+type FilesContract = Pick<SyntheticConsumer, "FILES">;
+export type OptionalFiles = AssertNoViolations<BindingContractViolations<{ FILES?: Cloudflare.R2.Bucket }, FilesContract>>;
+export type MaybeFiles = AssertNoViolations<BindingContractViolations<{ FILES: Cloudflare.R2.Bucket | undefined }, FilesContract>>;
+export type NoFiles = AssertNoViolations<BindingContractViolations<{ FILES: undefined }, FilesContract>>;
 export type Missing = AssertNoViolations<BindingContractViolations<MissingDbProvided, SyntheticConsumer>>;
 export type Mistyped = AssertNoViolations<BindingContractViolations<MistypedFilesProvided, SyntheticConsumer>>;
 export type Undeclared = AssertNoViolations<BindingContractViolations<UndeclaredProvided, SyntheticConsumer>>;
@@ -368,7 +374,8 @@ test("compile-time type contracts accept valid bindings and reject missing, mist
       .getSemanticDiagnostics(driftedSf)
       .map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
 
-    assert.equal(messages.length, 6, messages.join("\n---\n"));
+    assert.equal(messages.length, 9, messages.join("\n---\n"));
+    assert.equal(messages.filter(message => message.includes('"missing-required"') && message.includes('"FILES"')).length, 3);
     assert.equal(messages.filter(message => message.includes('"missing-required"') && message.includes('"LABEL"')).length, 2);
     assert.ok(messages.some(message => message.includes('"missing-required"') && message.includes('"DB"')));
     assert.ok(messages.some(message => message.includes('"missing-required", RequiredPropertyKeys<SyntheticConsumer>')));
@@ -458,6 +465,37 @@ test("bot sub-env consumers are satisfied by production Bot bindings", async () 
 
     assert.deepEqual(findings, [], `${typeName} drift:\n${formatFindings(findings)}`);
   }
+});
+
+test("only an opted-in production Bot binds the private AI relay, and Workers AI stays bound", async () => {
+  const aiBindings = async (stage: string, serviceId: string) => {
+    const stack = await evaluateStackOffline(BotStack, {
+      stage,
+      processEnv: { TIGER_TEAM_AI_RELAY_SERVICE_ID: serviceId },
+      config: { E2E_KEY: "synthetic-e2e-key", E2E_DISCORD_PUBLIC_KEY: "00" },
+    });
+
+    const snapshot = extractWorkerSnapshot(stack, "Bot", "bot");
+
+    if (stage === "prod") {
+      assert.deepEqual(verifyWorkerBindings({
+        snapshot,
+        consumer: getBotEnvConsumer(),
+        allowedUndeclared: BOT_RETAINED_MIGRATION_STUBS,
+        stageKindOverrides: new Map([["AI", ["ai"]]]),
+      }), []);
+    }
+
+    const { bindings } = snapshot;
+    const relay = bindings.get("AI_RELAY");
+
+    return { ai: bindings.get("AI")?.kind, relay: relay && [relay.kind, relay.service] };
+  };
+
+  assert.deepEqual(await aiBindings("prod", " synthetic-relay "), { ai: "ai", relay: ["vpc_service", "synthetic-relay"] });
+  assert.deepEqual(await aiBindings("prod", "  "), { ai: "ai", relay: undefined });
+  assert.deepEqual(await aiBindings("prod", ""), { ai: "ai", relay: undefined });
+  assert.deepEqual(await aiBindings("e2e-contract", "synthetic-relay"), { ai: "service", relay: undefined });
 });
 
 test("bot secret inheritance and conditional Sentry bindings follow feature flags without leaking across stages", async () => {

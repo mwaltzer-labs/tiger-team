@@ -1,0 +1,21 @@
+{
+  "family": "ai-relay",
+  "scope": "Focused offline checks of the Bot route to the AI relay on the private host. The VPC tunnel and the deployed route need live checks. Full repository checks run in hosted CI.",
+  "promises": [
+    "An optional binding cannot satisfy a required consumer field. The bot removes spaces around the service ID before it selects the relay.",
+    "The relay allows 16 active requests and leaves room for idle tunnel connections. It refuses extra work with HTTP 503. The bot counts HTTP 504 as a timeout.",
+    "The relay checks the account ID before it starts. It accepts only the configured model IDs and forwards the original ID to the default AI Gateway. It disables payload logging and refuses redirects and oversized requests.",
+    "Without TIGER_TEAM_AI_RELAY_SERVICE_ID, or with an empty value, production binds no AI_RELAY and model calls use the Workers AI binding as before.",
+    "With the service ID, only the production Bot binds the AI_RELAY VPC service, and keeps the Workers AI binding. Test stages bind no AI_RELAY.",
+    "With AI_RELAY bound, the HTTP, queue, cron, prep draft workflow and Discord gateway entrypoints send every AI.run call to the relay. Web search stays on the Workers AI binding.",
+    "One AI.run call is one POST to http://ai-relay.internal/ai/run with only model, input, feature and skipCache. The Bot returns the unwrapped JSON object or array.",
+    "A failed, redirected or invalid relay answer is not sent again and does not run on the Workers AI binding. Its error holds no prompt or answer text, and HTTP 429 still counts as a rate limit."
+  ],
+  "checks": [
+    ["node", "--test", "tools/tiger-models/relay.test.mjs", "tools/tiger-models/route.test.mjs"],
+    ["npm", "run", "lint", "--", "apps/bot/src/ai-relay.ts", "apps/bot/src/main.ts", "apps/bot/src/index.ts", "apps/bot/alchemy.run.ts", "apps/bot/test/ai-relay.test.ts", "apps/bot/test/infra-contract.test.ts", "tools/infra-contract", "--deny-warnings"],
+    ["node", "node_modules/typescript-compiler/bin/tsc", "--noEmit", "--project", "tools/infra-contract/tsconfig.json"],
+    ["npm", "run", "types", "--workspace", "@tiger/agent"],
+    ["node", "--test", "apps/bot/test/ai-relay.test.ts", "apps/bot/test/infra-contract.test.ts", "apps/bot/test/startup-imports.test.ts"]
+  ]
+}
