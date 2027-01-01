@@ -172,7 +172,7 @@
 - Both send your computer hostname for confirmation and verify guild membership via Discord sign-in on tigerteam.gg.
 - The download grant lets the installer download the addon and program for 10 minutes.
 - The installer keeps an update key in your user config folder. The key permits updates, member sync, error reports and revocation while you are in the guild.
-- The watcher reads this addon's saved file, sends eligible Tiger Team syncs (crafts, lockouts, gear, orders, calendar signups, and withdrawals), downloads `CraftsData.lua` and the 10-feed sync bundle (`TigerTeamSyncSlot` helpers), and parses local `WoWCombatLog` pull recaps on your PC.
+- The watcher reads this addon's saved file, sends eligible Tiger Team syncs (crafts, lockouts, gear, orders, calendar signups, and withdrawals), downloads the 10-feed guild sync bundle (recipes, Guild Bank stock, market prices, strategies, calendar, lockouts, bounties, standings, coaching, and WoW Forever news), and parses local combat logs for pull recaps on your PC.
 - Error reports are on by default. After logout or reload, linked programs send addon and uploader versions, game build, error type, code locations, repeat counts and recent game events, excluding names, chat, items, places and raw error text.
 - Cloudflare sends error reports to Sentry. The automated repair agent checks the issue there. Use `/qm diagnostics off` and reload to clear saved reports and stop uploads. Use `/qm diagnostics on` to resume. `/qm diag` stays local.
 - The officer device token permits loot sync, Guild Bank vault sync, and officer files. The uploader sends parsed pending events and the install ID.
