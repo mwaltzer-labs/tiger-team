@@ -38,7 +38,7 @@ export const LOOT_GUIDE_SECTIONS: readonly LootGuideSection[] = [
       },
       {
         "heading": "Flight paths and news",
-        "text": "- Flights open a movable Flight Timer bar with a 60fps mount badge, Frequent Flier (+20% speed) detection, base-speed learning, and `/reload` persistence.\n- Click Land early to stop at the next flight master, or WoW News (N) for the standalone Forever news reader. Toggles live in `/qm settings` -> General."
+        "text": "- Flights open a movable Flight Timer bar with a live mount progress badge, Frequent Flier (+20% speed) detection, base-speed learning, and `/reload` persistence.\n- Click Land early to stop at the next flight master, or WoW News (N) for the standalone Forever news reader. Toggles live in `/qm settings` -> General."
       },
       {
         "heading": "Resize windows and HUD",

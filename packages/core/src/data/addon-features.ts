@@ -39,8 +39,8 @@ export const ADDON_FEATURES: readonly AddonFeature[] = [
     ],
     privacy: "Claims travel over private in-game TQM2 whispers between raiders and the active loot master. Raider mode writes zero loot or attendance outbox files. Only the active loot master's addon queues raid snapshots, claims, awards, and trade deliveries for upload to Cloudflare D1.",
     shots: [
-      { file: "loot-claim", width: 840, height: 456, alt: "The 30-second claim window with Need, Offspec, and Pass buttons for equippable boss drops and automatic unusable-item protection.", caption: "Blind 30-second claims out of chat.", ready: true },
-      { file: "loot-master", width: 1200, height: 991, alt: "Loot Drops Tonight tab showing the decided winner, credit delta, Give button, and full claim breakdown.", caption: "Instant rule decision and officer delivery.", ready: true, fullWidth: 2342 },
+      { file: "loot-claim", width: 840, height: 436, alt: "The 30-second claim window with Need, Offspec, and Pass buttons for equippable boss drops and live countdown timer.", caption: "Blind 30-second claims out of chat.", ready: true },
+      { file: "loot-master", width: 1200, height: 991, alt: "Loot Drops Tonight tab showing active boss drops, live Need, Offspec, and Pass claim counts, countdown timer, and proxy claim controls.", caption: "Live claim tracking and instant rule decisions.", ready: true, fullWidth: 1462 },
       { file: "loot-catalog", width: 1200, height: 991, alt: "Loot Drops Catalog tab showing prized badges, spec BiS tags, boss drop counts, and current guild owners.", caption: "Prized list, BiS rankings, and current guild owners.", ready: false, fullWidth: 2342 },
       { file: "loot-standings", width: 1200, height: 991, alt: "Loot Standings showing Ordinary, Prized, and Offspec rank cards, the How loot works rule summary, and member standings.", caption: "Transparent credit and Queue turns across all three ledgers.", ready: true, fullWidth: 1462 },
     ],
@@ -143,7 +143,7 @@ export const ADDON_FEATURES: readonly AddonFeature[] = [
     label: "Flight & HUD",
     intro: "Know to the second when your wyvern lands, drop off at the next flight stop with one click, catch up on unread Forever news in a standalone reader while airborne, and customize every floating window in one place.",
     steps: [
-      "Take any flight path outside combat and a movable Carved Stone Flight Timer bar opens automatically with Origin > Destination, a countdown clock, and a 60fps faction mount progress badge.",
+      "Take any flight path outside combat and a movable Carved Stone Flight Timer bar opens automatically with Origin > Destination, a countdown clock, and a live faction mount progress badge.",
       "Built-in directed WoW Forever route durations pair with automatic Frequent Flier (+20% flight speed perk) detection, normalize full landings back to 1.0x base speed so learned route times stay accurate across characters, and persist active flights across mid-flight /reload.",
       "Click the compact 24x24 Land early icon button at the bottom-right of the Flight Timer bar to drop off at the next connected flight master without polluting saved route times, or click WoW News (N) at the bottom-left to open the movable standalone Forever news reader directly to your newest unread article.",
       "Control Show flight timer, Show Land early button, and Offer WoW news independently in Settings, General under Flight paths (when the timer bar is turned off, Offer WoW news falls back to a quiet one-time flight prompt when unread articles wait).",
@@ -152,7 +152,7 @@ export const ADDON_FEATURES: readonly AddonFeature[] = [
     privacy: "Flight state, bar coordinates, learned base route durations, read-news state, and all Windows & HUD preferences come strictly from local WoW APIs and stay 100% local on your PC. They are never uploaded or shared.",
     shots: [
       { file: "flight-in-air", width: 1200, height: 991, alt: "In-flight WoW Forever view showing the Carved Stone Flight Timer bar with wyvern progress badge, WoW News (2), and compact Land early button above the standalone structured WoW News reader.", caption: "Live Flight Timer bar, Land early control, and standalone Forever news reader in the air.", ready: false, fullWidth: 2342 },
-      { file: "flight-timer-land", width: 840, height: 320, alt: "Close-up of the movable Flight Timer bar showing the 60fps wyvern badge, unread WoW News count, and Land early tooltip.", caption: "Close-up of the 60fps mount badge, WoW News button, and 24x24 Land early icon.", ready: false },
+      { file: "flight-timer-land", width: 840, height: 320, alt: "Close-up of the movable Flight Timer bar showing the wyvern progress badge, unread WoW News count, and Land early tooltip.", caption: "Close-up of the mount progress badge, WoW News button, and 24x24 Land early icon.", ready: false },
       { file: "settings-windows-hud", width: 1200, height: 991, alt: "Settings Windows & HUD tab with frame lock controls, scale and background opacity sliders, HUD font picker, and text outline choices.", caption: "Unified scale, background opacity, font, and frame-lock controls.", ready: true, fullWidth: 1462 },
       { file: "settings-general-flight", width: 1200, height: 991, alt: "Settings General tab showing Loot and interface, Guild sharing opt-outs, and independent Flight paths switches.", caption: "Guild sharing opt-outs and independent Flight paths switches on one screen.", ready: true, fullWidth: 1462 },
     ],

@@ -18,7 +18,7 @@
 - Footer: Guide opens this help; Settings -> Windows & HUD holds opacity, scale, and fonts. Full guide: https://tigerteam.gg/addon.
 
 ### Flight paths and news
-- Flights open a movable Flight Timer bar with a 60fps mount badge, Frequent Flier (+20% speed) detection, base-speed learning, and `/reload` persistence.
+- Flights open a movable Flight Timer bar with a live mount progress badge, Frequent Flier (+20% speed) detection, base-speed learning, and `/reload` persistence.
 - Click Land early to stop at the next flight master, or WoW News (N) for the standalone Forever news reader. Toggles live in `/qm settings` -> General.
 
 ### Resize windows and HUD

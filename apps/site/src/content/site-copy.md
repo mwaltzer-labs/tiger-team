@@ -263,4 +263,4 @@ home.addon.tab.professions: Search every guild crafter online or offline, and ch
 home.addon.tab.work-orders: Request a guild craft from any recipe, claim active orders for teammates, and check every trade and mailbox delivery with built-in C.O.D. scam warnings.
 home.addon.tab.events: Sign up for raids and dungeon runs on the guild calendar, check shared raid lockouts across alts, and match into five-player bounty groups in game.
 home.addon.tab.profile-guild: Check your main spec, prized attendance progress, and missing enchants with live tooltips, track 28-day coaching goals, look up guild alts, and read full Forever news articles.
-home.addon.tab.flight-hud: Track every flight path with a 60fps mount progress bar, Frequent Flier speed detection, a one-click Land early button, and a standalone Forever news reader, then tune every HUD slider in one place.
+home.addon.tab.flight-hud: Track every flight path with a live mount progress bar, Frequent Flier speed detection, a one-click Land early button, and a standalone Forever news reader, then tune every HUD slider in one place.
