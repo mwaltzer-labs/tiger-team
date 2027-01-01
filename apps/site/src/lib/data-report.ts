@@ -418,3 +418,39 @@ function decodeStoredReport<Input>(input: Input): StoredReportResponse | null {
 
 export const decodeReportResponse = <Input>(input: Input): ReportResponse | null =>
   decodeReportCanvas(input) ?? decodeStoredReport(input);
+
+export type ReportBootstrapResult =
+  | { readonly kind: "report"; readonly report: ReportResponse }
+  | { readonly kind: "not_found" }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "invalid" };
+
+export function decodeReportBootstrap(text: string, expectedId: string): ReportBootstrapResult | null {
+  if (text.trim() === "") return null;
+
+  let parsed: unknown;
+
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { kind: "invalid" };
+  }
+
+  if (!Predicate.isReadonlyObject(parsed)) return { kind: "invalid" };
+  const id = Object.hasOwn(parsed, "id") ? parsed["id"] : undefined;
+
+  if (id !== expectedId) return null;
+  const status = Object.hasOwn(parsed, "status") ? parsed["status"] : undefined;
+
+  if (status === 404) return { kind: "not_found" };
+
+  if (status === 503) return { kind: "unavailable" };
+
+  if (status === 200 && Object.hasOwn(parsed, "data")) {
+    const report = decodeReportResponse(parsed["data"]);
+
+    return report === null ? { kind: "invalid" } : { kind: "report", report };
+  }
+
+  return { kind: "invalid" };
+}

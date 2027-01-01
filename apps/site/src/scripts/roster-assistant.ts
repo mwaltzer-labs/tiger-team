@@ -2,8 +2,9 @@ import { boardAction, eventAction as action, hidden, type Tags, type EventAction
 import { assistantPanel, conversation } from "./events-commands.ts";
 import { assistantDock, messageForm } from "./roster-assistant-dock.ts";
 import type { mountEvents } from "./events-ui.ts";
-import { assistantReplySchema, type chatMeasure, type Seat, type Board, type Chat, type Entry } from "./roster-model.ts";
-import { eventOperations, type Request } from "./event-operations.ts";
+import type { chatMeasure, Seat, Board, Chat, Entry } from "./roster-model.ts";
+import type { Request } from "./event-operations.ts";
+import { assistantReplySchema, rosterOperations } from "./roster-operations.ts";
 
 import { reportSections } from "@tiger/ui/roster-cards";
 import { comparisonCard, readinessCard, customReport } from "./roster-cards.ts";
@@ -363,7 +364,7 @@ export function rosterAssistant(
             card: local,
             reply: local === "RaidReadiness" ? "Here’s the current lineup." : "I checked healer coverage and group buffs.",
           }
-        : await request(eventOperations.askRoster(current.id), {
+        : await request(rosterOperations.askRoster(current.id), {
             body: JSON.stringify({ revision: current.revision, seats: current.seats, message: text, history: history.slice(-6) }),
             signal: controller.signal,
             onText: (textSoFar) => {

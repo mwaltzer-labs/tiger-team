@@ -16,10 +16,12 @@ import {
   emptyChat,
   emptyFilters,
   type Board,
+  type Roster,
   type Seat,
   type Raid,
 } from "./roster-model.ts";
-import { eventOperations, type Request } from "./event-operations.ts";
+import type { Request } from "./event-operations.ts";
+import { rosterOperations } from "./roster-operations.ts";
 
 type AssistantRenderer = (h: Tags, m: Board) => ReturnType<typeof assistantDock> | ReturnType<typeof AssistantView>;
 
@@ -771,7 +773,7 @@ export function raidRosters(
     }, 350);
 
     try {
-      const roster = await request(eventOperations.roster(id));
+      const roster = await request(rosterOperations.roster(id));
 
       if (revision === generation) patch({ roster, seats: roster.seats, message: "" });
     } catch (error) {
@@ -814,7 +816,7 @@ export function raidRosters(
     patch({ saving: true });
 
     try {
-      await request(eventOperations.saveRoster(id), { body, key: attempt.key });
+      await request(rosterOperations.saveRoster(id), { body, key: attempt.key });
 
       if (generation !== revision) return;
       attempt = null;
@@ -826,7 +828,7 @@ export function raidRosters(
         raids: raids.map((item) => (item.id === id ? next : item)),
         message: "Proposal saved. Confirm in #chief-of-staff to sync groups to Quartermaster.",
       });
-      const refreshed = await request(eventOperations.roster(id));
+      const refreshed = await request(rosterOperations.roster(id));
 
       if (generation === revision) patch({ roster: refreshed, seats: refreshed.seats, selected: null });
     } catch (error) {
@@ -843,6 +845,28 @@ export function raidRosters(
     }
   }
 
+  function applyLoadedRaid(raid: Raid | null, roster: Roster) {
+    assistantOpenTicket++;
+    pendingSubmit = null;
+    assistantController?.reset();
+    attempt = null;
+    patch({
+      raid,
+      roster,
+      seats: roster.seats,
+      dirty: false,
+      selected: null,
+      loading: false,
+      message: "",
+      jump: null,
+      hint: null,
+      expandedBuffs: [],
+      filters: emptyFilters,
+      picker: !get().compact,
+      chat: emptyChat,
+    });
+  }
+
   async function open(eventId?: string) {
     if (!views.get().session?.canManageRosters || get().open) return;
     const revision = ++generation;
@@ -854,14 +878,21 @@ export function raidRosters(
     locationFor(true);
 
     try {
-      const { raids } = await request(eventOperations.rosters);
+      const { raids, initial } = await request(
+        eventId ? rosterOperations.rostersForEvent(eventId) : rosterOperations.rosters,
+      );
 
       if (revision !== generation) return;
       patch({ raids });
       const target = eventId ? raids.find((item) => item.eventId === eventId) : raids[0];
 
-      if (target) await loadRaid(target.id);
-      else
+      if (target) {
+        if (initial?.raidId === target.id) {
+          applyLoadedRaid(target, initial.roster);
+        } else {
+          await loadRaid(target.id);
+        }
+      } else
         message(
           eventId
             ? "This raid is not on the board yet. Reopen it from Events."

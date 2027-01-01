@@ -24,7 +24,7 @@ import {
   type EventPeriod,
   type GuildEvent,
 } from "../lib/events.ts";
-import { mountEvents, upcomingRuns, type EventLazyViews } from "./events-ui.ts";
+import { GOOGLE_CHECK_FAILED, mountEvents, upcomingRuns, type EventLazyViews } from "./events-ui.ts";
 import { initialModel, blank, eventAction, type Fields, type Model, type EventAction, type Notice, type Click } from "./events-model.ts";
 import type {
   changeField as ChangeField,
@@ -52,6 +52,12 @@ interface RosterStreamModule {
 }
 
 type RostersController = ReturnType<typeof RaidRosters>;
+
+const SERVER_NO_ANSWER = "The guild server did not answer. Your signups are safe.";
+
+const SESSION_ENDED = "Your Discord session ended.";
+
+const EVENT_SESSION_ENDED = "The event session ended.";
 
 const decodeFailureBody = Schema.decodeUnknownOption(
   Schema.Struct({ error: Schema.optional(Schema.String), message: Schema.optional(Schema.String) }),
@@ -122,6 +128,16 @@ export function startEvents(
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let refreshFailures = 0;
   let lastFocusRefresh = 0;
+  let googleLoaded = false;
+  let googleStatusTicket = 0;
+  let googleListTicket = 0;
+  let googleStatusPending = 0;
+
+  const emptyCalendars: Partial<Model> = { calendars: [], calendarsLoading: false, autoCalendar: "", eventCalendar: "" };
+
+  function markAccessFailed() {
+    if (get().access !== "expired" && get().access !== "denied") patch({ access: "failed" });
+  }
 
   function say(target: Notice, message: string, failed = false) {
     patch({ [target]: { message, failed } });
@@ -155,6 +171,10 @@ export function startEvents(
   function clearPrivateData(reason: "session" | "pagehide" = "session") {
     rosterRequest++;
     editorRequest++;
+    googleStatusTicket++;
+    googleListTicket++;
+    googleLoaded = false;
+    googleStatusPending = 0;
     editorBaseline = null;
     rosters?.clear();
     stopDetailRefresh();
@@ -304,7 +324,7 @@ export function startEvents(
 
     signal?.throwIfAborted();
 
-    if (revision !== privateRevision) throw new DOMException("The event session ended.", "AbortError");
+    if (revision !== privateRevision) throw new DOMException(EVENT_SESSION_ENDED, "AbortError");
 
     if (!response.ok) {
       const signupPolicy = onRefusal === undefined ? undefined : signupResponsePolicy(response);
@@ -351,13 +371,13 @@ export function startEvents(
 
       const fallback =
         Match.value(response.status).pipe(
-          Match.when(401, () => "Your Discord session ended."),
+          Match.when(401, () => SESSION_ENDED),
           Match.when(403, () => "Your Discord account is not in Tiger Team right now. If that is wrong, ask an officer."),
           Match.when(503, () => recovery === "google"
             ? "Google Calendar is unavailable. Try again shortly."
-            : "The guild server did not answer. Your signups are safe."),
+            : SERVER_NO_ANSWER),
           Match.when(409, () => "This event changed. Close the form and open it again before you save."),
-          Match.orElse(() => "The guild server did not answer. Your signups are safe."),
+          Match.orElse(() => SERVER_NO_ANSWER),
         );
 
       const message = Option.isSome(failure) ? (failure.value.message ?? failure.value.error ?? fallback) : fallback;
@@ -377,7 +397,7 @@ export function startEvents(
 
     signal?.throwIfAborted();
 
-    if (revision !== privateRevision) throw new DOMException("The event session ended.", "AbortError");
+    if (revision !== privateRevision) throw new DOMException(EVENT_SESSION_ENDED, "AbortError");
 
     if (Option.isNone(parsed)) throw new Error("The event response could not be read. Refresh and try again.");
 
@@ -405,15 +425,15 @@ export function startEvents(
     try {
       afterUnlock = await run();
     } catch (cause) {
-      const { session, editor, selected, access } = get();
+      const { session, editor, selected } = get();
       const visible = target === "editorNotice" && !editor ? (selected ? "detailNotice" : "notice") : target;
       say(
         !session ? "notice" : visible,
-        cause instanceof Error ? errorText(cause) : "The guild server did not answer. Your signups are safe.",
+        cause instanceof Error ? errorText(cause) : SERVER_NO_ANSWER,
         true,
       );
 
-      if (!session && access !== "expired" && access !== "denied") patch({ access: "failed" });
+      if (!session) markAccessFailed();
 
       afterUnlock = undefined;
     } finally {
@@ -529,6 +549,8 @@ export function startEvents(
       retryCancel: !!retry && manages,
       cancelChoice: manages ? (retry ?? choice) : null,
     });
+
+    if (event.status !== "draft") ensureGoogleCalendars();
   }
 
   function openEvent(event: GuildEvent) {
@@ -573,7 +595,7 @@ export function startEvents(
 
       say(visibleTarget, cause instanceof Error ? errorText(cause) : "Updates could not load. Try again.", true);
 
-      if (!get().session && get().access !== "expired" && get().access !== "denied") patch({ access: "failed" });
+      if (!get().session) markAccessFailed();
     } finally {
       if (detailRefresh === controller) {
         detailRefresh = null;
@@ -669,24 +691,87 @@ export function startEvents(
     return () => focus(optionId === null ? "signup-title" : "signup-" + optionId);
   }
 
-  async function loadGoogle(status?: Model["google"]) {
+  const googleError = (cause: unknown) => (cause instanceof Error ? errorText(cause) : GOOGLE_CHECK_FAILED);
+
+  async function loadGoogle(status?: Model["google"], deferred = false): Promise<void> {
+    const revision = privateRevision;
+    const fetchStatus = status === undefined;
+    const statusTicket = fetchStatus ? ++googleStatusTicket : googleStatusTicket;
+    const listTicket = ++googleListTicket;
     let resolved = status ?? get().google;
+    const stale = () => revision !== privateRevision || listTicket !== googleListTicket;
+
+    if (fetchStatus) {
+      googleStatusPending++;
+
+      if (resolved?.connected) patch({ calendarsLoading: true });
+    }
 
     try {
-      const google = status === undefined ? await request(eventOperations.googleStatus) : status;
+      let google: Model["google"];
 
-      if (!google) throw new Error("The calendar connection could not be checked.");
+      try {
+        google = fetchStatus ? await request(eventOperations.googleStatus) : status;
+      } finally {
+        if (fetchStatus) googleStatusPending--;
+      }
+
+      if (revision !== privateRevision || statusTicket !== googleStatusTicket) return;
+
+      if (!google) throw new Error(GOOGLE_CHECK_FAILED);
       resolved = google;
-      const calendars = google.connected ? (await request(eventOperations.googleCalendars)).calendars : [];
+
+      if (!google.connected) {
+        if (!stale()) {
+          googleLoaded = false;
+          patch({ ...emptyCalendars, google });
+        }
+
+        return;
+      }
+
+      patch({ google, calendarsLoading: true });
+      const { calendars } = await request(eventOperations.googleCalendars);
+
+      if (stale() || !get().google?.connected) return;
+      googleLoaded = true;
 
       const restore = (value: string) =>
         calendars.some((calendar) => calendar.id === value) ? value : (google.autoSyncCalendarId ?? "");
 
-      patch({ google, calendars, autoCalendar: restore(get().autoCalendar), eventCalendar: restore(get().eventCalendar) });
+      patch({ google, calendars, calendarsLoading: false, autoCalendar: restore(get().autoCalendar), eventCalendar: restore(get().eventCalendar) });
     } catch (cause) {
-      patch({ google: resolved, calendars: [], autoCalendar: "", eventCalendar: "" });
+      if (!stale()) {
+        googleLoaded = false;
+        patch(deferred ? emptyCalendars : { ...emptyCalendars, google: resolved });
+      }
+
       throw cause;
     }
+  }
+
+  function ensureGoogleCalendars(): void {
+    const { session, google, calendarsLoading } = get();
+
+    if (transport.surface !== "website" || !session || !google?.connected || googleLoaded || calendarsLoading || googleStatusPending > 0) return;
+
+    const revision = privateRevision;
+    const load = loadGoogle(google, true);
+    const listTicket = googleListTicket;
+    const current = () => revision === privateRevision && listTicket === googleListTicket;
+
+    void load
+      .then(() => { if (current() && get().googleNotice.failed) say("googleNotice", ""); })
+      .catch((cause) => {
+        const message = googleError(cause);
+
+        if (!get().session) {
+          if (revision === privateRevision) markAccessFailed();
+          else if (get().access !== "loading") return;
+          else patch({ access: "failed" });
+          say("notice", message, true);
+        } else if (current()) say("googleNotice", message, true);
+      });
   }
 
   function googleCalendarUrl(value: string): string {
@@ -1154,6 +1239,14 @@ export function startEvents(
       return;
     }
 
+    if (Predicate.isTagged(message, "Settings")) {
+      patch({ settings: message.open });
+
+      if (message.open) ensureGoogleCalendars();
+
+      return;
+    }
+
     if (m.working && !m.board.open && !Predicate.isTagged(message, "Field")) return;
 
     eventAction.matchOrElse(
@@ -1255,7 +1348,7 @@ export function startEvents(
       (initial || get().session === null ? await transport.connect() : null) ??
       (await request(eventOperations.bootstrap));
 
-    if (revision !== privateRevision) throw new DOMException("The event session ended.", "AbortError");
+    if (revision !== privateRevision) throw new DOMException(EVENT_SESSION_ENDED, "AbortError");
 
     const previous = get().session;
 
@@ -1266,7 +1359,20 @@ export function startEvents(
     }
 
     const { session, google } = bootstrap;
-    patch({ session, google, access: "ready", calendars: google?.connected ? get().calendars : [] });
+
+    if (!google?.connected) {
+      googleStatusTicket++;
+      googleListTicket++;
+      googleLoaded = false;
+    }
+
+    patch({
+      session,
+      google,
+      access: "ready",
+      calendars: google?.connected ? get().calendars : [],
+      calendarsLoading: false,
+    });
     cancellationAttempt.checkMember(session.memberId);
     publicationAttempt.checkMember(session.memberId);
 
@@ -1291,26 +1397,33 @@ export function startEvents(
       session?.canManageRosters && (session.openRosters || new URL(location.href).searchParams.get("roster") === "1");
 
     const board = rosterLaunch ? openRosters() : null;
+    const calendarResult = new URL(location.href).searchParams.get("google");
 
-    let googleLoaded = true;
+    let googleReady = true;
 
-    try {
-      if (transport.surface === "website") await loadGoogle(google);
-    } catch (cause) {
-      googleLoaded = false;
+    if (transport.surface === "website") {
+      if (google === null) {
+        googleReady = false;
+        say("googleNotice", GOOGLE_CHECK_FAILED, true);
+      } else if (calendarResult === "connected" && google.connected) {
+        try {
+          await loadGoogle(google);
+        } catch (cause) {
+          googleReady = false;
 
-      if (!get().session) throw cause;
-      say("googleNotice", cause instanceof Error ? errorText(cause) : "The calendar connection could not be checked.", true);
+          if (!get().session) throw cause;
+          say("googleNotice", googleError(cause), true);
+        }
+      }
     }
 
     say("notice", "");
-    const calendarResult = new URL(location.href).searchParams.get("google");
 
-    if (calendarResult === "connected" && googleLoaded && get().google?.connected) say("googleNotice", "Google Calendar connected.");
+    if (calendarResult === "connected" && googleReady && get().google?.connected) say("googleNotice", "Google Calendar connected.");
 
     if (calendarResult === "error") say("googleNotice", "Google Calendar could not connect. Try again.", true);
 
-    if (calendarResult === "connected" || calendarResult === "error" || !googleLoaded) patch({ settings: true });
+    if (calendarResult === "connected" || calendarResult === "error" || !googleReady) patch({ settings: true });
 
     if (board) return board;
     const eventId = new URL(location.href).searchParams.get("event") ?? new URLSearchParams(location.hash.slice(1)).get("event");
@@ -1330,7 +1443,7 @@ export function startEvents(
 
     if (transport.surface === "activity") {
       patch({ access: "expired" });
-      say("notice", "Your Discord session ended.", true);
+      say("notice", SESSION_ENDED, true);
 
       return;
     }
@@ -1350,7 +1463,7 @@ export function startEvents(
   transport.onDisconnect(() => {
     clearPrivateData();
     patch({ access: "expired" });
-    say("notice", "Your Discord session ended.", true);
+    say("notice", SESSION_ENDED, true);
   });
 
   let previousLayout: string | undefined;

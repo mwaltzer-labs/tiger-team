@@ -1,7 +1,9 @@
 import { setEventLeaseClock } from "./event-lease-clock.ts";
 import { readiness } from "@tiger/core/raid-readiness";
 import type { BotRunRequest, PiBotService } from "@tiger/core/pi-bot";
-import { queueRosterLaunchers } from "../src/events-rosters.ts";
+import { queueRosterLaunchers, rosterApi } from "../src/events-rosters.ts";
+import { LeaseLost } from "../src/capabilities/lease.ts";
+import type { D1Database, D1PreparedStatement, D1Value } from "@tiger/core/d1-types";
 import { prepareRaidCommandComponent } from "../src/raid-commands.ts";
 import { prepareActivityRequest } from "../src/events-activity.ts";
 import assert from "node:assert/strict";
@@ -1403,6 +1405,123 @@ test("only serving officers can open, read or save rosters on either Events surf
   assert.notEqual((await readRights()).canManageRosters, true);
   await denied();
   assert.equal(f.sent.length, 0);
+});
+
+test("roster schedule embeds the initial raid detail with officer checks, eventId selection, and revision parity", async t => {
+  const f = rosterFixture();
+  t.after(() => f.database.close());
+  const a = activity(f);
+
+  const combinedSchedule = Schema.Struct({
+    raids: Schema.Array(Schema.Struct({ id: Schema.Finite, eventId: Schema.NullOr(Schema.String) })),
+    initial: Schema.NullOr(Schema.Struct({ raidId: Schema.Finite, roster: rosterView })),
+  });
+
+  await f.login();
+  await connectActivity(a);
+  assert.equal((await f.request("/events/api/rosters?eventId=1900000000000002"))?.status, 403);
+  assert.equal((await a.request("/activity/events/api/rosters?eventId=1900000000000002"))?.status, 403);
+
+  await f.login(OFFICER);
+  f.state.actor = OFFICER;
+  await connectActivity(a);
+  f.database.exec("UPDATE raids SET event_id = printf('19%014d', id)");
+
+  const response = await f.request("/events/api/rosters");
+  assert.equal(response?.status, 200);
+  assert.equal(response?.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(response?.headers.get("Vary"), "Cookie");
+  const body = Schema.decodeUnknownSync(combinedSchedule)(await response?.json());
+
+  assert.equal(body.raids.length, 2);
+  assert.equal(body.initial?.raidId, 1);
+
+  const direct = Schema.decodeUnknownSync(rosterView)(await (await f.request("/events/api/rosters/1"))?.json());
+  assert.deepEqual(body.initial?.roster, direct);
+
+  const byEvent = Schema.decodeUnknownSync(combinedSchedule)(await (await f.request("/events/api/rosters?eventId=1900000000000002"))?.json());
+  assert.equal(byEvent.initial?.raidId, 2);
+  const directSecond = Schema.decodeUnknownSync(rosterView)(await (await f.request("/events/api/rosters/2"))?.json());
+  assert.deepEqual(byEvent.initial?.roster, directSecond);
+
+  const missingEvent = Schema.decodeUnknownSync(combinedSchedule)(await (await f.request("/events/api/rosters?eventId=missing"))?.json());
+  assert.equal(missingEvent.initial, null);
+
+  const activityResponse = await a.request("/activity/events/api/rosters");
+  assert.equal(activityResponse?.status, 200);
+  const activityBody = Schema.decodeUnknownSync(combinedSchedule)(await activityResponse?.json());
+  assert.equal(activityBody.initial?.raidId, 1);
+  assert.deepEqual(activityBody.initial?.roster, direct);
+
+  const seats = [{ id: 1, group: 1, role: "healer" }];
+  assert.equal((await f.request("/events/api/rosters/1", "POST", { revision: body.initial.roster.revision, seats }))?.status, 200);
+  assert.equal((await f.request("/events/api/rosters/1", "POST", { revision: body.initial.roster.revision, seats: [{ id: 2, group: 1, role: "ranged" }] }))?.status, 409);
+
+  f.database.exec("UPDATE raids SET status = 'cancelled'");
+  const empty = Schema.decodeUnknownSync(combinedSchedule)(await (await f.request("/events/api/rosters"))?.json());
+  assert.deepEqual(empty, { raids: [], initial: null });
+});
+
+test("initial roster lineup failure degrades to schedule-only 200 while preserving LeaseLost propagation", async t => {
+  const f = rosterFixture();
+  t.after(() => f.database.close());
+  await f.login(OFFICER);
+
+  let failFirstLineup: Error | null = new Error("lineup query failed");
+  const baseDb = f.env.DB;
+
+  const wrapStatement = (stmt: D1PreparedStatement, sql: string, values: readonly D1Value[]): D1PreparedStatement => ({
+    bind: (...next) => wrapStatement(stmt.bind(...next), sql, next),
+    first: async <T extends object>() => stmt.first<T>(),
+    all: async <T extends object>() => {
+      if (failFirstLineup !== null && sql.includes("FROM members m LEFT JOIN signups s") && values[2] === 1) {
+        throw failFirstLineup;
+      }
+
+      return stmt.all<T>();
+    },
+    run: () => stmt.run(),
+  });
+
+  const prepare = (sql: string) => wrapStatement(baseDb.prepare(sql), sql, []);
+
+  const wrappedDb: D1Database = baseDb.batch === undefined
+    ? { prepare }
+    : { prepare, batch: baseDb.batch.bind(baseDb) };
+
+  Object.assign(f.env, { DB: wrappedDb });
+
+  const scheduleResponse = await f.request("/events/api/rosters");
+  assert.equal(scheduleResponse?.status, 200);
+  assert.equal(scheduleResponse?.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(scheduleResponse?.headers.get("Vary"), "Cookie");
+
+  const scheduleBody = Schema.decodeUnknownSync(Schema.Struct({
+    raids: Schema.Array(Schema.Struct({ id: Schema.Finite })),
+    initial: Schema.NullOr(Schema.Struct({ raidId: Schema.Finite, roster: rosterView })),
+  }))(await scheduleResponse?.json());
+
+  assert.deepEqual(scheduleBody.raids.map(item => item.id), [1, 2]);
+  assert.equal(scheduleBody.initial, null);
+
+  const secondRaid = await f.request("/events/api/rosters/2");
+  assert.equal(secondRaid?.status, 200);
+
+  const leaseError = new LeaseLost("run closed");
+  failFirstLineup = leaseError;
+
+  await assert.rejects(
+    run(f.env, rosterApi(
+      new Request("https://tiger.test/events/api/rosters"),
+      f.env,
+      withDiscordGlobalLimit(f.transport, createDiscordGlobalLimit()),
+      { memberId: OFFICER, displayName: "Officer", roles: [OFFICER_ROLE], canManage: true, canManageRosters: true, isOwner: false },
+      NOW,
+      "website",
+      async () => undefined,
+    )),
+    error => error === leaseError,
+  );
 });
 
 const hasSeats = async (response: Response | null | undefined) => Schema.decodeUnknownSync(Schema.Struct({ seats: Schema.optional(Schema.Array(Schema.Json)) }))(await response?.json()).seats !== undefined;

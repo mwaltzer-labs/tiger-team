@@ -1,10 +1,12 @@
 import type { DiscordFetch } from "@tiger/core/discord";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import { streamRosterReply } from "./events-roster-stream.ts";
 import { commandReply, signCommandId, type CommandComponentInput } from "./command-context.ts";
 import { activityMode } from "./events-activity-mode.ts";
-import { failureCode } from "./background-failures.ts";
+import { failureCode, logEffectRecovery, reportDefect } from "./background-failures.ts";
+import { findLeaseLost } from "./capabilities/lease.ts";
 import { Temporal } from "@js-temporal/polyfill";
 import { isCrewSlug, raidCrew } from "@tiger/core/crews";
 import { raidCrewOf } from "./domain/raid-snapshot.ts";
@@ -44,11 +46,58 @@ const decodeAssistantInput = Schema.decodeUnknownOption(AssistantInput, strictFi
 
 type RosterApiStores = AgentUsageStore | BotHistoryStore | EventAccessStore | EventRosterStore | JobsStore | MembershipStore | PrepDraftStore | RaidCommandStore | RaidSnapshotStore | RaidStore | RosterCardStore | RosterStore;
 
-function schedule(now: string): Effect.Effect<Response, D1Failed, EventRosterStore> {
-  return Effect.map(Effect.flatMap(EventRosterStore, store => store.listSchedule(now)), rows =>
-    privateEventJson({ raids: rows.map(({ is_optional, signupCrews, draft, confirmed, ...raid }) => ({
-      ...raid, optional: Boolean(is_optional), crew: is_optional ? null : raidCrew(raid.title, signupCrews?.split(",").filter(isCrewSlug) ?? []), draft: Boolean(draft), confirmed: Boolean(confirmed),
-    })) }));
+function readRosterView(raid: RaidCommandRecord, now: string) {
+  const localDate = Temporal.Instant.from(raid.starts_at).toZonedDateTimeISO(GUILD_TIME_ZONE).toPlainDate().toString();
+
+  return Effect.map(lineup(raid, localDate, now), ({ draft: _draft, expectedDraft: _expectedDraft, ...view }) => ({ localDate, view }));
+}
+
+function readInitialRoster(raidId: number, now: string) {
+  return Effect.gen(function* () {
+    const raid = yield* readRaid(raidId);
+
+    if (raid === null || raid.status !== "planned" || Date.parse(raid.starts_at) <= Date.parse(now)) return null;
+
+    return { raidId: raid.id, roster: (yield* readRosterView(raid, now)).view };
+  }).pipe(
+    Effect.catchCause(cause => {
+      if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+      const found = Cause.findErrorOption(cause);
+      const failure = Option.isSome(found) ? found.value : Cause.squash(cause);
+      const lease = findLeaseLost(failure);
+
+      if (lease !== null) return Effect.die(lease);
+
+      if (Option.isSome(found)) {
+        return Effect.sync(() => {
+          logEffectRecovery("events_rosters_recovery", "initial_roster", found.value);
+
+          return null;
+        });
+      }
+
+      return Effect.map(reportDefect("events_rosters_initial", cause), () => null);
+    }),
+  );
+}
+
+function schedule(now: string, eventId: string | null) {
+  return Effect.gen(function* () {
+    const rows = yield* Effect.flatMap(EventRosterStore, store => store.listSchedule(now));
+
+    const raids = rows.map(({ is_optional, signupCrews, draft, confirmed, ...raid }) => ({
+      ...raid,
+      optional: Boolean(is_optional),
+      crew: is_optional ? null : raidCrew(raid.title, signupCrews?.split(",").filter(isCrewSlug) ?? []),
+      draft: Boolean(draft),
+      confirmed: Boolean(confirmed),
+    }));
+
+    const target = eventId !== null ? raids.find(item => item.eventId === eventId) : raids[0];
+    const initial = target === undefined ? null : yield* readInitialRoster(target.id, now);
+
+    return privateEventJson({ raids, initial });
+  });
 }
 
 function lineup(raid: RaidCommandRecord, day: string, now: string) {
@@ -180,7 +229,8 @@ export function rosterApi(
   source: RosterSaveSource,
   parseBody: () => Promise<Schema.Json | undefined>,
 ): Effect.Effect<Response, D1Failed, RosterApiStores> {
-  const path = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const path = url.pathname;
   const match = /^\/events\/api\/rosters\/(\d+)(\/assistant)?$/u.exec(path);
 
   if (!actor.canManageRosters) return Effect.succeed(eventResponse({ error: "Only current officers can manage raid rosters." }, 403));
@@ -192,13 +242,17 @@ export function rosterApi(
   return Effect.gen(function* () {
     if (!(yield* isServingOfficer(actor.memberId))) return eventResponse({ error: "Only current officers can manage raid rosters." }, 403);
 
-    if (path === "/events/api/rosters" && request.method === "GET") return yield* schedule(now);
+    if (path === "/events/api/rosters" && request.method === "GET") {
+      const requestedEventId = url.searchParams.get("eventId");
+
+      return yield* schedule(now, requestedEventId !== null && requestedEventId !== "" ? requestedEventId : null);
+    }
+
     const id = match?.[1];
     const raid = id && Number.isSafeInteger(Number(id)) ? yield* readRaid(Number(id)) : null;
 
     if (!raid || raid.status !== "planned" || Date.parse(raid.starts_at) <= Date.parse(now)) return eventResponse({ error: "Choose an upcoming raid." }, 404);
-    const localDate = Temporal.Instant.from(raid.starts_at).toZonedDateTimeISO(GUILD_TIME_ZONE).toPlainDate().toString();
-    const { draft: _draft, expectedDraft: _expectedDraft, ...view } = yield* lineup(raid, localDate, now);
+    const { localDate, view } = yield* readRosterView(raid, now);
 
     if (match?.[2] === undefined && request.method === "GET") return privateEventJson(view);
 

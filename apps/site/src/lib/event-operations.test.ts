@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { eventOperations } from "../scripts/event-operations.ts";
+import { rosterOperations } from "../scripts/roster-operations.ts";
 
 const id = "0123456789abcdef";
 
@@ -24,10 +25,11 @@ test("each event operation keeps its request line, recovery and deadline", () =>
     eventOperations.googleDisconnect,
     eventOperations.googleSync,
     eventOperations.googleAutoSync,
-    eventOperations.rosters,
-    eventOperations.roster(7),
-    eventOperations.saveRoster(7),
-    eventOperations.askRoster(7),
+    rosterOperations.rosters,
+    rosterOperations.rostersForEvent("a/b"),
+    rosterOperations.roster(7),
+    rosterOperations.saveRoster(7),
+    rosterOperations.askRoster(7),
   ];
 
   assert.deepEqual(operations.map(({ method, path, recovery, timeoutMs }) => `${method} ${path} ${recovery} ${timeoutMs}`), [
@@ -50,6 +52,7 @@ test("each event operation keeps its request line, recovery and deadline", () =>
     "POST google/sync google 15000",
     "POST google/auto-sync google 15000",
     "GET rosters roster 15000",
+    "GET rosters?eventId=a%2Fb roster 15000",
     "GET rosters/7 roster 15000",
     "POST rosters/7 roster 15000",
     "POST rosters/7/assistant roster 90000",

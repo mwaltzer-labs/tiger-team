@@ -420,6 +420,7 @@ async function exercise(browser, width) {
   await page.goto(origin + "/events?state=officer");
   await page.locator("[data-google-section] summary").click();
   const choice = page.locator("[data-google-calendar]");
+  await choice.locator('option[value="two"]').waitFor({ state: "attached" });
 
   assert.equal(await choice.inputValue(), "two");
   await choice.selectOption("one");
@@ -1166,6 +1167,7 @@ async function verifyNormalization(browser) {
   assert.ok(Math.abs(headerHeights.rosters - 44) <= 0.5 && Math.abs(headerHeights.create - 44) <= 0.5 && Math.abs(headerHeights.refresh - 44) <= 0.5, `events header buttons match at 44px (${JSON.stringify(headerHeights)})`);
 
   await desktop.locator("[data-google-section] summary").click();
+  await desktop.locator('[data-google-calendar] option[value="two"]').waitFor({ state: "attached" });
   assert.equal(await desktop.locator("[data-google-auto-save]").evaluate(el => getComputedStyle(el).fontWeight), "500", "Enable automatic sync uses 500 secondary weight");
   await desktop.locator("[data-google-section] summary").click();
 

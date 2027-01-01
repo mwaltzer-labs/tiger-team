@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { chartDates, lineRuns, barPercent, chartSeries, chartScale, chartTick, formatCell, type DataReport } from "@tiger/ui/data-report-format";
 import { dataReportFields, reportCanvas, rowsMatchColumns } from "@tiger/ui/data-report";
@@ -6,7 +7,7 @@ import { strictFields } from "@tiger/core/schema";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { barDescription, decodeReportResponse, visibleRows } from "./data-report.ts";
+import { barDescription, decodeReportBootstrap, decodeReportResponse, visibleRows } from "./data-report.ts";
 
 const trimmedAnswerSchema = Schema.String.pipe(
   Schema.decodeTo(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1500)), SchemaTransformation.trim()),
@@ -195,6 +196,12 @@ class FakeElement {
     this.attributes.delete(name);
   }
 
+  removed = false;
+
+  remove() {
+    this.removed = true;
+  }
+
   addEventListener(name: string, handler: () => void) {
     const list = this.listeners.get(name) ?? [];
     list.push(handler);
@@ -377,4 +384,108 @@ test("data-report script renders all canvas sections and handles Copy draft", as
   const backLink = privateCard.querySelectorAll("a")[0];
   assert.ok(backLink);
   assert.equal(backLink.textContent, "Back to events");
+});
+
+test("decodeReportBootstrap handles empty, matching, mismatched, error, and invalid payloads", () => {
+  const id = "1234567890123456";
+  assert.equal(decodeReportBootstrap("", id), null);
+  assert.equal(decodeReportBootstrap(" \n ", id), null);
+  assert.equal(decodeReportBootstrap(JSON.stringify({ status: 200, id: "9999999999999999", data: report }), id), null);
+  assert.deepEqual(decodeReportBootstrap(JSON.stringify({ status: 200, id, data: report }), id), { kind: "report", report });
+  assert.deepEqual(decodeReportBootstrap(JSON.stringify({ status: 404, id }), id), { kind: "not_found" });
+  assert.deepEqual(decodeReportBootstrap(JSON.stringify({ status: 503, id }), id), { kind: "unavailable" });
+  assert.deepEqual(decodeReportBootstrap("{", id), { kind: "invalid" });
+  assert.deepEqual(decodeReportBootstrap(JSON.stringify({ status: 200, id, data: {} }), id), { kind: "invalid" });
+  assert.deepEqual(decodeReportBootstrap(JSON.stringify({ status: 418, id }), id), { kind: "invalid" });
+});
+
+test("data-report script uses embedded bootstrap without fetching and falls back on empty marker or retry", async t => {
+  const pageMarkup = await readFile(new URL("../pages/report.astro", import.meta.url), "utf8");
+  assert.ok(pageMarkup.includes('<script is:inline type="application/json" data-report-bootstrap></script>'));
+
+  const id = "1234567890123456";
+  const main = new FakeElement("main");
+  let marker: FakeElement | null = null;
+
+  const fakeDocument = {
+    title: "",
+    querySelector(selector: string) {
+      if (selector === "#report-main") return main;
+
+      if (selector === 'script[type="application/json"][data-report-bootstrap]') return marker && !marker.removed ? marker : null;
+
+      return null;
+    },
+    createElement(tag: string) {
+      return new FakeElement(tag);
+    },
+    createTextNode(text: string) {
+      return new FakeElement("#text", text);
+    },
+  };
+
+  Object.defineProperty(globalThis, "document", { value: fakeDocument, configurable: true });
+  Object.defineProperty(globalThis, "location", { value: { search: `?id=${id}`, assign() {} }, configurable: true });
+  Object.defineProperty(globalThis, "matchMedia", { value: () => ({ matches: false }), configurable: true });
+
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "document");
+    Reflect.deleteProperty(globalThis, "location");
+    Reflect.deleteProperty(globalThis, "matchMedia");
+  });
+
+  const tableReport: DataReport = {
+    source: "ah_price",
+    kind: "DataTable",
+    title: "Bootstrapped prices",
+    subtitle: "",
+    stats: [],
+    columns: [{ label: "Item", format: "text" }, { label: "Price", format: "copper" }],
+    rows: [{ cells: ["Lotus", 15000] }],
+  };
+
+  let fetchCalls = 0;
+  let fetchResponse: () => Response = () => Response.json(tableReport);
+
+  t.mock.method(globalThis, "fetch", async () => {
+    fetchCalls += 1;
+
+    return fetchResponse();
+  });
+
+  let sequence = 100;
+
+  async function runScript(bootstrapContent: string | null) {
+    const created = bootstrapContent === null ? null : new FakeElement("script", bootstrapContent);
+    marker = created;
+    sequence += 1;
+    await import(`../scripts/data-report.ts?bootstrap=${sequence}`);
+    await new Promise(resolve => setImmediate(resolve));
+
+    return created;
+  }
+
+  const firstMarker = await runScript(JSON.stringify({ status: 200, id, data: tableReport }));
+  assert.equal(fetchCalls, 0);
+  assert.equal(firstMarker?.removed, true);
+  assert.equal(fakeDocument.title, "Bootstrapped prices | Tiger Team");
+  assert.equal(main.dataset.kind, "DataTable");
+
+  await runScript(JSON.stringify({ status: 404, id }));
+  assert.equal(fetchCalls, 0);
+  assert.equal(main.querySelectorAll(".error h1")[0]?.textContent ?? main.querySelectorAll("h1")[0]?.textContent, "This report is private");
+
+  await runScript(JSON.stringify({ status: 503, id }));
+  assert.equal(fetchCalls, 0);
+  const retryButton = main.querySelectorAll(".retry")[0];
+  assert.ok(retryButton);
+  retryButton.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fetchCalls, 1);
+  assert.equal(fakeDocument.title, "Bootstrapped prices | Tiger Team");
+
+  fetchResponse = () => Response.json({ ...tableReport, title: "Fallback prices" });
+  await runScript("");
+  assert.equal(fetchCalls, 2);
+  assert.equal(fakeDocument.title, "Fallback prices | Tiger Team");
 });

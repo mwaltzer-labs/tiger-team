@@ -542,3 +542,112 @@ test("invalid raid place totals mark offending fields invalid and focus the firs
   assert.equal(model.editorNotice.message, "", "inline raid place total error is not duplicated in the footer notice");
   assert.equal(harness.focused.at(-1), "raidHealer", "focus moves to the first invalid field");
 });
+
+test("opening the roster board uses the combined initial roster without a second HTTP request and still fetches on raid switch", async t => {
+  installFakeBrowser(t);
+  const paths: string[] = [];
+
+  const fixtureRoster2: Roster = {
+    ...fixtureRoster,
+    revision: "rev-2",
+    source: "draft",
+  };
+
+  const base = initialModel(false, "2030-06");
+  const views = createFakeViews({ ...base, session: officerSession });
+
+  const combinedRequest: Request = async operation => {
+    paths.push(operation.path);
+
+    if (operation.path === "rosters") {
+      return Option.getOrThrow(operation.decode({
+        raids: [fixtureRaid, fixtureRaid2],
+        initial: { raidId: fixtureRaid.id, roster: fixtureRoster },
+      }));
+    }
+
+    if (operation.path === "rosters?eventId=21") {
+      return Option.getOrThrow(operation.decode({
+        raids: [fixtureRaid, fixtureRaid2],
+        initial: { raidId: fixtureRaid2.id, roster: fixtureRoster2 },
+      }));
+    }
+
+    if (operation.path === "rosters/2") {
+      return Option.getOrThrow(operation.decode(fixtureRoster2));
+    }
+
+    throw new Error(`Unexpected roster request: ${operation.path}`);
+  };
+
+  const controller = raidRosters(views, combinedRequest, () => {});
+  await controller.open();
+
+  assert.deepEqual(paths, ["rosters"]);
+  assert.equal(views.get().board.raid?.id, fixtureRaid.id);
+  assert.deepEqual(views.get().board.roster, fixtureRoster);
+  assert.deepEqual(views.get().board.seats, fixtureRoster.seats);
+
+  controller.handle(eventAction.ChooseRaid({ id: fixtureRaid2.id }));
+  await flush();
+  assert.deepEqual(paths, ["rosters", "rosters/2"]);
+  assert.equal(views.get().board.raid?.id, fixtureRaid2.id);
+  assert.deepEqual(views.get().board.roster, fixtureRoster2);
+
+  controller.back();
+  paths.length = 0;
+  await controller.open("21");
+  assert.deepEqual(paths, ["rosters?eventId=21"]);
+  assert.equal(views.get().board.raid?.id, fixtureRaid2.id);
+  assert.deepEqual(views.get().board.roster, fixtureRoster2);
+});
+
+test("roster board keeps raid choices usable when initial detail is null and the first raid lineup fails", async t => {
+  installFakeBrowser(t);
+  const paths: string[] = [];
+  const base = initialModel(false, "2030-06");
+  const views = createFakeViews({ ...base, session: officerSession });
+
+  const fixtureRoster2: Roster = {
+    ...fixtureRoster,
+    revision: "rev-2",
+    source: "confirmed",
+  };
+
+  const degradedRequest: Request = async operation => {
+    paths.push(operation.path);
+
+    if (operation.path === "rosters") {
+      return Option.getOrThrow(operation.decode({
+        raids: [fixtureRaid, fixtureRaid2],
+        initial: null,
+      }));
+    }
+
+    if (operation.path === "rosters/1") {
+      throw new Error("Could not load roster.");
+    }
+
+    if (operation.path === "rosters/2") {
+      return Option.getOrThrow(operation.decode(fixtureRoster2));
+    }
+
+    throw new Error(`Unexpected roster request: ${operation.path}`);
+  };
+
+  const controller = raidRosters(views, degradedRequest, () => {});
+  await controller.open();
+
+  assert.deepEqual(paths, ["rosters", "rosters/1"]);
+  assert.deepEqual(views.get().board.raids.map(item => item.id), [fixtureRaid.id, fixtureRaid2.id]);
+  assert.equal(views.get().board.roster, null);
+  assert.equal(views.get().board.message, "Could not load roster.");
+
+  controller.handle(eventAction.ChooseRaid({ id: fixtureRaid2.id }));
+  await flush();
+
+  assert.deepEqual(paths, ["rosters", "rosters/1", "rosters/2"]);
+  assert.equal(views.get().board.raid?.id, fixtureRaid2.id);
+  assert.deepEqual(views.get().board.roster, fixtureRoster2);
+  assert.equal(views.get().board.message, "");
+});

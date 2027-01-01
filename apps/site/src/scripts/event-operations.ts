@@ -7,7 +7,6 @@ import {
   eventSessionSchema,
   guildEventSchema,
 } from "../lib/events.ts";
-import { assistantReplySchema, listSchema, okSchema, rosterSchema } from "./roster-model.ts";
 
 export type ResponseDecoder<Result> = ReturnType<typeof Schema.decodeUnknownOption<Schema.Decoder<Result>>>;
 
@@ -35,6 +34,8 @@ const authorizeSchema = Schema.Struct({ url: Schema.String });
 
 const syncSchema = Schema.Struct({ ok: Schema.Literal(true), url: Schema.String });
 
+export const okSchema = Schema.Struct({ ok: Schema.Literal(true) });
+
 const decodeBootstrap = Schema.decodeUnknownOption(eventBootstrapSchema);
 
 const decodeSession = Schema.decodeUnknownOption(eventSessionSchema);
@@ -53,13 +54,7 @@ const decodeSync = Schema.decodeUnknownOption(syncSchema);
 
 const decodeOk = Schema.decodeUnknownOption(okSchema);
 
-const decodeRosterList = Schema.decodeUnknownOption(listSchema);
-
-const decodeRoster = Schema.decodeUnknownOption(rosterSchema);
-
-const decodeAssistantReply = Schema.decodeUnknownOption(assistantReplySchema);
-
-function operation<Result>(
+export function eventOperation<Result>(
   method: EventOperation<Result>["method"],
   path: string,
   decode: ResponseDecoder<Result>,
@@ -72,24 +67,20 @@ function operation<Result>(
 const eventPath = (id: string) => `events/${encodeURIComponent(id)}`;
 
 export const eventOperations = {
-  bootstrap: operation("GET", "bootstrap", decodeBootstrap),
-  session: operation("GET", "session", decodeSession),
-  list: (params: URLSearchParams) => operation("GET", `events?${params}`, decodeList),
-  read: (id: string) => operation("GET", eventPath(id), decodeGuildEvent),
-  signup: (id: string) => operation("POST", `${eventPath(id)}/signup`, decodeGuildEvent),
-  publish: (id: string) => operation("POST", `${eventPath(id)}/publish`, decodeGuildEvent),
-  cancel: (id: string) => operation("POST", `${eventPath(id)}/cancel`, decodeGuildEvent),
-  cancelSeries: (id: string) => operation("POST", `raids/${encodeURIComponent(id)}/cancel-series`, decodeGuildEvent),
-  create: (endpoint: RunEndpoint) => operation("POST", endpoint, decodeGuildEvent, "new-run"),
-  update: (endpoint: RunEndpoint, id: string) => operation("PATCH", `${endpoint}/${encodeURIComponent(id)}`, decodeGuildEvent),
-  googleStatus: operation("GET", "google/status", decodeGoogleStatus, "google"),
-  googleCalendars: operation("GET", "google/calendars", decodeGoogleCalendars, "google"),
-  googleAuthorize: operation("POST", "google/authorize", decodeAuthorize, "google"),
-  googleDisconnect: operation("POST", "google/disconnect", decodeOk, "google"),
-  googleSync: operation("POST", "google/sync", decodeSync, "google"),
-  googleAutoSync: operation("POST", "google/auto-sync", decodeOk, "google"),
-  rosters: operation("GET", "rosters", decodeRosterList, "roster"),
-  roster: (id: number) => operation("GET", `rosters/${id}`, decodeRoster, "roster"),
-  saveRoster: (id: number) => operation("POST", `rosters/${id}`, decodeOk, "roster"),
-  askRoster: (id: number) => operation("POST", `rosters/${id}/assistant`, decodeAssistantReply, "roster", 90_000),
+  bootstrap: eventOperation("GET", "bootstrap", decodeBootstrap),
+  session: eventOperation("GET", "session", decodeSession),
+  list: (params: URLSearchParams) => eventOperation("GET", `events?${params}`, decodeList),
+  read: (id: string) => eventOperation("GET", eventPath(id), decodeGuildEvent),
+  signup: (id: string) => eventOperation("POST", `${eventPath(id)}/signup`, decodeGuildEvent),
+  publish: (id: string) => eventOperation("POST", `${eventPath(id)}/publish`, decodeGuildEvent),
+  cancel: (id: string) => eventOperation("POST", `${eventPath(id)}/cancel`, decodeGuildEvent),
+  cancelSeries: (id: string) => eventOperation("POST", `raids/${encodeURIComponent(id)}/cancel-series`, decodeGuildEvent),
+  create: (endpoint: RunEndpoint) => eventOperation("POST", endpoint, decodeGuildEvent, "new-run"),
+  update: (endpoint: RunEndpoint, id: string) => eventOperation("PATCH", `${endpoint}/${encodeURIComponent(id)}`, decodeGuildEvent),
+  googleStatus: eventOperation("GET", "google/status", decodeGoogleStatus, "google"),
+  googleCalendars: eventOperation("GET", "google/calendars", decodeGoogleCalendars, "google"),
+  googleAuthorize: eventOperation("POST", "google/authorize", decodeAuthorize, "google"),
+  googleDisconnect: eventOperation("POST", "google/disconnect", decodeOk, "google"),
+  googleSync: eventOperation("POST", "google/sync", decodeSync, "google"),
+  googleAutoSync: eventOperation("POST", "google/auto-sync", decodeOk, "google"),
 } as const;

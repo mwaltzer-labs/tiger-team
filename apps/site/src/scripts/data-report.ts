@@ -1,5 +1,5 @@
 import { requestReport } from "../client/events.ts";
-import { ascending, barDescription, decodeReportResponse, visibleRows } from "../lib/data-report.ts";
+import { ascending, barDescription, decodeReportBootstrap, decodeReportResponse, visibleRows } from "../lib/data-report.ts";
 import { chartDates, lineRuns, chartScale, chartSeries, chartTick, isNumber, reportSourceLabel, barPercent, formatCell, type DataReport, type ReportCanvas } from "@tiger/ui/data-report-format";
 
 type Row = DataReport["rows"][number];
@@ -27,7 +27,7 @@ function showError(heading: string, message: string, options: { readonly retry?:
   if (retry) {
     const button = element("button", "Try again", "retry primary");
     button.type = "button";
-    button.addEventListener("click", () => { void load(); });
+    button.addEventListener("click", () => { void load({ useBootstrap: true }); });
     actions.append(button);
   }
 
@@ -41,11 +41,46 @@ function showError(heading: string, message: string, options: { readonly retry?:
   main.replaceChildren(section);
 }
 
-async function load() {
+async function load(options: { readonly useBootstrap?: boolean } = {}) {
   if (!main) return;
+
+  const marker = options.useBootstrap
+    ? document.querySelector<HTMLScriptElement>('script[type="application/json"][data-report-bootstrap]')
+    : null;
+
+  const bootstrapText = marker?.textContent ?? "";
+
+  marker?.remove();
+
   const id = new URLSearchParams(location.search).get("id");
 
   if (!id || !/^\d{16,20}$/.test(id)) return showError("Report unavailable", "This report link is invalid.");
+
+  if (options.useBootstrap) {
+    const bootstrapped = decodeReportBootstrap(bootstrapText, id);
+
+    if (bootstrapped !== null) {
+      if (bootstrapped.kind === "report") {
+        render(bootstrapped.report);
+
+        return;
+      }
+
+      if (bootstrapped.kind === "not_found") {
+        return showError(
+          "This report is private",
+          "Only the person who asked can open it. Ask the bot in Discord for your own copy.",
+        );
+      }
+
+      if (bootstrapped.kind === "unavailable") {
+        return showError("Report didn't load", "The guild server did not answer. Try again.", { retry: true });
+      }
+
+      return showError("Report didn't load", "The report data could not be read. Try again.", { retry: true });
+    }
+  }
+
   main.replaceChildren(element("p", "Loading report…"));
 
   try {
@@ -502,4 +537,4 @@ function renderChart(container: HTMLElement, source: DataReport, stats: HTMLElem
   showData(container, report, "View chart data", !container.classList.contains("canvas-section"));
 }
 
-void load();
+void load({ useBootstrap: true });

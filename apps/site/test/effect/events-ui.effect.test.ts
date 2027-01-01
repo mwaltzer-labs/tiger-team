@@ -309,3 +309,29 @@ it.effect("future unposted official raids use present tense with single Signups 
     assert.doesNotMatch(waitingBgHtml, /Waiting for Group/u);
   }),
 );
+
+it.effect("google calendar settings show a loading label while calendars load and empty text only after completion", () =>
+  Effect.gen(function* () {
+    const connected = { configured: true, connected: true, autoSyncCalendarId: null, disconnectPending: false };
+
+    const loadingHtml = yield* render({
+      google: connected,
+      settings: true,
+      calendars: [],
+      calendarsLoading: true,
+    });
+
+    assert.match(loadingHtml, /<option[^>]*>Loading calendars…<\/option>/u);
+    assert.doesNotMatch(loadingHtml, /No writable calendars/u);
+
+    const emptyHtml = yield* render({
+      google: connected,
+      settings: true,
+      calendars: [],
+      calendarsLoading: false,
+    });
+
+    assert.match(emptyHtml, /<option[^>]*>No writable calendars<\/option>/u);
+    assert.doesNotMatch(emptyHtml, /Loading calendars…/u);
+  }),
+);

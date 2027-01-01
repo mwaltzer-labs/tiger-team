@@ -58,6 +58,14 @@ const SECONDARY_BTN = "events-secondary";
 
 const QUIET_BTN = "events-quiet";
 
+const ROLE_CURRENT_BTN = "events-role-current";
+
+const PRIMARY_LINK_BTN = "events-primary events-btn-link";
+
+const SIGNUP_OPTIONS_ATTR = "data-signup-options";
+
+const UPCOMING_RUNS_LABEL = "See upcoming runs";
+
 const localTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
 const shortDay = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
@@ -374,7 +382,7 @@ function emptyCard(h: Tags, data: Extract<Schedule, { view: "list" }>, working: 
       h,
       "No past runs",
       "Completed runs appear here after they end.",
-      [btn(eventAction.Period({ period: "upcoming" }), "See upcoming runs", true)],
+      [btn(eventAction.Period({ period: "upcoming" }), UPCOMING_RUNS_LABEL, true)],
       "events-empty",
     );
   }
@@ -384,7 +392,7 @@ function emptyCard(h: Tags, data: Extract<Schedule, { view: "list" }>, working: 
       h,
       data.period === "drafts" ? "No saved drafts" : "No scheduled posts",
       "Drafts and scheduled posts appear here until they go live.",
-      [btn(click("create"), "Organize a run", true), btn(eventAction.Period({ period: "upcoming" }), "See upcoming runs")],
+      [btn(click("create"), "Organize a run", true), btn(eventAction.Period({ period: "upcoming" }), UPCOMING_RUNS_LABEL)],
       "events-empty",
     );
   }
@@ -605,7 +613,7 @@ function roleActionInfo(role: ReturnType<typeof eventRoster>[number], own: Atten
   if (own?.optionId === role.id) {
     const text = own.status === "waiting" ? "Waiting" : "You're in";
 
-    return { text, ariaLabel: `${text} as ${role.label}`, cls: "events-role-current" };
+    return { text, ariaLabel: `${text} as ${role.label}`, cls: ROLE_CURRENT_BTN };
   }
 
   if (role.open === 0) return { text: "Waitlist", ariaLabel: `Join waiting list as ${role.label}`, cls: SECONDARY_BTN };
@@ -748,7 +756,7 @@ function detailView(h: Tags, { event, state, closed, memberId, withdrawn, now }:
                 own === undefined &&
                 h.div
                   .class("events-actions")
-                  .attr("data-signup-options", "")
+                  .attr(SIGNUP_OPTIONS_ATTR, "")
                   .children(
                     optionBtn(h, working, bgOption.id, full ? SECONDARY_BTN : PRIMARY_BTN, false, full ? "Join waiting list" : "Join group"),
                   ),
@@ -762,7 +770,7 @@ function detailView(h: Tags, { event, state, closed, memberId, withdrawn, now }:
             : !battleground
               ? h.div
                   .class("events-actions")
-                  .attr("data-signup-options", "")
+                  .attr(SIGNUP_OPTIONS_ATTR, "")
                   .children(
                     event.options.map((option) => {
                       const bucket = roster.find((item) => item.id === option.id);
@@ -783,9 +791,9 @@ function detailView(h: Tags, { event, state, closed, memberId, withdrawn, now }:
                 bgOption &&
                 h.div
                   .class("events-actions")
-                  .attr("data-signup-options", "")
+                  .attr(SIGNUP_OPTIONS_ATTR, "")
                   .children(
-                    optionBtn(h, true, bgOption.id, "events-role-current", true, own.status === "waiting" ? "On waiting list" : "You're in"),
+                    optionBtn(h, true, bgOption.id, ROLE_CURRENT_BTN, true, own.status === "waiting" ? "On waiting list" : "You're in"),
                   ),
         ),
     h.div
@@ -817,20 +825,24 @@ function detailView(h: Tags, { event, state, closed, memberId, withdrawn, now }:
   );
 }
 
-function calendarSelect(h: Tags, { calendars, autoCalendar, eventCalendar }: Model, forEvent: boolean) {
+function calendarSelect(h: Tags, { calendars, calendarsLoading, autoCalendar, eventCalendar }: Model, forEvent: boolean) {
   return h.select
     .value(forEvent ? eventCalendar : autoCalendar)
     .on("change", ({ value }) => eventAction.Calendar({ forEvent, value }))
     .attr(forEvent ? "data-event-google-calendar" : "data-google-calendar", "")
     .attr("aria-label", forEvent ? undefined : "Google Calendar")
     .children(
-      h.option.attr("value", "").children(calendars.length === 0 ? "No writable calendars" : "Choose a calendar"),
+      h.option
+        .attr("value", "")
+        .children(calendarsLoading ? "Loading calendars…" : calendars.length === 0 ? "No writable calendars" : "Choose a calendar"),
       calendars.map((calendar) => h.option.key(calendar.id).attr("value", calendar.id).children(calendar.name)),
     );
 }
 
+export const GOOGLE_CHECK_FAILED = "The calendar connection could not be checked.";
+
 function googleSummary(google: Model["google"]): string {
-  if (google === null) return "The calendar connection could not be checked.";
+  if (google === null) return GOOGLE_CHECK_FAILED;
 
   if (google.disconnectPending) return "Calendar sync is off. Google access removal is pending. Retry disconnect to finish.";
 
@@ -1023,7 +1035,7 @@ function accessStateCard(h: Tags, m: Model) {
       [
         activity
           ? retryBtn(true)
-          : h.a.class("events-primary events-btn-link").attrs({ href: "/events/auth/login", "data-login": "" }).children("Sign in with Discord"),
+          : h.a.class(PRIMARY_LINK_BTN).attrs({ href: "/events/auth/login", "data-login": "" }).children("Sign in with Discord"),
       ],
     );
   }
@@ -1034,7 +1046,7 @@ function accessStateCard(h: Tags, m: Model) {
       "This page is for the guild",
       "Your Discord account is not in Tiger Team right now. If that is wrong, ask an officer.",
       [
-        !activity && h.a.class("events-primary events-btn-link").attr("href", "/apply").children("Apply to Tiger Team"),
+        !activity && h.a.class(PRIMARY_LINK_BTN).attr("href", "/apply").children("Apply to Tiger Team"),
         retryBtn(activity),
       ],
     );
@@ -1058,7 +1070,7 @@ function content(h: Tags, m: Model, runs: Memberships) {
 
   return h.div
     .class("events-full-content")
-    .attrs({ "data-events-content": "", hidden: hidden(m.board.open) })
+    .attrs({ "data-events-content": "" })
     .children(
       h.div.class("events-heading").children(
         h.h1("Guild events"),
@@ -1358,7 +1370,6 @@ export function eventsComponent(initial: Model, lazyViews: EventLazyViews = {}) 
               }),
             ),
           Calendar: ({ forEvent, value }) => $.set({ ...$.model, [forEvent ? "eventCalendar" : "autoCalendar"]: value }),
-          Settings: ({ open }) => $.set({ ...$.model, settings: open }),
           SelectDay: ({ date }) => $.set({ ...$.model, calendarDay: date }),
           Kind: ({ kind }) => $.set({ ...$.model, kind }),
           View: ({ view }) => $.set({ ...$.model, view }),

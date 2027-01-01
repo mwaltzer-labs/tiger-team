@@ -30,18 +30,6 @@ export const seatSchema = Schema.Struct({
   role: Schema.String,
 });
 
-const proposedSeatSchema = Schema.Struct({
-  ...seatSchema.fields,
-  role: Schema.Literals(["tank", "healer", "melee", "ranged"]),
-});
-
-export const assistantReplySchema = Schema.Struct({
-  sections: Schema.optional(Schema.Json),
-  card: Schema.optional(Schema.Literals(["RaidReadiness", "GroupComparison"])),
-  reply: Schema.String,
-  seats: Schema.optional(Schema.Array(proposedSeatSchema)),
-});
-
 export const rosterSchema = Schema.Struct({
   revision: Schema.String,
   needsProposal: Schema.Boolean,
@@ -49,10 +37,6 @@ export const rosterSchema = Schema.Struct({
   seats: Schema.Array(seatSchema),
   source: Schema.Literals(["draft", "confirmed", "signups"]),
 });
-
-export const listSchema = Schema.Struct({ raids: Schema.Array(raidSchema) });
-
-export const okSchema = Schema.Struct({ ok: Schema.Literal(true) });
 
 export type Raid = typeof raidSchema.Type;
 

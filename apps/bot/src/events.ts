@@ -359,6 +359,15 @@ export function attachStreamDispose(body: ReadableStream<Uint8Array>, dispose: (
   });
 }
 
+function escapeInlineJson(value: string): string {
+  return value
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
 function initialData(env: EventAppEnv, transport: DiscordFetch, actor: EventActor, csrfToken: string, now: string, wanted: Deferred.Deferred<boolean>): Effect.Effect<ReadableStream<Uint8Array>, never, EventServices> {
   return streamFromProducer(emit => Deferred.await(wanted).pipe(
     Effect.flatMap(load => load
@@ -369,8 +378,20 @@ function initialData(env: EventAppEnv, transport: DiscordFetch, actor: EventActo
           : Effect.succeed(JSON.stringify({ status: 503, error: "Events could not be loaded. Try again." }))),
       )
       : Effect.succeed("")),
-    Effect.flatMap(reply => Effect.sync(() => { emit(new TextEncoder().encode(reply.replaceAll("<", "\\u003c"))); })),
+    Effect.flatMap(reply => Effect.sync(() => { emit(new TextEncoder().encode(escapeInlineJson(reply))); })),
   ));
+}
+
+function initialReportData(reportId: string, memberId: string): Effect.Effect<string, never, BotStores> {
+  return memberReport(reportId, memberId).pipe(
+    Effect.map(report => escapeInlineJson(JSON.stringify(
+      report === null ? { status: 404, id: reportId } : { status: 200, id: reportId, data: report },
+    ))),
+    Effect.catchCause(cause => Cause.hasInterruptsOnly(cause)
+      ? Effect.interrupt
+      : Effect.map(reportDefect("events_report_bootstrap", cause), () =>
+        escapeInlineJson(JSON.stringify({ status: 503, id: reportId })))),
+  );
 }
 
 const decodeJsonOption = Schema.decodeUnknownOption(Schema.Json);
@@ -1350,7 +1371,20 @@ function handleAuthenticatedEventRequest(
       if (html) headers.delete("Content-Length");
       const page = new Response(response.body, { status: response.status, headers });
 
-      if (reportPage || request.method !== "GET" || !html) return page;
+      if (request.method !== "GET" || !html) return page;
+
+      if (reportPage) {
+        if (reportId === null || typeof HTMLRewriter === "undefined") return page;
+        const payload = yield* initialReportData(reportId, actor.memberId);
+
+        const rewritten = yield* tryEventSync("htmlRewrite", () => new HTMLRewriter().on('script[type="application/json"][data-report-bootstrap]', {
+          element(element) {
+            element.setInnerContent(new Response(payload), { html: true });
+          },
+        }).transform(page));
+
+        return new Response(rewritten.body, { status: rewritten.status, headers });
+      }
 
       const wanted = Deferred.makeUnsafe<boolean>();
       const data = yield* initialData(env, transport, actor, csrfToken, now, wanted);
