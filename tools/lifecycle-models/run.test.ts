@@ -12,6 +12,7 @@ import {
   expectedInvariantsOf,
   hasCounterexampleTrace,
   inPool,
+  RUNS_ALONE,
   parseDistinctStates,
   parseMutationsJson,
   parseReadmeModels,
@@ -138,6 +139,36 @@ describe("lifecycle model runner", () => {
 
     assert.deepEqual(results, items.map(item => item * 2));
     assert.deepEqual(seen.sort((left, right) => left - right), items);
+  });
+
+  it("never runs another item beside an item that runs alone", async () => {
+    const active = new Set<number>();
+    const besideAlone: number[] = [];
+    let mostActive = 0;
+    const items = Array.from({ length: 12 }, (_, index) => index);
+    const runsAlone = (item: number): boolean => item % 5 === 1;
+
+    const results = await inPool(items, async item => {
+      active.add(item);
+      mostActive = Math.max(mostActive, active.size);
+
+      if (active.size > 1 && [...active].some(runsAlone)) besideAlone.push(item);
+      await delay(5);
+      active.delete(item);
+
+      return item;
+    }, runsAlone, 2);
+
+    assert.deepEqual(besideAlone, []);
+    assert.equal(mostActive, 2, "the other items share the lanes");
+    assert.deepEqual(results, items);
+  });
+
+  it("names only known models and mutations as checks that run alone", () => {
+    const mutations = parseMutationsJson(readFileSync(path.join(REPO_ROOT, "tools/lifecycle-models/mutations.json"), "utf8")) ?? [];
+    const known = new Set<string>([...EXPECTED_MODELS, ...mutations.map(mutation => mutation.name)]);
+
+    assert.deepEqual([...RUNS_ALONE].filter(name => !known.has(name)), []);
   });
 
   it("fails when distinct state count drops below the README floor", () => {
