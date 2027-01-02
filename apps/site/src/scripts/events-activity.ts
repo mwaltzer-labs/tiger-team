@@ -25,14 +25,14 @@ if (window === window.top && !new URLSearchParams(location.search).get("frame_id
         return {
           async ready() {
             await sdk.ready();
-            void sdk.subscribe(Events.ACTIVITY_LAYOUT_MODE_UPDATE, update => {
+            void sdk.subscribe(Events.ACTIVITY_LAYOUT_MODE_UPDATE, (update: { readonly layout_mode: number }) => {
               app.dataset["layout"] = update.layout_mode === Common.LayoutModeTypeObject.PIP ? "pip"
                 : update.layout_mode === Common.LayoutModeTypeObject.GRID ? "grid" : "focused";
             }).catch(() => { app.dataset["layout"] = "focused"; });
           },
           authorize: () => sdk.commands.authorize({ client_id: config.applicationId, response_type: "code", scope: ["identify"], prompt: "none" }),
           authenticate: accessToken => sdk.commands.authenticate({ access_token: accessToken }),
-          async watchUser(listener) { await sdk.subscribe(Events.CURRENT_USER_UPDATE, user => listener(user.id)); },
+          async watchUser(listener) { await sdk.subscribe(Events.CURRENT_USER_UPDATE, (user: { readonly id: string }) => listener(user.id)); },
           async openWebsite(url) {
             const result = await sdk.commands.openExternalLink({ url });
 
