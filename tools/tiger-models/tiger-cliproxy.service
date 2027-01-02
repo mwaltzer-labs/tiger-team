@@ -1,0 +1,24 @@
+[Unit]
+Description=Tiger Team private Claude proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tiger-cliproxy
+StateDirectory=tiger-cliproxy
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/tiger-cliproxy
+Environment=HOME=/var/lib/tiger-cliproxy
+ExecStart=/usr/local/bin/cli-proxy-api -config /etc/tiger-team/cliproxy.yaml
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

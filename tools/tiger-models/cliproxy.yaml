@@ -1,0 +1,36 @@
+config-version: 8
+server:
+  host: "127.0.0.1"
+  port: 8317
+  commercial-mode: true
+  discovery:
+    enabled: false
+management:
+  allow-remote: false
+  disable-control-panel: true
+access:
+  api-keys: []
+oauth:
+  auth-dir: "~/.local/share/cliproxyapi/auth"
+routing:
+  strategy: "fill-first"
+  session-affinity: true
+  force-model-prefix: true
+  retry:
+    request-retry: 1
+    max-retry-interval: 10
+  cooldown:
+    disable-cooling: true
+    save-cooldown-status: false
+quota-exceeded:
+  switch-project: false
+  switch-preview-model: false
+observability:
+  logs:
+    debug: false
+    logging-to-file: false
+    request-log: false
+  usage:
+    usage-statistics-enabled: false
+  pprof:
+    enable: false

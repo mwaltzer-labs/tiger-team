@@ -222,6 +222,15 @@ A resumed Gateway session keeps its old intents: restart the relay after an inte
 in CI. The harness's web search is the free Exa endpoint, not the billed production route. Raw transcripts are written
 outside the repo and deleted after the run.
 
+For the live run and its judge, start the SSH connection in another terminal. Keep it open during the test.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:28317:127.0.0.1:8317 "$MODEL_SSH_HOST"
+```
+
+Set `MODEL_SSH_HOST` to the private proxy host before you open the connection.
+For the live run and its judge, set `LIVE_MODEL_URL=http://127.0.0.1:28317` in the test terminal.
+
 The hint models need real Workers AI. Start a local proxy and set its address as `LIVE_AI_URL`. The proxy is a Worker with
 an `ai` binding that runs under `wrangler dev`: the binding calls the remote models with your wrangler login, and on NixOS
 it needs `SSL_CERT_FILE`. Without the proxy the hints get no answer and fail open. `BOT_AGENT_HINTS=off` runs without them.

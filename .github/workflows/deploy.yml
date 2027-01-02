@@ -202,6 +202,7 @@ jobs:
           TIGER_TEAM_WARCRAFT_LOGS: ${{ vars.TIGER_TEAM_WARCRAFT_LOGS || '1' }}
           TIGER_TEAM_INCIDENT_FIXER: ${{ vars.TIGER_TEAM_INCIDENT_FIXER || '0' }}
           TIGER_TEAM_AGENT_EVAL: ${{ vars.TIGER_TEAM_AGENT_EVAL }}
+          TIGER_TEAM_AI_RELAY_SERVICE_ID: ${{ vars.TIGER_TEAM_AI_RELAY_SERVICE_ID }}
           TIGER_TEAM_PI_SCHEMA_REF: ${{ vars.TIGER_TEAM_PI_SCHEMA_REF }}
           GITHUB_SHA: ${{ inputs.ref }}
         run: bash scripts/deploy.sh
