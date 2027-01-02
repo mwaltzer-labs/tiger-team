@@ -285,6 +285,8 @@ export function checkModelInventory(
 
 const CORES_PER_MODEL = 2;
 
+export const RUNS_ALONE: ReadonlySet<string> = new Set(["job.tla.ts", "job-retryBound"]);
+
 export function runTlaModel(modelPath: string, options: TlaRunOptions): Promise<TlaRunResult> {
   const started = performance.now();
 
@@ -312,15 +314,27 @@ export function runTlaModel(modelPath: string, options: TlaRunOptions): Promise<
   });
 }
 
-export async function inPool<Item, Result>(items: readonly Item[], work: (item: Item) => Promise<Result>): Promise<readonly Result[]> {
+export async function inPool<Item, Result>(
+  items: readonly Item[],
+  work: (item: Item) => Promise<Result>,
+  runsAlone: (item: Item) => boolean = () => false,
+  lanes = Math.max(1, Math.floor(os.availableParallelism() / CORES_PER_MODEL)),
+): Promise<readonly Result[]> {
   const results = new Map<number, Result>();
-  const queue = items.entries();
+  const shared: (readonly [number, Item])[] = [];
+
+  for (const [index, item] of items.entries()) {
+    if (runsAlone(item)) results.set(index, await work(item));
+    else shared.push([index, item]);
+  }
+
+  const queue = shared.values();
 
   const worker = async (): Promise<void> => {
     for (const [index, item] of queue) results.set(index, await work(item));
   };
 
-  await Promise.all(Array.from({ length: Math.max(1, Math.floor(os.availableParallelism() / CORES_PER_MODEL)) }, worker));
+  await Promise.all(Array.from({ length: lanes }, worker));
 
   return [...results].sort(([left], [right]) => left - right).map(([, result]) => result);
 }
@@ -439,7 +453,7 @@ export async function runSuite(options: RunSuiteOptions = {}): Promise<RunSuiteO
   }
 
   const selectedModels = options.modelFiles ?? [...EXPECTED_MODELS];
-  const checks: (() => Promise<ModelCheckOutcome>)[] = [];
+  const checks: { readonly file: string; readonly run: () => Promise<ModelCheckOutcome> }[] = [];
 
   for (const file of selectedModels) {
     const meta = readmeModels.get(file);
@@ -464,23 +478,23 @@ export async function runSuite(options: RunSuiteOptions = {}): Promise<RunSuiteO
         : [`missing exported rules: ${missingRules.join(", ")}`];
 
       const entry: ModelCheckOutcome = { file, minDistinctStates: meta.floor, result: emptyRunResult(), failures: ruleFailures };
-      checks.push(async () => entry);
+      checks.push({ file, run: async () => entry });
       continue;
     }
 
-    checks.push(async () => {
+    checks.push({ file, run: async () => {
       const result = await runTlaModel(modelPath, { tlaCliPath, timeoutMs, cwd: repoRoot });
 
       return { file, minDistinctStates: meta.floor, result, failures: validateModelResult(result, meta.floor, timeoutMs) };
-    });
+    } });
   }
 
   const models = await inPool(checks, async check => {
-    const entry = await check();
+    const entry = await check.run();
     options.onModel?.(entry);
 
     return entry;
-  });
+  }, check => RUNS_ALONE.has(check.file));
 
   let mutations: readonly MutationCheckOutcome[] = [];
 
@@ -528,7 +542,7 @@ export async function runSuite(options: RunSuiteOptions = {}): Promise<RunSuiteO
           options.onMutation?.(entry);
 
           return entry;
-        });
+        }, mutation => RUNS_ALONE.has(mutation.name));
       }
     }
   }

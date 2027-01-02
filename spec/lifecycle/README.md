@@ -4,7 +4,7 @@ Six bounded TLA-ts models check `packages/core/src/lifecycle/` directly with rel
 
 ## Models and state-count floors
 
-Each check runs `tla` 0.0.21 with `-noGenerateSpecTE`, stays below 100,000 distinct states, and finishes within 120 seconds.
+Each check runs `tla` 0.0.21 with `-noGenerateSpecTE`, stays below 100,000 distinct states, and finishes within 120 seconds. `job.tla.ts` and its `job-retryBound` mutation run alone, because they can reach the limit when another check shares the CPUs.
 
 | Model | Rules | State floor |
 | --- | --- | ---: |
