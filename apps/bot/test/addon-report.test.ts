@@ -24,16 +24,34 @@ function fixture(t: TestContext, answer: () => Response | Promise<Response> = ()
   database.prepare("INSERT INTO members(id, display_name, joined_at) VALUES (?, 'Member', ?)").run(MEMBER, NOW);
   database.prepare("INSERT INTO members(id, display_name, joined_at, left_at) VALUES ('400000000000000002', 'Gone', ?, ?)").run(NOW, NOW);
   const sent: (typeof forwarded.Type)[] = [];
+  const waiters = new Set<() => void>();
 
   t.mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, init?: RequestInit) => {
     sent.push(Schema.decodeUnknownSync(forwarded)(JSON.parse(String(init?.body))));
 
+    for (const wake of waiters) wake();
+
     return answer();
   });
 
+  const waitForSent = (count: number): Promise<void> => {
+    if (sent.length >= count) return Promise.resolve();
+    const ready = deferred<void>();
+
+    const check = () => {
+      if (sent.length < count) return;
+      waiters.delete(check);
+      ready.resolve();
+    };
+
+    waiters.add(check);
+
+    return ready.promise;
+  };
+
   const env = { DB: d1, DISCORD_GUILD_ID: GUILD, DISCORD_ADDON_REPORT_CHANNEL_ID: CHANNEL, INCIDENT_FIXER_WEBHOOK_URL: FIXER_URL };
 
-  return { database, env, sent, d1 };
+  return { database, env, sent, d1, waitForSent };
 }
 
 function post(id: string, overrides: Partial<AddonReportMessage> = {}): AddonReportMessage {
@@ -162,8 +180,6 @@ test("a burst is cut for one author and for everyone, and a dropped report stays
   assert.equal(f.sent.length, TOTAL_LIMIT + 1, "the next hour starts a new window");
 });
 
-const settle = (milliseconds = 10): Promise<void> => new Promise(resolve => { setTimeout(resolve, milliseconds); });
-
 const at = (offset: number): string => new Date(Date.parse(NOW) + offset).toISOString();
 
 const claimRow = (database: ReturnType<typeof fixture>["database"], id: string) => {
@@ -173,11 +189,29 @@ const claimRow = (database: ReturnType<typeof fixture>["database"], id: string) 
 };
 
 test("two senders at once send one report: the one that lost the claim retries, and the repeat finds it sent", async t => {
-  const f = fixture(t, () => new Promise<Response>(resolve => { setTimeout(() => { resolve(new Response(null, { status: 204 })); }, 20); }));
+  const answer = deferred<Response>();
+  let calls = 0;
+
+  const f = fixture(t, () => {
+    calls += 1;
+
+    if (calls === 1) return answer.promise;
+    answer.resolve(new Response(null, { status: 204 }));
+
+    return new Response(null, { status: 204 });
+  });
+
   t.after(() => f.database.close());
   const id = "500000000000000001";
+  let settled = 0;
 
-  const results = await Promise.all([run(f.env, dispatchAddonReport(post(id), f.env, NOW)), run(f.env, dispatchAddonReport(post(id), f.env, NOW)), run(f.env, dispatchAddonReport(post(id), f.env, NOW))]);
+  const send = () => run(f.env, dispatchAddonReport(post(id), f.env, NOW)).finally(() => {
+    settled += 1;
+
+    if (settled === 2) answer.resolve(new Response(null, { status: 204 }));
+  });
+
+  const results = await Promise.all([send(), send(), send()]);
 
   assert.deepEqual(results.toSorted(), ["done", "retry", "retry"]);
   assert.equal(f.sent.length, 1, "one send in flight, however many deliveries arrive");
@@ -195,13 +229,13 @@ test("a claim ends with its lease, only its owner can complete or release it, an
   const id = "500000000000000001";
 
   const a = run(f.env, dispatchAddonReport(post(id), f.env, NOW));
-  await settle();
+  await Promise.race([f.waitForSent(1), a]);
   assert.equal(f.sent.length, 1);
   assert.equal(await run(f.env, dispatchAddonReport(post(id), f.env, at(REPORT_LEASE_MS - 1))), "retry", "the lease holds until its end");
   assert.equal(f.sent.length, 1);
 
   const b = run(f.env, dispatchAddonReport(post(id), f.env, at(REPORT_LEASE_MS)));
-  await settle();
+  await Promise.race([f.waitForSent(2), b]);
   assert.equal(f.sent.length, 2, "the sender of an expired lease is replaced");
   const held = claimRow(f.database, id);
   assert.equal(held?.lease_until, at(2 * REPORT_LEASE_MS));
@@ -225,7 +259,7 @@ test("a late owner cannot undo a report that the new owner sent, or turn it into
   const id = "500000000000000001";
 
   const a = run(f.env, dispatchAddonReport(post(id), f.env, NOW));
-  await settle();
+  await Promise.race([f.waitForSent(1), a]);
   assert.equal(await run(f.env, dispatchAddonReport(post(id), f.env, at(REPORT_LEASE_MS))), "done");
   first.resolve(new Response(null, { status: 400 }));
   assert.equal(await a, "stopped", "the late owner reports what it saw");
