@@ -190,7 +190,8 @@ Checks live in tool code, not in the prompt.
 
 - The requester must be a current officer or the GM, in D1 and in Discord, at the start of a call and before each write.
 - The bot acts with its own rights. The role hierarchy holds: no managed role, no GM role, no role or member at or above
-  the bot, no server owner, no bot. Only the GM moderates an officer or gives or takes the Officer rank.
+  the bot, no server owner, no bot. Channel permissions of an agent change can name these roles. Recovery of an
+  interrupted agent change applies the same rules to its channel permission steps. Only the GM moderates an officer or gives or takes the Officer rank.
 - **Administrator is never granted.** The forward write, the undo write and the role step all refuse it.
 - Rank, duty, class and raid roles belong to the roster. `role_delete` refuses them.
 - Deletes, kicks and bans apply at once. The reply says what is lost, and `#bot-log` records them.

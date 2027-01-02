@@ -262,6 +262,7 @@ export class AdminStore extends Context.Service<AdminStore, {
   readonly readRequest: (messageId: string) => Effect.Effect<AdminRequestRow | null, D1Failed>;
   readonly readUndoOriginal: (messageId: string | null) => Effect.Effect<UndoOriginalRow | null, D1Failed>;
   readonly readStepState: (messageId: string, step: number) => Effect.Effect<string | null, D1Failed>;
+  readonly isAgentStep: (messageId: string, step: number) => Effect.Effect<boolean, D1Failed>;
   readonly listDoneSteps: (messageId: string) => Effect.Effect<readonly DoneStepRow[], D1Failed>;
   readonly listStartedSteps: (messageId: string | null) => Effect.Effect<readonly StartedStepRow[], D1Failed>;
   readonly listStepEffects: (messageId: string | null, step: number) => Effect.Effect<readonly StepEffectSnapshotRow[], D1Failed>;
@@ -330,6 +331,8 @@ export class AdminStore extends Context.Service<AdminStore, {
         db.prepare("SELECT requester_id, completed_at, undo_of FROM discord_admin_requests WHERE message_id = ?").bind(messageId).first<UndoOriginalRow>()),
       readStepState: (messageId, step) => tryD1("admin.readStepState", async () =>
         (await db.prepare("SELECT state FROM discord_admin_steps WHERE message_id = ? AND step = ?").bind(messageId, step).first<{ readonly state: string }>())?.state ?? null),
+      isAgentStep: (messageId, step) => tryD1("admin.isAgentStep", async () =>
+        await db.prepare("SELECT 1 FROM agent_admin_calls WHERE request_id = ?1 AND first_step <= ?2 AND first_step + steps > ?2").bind(messageId, step).first() !== null),
       listDoneSteps: messageId => tryD1("admin.listDoneSteps", async () =>
         (await db.prepare("SELECT step, resource_id FROM discord_admin_steps WHERE message_id = ? AND state = 'done'").bind(messageId).all<DoneStepRow>()).results),
       listStartedSteps: messageId => tryD1("admin.listStartedSteps", async () =>

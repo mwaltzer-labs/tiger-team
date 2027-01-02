@@ -171,7 +171,7 @@ export class RequestStore extends Context.Service<RequestStore, {
   readonly saveReplyNote: (messageId: string, replyId: string, note: string) => Effect.Effect<void, D1Failed>;
   readonly saveReplyId: (messageId: string, replyId: string) => Effect.Effect<void, D1Failed>;
   readonly saveFailedReply: (messageId: string, replyId: string) => Effect.Effect<void, D1Failed>;
-  readonly discardUndelivered: (messageId: string, owner: string, now: string) => Effect.Effect<void, D1Failed>;
+  readonly discardUndelivered: (messageId: string, owner: string, now: string) => Effect.Effect<boolean, D1Failed>;
   readonly findByReplyId: (replyId: string) => Effect.Effect<ReferencedReply | null, D1Failed>;
   readonly insertIncoming: (input: IncomingRequestInput) => Effect.Effect<void, D1Failed>;
   readonly claimLease: (messageId: string, leaseUntil: string, now: string) => Effect.Effect<boolean, D1Failed>;
@@ -201,8 +201,8 @@ export class RequestStore extends Context.Service<RequestStore, {
       saveFailedReply: (messageId, replyId) => Effect.asVoid(tryD1("request.saveFailedReply", () =>
         db.prepare(SAVE_FAILED_REPLY_SQL).bind(replyId, messageId).run())),
 
-      discardUndelivered: (messageId, owner, now) => Effect.asVoid(tryD1("request.discardUndelivered", () =>
-        db.prepare(DISCARD_UNDELIVERED_SQL).bind(messageId, owner, now).run())),
+      discardUndelivered: (messageId, owner, now) => tryD1("request.discardUndelivered", async () =>
+        (await db.prepare(DISCARD_UNDELIVERED_SQL).bind(messageId, owner, now).run()).meta.changes !== 0),
 
       findByReplyId: replyId => tryD1("request.findByReplyId", () =>
         db.prepare(FIND_BY_REPLY_ID_SQL).bind(replyId).first<ReferencedReply>()),

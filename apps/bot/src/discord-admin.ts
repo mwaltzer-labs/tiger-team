@@ -147,6 +147,11 @@ function acknowledge<R>(env: DiscordAdminEnv, transport: DiscordFetch<R>, row: A
   });
 }
 
+const recoveryAuthority = (id: string, step: DiscordAdminPlan["steps"][number], index: number): Effect.Effect<AdminAuthority, D1Failed, AdminStore> =>
+  step.operation.kind === "channel_permissions"
+    ? Effect.flatMap(AdminStore, store => Effect.map(store.isAgentStep(id, index), agent => agent ? "officer" : "caller"))
+    : Effect.succeed("caller");
+
 function applyPlan(env: DiscordAdminEnv, transport: DiscordFetch, row: AdminRequestRow, plan: DiscordAdminPlan, now: string, token: string): Effect.Effect<void, D1Failed, DiscordAdminStores> {
   return Effect.gen(function* () {
     const store = yield* AdminStore;
@@ -182,8 +187,10 @@ function applyPlan(env: DiscordAdminEnv, transport: DiscordFetch, row: AdminRequ
       const previous = yield* store.readStepState(row.message_id, index);
 
       if (fresh && previous !== "done") {
-        yield* validateAdminStep(env, transport, step).pipe(discordFailed("discord-admin.validateAdminStep"));
-        yield* validateCallerAdminStep(env, transport, step, row.requester_id, "caller");
+        const authority = yield* recoveryAuthority(row.message_id, step, index);
+
+        yield* validateAdminStep(env, transport, step, authority === "officer").pipe(discordFailed("discord-admin.validateAdminStep"));
+        yield* validateCallerAdminStep(env, transport, step, row.requester_id, authority);
       }
     }
 
@@ -207,12 +214,14 @@ function applyPlan(env: DiscordAdminEnv, transport: DiscordFetch, row: AdminRequ
       if (previous === "done") continue;
       const once = step.operation.kind === "channel_create" || step.operation.kind === "role_create";
 
+      const authority = yield* recoveryAuthority(row.message_id, step, index);
+
       yield* guard;
-      yield* validateAdminStep(env, transport, step).pipe(discordFailed("discord-admin.validateAdminStep"));
-      yield* validateCallerAdminStep(env, transport, step, row.requester_id, "caller");
+      yield* validateAdminStep(env, transport, step, authority === "officer").pipe(discordFailed("discord-admin.validateAdminStep"));
+      yield* validateCallerAdminStep(env, transport, step, row.requester_id, authority);
       yield* store.insertStepRunning(row.message_id, index);
 
-      const resource = yield* applyAdminStep(env, transport, step, { message: row.message_id, index, officer: row.confirmed_by ?? "", now: row.decided_at ?? now, guard, writer }).pipe(
+      const resource = yield* applyAdminStep(env, transport, step, { message: row.message_id, index, officer: row.confirmed_by ?? "", now: row.decided_at ?? now, guard, writer, authority }).pipe(
         Effect.catch(failure => Effect.gen(function* () {
           if (once && failure.cause instanceof AdminHttpError && failure.cause.status === 429) yield* store.deleteStep(row.message_id, index);
 

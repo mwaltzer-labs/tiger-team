@@ -14,6 +14,7 @@ import { failBotRun } from "../src/bot-runner.ts";
 import { RUN_JOB_KIND, runJobId } from "../src/stores/run-store.ts";
 import { PrivacyLedger } from "../src/privacy-ledger.ts";
 import { NOW, OFFICER, loopFixture, type LoopFixture } from "./bot-loop-fixture.ts";
+import { keepBatch } from "./discord-admin-fixture.ts";
 import { fakeClock } from "./fake-clock.ts";
 
 const OFFICER_CHAT = "300000000000000077";
@@ -364,6 +365,32 @@ test("a refused answer is dropped only while the worker holds the lease", async 
 
     if (!stolen) assert.match(control.posts[0]?.content ?? "", /did not go through/u);
   }
+});
+
+test("a worker that loses the lease while it drops an answer leaves the reply and the reaction of the new worker alone", async t => {
+  const f = loopFixture();
+  t.after(f.close);
+  await startFailedRun(f);
+  f.database.prepare(`INSERT INTO bot_effects (effect_key, request_id, call_id, kind, channel_id, member_id, target_message_id, payload, reserved_at)
+    VALUES ('react-1', ?, 'react-1', 'react', ?, ?, ?, '{"emoji":"👍"}', ?)`).run(REQUEST, OFFICER_CHAT, OFFICER, REQUEST, NOW);
+  const control: Control = { failReads: () => false, posts: [] };
+  const working = guild(f, control);
+  const refusing: typeof fetch = async (input, init) => posts(input, init) ? Response.json({ code: 50035 }, { status: 400 }) : working(input, init);
+  const stored = f.env.DB;
+
+  const env = { ...f.env, DB: { ...keepBatch(stored), prepare(query: string) {
+    if (query.startsWith("UPDATE bot_requests SET conversation_text = NULL")) {
+      f.database.prepare("UPDATE bot_runs SET lease_owner = 'other-worker' WHERE run_id = ?").run(REQUEST);
+      f.database.prepare("UPDATE bot_requests SET reply_id = '900000000000000001' WHERE message_id = ?").run(REQUEST);
+    }
+
+    return stored.prepare(query);
+  } } };
+
+  await run(env, failBotRun(env, limited(refusing), failedJob));
+
+  assert.equal(savedAnswer(f), ANSWER);
+  assert.equal(f.database.prepare("SELECT status FROM bot_effects WHERE effect_key = 'react-1'").get()?.["status"], "pending");
 });
 
 test("an hour after the job failed, a run that still meets a limit on the audience read sends the failure text", async t => {
