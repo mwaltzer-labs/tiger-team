@@ -10,11 +10,13 @@ import { prepareAgentTool } from "../src/agent-tools-api.ts";
 import { toolAccess } from "../src/agent-tool-registry.ts";
 import type { MemberRoleSettings } from "../src/member-roles.ts";
 import { CLASS_IDS, RAID_IDS } from "./member-role-fixtures.ts";
+import { processDiscordAdminJob, queueApply } from "../src/discord-admin.ts";
+import { JobsStore } from "../src/stores/jobs-store.ts";
 import { runReadCache, writeCheckReads } from "../src/agent-run-reads.ts";
 import { quietStack } from "./quiet-stack.ts";
 import { RUN_TOKEN_SECRET, Stack } from "./agent-live/stack.ts";
 import { fakeClock } from "./fake-clock.ts";
-import { withTestStores, runPrepared, runPure, runWithStores } from "./run-effect.ts";
+import { run, withTestStores, runPrepared, runPure, runWithStores } from "./run-effect.ts";
 import * as Effect from "effect/Effect";
 import type { EntryRun } from "../src/stores/d1.ts";
 import type { AgentRunQuotaStore } from "../src/stores/agent-run-quota-store.ts";
@@ -1089,6 +1091,46 @@ test("lock loss during a short wait preserves a completed overwrite for later re
   assert.equal(f.stack.sim.guildWrites().filter(write => write.path === `/channels/${GENERAL}/permissions/${GUILD_ID}`).length, 1);
   assert.equal(f.stack.sim.guildWrites().filter(write => write.path === `/channels/${music}/permissions/${GUILD_ID}`).length, 1);
 });
+
+for (const { source, state, writes } of [
+  { source: "agent", state: "applied", writes: 1 },
+  { source: "unknown", state: "failed", writes: 0 },
+]) {
+  test(`recovery of an interrupted channel permission change with the GM role ends as ${state} when its source is ${source}`, async t => {
+    const f = await fixture();
+    t.after(() => f.stack.close());
+    const gm = fixtureId("role.gm");
+    const music = fixtureId("channel.music");
+    const now = new Date().toISOString();
+
+    const interrupted: typeof fetch = async (input, init) => {
+      const response = await f.stack.transport(input, init);
+
+      if (init?.method === "PUT" && String(input).includes(`/channels/${GENERAL}/permissions/`)) {
+        f.stack.database.prepare("UPDATE discord_admin_lock SET token = 'next-writer' WHERE id = 1").run();
+      }
+
+      return response;
+    };
+
+    assert.equal((await f.call("channel_access", { channelIds: [GENERAL, music], roleIds: [gm], level: "see" }, interrupted)).ok, false);
+    assert.equal(f.stack.sim.guildWrites().length, 1);
+    f.stack.database.prepare("UPDATE discord_admin_lock SET token = NULL, lease_until = 0 WHERE id = 1").run();
+
+    if (source === "unknown") f.stack.database.prepare("DELETE FROM agent_admin_calls WHERE request_id = ?").run(f.id);
+
+    await run(f.stack.env, queueApply(f.stack.env, f.id, now));
+    const job = await run(f.stack.env, Effect.flatMap(JobsStore, store => store.get({ member_id: "test" }, { id: `discord-admin:${f.id}` })));
+    assert.ok(job);
+    await run(f.stack.env, processDiscordAdminJob(job, f.stack.env, withDiscordGlobalLimit(f.stack.transport, createDiscordGlobalLimit())));
+
+    const saved = f.stack.database.prepare("SELECT state, result FROM discord_admin_requests WHERE message_id = ?").get(f.id);
+    assert.equal(saved?.["state"], state, String(saved?.["result"]));
+    assert.equal(f.stack.sim.guildWrites().filter(write => write.path === `/channels/${music}/permissions/${gm}`).length, writes);
+
+    if (source === "unknown") assert.match(String(saved?.["result"]), /I cannot change the GM role/u);
+  });
+}
 
 for (const point of ["write", "verification"] as const) {
   test(`lock loss after a completed ${point} does not settle the request`, async t => {

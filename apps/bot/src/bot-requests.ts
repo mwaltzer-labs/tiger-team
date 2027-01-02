@@ -770,15 +770,12 @@ export function failPersistentRequest<R>(env: RequestEnv, transport: DiscordFetc
       if (failed.conversation_text === null || findLeaseLost(error) !== null || (!lastTry && canSendLater(error))) return Effect.fail(error);
 
       return Effect.gen(function* () {
-        const now = new Date().toISOString();
-
-        if (!(yield* Effect.flatMap(RunStore, store => store.leaseHeld(id, owner, now)))) return yield* leaseTaken;
-        yield* requests.discardUndelivered(id, owner, now);
+        const discarded = yield* requests.discardUndelivered(id, owner, new Date().toISOString());
         const dropped = yield* requests.readById(id);
 
         if (dropped === null) return;
 
-        if (dropped.reply_id === null && dropped.conversation_text !== null) return yield* leaseTaken;
+        if (!discarded && (dropped.reply_id === null || !(yield* Effect.flatMap(RunStore, store => store.leaseHeld(id, owner, new Date().toISOString()))))) return yield* leaseTaken;
         yield* finishRequest(env, transport, dropped, owner, "fail");
       });
     }));

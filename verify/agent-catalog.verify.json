@@ -5,6 +5,7 @@
     "Recipe material requests above 1000 crafts fail before lookup. They never return totals for one craft.",
     "Discord changes reject duplicate IDs and more than 20 entries per target list. An invalid plan or an eleventh step cannot replace the saved plan.",
     "Officer DM lookup matches names without accents and refuses ambiguous matches.",
+    "Recovery of an interrupted agent change can finish a channel permission step that names the GM role. Every other step, and a change that the agent journal did not record, still refuses the GM role.",
     "GIF search matches phrases made of short words. It stops reading an oversized still. The Discord loot guide shows all privacy text. Each field has 1 to 1,024 characters, even for a long line.",
     "Polls check send permission before posting. Outside a DM or an officers-only channel, a poll that names a person or copies four words from an officer record of the run is refused. A GIF phrase with such a name or copied text, or with a known person's name from any record of the run, is refused before any provider call. Member records and ordinary words pass. Reactions and GIFs stay in the delayed queue. Each retry uses its original call ID.",
     "Both catalogs offer read_source for pages and files. Only the handle is required. Image reads have a separate limit. The bot checks the caller before it lists earlier images.",
